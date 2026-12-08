@@ -41,7 +41,7 @@ parts below. Paths are relative to `third_party/BallanceMMO/submodule/Ballanced/
 | Ballanced BuildingBlocks (`Source/BuildingBlocks`, including `physics_RT` source) | `2f1cdbdb` | Apache-2.0 | `Source/BuildingBlocks/LICENSE` |
 | Ballanced ParameterOperations (`Source/Managers/ParameterOperations`) | `85767ad` | Apache-2.0 | `Source/Managers/ParameterOperations/LICENSE` |
 | Ballanced Plugins (`Source/Plugins`: Virtools loader, WAV reader, and in the render flavour the image reader) | `78ba36e` | Apache-2.0 | `Source/Plugins/LICENSE` |
-| IVP physics source (`Source/BuildingBlocks/physics_RT/ivp`, nested submodule, with the x87 model) | `bbd137ac` | not determined, see note 1 | none in the tree |
+| IVP physics source (`Source/BuildingBlocks/physics_RT/ivp`, nested submodule, with the x87 model) | `bbd137ac` | treated as physics_RT's (Apache-2.0) by the maintainer's decision, see note 1 | none of its own; `Source/BuildingBlocks/LICENSE` |
 | Berkeley SoftFloat 3e and Bochs x87 numerics (`.../ivp/third_party/softfloat`) | imported at Bochs `0e850b79` | SoftFloat: BSD 3-Clause style; Bochs parts: LGPL-2.1, see note 2 | `.../softfloat/cpu/softfloat3e/COPYING.txt`, `.../softfloat/BOCHS-LICENSE`, `.../softfloat/BOCHS-COPYING` |
 | Qhull 8.1-alpha6 (`Source/BuildingBlocks/3DTrans/qhull`, reentrant library) | `d1c2fc0c` | Qhull license (BSD-style) | `Source/BuildingBlocks/3DTrans/qhull/COPYING.txt` |
 | miniz 3.1.1 (`Source/CK2/deps/miniz`) | `d10b03cc` | MIT | `Source/CK2/deps/miniz/LICENSE` |
@@ -60,10 +60,11 @@ checked out here), asio, replxx, ya_getopt, parallel-hashmap, picojson. The sim 
 Notes.
 
 1. IVP: the source files carry "Copyright (C) Ipion Software GmbH 1999-2000. All rights reserved." and the tree has no
-   license file for it. The terms under which this code may be redistributed could not be determined from the tree.
-   This must be settled by the maintainers before a binary release; until then the engine is built from source by the
-   user from the public submodule and no IVP-containing binary is distributed from this repository (assumption: that
-   is the current situation).
+   license file for it, so its terms cannot be read from the tree. The maintainer decided on 2026-12-08 that this
+   project treats the IVP source as it treats the `physics_RT` source it is a part of: under the license of Ballanced
+   BuildingBlocks (Apache-2.0, `Source/BuildingBlocks/LICENSE`). That is a decision of this project, not a statement
+   found in the IVP files and not a grant by the copyright holder named in them; the notices in the files are kept as
+   they are.
 2. SoftFloat 3e's license (COPYING.txt) is a three-clause BSD style license: keep the notice in source, reproduce it in
    binary documentation. The imported Bochs files (x87 transcendental functions) are released under the GNU LGPL 2.1
    as a whole (`BOCHS-LICENSE`), with per-file notices that must be kept. A statically linked engine binary that
@@ -121,8 +122,7 @@ Notes.
   unmodified, except the `debug_nonredist` folders; Microsoft's license terms for Visual Studio apply to them. The
   Universal CRT (`api-ms-win-crt-*`, `ucrtbase.dll`) is part of Windows 10 and 11 and is not shipped.
 - **IVP (note 1).** Every engine in a package (`x64soft`, `render`, `x86p2002`) contains the IVP physics source's
-  code. Note 1 is unchanged: until the maintainers have settled IVP's terms and changed note 1, a package with engines
-  is for local use and must not be published.
+  code, shipped on the terms note 1 names (the license of Ballanced BuildingBlocks, whose text is in `licenses/`).
 - **LGPL-2.1 (note 2).** Every engine in a package contains the Bochs numerics. A published package must come with the
   corresponding source and the means to relink, as note 2 says. The package's `MANIFEST.json` records the commit of the
   tree it was packaged from; how the source is offered with a published package is not settled here.

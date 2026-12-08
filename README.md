@@ -40,8 +40,8 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
 - **Setup:** a package carries its engines (`engine/` beside the core library, found without any setting;
   [docs/packaging.md](docs/packaging.md)); a setup wizard in the GUI asks for what is missing, first of all your game
   folder; `btstudio check` tells the same on the command line.
-- **Binaries** are not released until the license of the IVP physics source in BallanceMMO is settled (see
-  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Build from source, or build a package for yourself.
+- **Binaries** are not released yet. Build from source, or build a package for yourself
+  ([docs/packaging.md](docs/packaging.md) lists what is open before a release).
 
 Headless HS is not final: only a retail run gives the definitive HS (design §8.6).
 

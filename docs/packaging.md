@@ -4,8 +4,7 @@ A package is one folder (and optionally one archive) that a user unpacks and run
 and the engines, with no setting needed for the engines. The user adds only their own game copy, through the setup
 wizard or `btstudio settings`. `scripts/package.py` assembles and checks it.
 
-**No package may be published yet.** Every engine contains the IVP physics code, whose terms are open
-(THIRD_PARTY_NOTICES.md note 1). See "Before publishing" below.
+**No package has been published yet.** See "Before publishing" below for what is open.
 
 ## Layout
 
@@ -93,9 +92,9 @@ that commit: the engines' own record of what they were built from is their `BUIL
 
 Open points, as THIRD_PARTY_NOTICES.md states them:
 
-- **IVP (note 1):** the IVP source carries "All rights reserved" and no license file; its redistribution terms could
-  not be determined from the tree. This must be settled by the maintainers before a binary release; until then no
-  IVP-containing binary is distributed. Every engine contains IVP.
+- **IVP (note 1):** settled on 2026-12-08 by the maintainer's decision: the IVP source, which carries "All rights
+  reserved" and no license file of its own, is treated as the `physics_RT` source it is a part of (the license of
+  Ballanced BuildingBlocks, Apache-2.0). Every engine contains IVP; this point no longer blocks a package.
 - **LGPL-2.1 (note 2):** the Bochs numerics are statically linked into every engine; a binary must be accompanied by
   the corresponding source and the means to relink. How that source is offered with a package is not settled.
 - **bgfx (note 3):** what bgfx and bimg bundle was not checked file by file for the render engine.
