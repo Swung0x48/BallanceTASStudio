@@ -36,6 +36,10 @@
 #endif
 
 #include "../../BallanceMMOCommon/src/physics/physics_savestate_internal.hpp"
+#include "studio_rand_state.h"
+#ifndef BTS_PHYS2002_HOST
+#include "studio_savestate.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -50,6 +54,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <random>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -63,10 +68,25 @@ using bmmo::sim::headless_engine;
 
 constexpr uint32_t kNoName = 0xFFFFFFFFu;
 constexpr int kDefaultSrTail = 32;
+
+// "a,b,c" as its items (empty items dropped).
+std::vector<std::string> split_list(const std::string &list) {
+    std::vector<std::string> out;
+    size_t at = 0;
+    while (at <= list.size()) {
+        size_t comma = list.find(',', at);
+        if (comma == std::string::npos) comma = list.size();
+        if (comma > at) out.push_back(list.substr(at, comma - at));
+        at = comma + 1;
+    }
+    return out;
+}
 #ifdef BTS_PHYS2002_HOST
 constexpr bool kHas2002 = true;
+constexpr bool kHasSavestates = false;   // the 2002 DLL's state is not reachable
 #else
 constexpr bool kHas2002 = false;
+constexpr bool kHasSavestates = true;
 #endif
 
 // --physics, by default the 2002 DLL where the build has it.
@@ -178,6 +198,8 @@ void fnv(uint64_t &h, const void *p, size_t n) {
 class Host {
 public:
     explicit Host(const studio_host_args &args) : args_(args) {}
+    // load() binds the game's rand generator to rand_state_ on this thread; nothing may draw through it afterwards.
+    ~Host() { bts_rand_bind(nullptr); }
 
     // Boot to the main menu, apply the legacy edit, load the level and run the hidden offset ticks (run_tas).
     bool load(const frame_scheme &s, std::string &error);
@@ -205,6 +227,17 @@ public:
     bool default_mat_present() const { return default_mat_present_; }
     // Where the host's and the engine's log lines go besides stderr (IPC: BTS_MSG_LOG to the core).
     void set_sink(std::function<void(int32_t, const std::string &)> sink) { sink_ = std::move(sink); }
+    // Savestates: given before load() (interval in ms of game time; 0 = off). savestate_point() is the capture point at
+    // the top of the frame loop: false with error when a capture failed.
+    void enable_savestates(double interval_ms, int64_t extra_frame = -1) {
+        ss_interval_ = interval_ms;
+        ss_extra_frame_ = extra_frame;
+    }
+    bool savestate_point(std::string &error);
+    CKContext *context() const { return ctx_; }
+#ifndef BTS_PHYS2002_HOST
+    bts_ss::engine_states *states() { return ss_.get(); }
+#endif
 
 private:
     void say(const char *fmt, ...);   // log() and the sink, level 1
@@ -234,6 +267,9 @@ private:
     void find_score_balls();
     bool level_complete();
     void export_level();
+    // The host's half of a savestate: every member a frame changes, as bytes, and back.
+    void save_host(std::vector<uint8_t> &out) const;
+    bool load_host(const std::vector<uint8_t> &in, std::string &error);
 
     const studio_host_args &args_;
     std::function<void(int32_t, const std::string &)> sink_;
@@ -293,6 +329,13 @@ private:
     };
     std::vector<score_ball> score_balls_;
     int score_entities_ = -1;   // the 3D entity count they were found at
+    bool level_started_ = false;   // LEVEL_START seen: no state is taken before it
+    uint32_t rand_state_ = 1;      // the game's rand() state (studio_rand.h), per engine so a savestate can carry it
+    double ss_interval_ = 0;
+    int64_t ss_extra_frame_ = -1;   // a test's extra state, taken whatever the first-state rule says
+#ifndef BTS_PHYS2002_HOST
+    std::unique_ptr<bts_ss::engine_states> ss_;
+#endif
 };
 
 CKObject *Host::cached(CK_ID &id, const char *name, CK_CLASSID cid) {
@@ -466,6 +509,10 @@ bool Host::load(const frame_scheme &s, std::string &error) {
     }
     // CKStartUp seeds the CRT rand() with time(); the ball does not depend on it (plain SimTool passes the reference
     // gate with any seed), but the decorations do: a fixed seed makes every field repeatable (design 8.1, step 6).
+    // The game's calls are renamed to bts_rand (studio_rand.h), whose state is this host's; the C library's own
+    // state is seeded as before for whatever else draws from it.
+    bts_rand_bind(&rand_state_);
+    bts_srand(1);
     std::srand(1);
     if (!engine_->load_composition(error)) return false;
     ctx_ = engine_->context();
@@ -475,10 +522,31 @@ bool Host::load(const frame_scheme &s, std::string &error) {
     for (int i = 0; i < s.boot_ticks; ++i)
         if (!engine_->tick(error)) return false;
     if (s.legacy && args_.legacy_edit) args_.legacy_edit(*engine_);
+#ifndef BTS_PHYS2002_HOST
+    if (ss_interval_ > 0 && !p2002_) {   // the birth log listens before the level's bodies are made
+        bts_ss::config c;
+        c.interval_ms = ss_interval_;
+        c.witness = args_.ss_witness;
+        c.corrupt = args_.ss_corrupt;
+        c.budget_bytes = static_cast<size_t>(args_.ss_budget_mb * 1024 * 1024);
+        for (const std::string &item : split_list(args_.ss_omit)) c.options.omit.push_back(bts_ss::ck_part_of(item));
+        ss_ = std::make_unique<bts_ss::engine_states>(
+            c, *engine_, engine_->physics(), &rand_state_,
+            bts_ss::host_half{[this](bts_ss::bytes &b) { save_host(b); },
+                              [this](const bts_ss::bytes &b, std::string &e) { return load_host(b, e); },
+                              [this] { return ball_name_; }});
+        ss_->start_birth_log();
+    }
+#endif
     engine_->set_reset_precision_on_load(s.reset_precision);
     if (!engine_->load_level(s.level, error)) return false;
-    for (int i = 0; i < s.offset; ++i)
+    for (int i = 0; i < s.offset; ++i) {
         if (!engine_->tick(error)) return false;
+#ifndef BTS_PHYS2002_HOST
+        // drained every tick: the physics event log keeps at most 256 KB, and the level's build fills it
+        if (ss_) ss_->after_frame(-1);
+#endif
+    }
     CK_ID keyboard = 0;
     for (int k = 0; k < 6; ++k)
         if (const int code = cell(keyboard, "Keyboard", 0, k)) codes_[k] = code;
@@ -566,6 +634,9 @@ bool Host::play(const bts_input_frame &in, bts_trace_record &rec, std::string &e
     }
     tick_inputs(in.delta_ms, in.keys);
     if (!engine_->tick(error)) return false;
+#ifndef BTS_PHYS2002_HOST
+    if (ss_) ss_->after_frame(frame_);
+#endif
     last_delta_ = in.delta_ms;
     game_time_ += in.delta_ms;
     after_tick();
@@ -711,7 +782,10 @@ void Host::apply(msg_code code) {
             paused_ = false;
             event(BTS_EV_PAUSE, 0);
             break;
-        case M_START_LEVEL: event(BTS_EV_LEVEL_START, scheme_.level); break;
+        case M_START_LEVEL:
+            level_started_ = true;
+            event(BTS_EV_LEVEL_START, scheme_.level);
+            break;
         case M_CHECKPOINT: event(BTS_EV_SECTOR, cell(ingame_id_, "IngameParameter", 0, 1)); break;
         case M_BALL_OFF:
             dead_ = true;
@@ -922,6 +996,108 @@ void Host::store_contact(bts_trace_contact &c, const VxVector &centre, CK3dEntit
         for (float &v : c.normal) v = -v;
     c.pressure = pressure;
     c.gap = gap;
+}
+
+// ------------------------------------------------------------------------------------------------- savestates
+
+bool Host::savestate_point(std::string &error) {
+#ifndef BTS_PHYS2002_HOST
+    // No state after LevelFinish or a game over (the SR tail is not a frame), none before the level blob and the level
+    // start (the level's build has settled then).
+    if (!ss_) return true;
+    if (ss_->lost()) {   // a restore failed: nothing may play on from a world that was not fully restored
+        error = "a savestate restore failed (" + ss_->lost_reason() + "); this engine can no longer be used";
+        return false;
+    }
+    if (finished() || game_over_) return true;
+    error.clear();
+    if (frame_ == ss_extra_frame_ && !ss_->capture_now(frame_, error)) return false;
+    return ss_->maybe_capture(frame_, game_time_, !level_.empty() && level_started_, error) || error.empty();
+#else
+    (void)error;
+    return true;
+#endif
+}
+
+namespace {
+struct host_writer {
+    std::vector<uint8_t> &b;
+    template <class T> void put(const T &v) {
+        const auto *p = reinterpret_cast<const uint8_t *>(&v);
+        b.insert(b.end(), p, p + sizeof(T));
+    }
+};
+struct host_reader {
+    const std::vector<uint8_t> &b;
+    size_t at = 0;
+    bool bad = false;
+    template <class T> T get() {
+        T v{};
+        if (at + sizeof(T) > b.size()) bad = true;
+        else std::memcpy(&v, b.data() + at, sizeof(T));
+        at += sizeof(T);
+        return v;
+    }
+};
+}  // namespace
+
+// Every member a frame changes, the events so far (a few kilobytes: a restore forward needs the ones it did not
+// play), and the level blob by its length and hash (it is made once, before the first state).
+void Host::save_host(std::vector<uint8_t> &out) const {
+    out.clear();
+    host_writer w{out};
+    w.put(frame_), w.put(event_frame_), w.put(last_delta_), w.put(game_time_), w.put(sr_);
+    w.put(sr_running_), w.put(sr_started_), w.put(paused_), w.put(ballnav_), w.put(dead_), w.put(game_over_);
+    w.put(finish_index_), w.put(clock_reset_), w.put(psi_before_), w.put(points_before_), w.put(extra_gain_);
+    w.put(hash_), w.put(level_started_), w.put(level_new_), w.put(active_ball_id_);
+    w.put(static_cast<uint32_t>(ball_name_.size()));
+    out.insert(out.end(), ball_name_.begin(), ball_name_.end());
+    w.put(static_cast<uint32_t>(pending_.size()));
+    for (msg_code c : pending_) w.put(c);
+    w.put(static_cast<uint32_t>(waits_.size()));
+    for (const wait_watch &x : waits_) w.put(x.active);
+    w.put(static_cast<uint64_t>(events_.size()));
+    out.insert(out.end(), events_.begin(), events_.end());
+    uint64_t level_hash = 1469598103934665603ull;
+    fnv(level_hash, level_.data(), level_.size());
+    w.put(static_cast<uint64_t>(level_.size())), w.put(level_hash);
+}
+
+bool Host::load_host(const std::vector<uint8_t> &in, std::string &error) {
+    host_reader r{in};
+    frame_ = r.get<int64_t>(), event_frame_ = r.get<int64_t>(), last_delta_ = r.get<float>();
+    game_time_ = r.get<double>(), sr_ = r.get<double>();
+    sr_running_ = r.get<bool>(), sr_started_ = r.get<bool>(), paused_ = r.get<bool>(), ballnav_ = r.get<bool>();
+    dead_ = r.get<bool>(), game_over_ = r.get<bool>();
+    finish_index_ = r.get<int64_t>(), clock_reset_ = r.get<bool>(), psi_before_ = r.get<int64_t>();
+    points_before_ = r.get<int32_t>(), extra_gain_ = r.get<int32_t>(), hash_ = r.get<uint64_t>();
+    level_started_ = r.get<bool>(), level_new_ = r.get<bool>(), active_ball_id_ = r.get<CK_ID>();
+    const uint32_t name = r.get<uint32_t>();
+    if (!r.bad && r.at + name <= in.size()) ball_name_.assign(reinterpret_cast<const char *>(in.data() + r.at), name);
+    r.at += name;
+    pending_.resize(r.get<uint32_t>());
+    for (msg_code &c : pending_) c = r.get<msg_code>();
+    if (r.get<uint32_t>() != waits_.size()) r.bad = true;
+    for (wait_watch &x : waits_) x.active = r.get<bool>();
+    const uint64_t events = r.get<uint64_t>();
+    const size_t events_at = r.at;
+    r.at += static_cast<size_t>(events);
+    const uint64_t level_size = r.get<uint64_t>(), level_hash = r.get<uint64_t>();
+    uint64_t now_hash = 1469598103934665603ull;
+    fnv(now_hash, level_.data(), level_.size());
+    if (r.bad || r.at != in.size()) error = "the host's part does not read back";
+    else if (level_size != level_.size() || level_hash != now_hash) error = "the level blob differs from the state's";
+    if (!error.empty()) return false;
+    events_.assign(in.begin() + static_cast<std::ptrdiff_t>(events_at),
+                   in.begin() + static_cast<std::ptrdiff_t>(events_at + events));
+    // Caches keyed by CK id: made again on use (entity_count_ -1, so live_entity rebuilds its set).
+    kind_of_.clear();
+    name_of_.clear();
+    entities_.clear();
+    entity_count_ = -1;
+    score_balls_.clear();   // followers()'s cache: found again from the restored scene
+    score_entities_ = -1;
+    return true;
 }
 
 // ------------------------------------------------------------------------------------------------- level blob
@@ -1156,6 +1332,10 @@ run_result run(Host &host, uint32_t flags, int64_t end_frame, uint32_t sr_tail,
     run_result out;
     bts_trace_record rec;
     for (;;) {
+        if (!host.savestate_point(out.error)) {   // between frame f - 1's publication and the read of frame f
+            out.end_reason = BTS_END_ERROR;
+            return out;
+        }
         if (end_frame >= 0 && host.frames() >= end_frame) {
             out.end_reason = BTS_END_END_FRAME;
             return out;
@@ -1230,6 +1410,296 @@ struct trace_file_header {
 };
 static_assert(sizeof(trace_file_header) == 32, "trace.bin header");
 
+#ifndef BTS_PHYS2002_HOST
+// OUT/ss_states.json: the states the run took, their size by part and the capture times.
+bool write_states_report(const std::filesystem::path &out, Host &host, const std::vector<double> &capture_ms,
+                         double run_seconds) {
+    bts_ss::engine_states &ss = *host.states();
+    const bts_ss::capture_info &c = ss.last_capture();
+    double sum = 0, top = 0;
+    for (double ms : capture_ms) sum += ms, top = std::max(top, ms);
+    std::string json = "{\n \"states\": " + std::to_string(ss.frames().size()) + ",\n \"frames\": [";
+    const std::vector<int64_t> f = ss.frames();
+    for (size_t i = 0; i < f.size(); ++i) json += (i ? "," : "") + std::to_string(f[i]);
+    char line[512];
+    std::snprintf(line, sizeof(line),
+                  "],\n \"total_bytes\": %zu,\n \"capture_ms_mean\": %.3f,\n \"capture_ms_max\": %.3f,\n"
+                  " \"run_seconds\": %.3f,\n \"last_state\": {\"frame\": %lld, \"bytes\": %zu, \"host\": %zu,"
+                  " \"blob\": %zu, \"physics\": %zu, \"ck\": %zu, \"ck_parts\": {",
+                  ss.total_bytes(), capture_ms.empty() ? 0.0 : sum / capture_ms.size(), top, run_seconds,
+                  static_cast<long long>(c.frame), c.total, c.host, c.blob, c.physics, c.ck);
+    json += line;
+    for (int p = 0; p < bts_ss::CK_PART_COUNT; ++p)
+        json += std::string(p ? ", " : "") + "\"" + bts_ss::ck_part_name(p) + "\": " + std::to_string(c.ck_parts[p]);
+    json += "}},\n \"baseline_bytes\": " + std::to_string(ss.baseline_bytes());
+    json += ",\n \"captures_put_off\": " + std::to_string(ss.captures_put_off());
+    json += ",\n \"dropped_for_budget\": [";
+    for (size_t i = 0; i < ss.dropped().size(); ++i) json += (i ? "," : "") + std::to_string(ss.dropped()[i]);
+    json += "]";
+    {
+        auto quote = [](const std::string &s) {
+            std::string w;
+            for (char ch : s) w += (ch == '"' || ch == '\\') ? '\'' : ch;
+            return "\"" + w.substr(0, 600) + "\"";
+        };
+        json += ",\n \"witness_changed_world\": " + std::to_string(ss.witness_changed()) +
+                ",\n \"witness_change\": " + quote(ss.first_witness_change()) +
+                ",\n \"witness_unstable\": " + std::to_string(ss.witness_unstable()) +
+                ",\n \"witness_instability\": " + quote(ss.first_witness_unstable()) +
+                ",\n \"witness_objects\": " + std::to_string(ss.witness_objects()) +
+                ",\n \"witness_skipped\": " + std::to_string(ss.witness_skipped());
+    }
+    // the census at the end of the run: parameter types that own heap memory, blocks holding opaque locals
+    bts_ss::ck_census census;
+    BtsCkAccess::census(host.context(), census);
+    json += ",\n \"heap_types\": [";
+    for (size_t i = 0; i < census.heap_types.size(); ++i) {
+        const auto &t = census.heap_types[i];
+        json += std::string(i ? ", " : "") + "{\"type\": \"" + t.name + "\", \"parameters\": " +
+                std::to_string(t.parameters) + ", \"functions\": \"" + (t.create ? "create " : "") +
+                (t.destroy ? "delete " : "") + (t.save ? "save " : "") + (t.copy ? "copy" : "") + "\"}";
+    }
+    json += "],\n \"opaque_blocks\": [";
+    for (size_t i = 0; i < census.opaque_blocks.size(); ++i)
+        json += std::string(i ? ", " : "") + "{\"prototype\": \"" + census.opaque_blocks[i].first +
+                "\", \"blocks\": " + std::to_string(census.opaque_blocks[i].second) + "}";
+    json += "]\n}\n";
+    log("savestates: %zu states, %zu bytes, capture %.3f ms mean, %.3f ms max", f.size(), ss.total_bytes(),
+        capture_ms.empty() ? 0.0 : sum / capture_ms.size(), top);
+    return write_file(out / "ss_states.json", json.data(), json.size());
+}
+
+// --ss-states: indices "a,b,c-d" into the list of states. An index past the last state, or an item that is not a
+// number or range, refuses the list (a gate must not quietly run fewer restores than it was asked for).
+bool parse_indices(const std::string &list, size_t count, std::vector<size_t> &out, std::string &error) {
+    out.clear();
+    if (list.empty()) {
+        for (size_t i = 0; i < count; ++i) out.push_back(i);
+        return true;
+    }
+    size_t at = 0;
+    while (at <= list.size()) {
+        size_t comma = list.find(',', at);
+        if (comma == std::string::npos) comma = list.size();
+        const std::string item = list.substr(at, comma - at);
+        const size_t dash = item.find('-');
+        char *end = nullptr;
+        const size_t lo = std::strtoull(item.c_str(), &end, 10);
+        size_t hi = lo;
+        bool ok = !item.empty() && end != item.c_str() && (dash == std::string::npos ? *end == 0 : end == item.c_str() + dash);
+        if (ok && dash != std::string::npos) {
+            hi = std::strtoull(item.c_str() + dash + 1, &end, 10);
+            ok = end != item.c_str() + dash + 1 && *end == 0 && hi >= lo;
+        }
+        if (!ok) {
+            error = "--ss-states: '" + item + "' is not an index or a range a-b";
+            return false;
+        }
+        if (hi >= count) {
+            error = "--ss-states: index " + std::to_string(hi) + " is past the last state (" + std::to_string(count) +
+                    " states)";
+            return false;
+        }
+        for (size_t i = lo; i <= hi; ++i) out.push_back(i);
+        at = comma + 1;
+    }
+    return true;
+}
+
+// The rule a continuation must meet: restored at state s and played to the end, the run equals the straight run in
+// every record from s, every event and the end (DONE's fields, the SR tail). Each selected state once in a seeded
+// shuffled order (each restore comes from the end of the previous run, so every one after the first is chained), then
+// the first selected state twice in a row and a restore forward (an early state, then a later one at once).
+// OUT/ss_gate.json holds one entry per restore.
+int savestate_gate(const studio_host_args &a, const std::filesystem::path &out, Host &host,
+                   const std::vector<bts_input_frame> &frames, const std::vector<bts_trace_record> &straight,
+                   const bts_msg_done &straight_done, const run_result &straight_run) {
+    bts_ss::engine_states &ss = *host.states();
+    const std::vector<uint8_t> straight_events = host.events();
+    const std::vector<int64_t> states = ss.frames();
+    std::vector<size_t> pick;
+    std::string pick_error;
+    if (!parse_indices(a.ss_states, states.size(), pick, pick_error)) {
+        log("ss-gate: %s", pick_error.c_str());
+        return 1;
+    }
+    std::mt19937 shuffle(a.ss_seed);
+    for (size_t i = pick.size(); i > 1; --i) std::swap(pick[i - 1], pick[shuffle() % i]);
+    struct step {
+        int64_t frame;
+        bool play;
+        const char *kind;
+    };
+    std::vector<step> plan;
+    for (size_t i : pick) plan.push_back({states[i], true, "each"});
+    if (!pick.empty()) {
+        const size_t first = *std::min_element(pick.begin(), pick.end());
+        const size_t last = *std::max_element(pick.begin(), pick.end());
+        plan.push_back({states[first], true, "repeat"});
+        plan.push_back({states[first], true, "repeat"});
+        if (last > first) {
+            plan.push_back({states[first], false, "forward_from"});
+            plan.push_back({states[last], true, "forward"});
+        }
+    }
+    ss.set_compare_existing(true);
+    const uint32_t flags = BTS_RUN_STOP_AT_FINISH | (a.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u);
+    std::string json = "{\n \"straight\": {\"frames\": " + std::to_string(straight.size()) +
+                       ", \"trace_hash\": \"" + [&] {
+                           char h[32];
+                           std::snprintf(h, sizeof(h), "%016llx", static_cast<unsigned long long>(straight_done.trace_hash));
+                           return std::string(h);
+                       }() + "\", \"states\": " + std::to_string(states.size()) + "},\n \"restores\": [";
+    // played and equal everywhere / restored and verified but not played (the first half of a forward restore) /
+    // the continuation differs / it equals but a later state differs / both equal but the witness differs
+    int passed = 0, restored = 0, differ = 0, state_differ = 0, witness_differ = 0, refused = 0, lost = 0, not_run = 0;
+    for (size_t k = 0; k < plan.size(); ++k) {
+        const step &st = plan[k];
+        char line[4096];
+        if (ss.lost()) {
+            ++not_run;
+            std::snprintf(line, sizeof(line), "%s\n  {\"frame\": %lld, \"kind\": \"%s\", \"outcome\": \"not_run\"}",
+                          k ? "," : "", static_cast<long long>(st.frame), st.kind);
+            json += line;
+            continue;
+        }
+        const int compared_before = ss.compared(), differing_before = ss.differing();
+        const int witness_before = ss.witness_differing();
+        ss.clear_first_difference();
+        const bts_ss::restore_info ri = ss.restore(st.frame);
+        std::string outcome = ri.ok ? (st.play ? "pass" : "restored") : ri.lost ? "lost" : "refused";
+        int64_t first_frame = -1, compared = 0;
+        int first_byte = -1;
+        std::string end_diff;
+        if (ri.ok && st.play) {
+            int64_t first_bad = -1;
+            const run_result rr = run(
+                host, flags, -1, kDefaultSrTail,
+                [&](int64_t f, bts_input_frame &in) {
+                    if (f >= static_cast<int64_t>(frames.size())) return 0;
+                    in = frames[static_cast<size_t>(f)];
+                    return 1;
+                },
+                [&](const bts_trace_record &rec) {
+                    ++compared;
+                    if (first_bad < 0 && (rec.frame >= static_cast<int64_t>(straight.size()) ||
+                                          std::memcmp(&rec, &straight[static_cast<size_t>(rec.frame)], sizeof(rec)))) {
+                        first_bad = rec.frame;
+                        if (rec.frame < static_cast<int64_t>(straight.size())) {
+                            const auto *x = reinterpret_cast<const uint8_t *>(&rec);
+                            const auto *y = reinterpret_cast<const uint8_t *>(&straight[static_cast<size_t>(rec.frame)]);
+                            for (first_byte = 0; x[first_byte] == y[first_byte]; ++first_byte) {}
+                        }
+                    }
+                    return true;
+                });
+            bts_msg_done d;
+            fill_done(d, host, 0, rr);
+            first_frame = first_bad;
+            if (rr.end_reason != straight_run.end_reason) end_diff = "end reason";
+            else if (d.frames_played != straight_done.frames_played) end_diff = "frames played";
+            else if (d.finish_frame != straight_done.finish_frame) end_diff = "finish frame";
+            else if (std::memcmp(&d.sr_ms, &straight_done.sr_ms, sizeof(d.sr_ms))) end_diff = "SR";
+            else if (d.trace_hash != straight_done.trace_hash) end_diff = "trace hash";
+            else if (rr.tail_frames != straight_run.tail_frames) end_diff = "SR tail frames";
+            else if (std::memcmp(&rr.sr_at_finish, &straight_run.sr_at_finish, sizeof(double))) end_diff = "SR at finish";
+            else if (host.events() != straight_events) end_diff = "events";
+            if (!rr.error.empty() && end_diff.empty()) end_diff = "error: " + rr.error;
+            if (first_bad >= 0 || !end_diff.empty()) outcome = "differs";
+        }
+        const int g2_compared = ss.compared() - compared_before, g2_differ = ss.differing() - differing_before;
+        const int g2b_differ = ss.witness_differing() - witness_before + (ri.witness.empty() ? 0 : 1);
+        if (g2_differ && (outcome == "pass" || outcome == "restored")) outcome = "state_differs";
+        if (g2b_differ && (outcome == "pass" || outcome == "restored")) outcome = "witness_differs";
+        if (outcome == "pass") ++passed;
+        else if (outcome == "restored") ++restored;
+        else if (outcome == "differs") ++differ;
+        else if (outcome == "state_differs") ++state_differ;
+        else if (outcome == "witness_differs") ++witness_differ;
+        else if (outcome == "refused") ++refused;
+        else ++lost;
+        std::string reason, state_difference, witness_difference;
+        for (char ch : g2_differ ? ss.first_difference() : std::string())
+            state_difference += (ch == '"' || ch == '\\') ? '\'' : ch;
+        for (char ch : !ri.witness.empty() ? "at the restore: " + ri.witness
+                       : g2b_differ ? ss.first_witness_difference() : std::string())
+            witness_difference += (ch == '"' || ch == '\\') ? '\'' : ch;
+        for (char ch : ri.reason) reason += (ch == '"' || ch == '\\') ? '\'' : ch;
+        std::snprintf(line, sizeof(line),
+                      "%s\n  {\"frame\": %lld, \"kind\": \"%s\", \"outcome\": \"%s\", \"reason\": \"%s\","
+                      " \"compared_frames\": %lld, \"first_differing_frame\": %lld, \"first_differing_byte\": %d,"
+                      " \"end_difference\": \"%s\", \"states_compared\": %d, \"states_differing\": %d,"
+                      " \"born\": %d, \"born_classes\": \"%s\", \"cells_made_again\": %d, \"bodies_destroyed\": %d,"
+                      " \"bodies_revived\": %d, \"blocks_reset\": %d, \"springs_made\": %d,"
+                      " \"calculators_parsed\": %d, \"restore_ms\": %.3f,"
+                      " \"verify_ms\": %.3f, \"state_difference\": \"%.300s\", \"witness_states_differing\": %d,"
+                      " \"witness_difference\": \"%.700s\"}",
+                      k ? "," : "", static_cast<long long>(st.frame), st.kind, outcome.c_str(), reason.c_str(),
+                      static_cast<long long>(compared), static_cast<long long>(first_frame), first_byte,
+                      end_diff.c_str(), g2_compared, g2_differ, ri.born, ri.born_classes.c_str(), ri.dead_cells,
+                      ri.bodies_destroyed, ri.bodies_revived, ri.blocks_reset, ri.springs_made, ri.calculators_parsed,
+                      ri.ms, ri.verify_ms,
+                      state_difference.c_str(), g2b_differ, witness_difference.c_str());
+        json += line;
+        log("ss-gate: restore %zu/%zu %s state %lld: %s%s%s (%lld frames, restore %.2f ms, verify %.2f ms)", k + 1,
+            plan.size(), st.kind, static_cast<long long>(ri.frame), outcome.c_str(), ri.reason.empty() ? "" : ": ",
+            ri.reason.c_str(), static_cast<long long>(compared), ri.ms, ri.verify_ms);
+        if (first_frame >= 0 || !end_diff.empty())
+            log("ss-gate:   first differing frame %lld byte %d, end: %s", static_cast<long long>(first_frame), first_byte,
+                end_diff.empty() ? "equal" : end_diff.c_str());
+        if (g2_differ) log("ss-gate:   %d of %d later states differ: %s", g2_differ, g2_compared,
+                           ss.first_difference().c_str());
+        if (g2b_differ) log("ss-gate:   witness differs (%d): %s", g2b_differ, witness_difference.c_str());
+        if (ri.lost) log("ss-gate: the restore of state %lld failed and the engine is lost: %s; the remaining restores"
+                         " are not run", static_cast<long long>(ri.frame), ri.reason.c_str());
+    }
+    char tail[256];
+    std::snprintf(tail, sizeof(tail),
+                  "\n ],\n \"summary\": {\"restores\": %zu, \"pass\": %d, \"restored\": %d, \"differs\": %d,"
+                  " \"state_differs\": %d, \"witness_differs\": %d, \"refused\": %d, \"lost\": %d, \"not_run\": %d}\n}\n",
+                  plan.size(), passed, restored, differ, state_differ, witness_differ, refused, lost, not_run);
+    json += tail;
+    log("ss-gate: %zu restores: %d played and equal, %d restored without playing, %d continuations differ, %d later"
+        " states differ, %d witnesses differ, %d refused, %d lost, %d not run", plan.size(), passed, restored, differ,
+        state_differ, witness_differ, refused, lost, not_run);
+    if (ss.lost()) log("ss-gate: error: this engine is lost after a failed restore (%s)", ss.lost_reason().c_str());
+    const bool ok = write_file(out / "ss_gate.json", json.data(), json.size());
+    return ok && passed + restored == static_cast<int>(plan.size()) ? 0 : 1;
+}
+#endif
+
+// The rand redirect's generator against the C library's (this file is not renamed): the same stream after a seed.
+// Where the C library is not the UCRT its rand() is another generator, so the first draws after srand(1) are checked
+// against the UCRT's known values instead.
+int rand_selftest() {
+    uint32_t state = 0;
+    bts_rand_bind(&state);
+#ifndef _WIN32
+    bts_srand(1);
+    for (int expected : {41, 18467, 6334, 26500, 19169, 15724, 11478, 29358})
+        if (bts_rand() != expected) {
+            log("rand selftest: the draws after seed 1 are not the UCRT's");
+            return 1;
+        }
+    bts_rand_bind(nullptr);
+    log("rand selftest: 8 draws after seed 1 equal to the UCRT's known values (%d-bit build)", static_cast<int>(sizeof(void *) * 8));
+    return 0;
+#else
+    for (unsigned seed : {1u, 12345u, 3560118427u}) {
+        bts_srand(seed);
+        std::srand(seed);
+        for (int i = 0; i < 1000000; ++i)
+            if (bts_rand() != std::rand()) {
+                log("rand selftest: seed %u differs at draw %d", seed, i);
+                return 1;
+            }
+    }
+    bts_rand_bind(nullptr);
+    log("rand selftest: 3 seeds x 1000000 draws equal (%d-bit build)", static_cast<int>(sizeof(void *) * 8));
+    return 0;
+#endif
+}
+
 int run_batch(const studio_host_args &a) {
     std::vector<bts_input_frame> frames;
     if (FILE *f = std::fopen(a.tas.c_str(), "rb")) {
@@ -1246,11 +1716,13 @@ int run_batch(const studio_host_args &a) {
     const std::string trace_text = a.trace_text.empty() ? "" : std::filesystem::absolute(a.trace_text).string();
     std::filesystem::create_directories(out);
     Host host(a);
+    host.enable_savestates(a.savestate_ms, a.ss_capture_at);
     std::string error;
     if (!host.load(scheme_from(a), error)) {
         log("load: %s", error.c_str());
         return 1;
     }
+    std::vector<double> capture_ms;   // per state taken by the straight run
     FILE *text = trace_text.empty() ? nullptr : std::fopen(trace_text.c_str(), "w");
     std::vector<bts_trace_record> records;
     records.reserve(frames.size());
@@ -1265,6 +1737,11 @@ int run_batch(const studio_host_args &a) {
         },
         [&](const bts_trace_record &rec) {
             records.push_back(rec);
+#ifndef BTS_PHYS2002_HOST
+            if (host.states() && host.states()->last_capture().frame == rec.frame &&
+                capture_ms.size() < host.states()->frames().size())
+                capture_ms.push_back(host.states()->last_capture().ms);
+#endif
             if (text && (rec.flags & BTS_TF_BALL)) {   // SimTool --tas-trace's line, from the record
                 std::fprintf(text, "%lld %s", static_cast<long long>(rec.frame + 1), host.ball_name().c_str());
                 for (float v : rec.ball_matrix) std::fprintf(text, " %.9g", v);
@@ -1307,6 +1784,21 @@ int run_batch(const studio_host_args &a) {
         static_cast<long long>(d.frames_played), static_cast<long long>(d.finish_frame), d.sr_ms,
         secs > 0 ? static_cast<double>(d.frames_played) / secs : 0.0);
     if (!ok) log("cannot write the outputs in %s", a.out_dir.c_str());
+#ifndef BTS_PHYS2002_HOST
+    if (host.states() && r.end_reason != BTS_END_ERROR) {
+        ok &= write_states_report(out, host, capture_ms, secs);
+        if (a.ss_dump >= 0) {
+            const std::string text = host.states()->dump(a.ss_dump);
+            if (text.empty()) {
+                log("--ss-dump: no state is kept at frame %lld", static_cast<long long>(a.ss_dump));
+                ok = false;
+            } else {
+                ok &= write_file(out / ("ss_dump_" + std::to_string(a.ss_dump) + ".txt"), text.data(), text.size());
+            }
+        }
+        if (a.ss_gate) ok &= savestate_gate(a, out, host, frames, records, d, r) == 0;
+    }
+#endif
     return ok && r.end_reason != BTS_END_ERROR ? 0 : 1;
 }
 
@@ -1548,6 +2040,16 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--screen-modes" && has_value) host.screen_modes = std::atoi(argv[++i]);
         else if (arg == "--no-extra-x87") host.extra_x87 = false;
         else if (arg == "--no-default-mat") host.default_mat = false;
+        else if (arg == "--savestates" && has_value) host.savestate_ms = std::atof(argv[++i]);
+        else if (arg == "--ss-gate" && has_value) host.ss_gate = true, host.ss_seed = std::strtoul(argv[++i], nullptr, 10);
+        else if (arg == "--ss-states" && has_value) host.ss_states = argv[++i];
+        else if (arg == "--ss-capture-at" && has_value) host.ss_capture_at = std::atoll(argv[++i]);
+        else if (arg == "--ss-witness") host.ss_witness = true;
+        else if (arg == "--ss-omit" && has_value) host.ss_omit = argv[++i];
+        else if (arg == "--ss-corrupt") host.ss_corrupt = true;
+        else if (arg == "--savestate-budget" && has_value) host.ss_budget_mb = std::atof(argv[++i]);
+        else if (arg == "--ss-dump" && has_value) host.ss_dump = std::atoll(argv[++i]);
+        else if (arg == "--rand-selftest") host.rand_selftest = true;
         else rest.push_back(argv[i]);
     }
     return rest;
@@ -1564,7 +2066,22 @@ int studio_host_main(const studio_host_args &args) {
                                                                             : std::filesystem::current_path(ec);
     bmmo::sim::set_crash_dump_dir(dumps.string().c_str());
     int rc = 2;
-    if (host.root.empty()) log("--root GAME is required");
+    const bool ss_asked = host.savestate_ms != 0 || host.ss_gate || !host.ss_states.empty() || host.ss_capture_at >= 0 ||
+                          host.ss_witness || !host.ss_omit.empty() || host.ss_corrupt || host.ss_budget_mb != 0 ||
+                          host.ss_dump >= 0;
+    std::string bad_part;
+#ifndef BTS_PHYS2002_HOST
+    for (const std::string &item : split_list(host.ss_omit))
+        if (!bts_ss::ck_part_omittable(bts_ss::ck_part_of(item))) bad_part = item;
+#endif
+    if (host.rand_selftest) rc = rand_selftest();
+    else if (!bad_part.empty()) log("--ss-omit: %s is not a part a restore can leave out", bad_part.c_str());
+    else if (ss_asked && !kHasSavestates) log("--savestates: this build keeps no savestates");
+    else if (ss_asked && !host.batch) log("--savestates and --ss-* are batch options");
+    else if (ss_asked && !(host.savestate_ms > 0)) log("the savestate options need --savestates MS (MS > 0)");
+    else if (host.ss_budget_mb < 0) log("--savestate-budget is a number of megabytes (0: no bound)");
+    else if (ss_asked && use_2002(host)) log("--savestates: the 2002 physics keeps no savestates");
+    else if (host.root.empty()) log("--root GAME is required");
     else if (!host.physics.empty() && host.physics != "source" && (host.physics != "2002" || !kHas2002))
         log("--physics %s: this build has %s", host.physics.c_str(), kHas2002 ? "2002 and source" : "source only");
     else if (host.screen_modes == 0 || host.screen_modes > kMaxScreenModes)

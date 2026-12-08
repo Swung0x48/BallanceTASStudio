@@ -102,8 +102,25 @@ player does (TASSupport, BallrainIO, the Studio's mod), not with the "Load Level
 (section 2.4). It is a common patch because it changes the game's script state in every flavour; the gates showed
 no change of the trace, the events or the level (5.1).
 
+`engine/patches/common/0009-studio-savestate-access.diff` gives the savestate code (`docs/savestates.md`) access to
+the run-time state it copies: `friend` declarations in the CK2 and render classes whose members are protected,
+accessor functions in the files that own private structs (the null input and sound managers, TT Extra, TT Simple
+Shadow, TT Sky, the particle emitters, the Calculator, collision detection, continuous contact, Set Physics Spring), a
+friend in `headless_engine` for its tick count, and the CMake lines for the new host sources and the forced
+`studio_rand.h` include that sends every `rand()` of the game's libraries to a per-engine generator equal to the
+UCRT's. It changes no behaviour except two places that left bytes as the memory gave them and now clear them
+(`CKStateChunk::CheckSize`'s grown buffer, TT Sky's struct), which made a chunk's padding and TT Sky's projection matrix
+depend on the heap; no reader of those bytes exists. The gates of `docs/savestates.md` (section "Built") show the
+traces, events and level blobs unchanged on every flavour.
+
 Host sources (`engine/host/`): `studio_host.h` (arguments, entry, IPC functions), `studio_host.cpp` (the run, the
-readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or Unix socket, shared block mapping).
+readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or Unix socket, shared block mapping),
+`studio_savestate.h/.cpp` (the per-engine store of savestates, the physics half and the restore's check, apply and
+verify), `studio_ck_state.h/.cpp` (the CK half of a savestate and the gate's witness), `studio_rand.h/.cpp` and
+`studio_rand_state.h` (the `rand` redirect). The savestate files are compiled out of x86p2002.
+
+From the commit that adds savestates until the protocol step that exposes them, the engine id the tree builds is not
+a gated build: the gated engines stay the ones of section 5.1.
 
 ## 2. Running the host
 
@@ -436,6 +453,13 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   `reverse` before and a second LOAD after (both refused), and HELLO's physics flag and sha256 against the batch
   run's `done.json`.
 - `compare_records.py DIR_A DIR_B` compares two runs' `trace.bin` field by field (section 8.4).
+- `gate_savestate.py` (`docs/savestates.md` 13) runs the savestate gates in batch mode: read only (savestates off,
+  on, and with the witness, byte-equal; `--against DIR` compares the `off` runs with an earlier gate output) and the
+  continuations (`--ss-gate` in several processes per record, `--shards`, `--seed`; `--witness`; `--engine-args` for
+  the negative controls; `--compare SUMMARY` lists the restores whose outcome changed). The engine's batch options
+  for it (`--savestates`, `--savestate-budget`, `--ss-gate`, `--ss-states`, `--ss-witness`, `--ss-dump`,
+  `--rand-selftest` and the test switches `--ss-capture-at`, `--ss-omit`, `--ss-corrupt`) are listed in
+  `engine/host/studio_host.h` and `docs/savestates.md` 8.4; they are refused in IPC mode and by x86p2002.
 
 ### 5.1 Latest results
 

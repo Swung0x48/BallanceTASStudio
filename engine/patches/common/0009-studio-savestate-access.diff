@@ -1,0 +1,1279 @@
+Ballance TAS Studio, common patch 0009: access for the engine's in-process savestates (engine/host/studio_savestate.*,
+studio_ck_state.*, studio_rand.*). No behaviour change: friends, accessors and build lines only, except the rand
+redirect, whose generator is the UCRT's (the stream after a seed is the same), and two places that left bytes as the
+memory gave them, which are now zeros (nothing reads those bytes before writing them): a saved chunk's padding and
+TT Sky's projection matrix before its first render.
+
+Why each hunk:
+- CKBehavior, CKBehaviorLink, CKBehaviorIO, CKBeObject, CKMessageManager, CKTimeManager, CKParameter, CKScene and the
+  TT_Toolbox TimeManager: `friend class BtsCkAccess;`. A savestate copies their protected run-time members (behaviour
+  and IO flags, link delays and old flags, a graph's delayed-link list, waiting flags and last-frame messages, the
+  message wait lists, the time manager's counters, parameter buffers, scene descriptor flags, the TT chronometer);
+  the public API either has no getter or changes what it touches.
+- RCKMaterial.h, RCKLight.h, RCKTargetLight.h, RCKCamera.h, RCKTargetCamera.h, RCKMesh.h: `friend class BtsCkAccess;`. Scripts change
+  materials (colours, blend, texture), lights, the camera's lens and meshes' vertex colours and texture coordinates in
+  play; a savestate carries them raw by id (their setters mark caches or post messages a raw write must not).
+- CKStateChunk.cpp, CheckSize: the part of a grown buffer not written yet is set to zeros. A string or buffer is stored
+  padded to whole DWORDs and the padding was left as the heap gave it, so two saves of one unchanged object differed;
+  the savestate gate's witness hashes CKSaveObjectState chunks and needs equal bytes for an equal object.
+- Sky.cpp (TT Sky): BtsSkyGet / BtsSkySet. The block keeps its sky entity, its orientation object and its render
+  state in a struct only this file knows, behind a local parameter whose address the entity's render callbacks hold; a
+  restore to a time before the sky was made (or made again) puts the struct back in place. The On path now zeros the
+  struct before filling it, as the block's other paths do: its projection matrix was left as the stack gave it (the
+  pre-render callback writes it before the post-render callback reads it), so the local's bytes differed between two
+  runs of the same input.
+- Calculator.cpp: BtsCalculatorParse and BtsCalculatorNodes. The block parses its expression into a node stack behind
+  a local address and keeps the expression it parsed in a string local, parsing again only when its input expression
+  differs from that string. A restore writes the string local back; where that changes the expression, the node stack
+  must be parsed again from it (or the block would go on evaluating the expression of the later time). The node stack
+  as plain values (operations, values, parameters by CK id) lets a savestate compare it, so a stack that was not
+  parsed again shows.
+- RCK2dEntity.h: `friend class BtsCkAccess;`. The HUD's 2D entities (rects, flags, parent, z order) change in play
+  (the life balls move) and their members are protected.
+- headless_engine.hpp: `friend class ::BtsHostAccess;` beside the private members (not beside ticks(), whose lines are
+  the context of the render patch), so a restore can put the tick count back.
+- null_managers.*: null_input_state_get / _set. The press edges PreProcess derives (previous keys, toggled) are not
+  reachable through CKInputManager, and Key Event blocks read them. null_sound_source_get / _set and
+  null_sound_minions_get / _set: a null source's playing flag never clears on its own and Wave Player reads it; the
+  minions Play Sound Instance makes are kept by the manager (its protected list, reached from the subclass).
+- Extra.cpp: TTExtraListGet / TTExtraListSet. TT Extra keeps its small balls in a heap list only this file knows; the
+  nodes' previous positions decide when a ball is collected.
+- SimpleShadow.cpp: BtsShadowGet / BtsShadowMakeMaterial / BtsShadowSetStruct. The block makes a new material each
+  time it is switched on and keeps it in a struct only this file knows; a restore to a time before that gives the
+  struct back and makes the material again, as the block makes it, at the id it had.
+- ParticleManager.cpp: BtsParticleEmitterOf / BtsEmitterSave / BtsEmitterLoad. A particle block's emitter draws
+  rand() when it emits and its live particles decide how many draws a frame takes, so its state (the object's values,
+  the particle pool with its links, the impacts) is part of the rand stream; it is private to the plug-in.
+- PhysicsCollisionDetection.cpp: BtsCollDetectionGet / BtsCollDetectionSet. The block's collision listener lives on its
+  body's IVP object and its last hit time gates the block's output; when the body was taken away or the level ended
+  after the state, a restore must make the listener again on the body and give it its time.
+- PhysicsContinuousContact.cpp: BtsContactGet / BtsContactSet and BtsContactRecordsGet / BtsContactRecordsSet. The
+  block's contact data (group outputs, delays, its listener on the body) and the contact manager's timed records decide
+  when its contact outputs fire; they are private to the file and are made again when the body or the data went away.
+- SetPhysicsSpring.cpp: BtsSpringGet / BtsSpringRelease / BtsSpringMake. The block keeps its spring (an IVP actuator
+  between its two bodies) behind a local address; when the spring was shut down or a body was made again after the
+  state, a restore makes the spring again from its values and its anchors in object and core space (written back
+  raw, so nothing is rounded through world coordinates). Release lets a spring go as the block's reset does, but does
+  not delete one whose body is already gone (IVP deleted it with the body).
+- BallanceMMOServer/CMakeLists.txt: the new host sources in BallanceMMOSim; the RenderEngine and TT_Toolbox_RT include
+  directories for them; sim/studio_rand.h forced into CK2, ParameterOperations and every building-block library, so
+  their rand() and srand() calls (std:: ones included) reach the host's generator, whose state is part of a savestate.
+
+diff --git a/BallanceMMOServer/CMakeLists.txt b/BallanceMMOServer/CMakeLists.txt
+index 984db95..7d03596 100644
+--- a/BallanceMMOServer/CMakeLists.txt
++++ b/BallanceMMOServer/CMakeLists.txt
+@@ -131,6 +131,8 @@ if (BMMO_BUILD_SIM)
+     add_library(BallanceMMOSim STATIC
+             sim/headless_engine.cpp sim/headless_engine.hpp
+             sim/studio_host.cpp sim/studio_ipc.cpp sim/studio_host.h sim/bts_proto.h
++            sim/studio_savestate.cpp sim/studio_savestate.h sim/studio_ck_state.cpp sim/studio_ck_state.h
++            sim/studio_rand.cpp sim/studio_rand.h
+             sim/null_managers.cpp sim/null_managers.hpp
+             "${CMAKE_CURRENT_LIST_DIR}/../BallanceMMOCommon/src/physics/ball_navigation.cpp"
+             sim/physics_world.cpp sim/physics_world.hpp
+@@ -167,6 +169,27 @@ if (BMMO_BUILD_SIM)
+     # can tell a client running another engine revision from its own.
+     include(${CMAKE_CURRENT_LIST_DIR}/../cmake/BuildId.cmake)
+     bmmo_add_build_id(BallanceMMOSim)
++    # Ballance TAS Studio savestates (common patch 0009): the CK half reads the render engine's entities and the
++    # TT_Toolbox time manager. The game's rand() and srand() calls are renamed to the host's generator, whose state a
++    # savestate carries (sim/studio_rand.h, forced into the engine and building-block libraries; the generator is the
++    # UCRT's, so the stream is unchanged). The libraries are made in other directories, hence the TARGET checks.
++    target_include_directories(BallanceMMOSim PRIVATE
++            "${CMAKE_CURRENT_LIST_DIR}/../submodule/Ballanced/Source/RenderEngine/include"
++            "${CMAKE_CURRENT_LIST_DIR}/../submodule/Ballanced/Source/BuildingBlocks/TT_Toolbox_RT")
++    foreach (_bts_target IN ITEMS CK2Static ParameterOperationsStatic 3DTransStatic BuildingBlocksAddons1Static
++            CamerasStatic CharactersStatic CollisionStatic ControllersStatic GridsStatic InterfaceStatic LightsStatic
++            LogicsStatic MaterialsStatic MeshModifiersStatic NarrativesStatic SoundsStatic VisualsStatic
++            WorldEnvironmentStatic physics_RTStatic TT_DatabaseManager_RTStatic TT_Gravity_RTStatic
++            TT_InterfaceManager_RTStatic TT_ParticleSystems_RTStatic TT_Toolbox_RTStatic)
++        if (NOT TARGET ${_bts_target})
++            message(FATAL_ERROR "Ballance TAS Studio: no target ${_bts_target} for the rand redirect")
++        endif ()
++        if (MSVC)
++            target_compile_options(${_bts_target} PRIVATE "/FI${CMAKE_CURRENT_LIST_DIR}/sim/studio_rand.h")
++        else ()
++            target_compile_options(${_bts_target} PRIVATE "SHELL:-include ${CMAKE_CURRENT_LIST_DIR}/sim/studio_rand.h")
++        endif ()
++    endforeach ()
+     if (WIN32)
+         target_compile_definitions(BallanceMMOSim PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
+     endif ()
+diff --git a/BallanceMMOServer/sim/headless_engine.hpp b/BallanceMMOServer/sim/headless_engine.hpp
+index 759c02d..10855e6 100644
+--- a/BallanceMMOServer/sim/headless_engine.hpp
++++ b/BallanceMMOServer/sim/headless_engine.hpp
+@@ -22,6 +22,7 @@ class CKRenderContext;
+ class CKIpionManager;
+ class CKBeObject;
+ class CKDataArray;
++class BtsHostAccess;   // Ballance TAS Studio savestates: the tick count (common patch 0009)
+ 
+ namespace bmmo::sim {
+     struct engine_options {
+@@ -116,5 +117,6 @@ namespace bmmo::sim {
+         bmmo::game::level_request level_request_;
+         bool map_redirect_pending_ = false;   // step CMAP: a custom map's request not redirected yet
+         int map_redirect_waited_ = 0;
++        friend class ::BtsHostAccess;   // a savestate restore puts ticks_ back
+     };
+ }
+diff --git a/BallanceMMOServer/sim/null_managers.cpp b/BallanceMMOServer/sim/null_managers.cpp
+index 4be3049..d410197 100644
+--- a/BallanceMMOServer/sim/null_managers.cpp
++++ b/BallanceMMOServer/sim/null_managers.cpp
+@@ -8,6 +8,34 @@
+ #include <vector>
+ 
+ namespace bmmo::sim {
++    // The null sound manager's state (common patch 0009; the host declares the same):
++    // a source's playing flag, position, type and settings (the
++    // flag never clears on its own, and Wave Player reads it), and the minions Play Sound Instance makes, each a
++    // duplicate of its original sound's source. A minion's original is named by the original's source handle.
++    struct null_sound_source {
++        int exists;
++        int type;
++        int play_position;
++        int playing;
++        CKWaveFormat format;
++        CKWaveSoundSettings settings;
++        CKWaveSound3DSettings settings_3d;
++    };
++    struct null_sound_minion {
++        void* original_source;
++        CK_ID entity;
++        CK_ID original_sound;
++        VxVector position, direction, old_position;
++        float time_stamp;
++        null_sound_source source;
++    };
++    bool null_sound_source_get(void* source, null_sound_source& out);
++    bool null_sound_source_set(void* source, const null_sound_source& in);
++    // Every minion in order (false without the null manager).
++    bool null_sound_minions_get(CKContext* context, std::vector<null_sound_minion>& out);
++    // The live minions released and the given ones made again, each by duplicating its original source.
++    bool null_sound_minions_set(CKContext* context, const std::vector<null_sound_minion>& in);
++
+     namespace {
+         constexpr const char* kNullInputName = "BallanceMMO Null Input Manager";
+         constexpr const char* kNullSoundName = "BallanceMMO Null Sound Manager";
+@@ -110,6 +138,17 @@ namespace bmmo::sim {
+             VXCURSOR_POINTER GetSystemCursor() override { return VXCURSOR_NORMALSELECT; }
+             void SetSystemCursor(VXCURSOR_POINTER) override {}
+ 
++            void save_state(null_input_state& out) const {
++                std::memcpy(out.keys, keys_, sizeof(keys_));
++                std::memcpy(out.previous, previous_, sizeof(previous_));
++                std::memcpy(out.toggled, toggled_, sizeof(toggled_));
++            }
++            void load_state(const null_input_state& in) {
++                std::memcpy(keys_, in.keys, sizeof(keys_));
++                std::memcpy(previous_, in.previous, sizeof(previous_));
++                std::memcpy(toggled_, in.toggled, sizeof(toggled_));
++            }
++
+         private:
+             unsigned char keys_[256];
+             unsigned char previous_[256];
+@@ -241,6 +280,47 @@ namespace bmmo::sim {
+                 if (auto* source = static_cast<silent_source*>(raw)) source->playing = TRUE;
+             }
+ 
++        public:
++            void save_minions(std::vector<null_sound_minion>& out) {
++                out.clear();
++                for (int i = 0; i < m_Minions.Size(); ++i) {
++                    const SoundMinion* m = m_Minions[i];
++                    null_sound_minion x{};
++                    x.original_source = m->m_OriginalSource;
++                    x.entity = m->m_Entity;
++                    x.original_sound = m->m_OriginalSound;
++                    x.position = m->m_Position;
++                    x.direction = m->m_Direction;
++                    x.old_position = m->m_OldPosition;
++                    x.time_stamp = m->m_TimeStamp;
++                    null_sound_source_get(m->m_Source, x.source);
++                    out.push_back(x);
++                }
++            }
++            bool load_minions(const std::vector<null_sound_minion>& in) {
++                ReleaseMinions();
++                for (const null_sound_minion& x : in) {
++                    auto* m = new (std::nothrow) SoundMinion();
++                    if (!m) return false;
++                    std::memset(m, 0, sizeof(*m));
++                    m->m_OriginalSource = x.original_source;
++                    m->m_Source = DuplicateSource(x.original_source);
++                    if (!m->m_Source) {
++                        delete m;
++                        return false;
++                    }
++                    m->m_Entity = x.entity;
++                    m->m_OriginalSound = x.original_sound;
++                    m->m_Position = x.position;
++                    m->m_Direction = x.direction;
++                    m->m_OldPosition = x.old_position;
++                    m->m_TimeStamp = x.time_stamp;
++                    null_sound_source_set(m->m_Source, x.source);
++                    m_Minions.PushBack(m);
++                }
++                return true;
++            }
++
+         private:
+             CKListenerSettings listener_{};
+         };
+@@ -350,4 +430,57 @@ namespace bmmo::sim {
+             context->GetManagerByName(const_cast<CKSTRING>(kNullInputName)));
+         return manager ? manager->GetKeyboardState() : nullptr;
+     }
++
++    bool null_sound_source_get(void* raw, null_sound_source& out) {
++        out = null_sound_source{};
++        auto* source = static_cast<silent_source*>(raw);
++        if (!source) return true;
++        out.exists = 1;
++        out.type = source->type;
++        out.play_position = source->play_position;
++        out.playing = source->playing;
++        out.format = source->format;
++        out.settings = source->settings;
++        out.settings_3d = source->settings_3d;
++        return true;
++    }
++
++    bool null_sound_source_set(void* raw, const null_sound_source& in) {
++        auto* source = static_cast<silent_source*>(raw);
++        if (!source) return !in.exists;
++        source->type = static_cast<CK_WAVESOUND_TYPE>(in.type);
++        source->play_position = in.play_position;
++        source->playing = in.playing;
++        source->format = in.format;
++        source->settings = in.settings;
++        source->settings_3d = in.settings_3d;
++        return true;
++    }
++
++    bool null_sound_minions_get(CKContext* context, std::vector<null_sound_minion>& out) {
++        auto* manager = context ? dynamic_cast<null_sound_manager*>(context->GetManagerByName(
++            const_cast<CKSTRING>(kNullSoundName))) : nullptr;
++        if (manager) manager->save_minions(out);
++        return manager != nullptr;
++    }
++
++    bool null_sound_minions_set(CKContext* context, const std::vector<null_sound_minion>& in) {
++        auto* manager = context ? dynamic_cast<null_sound_manager*>(context->GetManagerByName(
++            const_cast<CKSTRING>(kNullSoundName))) : nullptr;
++        return manager && manager->load_minions(in);
++    }
++
++    bool null_input_state_get(CKContext* context, null_input_state& out) {
++        auto* manager = context ? static_cast<null_input_manager*>(
++            context->GetManagerByName(const_cast<CKSTRING>(kNullInputName))) : nullptr;
++        if (manager) manager->save_state(out);
++        return manager != nullptr;
++    }
++
++    bool null_input_state_set(CKContext* context, const null_input_state& in) {
++        auto* manager = context ? static_cast<null_input_manager*>(
++            context->GetManagerByName(const_cast<CKSTRING>(kNullInputName))) : nullptr;
++        if (manager) manager->load_state(in);
++        return manager != nullptr;
++    }
+ }
+diff --git a/BallanceMMOServer/sim/null_managers.hpp b/BallanceMMOServer/sim/null_managers.hpp
+index 18c4297..f194149 100644
+--- a/BallanceMMOServer/sim/null_managers.hpp
++++ b/BallanceMMOServer/sim/null_managers.hpp
+@@ -14,4 +14,14 @@ namespace bmmo::sim {
+     // Keyboard state of the null input manager owned by `context`
+     // (256 bytes, DirectInput layout: 0x80 = pressed).  Null when absent.
+     unsigned char* null_input_keyboard_state(CKContext* context);
++    // Ballance TAS Studio savestates (common patch 0009): the null input manager's whole key state - the keys, the
++    // previous frame's keys and the press edges PreProcess derived - so a restore gives Key Event blocks the edges
++    // they would see.  False without the null manager.
++    struct null_input_state {
++        unsigned char keys[256];
++        unsigned char previous[256];
++        bool toggled[256];
++    };
++    bool null_input_state_get(CKContext* context, null_input_state& out);
++    bool null_input_state_set(CKContext* context, const null_input_state& in);
+ }
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp b/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp
+index 234ecaf..73266eb 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp
++++ b/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp
+@@ -1022,3 +1022,41 @@ int EvalNode( float *val, int *type ){
+   
+   return SUCCESS;
+ }
++
++// Ballance TAS Studio (common patch 0009), for the engine's savestates. The block keeps the expression it parsed in a
++// string local and the node stack it parsed it into behind a local address only this file knows.
++// The node stack made again from the expression the string local holds, as the block does when its input expression
++// changed: a restore that writes another expression into the local calls it. False when the expression does not
++// parse (the block's own mark of a syntax error parses to nothing).
++bool BtsCalculatorParse(CKBehavior *beh)
++{
++  char *local_expr = (char*) beh->GetLocalParameterReadDataPtr(0);
++  Node_Total_Struct *nts = (Node_Total_Struct*) beh->GetLocalParameterReadDataPtr(1);
++  if( !local_expr || !nts ) return false;
++  delete[] nts->node_stack;
++  nts->node_stack = NULL;
++  nts->nb_node = 0;
++  if( !strcmp( local_expr, "#####" ) ) return true;
++  char *new_expr = CKStrdup( local_expr );
++  int retval = CreateNodeStack( new_expr, nts, beh );
++  CKDeletePointer(new_expr);
++  return retval == 0;
++}
++
++// The node stack as plain values, four ints per node: its type, then the operation id, the value's float bits or the
++// parameter's CK id. Returns the number of nodes (at most max are written), or -1 when the block holds no struct.
++int BtsCalculatorNodes(CKBehavior *beh, int *out, int max)
++{
++  Node_Total_Struct *nts = (Node_Total_Struct*) beh->GetLocalParameterReadDataPtr(1);
++  if( !nts ) return -1;
++  for( int i = 0; i < nts->nb_node && i < max && nts->node_stack; ++i ){
++    const Node &n = nts->node_stack[i];
++    int *o = out + 4 * i;
++    memset( o, 0, 4 * sizeof(int) );
++    o[0] = n.type;
++    if( n.type == OP ) o[1] = n.opid;
++    else if( n.type == PARAM_FLOAT_PTR || n.type == PARAM_VECTOR_PTR ) o[1] = n.ptr ? (int)((CKObject*)n.ptr)->GetID() : 0;
++    else memcpy( o + 1, n.v, sizeof(n.v) );
++  }
++  return nts->nb_node;
++}
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp
+index 1fa2926..c6e4aee 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp
++++ b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp
+@@ -1167,3 +1167,48 @@ CKERROR ExtraCallBack(const CKBehaviorContext &behcontext)
+ 
+     return CKBR_OK;
+ }
++
++// Ballance TAS Studio savestates (common patch 0009): the block's small-ball list, which only this file knows, as plain
++// values (the ball by CK id), and a list made again from them with this file's own new and delete. The nodes' previous
++// positions decide when a ball is collected, so a restore must give them back exactly.
++struct TTExtraNode
++{
++    CK_ID ball;
++    VxVector position;
++    float force;
++    bool flag;
++};
++
++int TTExtraListGet(CKBehavior *beh, TTExtraNode *out, int max)
++{
++    SmallBall *head = NULL;
++    beh->GetLocalParameterValue(SMALLBALL_LIST, &head);
++    int count = 0;
++    for (SmallBall *n = head; n; n = n->next, ++count)
++        if (count < max)
++        {
++            out[count].ball = n->ball ? n->ball->GetID() : 0;
++            out[count].position = n->position;
++            out[count].force = n->force;
++            out[count].flag = n->flag;
++        }
++    return count;
++}
++
++// Frees the live list (memory only: the balls are CK objects the restore puts back on its own) and builds the given one.
++void TTExtraListSet(CKBehavior *beh, const TTExtraNode *nodes, int count)
++{
++    SmallBall *head = NULL;
++    beh->GetLocalParameterValue(SMALLBALL_LIST, &head);
++    while (head)
++    {
++        SmallBall *next = head->next;
++        delete head;
++        head = next;
++    }
++    CKContext *context = beh->GetCKContext();
++    for (int i = count; i-- > 0;)
++        head = new SmallBall(head, (CK3dEntity *)context->GetObject(nodes[i].ball), nodes[i].position, nodes[i].force,
++                             nodes[i].flag);
++    beh->SetLocalParameterValue(SMALLBALL_LIST, &head, sizeof(head));
++}
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/SimpleShadow.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/SimpleShadow.cpp
+index a7ebb2d..0696200 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/SimpleShadow.cpp
++++ b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/SimpleShadow.cpp
+@@ -479,3 +479,69 @@ static void A_Delete_SoftShadow_From_Floors(CK_ID *floor, CKMaterial *cmat, int
+         }
+     }
+ }
++
++// Ballance TAS Studio savestates (common patch 0009): the block's struct as plain values, its material made as the
++// block makes it, and a struct made from the values. The block makes a new material each time it is switched on, so
++// a restore to a time before that must give back the struct and the material the block had then.
++struct BtsShadowImage
++{
++    int exists;   // the block holds a struct
++    CK_ID matID;
++    CK_ID texID;
++    float zoom;
++    int nbFloors;
++    CK_ID floor[A_MAX_NUMBER_OF_FLOOR_UNDER_OBJECT];
++};
++
++void BtsShadowGet(CKBehavior *beh, BtsShadowImage *out)
++{
++    memset(out, 0, sizeof(*out));
++    SimpleShadowStruct *tss = NULL;
++    beh->GetLocalParameterValue(0, &tss);
++    if (!tss)
++        return;
++    out->exists = 1;
++    out->matID = tss->matID;
++    out->texID = tss->texID;
++    out->zoom = tss->zoom;
++    out->nbFloors = tss->nb_floors_under;
++    memcpy(out->floor, tss->floor, sizeof(out->floor));
++}
++
++CKMaterial *BtsShadowMakeMaterial(CKBehavior *beh)
++{
++    CKContext *context = beh->GetCKContext();
++    CKMaterial *mat = (CKMaterial *)context->CreateObject(CKCID_MATERIAL, "TT_SimpleShadow Material",
++                                                          beh->IsDynamic() ? CK_OBJECTCREATION_DYNAMIC : CK_OBJECTCREATION_NONAMECHECK);
++    if (!mat)
++        return NULL;
++    mat->SetEmissive(VxColor(255, 255, 255));
++    mat->SetDiffuse(VxColor(255, 255, 255, 255));
++    mat->SetSpecular(VxColor(0, 0, 0));
++    mat->SetAmbient(VxColor(0, 0, 0));
++    mat->SetTextureAddressMode(VXTEXTURE_ADDRESSCLAMP);
++    mat->SetTextureBlendMode(VXTEXTUREBLEND_COPY);
++    return mat;
++}
++
++// The block's struct set to the image (a new one when it holds none; the material is not touched).
++void BtsShadowSetStruct(CKBehavior *beh, const BtsShadowImage *in)
++{
++    SimpleShadowStruct *tss = NULL;
++    beh->GetLocalParameterValue(0, &tss);
++    if (!in->exists)
++    {
++        delete tss;
++        tss = NULL;
++        beh->SetLocalParameterValue(0, &tss);
++        return;
++    }
++    if (!tss)
++        tss = new SimpleShadowStruct;
++    tss->matID = in->matID;
++    tss->texID = in->texID;
++    tss->zoom = in->zoom;
++    tss->nb_floors_under = in->nbFloors;
++    memcpy(tss->floor, in->floor, sizeof(tss->floor));
++    beh->SetLocalParameterValue(0, &tss);
++}
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Sky.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Sky.cpp
+index e9df626..c330b18 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Sky.cpp
++++ b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Sky.cpp
+@@ -363,6 +363,10 @@ int Sky(const CKBehaviorContext &behcontext)
+         ent->SetPickable(FALSE);
+ 
+         Effect_ProjMat efp;
++        // Ballance TAS Studio: zeros first, as the block's other paths do (the projection matrix is written by the
++        // pre-render callback before the post-render callback reads it; left as the stack gave it, the local's bytes
++        // differed between two runs of this path).
++        memset(&efp, 0, sizeof(Effect_ProjMat));
+         efp.effect = distortion;
+         efp.entity = ent;
+         efp.orientation = orientation;
+@@ -614,4 +618,50 @@ int SkyPostRenderCallback(CKRenderContext *dev, CKRenderObject *obj, void *arg)
+     dev->SetProjectionTransformationMatrix(efp->projmat);
+ 
+     return 0;
+-}
+\ No newline at end of file
++}
++// Ballance TAS Studio (common patch 0009): the block's struct as plain values, for the engine's savestates. The struct
++// lives in the block's local parameter, whose address the sky entity's render callbacks hold: a set writes into that
++// buffer in place.
++struct BtsSkyImage
++{
++    int exists; // the local holds a struct
++    float effect;
++    VxMatrix projmat;
++    CK_ID entity;
++    CK_ID orientation;
++    int is_on;
++};
++
++void BtsSkyGet(CKBehavior *beh, BtsSkyImage *out)
++{
++    memset(out, 0, sizeof(*out));
++    CKParameter *p = beh->GetLocalParameter(SKY_AROUND);
++    if (!p || p->GetDataSize() != (int)sizeof(Effect_ProjMat))
++        return;
++    const Effect_ProjMat *efp = (const Effect_ProjMat *)p->GetReadDataPtr(FALSE);
++    if (!efp)
++        return;
++    out->exists = 1;
++    out->effect = efp->effect;
++    out->projmat = efp->projmat;
++    out->entity = efp->entity ? efp->entity->GetID() : 0;
++    out->orientation = efp->orientation ? efp->orientation->GetID() : 0;
++    out->is_on = efp->is_on;
++}
++
++bool BtsSkySet(CKBehavior *beh, const BtsSkyImage *in)
++{
++    CKParameter *p = beh->GetLocalParameter(SKY_AROUND);
++    if (!in->exists || !p || p->GetDataSize() != (int)sizeof(Effect_ProjMat))
++        return false;
++    Effect_ProjMat *efp = (Effect_ProjMat *)p->GetWriteDataPtr();
++    if (!efp)
++        return false;
++    CKContext *ctx = beh->GetCKContext();
++    efp->effect = in->effect;
++    efp->projmat = in->projmat;
++    efp->entity = (CK3dEntity *)ctx->GetObject(in->entity);
++    efp->orientation = (CK3dEntity *)ctx->GetObject(in->orientation);
++    efp->is_on = in->is_on;
++    return (efp->entity != NULL) == (in->entity != 0) && (efp->orientation != NULL) == (in->orientation != 0);
++}
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_ParticleSystems_RT/ParticleManager.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_ParticleSystems_RT/ParticleManager.cpp
+index a383497..11844bb 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/TT_ParticleSystems_RT/ParticleManager.cpp
++++ b/submodule/Ballanced/Source/BuildingBlocks/TT_ParticleSystems_RT/ParticleManager.cpp
+@@ -748,3 +748,186 @@ void ParticleAttributeCallback(int AttribType, CKBOOL Set, CKBeObject *obj, void
+         }
+     }
+ }
++
++#include "TimePointEmitter.h"
++#include "WaveEmitter.h"
++#include "SphericalEmitter.h"
++
++// Ballance TAS Studio savestates (common patch 0009): a particle block's emitter as pointer-free bytes, and the emitter
++// set back from them. Emission draws rand() in the behaviour function and the live particles decide how many it
++// draws, so an emitter left as it is would move the rand stream every later consumer reads.
++int GeneralParticleSystem(const CKBehaviorContext &behcontext);
++
++// The block's emitter, or null when the block is not a particle system.
++ParticleEmitter *BtsParticleEmitterOf(CKBehavior *beh)
++{
++    if (!beh || !beh->IsUsingFunction() || beh->GetFunction() != GeneralParticleSystem || beh->GetLocalParameterCount() < 1)
++        return NULL;
++    ParticleEmitter *em = NULL;
++    CKParameterLocal *p = beh->GetLocalParameter(0);
++    if (!p || p->GetDataSize() < (int)sizeof(em))
++        return NULL;
++    memcpy(&em, p->GetReadDataPtr(FALSE), sizeof(em));
++    return em;
++}
++
++static size_t BtsEmitterSize(ParticleEmitter *em)
++{
++    if (dynamic_cast<TimePointEmitter *>(em)) return sizeof(TimePointEmitter);
++    if (dynamic_cast<WaveEmitter *>(em)) return sizeof(WaveEmitter);
++    if (dynamic_cast<CubicEmitter *>(em)) return sizeof(CubicEmitter);
++    if (dynamic_cast<CurveEmitter *>(em)) return sizeof(CurveEmitter);
++    if (dynamic_cast<CylindricalEmitter *>(em)) return sizeof(CylindricalEmitter);
++    if (dynamic_cast<DiscEmitter *>(em)) return sizeof(DiscEmitter);
++    if (dynamic_cast<LineEmitter *>(em)) return sizeof(LineEmitter);
++    if (dynamic_cast<ObjectEmitter *>(em)) return sizeof(ObjectEmitter);
++    if (dynamic_cast<PlanarEmitter *>(em)) return sizeof(PlanarEmitter);
++    if (dynamic_cast<SphericalEmitter *>(em)) return sizeof(SphericalEmitter);
++    if (dynamic_cast<PointEmitter *>(em)) return sizeof(PointEmitter);
++    return 0;
++}
++
++static Particle *BtsPoolBase(ParticleEmitter *em)
++{
++    return em->m_BackPool ? (Particle *)(((uintptr_t)(em->m_BackPool + 15)) & ~(uintptr_t)15) : NULL;
++}
++
++// Every field that holds an address, as (offset, size) in the object: left out of the bytes (zero) and kept live.
++static void BtsEmitterPointers(ParticleEmitter *em, size_t offsets[7], size_t sizes[7])
++{
++    const char *base = (const char *)em;
++    offsets[0] = 0, sizes[0] = sizeof(void *);   // the vtable
++    offsets[1] = (const char *)&em->particles - base, sizes[1] = sizeof(em->particles);
++    offsets[2] = (const char *)&em->m_BackPool - base, sizes[2] = sizeof(em->m_BackPool);
++    offsets[3] = (const char *)&em->m_Pool - base, sizes[3] = sizeof(em->m_Pool);
++    offsets[4] = (const char *)&em->m_Context - base, sizes[4] = sizeof(em->m_Context);
++    offsets[5] = (const char *)&em->m_Impacts - base, sizes[5] = sizeof(em->m_Impacts);
++    offsets[6] = (const char *)&em->m_RenderParticlesCallback - base, sizes[6] = sizeof(em->m_RenderParticlesCallback);
++}
++
++static void BtsPut(XArray<CKBYTE> &out, const void *p, size_t n)
++{
++    const CKBYTE *b = (const CKBYTE *)p;
++    for (size_t i = 0; i < n; ++i)
++        out.PushBack(b[i]);
++}
++
++// A link as an index into the pool, -1 for null. An address outside the pool is a free particle's stale link, never
++// read before the particle is used again and its links set: written as null.
++static int BtsIndexOf(ParticleEmitter *em, Particle *p)
++{
++    if (!p)
++        return -1;
++    const uintptr_t base = (uintptr_t)BtsPoolBase(em), at = (uintptr_t)p;
++    if (!base || at < base || at >= base + (uintptr_t)em->m_MaximumParticles * sizeof(Particle) ||
++        (at - base) % sizeof(Particle))
++        return -1;
++    return (int)((at - base) / sizeof(Particle));
++}
++
++// The emitter as bytes: the object without its addresses, its pool with the links as indices, its impacts with their
++// objects by id. False for an emitter of an unknown class. The CK objects the subclasses point at (CurveEmitter's
++// m_Curve, ObjectEmitter's m_Shape) stay in the object's bytes as addresses: the engine's savestates live in this
++// process only, an object alive at a state is alive at the same address when the state is restored (a restore
++// refuses one that died, and makes again only data-array parameter cells and shadow materials), so the address
++// names the same object both ways.
++bool BtsEmitterSave(ParticleEmitter *em, XArray<CKBYTE> &out)
++{
++    out.Resize(0);
++    const size_t size = BtsEmitterSize(em);
++    if (!size)
++        return false;
++    XArray<CKBYTE> object;
++    object.Resize((int)size);
++    memcpy(object.Begin(), em, size);
++    size_t offsets[7], sizes[7];
++    BtsEmitterPointers(em, offsets, sizes);
++    for (int i = 0; i < 7; ++i)
++        memset(object.Begin() + offsets[i], 0, sizes[i]);
++    const int size32 = (int)size;
++    BtsPut(out, &size32, 4);
++    BtsPut(out, object.Begin(), size);
++    const int pool = em->m_BackPool ? em->m_MaximumParticles : -1;
++    BtsPut(out, &pool, 4);
++    Particle *base = BtsPoolBase(em);
++    for (int i = 0; i < pool; ++i)
++    {
++        Particle p = base[i];
++        const int prev = BtsIndexOf(em, p.prev), next = BtsIndexOf(em, p.next);
++        p.prev = NULL;
++        p.next = NULL;
++        BtsPut(out, &p, sizeof(p));
++        BtsPut(out, &prev, 4);
++        BtsPut(out, &next, 4);
++    }
++    const int heads[2] = {BtsIndexOf(em, em->particles), BtsIndexOf(em, em->m_Pool)};
++    BtsPut(out, heads, sizeof(heads));
++    const int impacts = em->m_Impacts.Size();
++    BtsPut(out, &impacts, 4);
++    for (int i = 0; i < impacts; ++i)
++    {
++        ParticleImpact x = em->m_Impacts[i];
++        const CK_ID object_id = x.m_Object ? x.m_Object->GetID() : 0;
++        x.m_Object = NULL;
++        BtsPut(out, &x, sizeof(x));
++        BtsPut(out, &object_id, 4);
++    }
++    return true;
++}
++
++// Back from BtsEmitterSave's bytes. False (nothing written) when the emitter's class or pool size is not the bytes'.
++bool BtsEmitterLoad(ParticleEmitter *em, const CKBYTE *in, int n)
++{
++    int at = 0;
++    int size32 = 0, pool = 0;
++    if (n < 4)
++        return false;
++    memcpy(&size32, in, 4), at += 4;
++    if ((size_t)size32 != BtsEmitterSize(em) || at + size32 + 4 > n)
++        return false;
++    const CKBYTE *object = in + at;
++    at += size32;
++    memcpy(&pool, in + at, 4), at += 4;
++    if (pool != (em->m_BackPool ? em->m_MaximumParticles : -1))
++        return false;
++    // the object's own bytes, its addresses kept as they are
++    size_t offsets[7], sizes[7];
++    BtsEmitterPointers(em, offsets, sizes);
++    CKBYTE keep[7][64];
++    for (int i = 0; i < 7; ++i)
++        memcpy(keep[i], (CKBYTE *)em + offsets[i], sizes[i]);
++    memcpy((void *)em, object, (size_t)size32);
++    for (int i = 0; i < 7; ++i)
++        memcpy((CKBYTE *)em + offsets[i], keep[i], sizes[i]);
++    if (em->m_BackPool ? em->m_MaximumParticles != pool : pool != -1)
++        return false;
++    Particle *base = BtsPoolBase(em);
++    for (int i = 0; i < pool; ++i)
++    {
++        Particle p;
++        int prev = -1, next = -1;
++        memcpy(&p, in + at, sizeof(p)), at += sizeof(p);
++        memcpy(&prev, in + at, 4), at += 4;
++        memcpy(&next, in + at, 4), at += 4;
++        p.prev = prev >= 0 ? base + prev : NULL;
++        p.next = next >= 0 ? base + next : NULL;
++        base[i] = p;
++    }
++    int heads[2];
++    memcpy(heads, in + at, sizeof(heads)), at += sizeof(heads);
++    em->particles = heads[0] >= 0 ? base + heads[0] : NULL;
++    em->m_Pool = heads[1] >= 0 ? base + heads[1] : NULL;
++    int impacts = 0;
++    memcpy(&impacts, in + at, 4), at += 4;
++    em->m_Impacts.Resize(impacts);
++    for (int i = 0; i < impacts; ++i)
++    {
++        ParticleImpact x;
++        CK_ID object_id = 0;
++        memcpy(&x, in + at, sizeof(x)), at += sizeof(x);
++        memcpy(&object_id, in + at, 4), at += 4;
++        x.m_Object = (CK3dEntity *)em->m_Context->GetObject(object_id);
++        em->m_Impacts[i] = x;
++    }
++    return at == n;
++}
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Toolbox_RT/TimeManager.h b/submodule/Ballanced/Source/BuildingBlocks/TT_Toolbox_RT/TimeManager.h
+index be240d0..e051a14 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/TT_Toolbox_RT/TimeManager.h
++++ b/submodule/Ballanced/Source/BuildingBlocks/TT_Toolbox_RT/TimeManager.h
+@@ -8,6 +8,7 @@
+ 
+ class TimeManager : public CKBaseManager
+ {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+ public:
+     TimeManager(CKContext *ctx);
+     ~TimeManager();
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/PhysicsCollisionDetection.cpp b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/PhysicsCollisionDetection.cpp
+index 724d8e5..90870b1 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/PhysicsCollisionDetection.cpp
++++ b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/PhysicsCollisionDetection.cpp
+@@ -326,3 +326,65 @@ CKERROR PhysicsCollDetectionCallBack(const CKBehaviorContext &behcontext)
+ 
+     return CKBR_OK;
+ }
++
++// Ballance TAS Studio savestates (common patch 0009): the block's listener as plain values, and the listener made
++// again from them. The listener lives on the body's IVP object and its last hit time gates the block's output, so a
++// restore to a time the block listened (its body made again, or the level ended since) must give it back.
++struct BtsCollDetectionImage
++{
++    int exists;               // the block holds a listener
++    CK_ID body;               // the entity of the body it listens to (0: that body was deleted)
++    unsigned char time[16];   // m_Time as it is held
++    float sleepAfterwards, minSpeed, maxSpeed;
++    int collisionID;
++};
++
++void BtsCollDetectionGet(CKBehavior *beh, BtsCollDetectionImage *out)
++{
++    memset(out, 0, sizeof(*out));
++    PhysicsCollDetectionListener *listener = NULL;
++    beh->GetLocalParameterValue(0, &listener);
++    if (!listener)
++        return;
++    out->exists = 1;
++    out->body = listener->m_RealObject && listener->m_RealObject->client_data
++                    ? ((CK3dEntity *)listener->m_RealObject->client_data)->GetID() : 0;
++    memcpy(out->time, &listener->m_Time, sizeof(listener->m_Time) < sizeof(out->time) ? sizeof(listener->m_Time) : sizeof(out->time));
++    out->sleepAfterwards = listener->m_SleepAfterwards;
++    out->minSpeed = listener->m_MinSpeed;
++    out->maxSpeed = listener->m_MaxSpeed;
++    out->collisionID = listener->m_CollisionID;
++}
++
++// The live listener deleted and the image's made on its body (false when the body has no physics object; the block
++// then holds none). An unchanged listener on the same body only gets its time back.
++bool BtsCollDetectionSet(CKBehavior *beh, const BtsCollDetectionImage *in)
++{
++    PhysicsCollDetectionListener *listener = NULL;
++    beh->GetLocalParameterValue(0, &listener);
++    CKIpionManager *man = CKIpionManager::GetManager(beh->GetCKContext());
++    if (listener && in->exists && listener->m_RealObject && listener->m_RealObject->client_data &&
++        ((CK3dEntity *)listener->m_RealObject->client_data)->GetID() == in->body &&
++        listener->m_SleepAfterwards == in->sleepAfterwards && listener->m_MinSpeed == in->minSpeed &&
++        listener->m_MaxSpeed == in->maxSpeed && listener->m_CollisionID == in->collisionID)
++    {
++        memcpy(&listener->m_Time, in->time, sizeof(listener->m_Time));
++        return true;
++    }
++    if (listener)
++        delete listener;   // its destructor takes it off its body and clears local 0
++    listener = NULL;
++    beh->SetLocalParameterValue(0, &listener);
++    if (!in->exists)
++        return true;
++    if (!man || !in->body)
++        return false;
++    PhysicsObjectTable::Iterator it = man->m_PhysicsObjects.Find(in->body);
++    if (it == man->m_PhysicsObjects.End() || !(*it).m_RealObject)
++        return false;
++    listener = new PhysicsCollDetectionListener(in->sleepAfterwards, in->minSpeed, in->maxSpeed, (*it).m_RealObject, man,
++                                                beh, in->collisionID);
++    memcpy(&listener->m_Time, in->time, sizeof(listener->m_Time));
++    beh->SetLocalParameterValue(0, &listener);
++    return true;
++}
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/PhysicsContinuousContact.cpp b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/PhysicsContinuousContact.cpp
+index 349ab69..69974da 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/PhysicsContinuousContact.cpp
++++ b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/PhysicsContinuousContact.cpp
+@@ -376,3 +376,137 @@ CKERROR PhysicsContinuousContactCallBack(const CKBehaviorContext &behcontext)
+ 
+     return CKBR_OK;
+ }
++
++// Ballance TAS Studio savestates (common patch 0009): the block's contact data and the contact manager's records as
++// plain values, and both made again from them. The data's group outputs and the records (with their times) decide
++// when the block's "contact on" and "contact off" outputs fire; a restore across the body's death or the level end
++// must give them back.
++#define BTS_CONTACT_GROUPS 32
++struct BtsContactImage
++{
++    int exists;      // the block holds contact data
++    CK_ID target;    // the block's target when it was read
++    float timeDelayStart, timeDelayEnd;
++    int groupOutputCount;
++    int active[BTS_CONTACT_GROUPS];
++    int number[BTS_CONTACT_GROUPS];
++};
++struct BtsContactRecord
++{
++    unsigned char time[16];   // m_Time as it is held
++    int index;
++    CK_ID body;               // the record's physics object, by its entity
++};
++
++void BtsContactGet(CKBehavior *beh, BtsContactImage *out)
++{
++    memset(out, 0, sizeof(*out));
++    PhysicsContactData *data = NULL;
++    beh->GetLocalParameterValue(1, &data);
++    if (!data)
++        return;
++    out->exists = 1;
++    out->target = beh->GetTarget() ? beh->GetTarget()->GetID() : 0;
++    out->timeDelayStart = data->m_TimeDelayStart;
++    out->timeDelayEnd = data->m_TimeDelayEnd;
++    out->groupOutputCount = data->m_GroupOutputCount;
++    for (int i = 0; i < data->m_GroupOutputCount && i < BTS_CONTACT_GROUPS; ++i)
++    {
++        out->active[i] = data->m_GroupOutputs[i].active;
++        out->number[i] = data->m_GroupOutputs[i].number;
++    }
++}
++
++// Data still attached to the target's live body keeps its listener and gets the values; otherwise the live data is
++// cleared and made again as the block's callback makes it. False when the target has no body or too many groups.
++bool BtsContactSet(CKBehavior *beh, const BtsContactImage *in)
++{
++    CKIpionManager *man = CKIpionManager::GetManager(beh->GetCKContext());
++    if (!man || in->groupOutputCount > BTS_CONTACT_GROUPS)
++        return false;
++    PhysicsContactData *data = NULL;
++    beh->GetLocalParameterValue(1, &data);
++    CK3dEntity *ent = (CK3dEntity *)beh->GetTarget();
++    PhysicsObject *po = NULL;
++    if (ent)
++    {
++        PhysicsObjectTable::Iterator it = man->m_PhysicsObjects.Find(ent->GetID());
++        if (it != man->m_PhysicsObjects.End())
++            po = &*it;
++    }
++    if (data && (!in->exists || !po || po->m_ContactData != data || data->m_GroupOutputCount != in->groupOutputCount))
++    {
++        ClearPhysicsContactData(beh, man, data);
++        data = NULL;
++    }
++    if (!in->exists)
++        return true;
++    if (!po || !po->m_RealObject || (ent ? ent->GetID() : 0) != in->target)
++        return false;
++    if (!data)
++    {
++        if (po->m_ContactData)
++            return false;   // another block's data on this body
++        data = new PhysicsContactData(in->timeDelayStart, in->timeDelayEnd, in->groupOutputCount,
++                                      man->GetContactManager(), beh);
++        po->m_ContactData = data;
++        data->m_Listener = new PhysicsContactListener(po->m_RealObject, man);
++        beh->SetLocalParameterValue(1, &data);
++    }
++    data->m_TimeDelayStart = in->timeDelayStart;
++    data->m_TimeDelayEnd = in->timeDelayEnd;
++    for (int i = 0; i < in->groupOutputCount; ++i)
++    {
++        data->m_GroupOutputs[i].active = in->active[i];
++        data->m_GroupOutputs[i].number = in->number[i];
++    }
++    return true;
++}
++
++static CK_ID BtsBodyOf(CKIpionManager *man, PhysicsObject *po)
++{
++    for (PhysicsObjectTable::Iterator it = man->m_PhysicsObjects.Begin(); it != man->m_PhysicsObjects.End(); ++it)
++        if (&*it == po)
++            return it.GetKey();
++    return 0;
++}
++
++// The contact manager's records in their order (count returned; out holds at most max).
++int BtsContactRecordsGet(CKContext *context, BtsContactRecord *out, int max)
++{
++    CKIpionManager *man = CKIpionManager::GetManager(context);
++    PhysicsContactManager *cm = man ? man->GetContactManager() : NULL;
++    if (!cm)
++        return 0;
++    const int n = cm->GetRecordCount();
++    for (int i = 0; i < n && i < max; ++i)
++    {
++        PhysicsContactRecord *r = cm->GetRecord(i);
++        memset(&out[i], 0, sizeof(out[i]));
++        memcpy(out[i].time, &r->m_Time, sizeof(r->m_Time) < sizeof(out[i].time) ? sizeof(r->m_Time) : sizeof(out[i].time));
++        out[i].index = r->m_Index;
++        out[i].body = BtsBodyOf(man, r->m_PhysicsObject);
++    }
++    return n;
++}
++
++// Every record removed and the given ones added in order (false when a record's body has no physics object).
++bool BtsContactRecordsSet(CKContext *context, const BtsContactRecord *in, int count)
++{
++    CKIpionManager *man = CKIpionManager::GetManager(context);
++    PhysicsContactManager *cm = man ? man->GetContactManager() : NULL;
++    if (!cm)
++        return count == 0;
++    while (cm->GetRecordCount() > 0)
++        cm->RemoveRecord(cm->GetRecordCount() - 1);
++    for (int i = 0; i < count; ++i)
++    {
++        PhysicsObjectTable::Iterator it = man->m_PhysicsObjects.Find(in[i].body);
++        if (it == man->m_PhysicsObjects.End())
++            return false;
++        IVP_Time time;
++        memcpy(&time, in[i].time, sizeof(time));
++        cm->m_Records.add(new PhysicsContactRecord(time, in[i].index, &*it));
++    }
++    return true;
++}
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/SetPhysicsSpring.cpp b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/SetPhysicsSpring.cpp
+index 3e2977e..ecce2ee 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/SetPhysicsSpring.cpp
++++ b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/SetPhysicsSpring.cpp
+@@ -237,3 +237,121 @@ CKERROR SetPhysicsSpringCallBack(const CKBehaviorContext &behcontext)
+ 
+     return CKBR_OK;
+ }
++
++#include "ivp_anchor.hxx"
++
++// Ballance TAS Studio savestates (common patch 0009): the block's spring as plain values, so a restore can make it
++// again on its bodies (BtsSpringRelease, then BtsSpringMake once the bodies exist). The anchors are kept in object and
++// core space and written back raw: a spring made from world coordinates would round them.
++struct BtsSpringImage
++{
++    int exists;            // 1: the block holds a spring
++    CK_ID body[2];         // the anchors' entities: the block's target and its Object2
++    float objectPos[2][3]; // each anchor in its object's space
++    float corePos[2][3];   // and in its core's space
++    float length, constant, damp, relPosDamp;
++    int onlyStretch;
++};
++
++// The block's two entities, when both have a body now.
++static bool BtsSpringBodies(CKBehavior *beh, CKIpionManager *man, PhysicsObject **po)
++{
++    CK3dEntity *ent[2] = {(CK3dEntity *)beh->GetTarget(), (CK3dEntity *)beh->GetInputParameterObject(OBJECT2)};
++    for (int i = 0; i < 2; ++i)
++    {
++        po[i] = (man && ent[i]) ? man->GetPhysicsObject(ent[i], FALSE) : NULL;
++        if (!po[i] || !po[i]->m_RealObject)
++            return false;
++    }
++    return true;
++}
++
++void BtsSpringGet(CKBehavior *beh, BtsSpringImage *out)
++{
++    memset(out, 0, sizeof(*out));
++    IVP_Actuator_Spring *spring = NULL;
++    beh->GetLocalParameterValue(0, &spring);
++    if (!spring)
++        return;
++    CKIpionManager *man = CKIpionManager::GetManager(beh->GetCKContext());
++    PhysicsObject *po[2];
++    out->exists = 1;
++    // A spring whose body is gone went with it (IVP deletes an object's actuators): only its address is left.
++    if (!BtsSpringBodies(beh, man, po))
++    {
++        out->exists = -1;
++        return;
++    }
++    CK3dEntity *ent[2] = {(CK3dEntity *)beh->GetTarget(), (CK3dEntity *)beh->GetInputParameterObject(OBJECT2)};
++    for (int i = 0; i < 2; ++i)
++    {
++        IVP_Anchor *a = spring->get_actuator_anchor(i);
++        out->body[i] = ent[i]->GetID();
++        for (int k = 0; k < 3; ++k)
++        {
++            out->objectPos[i][k] = a->object_pos.k[k];
++            out->corePos[i][k] = a->core_pos.k[k];
++        }
++    }
++    out->length = spring->get_spring_length_zero_force();
++    out->constant = spring->get_constant();
++    out->damp = spring->get_damp_factor();
++    out->relPosDamp = spring->get_rel_pos_damp();
++    out->onlyStretch = spring->get_only_stretch() ? 1 : 0;
++}
++
++// Lets the block's spring go, as its reset does, without touching a spring its body took with it.
++void BtsSpringRelease(CKBehavior *beh)
++{
++    IVP_Actuator_Spring *spring = NULL;
++    beh->GetLocalParameterValue(0, &spring);
++    CKIpionManager *man = CKIpionManager::GetManager(beh->GetCKContext());
++    PhysicsObject *po[2];
++    if (spring && man && man->GetEnvironment() && BtsSpringBodies(beh, man, po))
++        delete spring;
++    spring = NULL;
++    beh->SetLocalParameterValue(0, &spring);
++}
++
++// Makes the spring of an image on the block's bodies (the block holds none). False when a body is missing.
++bool BtsSpringMake(CKBehavior *beh, const BtsSpringImage *in)
++{
++    BtsSpringRelease(beh);
++    if (in->exists != 1)
++        return in->exists == 0;
++    CKIpionManager *man = CKIpionManager::GetManager(beh->GetCKContext());
++    PhysicsObject *po[2];
++    if (!man || !man->GetEnvironment() || !BtsSpringBodies(beh, man, po))
++        return false;
++    if (((CK3dEntity *)beh->GetTarget())->GetID() != in->body[0] ||
++        ((CK3dEntity *)beh->GetInputParameterObject(OBJECT2))->GetID() != in->body[1])
++        return false;
++    IVP_Template_Spring tmpl;
++    tmpl.spring_constant = in->constant;
++    tmpl.spring_values_are_relative = IVP_FALSE;
++    tmpl.spring_force_only_on_stretch = in->onlyStretch ? IVP_TRUE : IVP_FALSE;
++    tmpl.spring_damp = in->damp;
++    tmpl.spring_len = in->length;
++    tmpl.rel_pos_damp = in->relPosDamp;
++    IVP_Template_Anchor anchor[2];
++    for (int i = 0; i < 2; ++i)
++    {
++        IVP_U_Float_Point os(in->objectPos[i][0], in->objectPos[i][1], in->objectPos[i][2]);
++        anchor[i].set_anchor_position_os(po[i]->m_RealObject, &os);
++        tmpl.anchors[i] = &anchor[i];
++    }
++    IVP_Actuator_Spring *spring = man->CreateSpring(&tmpl);
++    if (!spring)
++        return false;
++    for (int i = 0; i < 2; ++i)
++    {
++        IVP_Anchor *a = spring->get_actuator_anchor(i);
++        for (int k = 0; k < 3; ++k)
++        {
++            a->object_pos.k[k] = in->objectPos[i][k];
++            a->core_pos.k[k] = in->corePos[i][k];
++        }
++    }
++    beh->SetLocalParameterValue(0, &spring);
++    return true;
++}
+diff --git a/submodule/Ballanced/Source/CK2/include/CKBeObject.h b/submodule/Ballanced/Source/CK2/include/CKBeObject.h
+index 2d41606..12664ae 100644
+--- a/submodule/Ballanced/Source/CK2/include/CKBeObject.h
++++ b/submodule/Ballanced/Source/CK2/include/CKBeObject.h
+@@ -63,6 +63,7 @@ See also: CKBehavior, CKMessageManager,CKAttributeManager,CKScene
+ *************************************************/
+ class DLL_EXPORT CKBeObject : public CKSceneObject
+ {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+     friend class CKBehavior;
+     friend class CKBehaviorManager;
+     friend class CKMessageManager;
+diff --git a/submodule/Ballanced/Source/CK2/include/CKBehavior.h b/submodule/Ballanced/Source/CK2/include/CKBehavior.h
+index edf47fb..03a18b0 100644
+--- a/submodule/Ballanced/Source/CK2/include/CKBehavior.h
++++ b/submodule/Ballanced/Source/CK2/include/CKBehavior.h
+@@ -160,6 +160,7 @@ See also: CKBeObject, CKScene, CKParameterOut, CKParameterIn, CKBehaviorLink, CK
+ ************************************************************************************/
+ class CKBehavior : public CKSceneObject
+ {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+     friend class CKBehaviorManager;
+     friend class CKBeObject;
+     friend class CKFile;
+diff --git a/submodule/Ballanced/Source/CK2/include/CKBehaviorIO.h b/submodule/Ballanced/Source/CK2/include/CKBehaviorIO.h
+index 206c5a7..bcd5d9f 100644
+--- a/submodule/Ballanced/Source/CK2/include/CKBehaviorIO.h
++++ b/submodule/Ballanced/Source/CK2/include/CKBehaviorIO.h
+@@ -21,6 +21,7 @@ See also: CKBehavior
+ ***************************************************************************/
+ class CKBehaviorIO : public CKObject
+ {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+     friend class CKBehavior;
+     friend class CKBehaviorLink;
+ 
+diff --git a/submodule/Ballanced/Source/CK2/include/CKBehaviorLink.h b/submodule/Ballanced/Source/CK2/include/CKBehaviorLink.h
+index beacc3b..d04e07b 100644
+--- a/submodule/Ballanced/Source/CK2/include/CKBehaviorLink.h
++++ b/submodule/Ballanced/Source/CK2/include/CKBehaviorLink.h
+@@ -37,6 +37,7 @@ See also: CKBehavior,CKBehaviorIO
+ **************************************************************************/
+ class CKBehaviorLink : public CKObject
+ {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+     friend class CKBehavior;
+     friend class CKBehaviorIO;
+ 
+diff --git a/submodule/Ballanced/Source/CK2/include/CKMessageManager.h b/submodule/Ballanced/Source/CK2/include/CKMessageManager.h
+index afbff28..c2d928e 100644
+--- a/submodule/Ballanced/Source/CK2/include/CKMessageManager.h
++++ b/submodule/Ballanced/Source/CK2/include/CKMessageManager.h
+@@ -61,6 +61,7 @@ See also: CKContext::GetMessageManager,CKMessage
+ ****************************************************************************/
+ class CKMessageManager : public CKBaseManager
+ {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+     friend class CKMessage;
+ 
+ public:
+diff --git a/submodule/Ballanced/Source/CK2/include/CKParameter.h b/submodule/Ballanced/Source/CK2/include/CKParameter.h
+index 372a9e2..190c90b 100644
+--- a/submodule/Ballanced/Source/CK2/include/CKParameter.h
++++ b/submodule/Ballanced/Source/CK2/include/CKParameter.h
+@@ -21,6 +21,7 @@ See also: CKBehavior, CKParameterIn, CKParameterOperation
+ **********************************************************************************/
+ class CKParameter : public CKObject
+ {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+     friend class CKParameterIn;
+     friend class CKParameterManager;
+ 
+diff --git a/submodule/Ballanced/Source/CK2/include/CKScene.h b/submodule/Ballanced/Source/CK2/include/CKScene.h
+index 678e017..ff2839c 100644
+--- a/submodule/Ballanced/Source/CK2/include/CKScene.h
++++ b/submodule/Ballanced/Source/CK2/include/CKScene.h
+@@ -106,6 +106,7 @@ See also:CKLevel::LaunchScene
+ ******************************************************************************/
+ class CKScene : public CKBeObject
+ {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+     friend class CKSceneObject;
+ 
+ public:
+diff --git a/submodule/Ballanced/Source/CK2/include/CKTimeManager.h b/submodule/Ballanced/Source/CK2/include/CKTimeManager.h
+index 449deb3..76bb2fc 100644
+--- a/submodule/Ballanced/Source/CK2/include/CKTimeManager.h
++++ b/submodule/Ballanced/Source/CK2/include/CKTimeManager.h
+@@ -67,6 +67,7 @@ See also: Time Management,Creating a Standalone Application,CKContext::GetTimeMa
+ *****************************************************************************/
+ class CKTimeManager : public CKBaseManager
+ {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+ public:
+     //*********** Processing **********************
+ 
+diff --git a/submodule/Ballanced/Source/CK2/src/CKStateChunk.cpp b/submodule/Ballanced/Source/CK2/src/CKStateChunk.cpp
+index 1de0e52..1a866d7 100644
+--- a/submodule/Ballanced/Source/CK2/src/CKStateChunk.cpp
++++ b/submodule/Ballanced/Source/CK2/src/CKStateChunk.cpp
+@@ -164,6 +164,9 @@ void CKStateChunk::CheckSize(int size) {
+             sz = 500;
+         int newSize = m_ChunkParser->DataSize + sz;
+         int *data = new int[newSize];
++        // Ballance TAS Studio: the part not written yet starts as zeros, so the padding a string or buffer leaves
++        // in its last DWORD is the same bytes every time (the savestate gate hashes saved chunks).
++        memset(data + m_ChunkParser->CurrentPos, 0, (newSize - m_ChunkParser->CurrentPos) * sizeof(int));
+         if (m_Data) {
+             memcpy(data, m_Data, m_ChunkParser->CurrentPos * sizeof(int));
+             delete[] m_Data;
+diff --git a/submodule/Ballanced/Source/RenderEngine/include/RCK2dEntity.h b/submodule/Ballanced/Source/RenderEngine/include/RCK2dEntity.h
+index 449aca1..063694d 100644
+--- a/submodule/Ballanced/Source/RenderEngine/include/RCK2dEntity.h
++++ b/submodule/Ballanced/Source/RenderEngine/include/RCK2dEntity.h
+@@ -15,6 +15,7 @@
+ 
+ class RCK2dEntity : public RCKRenderObject {
+     friend class CKRenderedScene;
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+ public:
+ 
+ #undef CK_PURE
+diff --git a/submodule/Ballanced/Source/RenderEngine/include/RCKCamera.h b/submodule/Ballanced/Source/RenderEngine/include/RCKCamera.h
+index 10b65b9..f64f816 100644
+--- a/submodule/Ballanced/Source/RenderEngine/include/RCKCamera.h
++++ b/submodule/Ballanced/Source/RenderEngine/include/RCKCamera.h
+@@ -5,6 +5,7 @@
+ #include "CKCamera.h"
+ 
+ class RCKCamera : public RCK3dEntity {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+ public:
+ 
+ #undef CK_PURE
+diff --git a/submodule/Ballanced/Source/RenderEngine/include/RCKLight.h b/submodule/Ballanced/Source/RenderEngine/include/RCKLight.h
+index 276943f..79c76ea 100644
+--- a/submodule/Ballanced/Source/RenderEngine/include/RCKLight.h
++++ b/submodule/Ballanced/Source/RenderEngine/include/RCKLight.h
+@@ -9,6 +9,7 @@
+ class CKFixedFunctionPipeline;
+ 
+ class RCKLight : public RCK3dEntity {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+ public:
+ 
+ #undef CK_PURE
+diff --git a/submodule/Ballanced/Source/RenderEngine/include/RCKMaterial.h b/submodule/Ballanced/Source/RenderEngine/include/RCKMaterial.h
+index fa0f0e1..20e53a8 100644
+--- a/submodule/Ballanced/Source/RenderEngine/include/RCKMaterial.h
++++ b/submodule/Ballanced/Source/RenderEngine/include/RCKMaterial.h
+@@ -40,6 +40,7 @@ class RCK3dEntity;
+  * - m_EffectParameter:   Parameter for special effects
+  */
+ class RCKMaterial : public CKMaterial {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+     // Allow RCKRenderContext to access protected members for batch rendering
+     friend class RCKRenderContext;
+ 
+diff --git a/submodule/Ballanced/Source/RenderEngine/include/RCKMesh.h b/submodule/Ballanced/Source/RenderEngine/include/RCKMesh.h
+index f904173..0f649ba 100644
+--- a/submodule/Ballanced/Source/RenderEngine/include/RCKMesh.h
++++ b/submodule/Ballanced/Source/RenderEngine/include/RCKMesh.h
+@@ -17,6 +17,7 @@ bool CKRETestPMRemappedTriangleIsDegenerate(int vertexCount, const CKDWORD *pare
+ #endif
+ 
+ class RCKMesh : public CKMesh {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+     // Friend function for ray intersection (needs access to protected members)
+     friend int RayIntersectionGenericFunc(RCKMesh *mesh, VxVector &origin, VxVector &direction, 
+                                                VxIntersectionDesc *desc, CK_RAYINTERSECTION mode, 
+diff --git a/submodule/Ballanced/Source/RenderEngine/include/RCKTargetCamera.h b/submodule/Ballanced/Source/RenderEngine/include/RCKTargetCamera.h
+index 71024be..d268de0 100644
+--- a/submodule/Ballanced/Source/RenderEngine/include/RCKTargetCamera.h
++++ b/submodule/Ballanced/Source/RenderEngine/include/RCKTargetCamera.h
+@@ -5,6 +5,7 @@
+ #include "CKTargetCamera.h"
+ 
+ class RCKTargetCamera : public RCKCamera {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+ public:
+ 
+     explicit RCKTargetCamera(CKContext *Context, CKSTRING name = nullptr);
+diff --git a/submodule/Ballanced/Source/RenderEngine/include/RCKTargetLight.h b/submodule/Ballanced/Source/RenderEngine/include/RCKTargetLight.h
+index 55668eb..b1691a4 100644
+--- a/submodule/Ballanced/Source/RenderEngine/include/RCKTargetLight.h
++++ b/submodule/Ballanced/Source/RenderEngine/include/RCKTargetLight.h
+@@ -5,6 +5,7 @@
+ #include "CKTargetLight.h"
+ 
+ class RCKTargetLight : public RCKLight {
++    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
+ public:
+ 
+     explicit RCKTargetLight(CKContext *Context, CKSTRING name = nullptr);

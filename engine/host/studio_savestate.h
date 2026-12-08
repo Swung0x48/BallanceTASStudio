@@ -1,0 +1,157 @@
+// In-process savestates of one engine (x87-soft source physics): the store, the physics half (BallanceMMO's IVP blob,
+// the PreSimulate queue, the body set with its birth log, the force and joint blocks, the physics globals), the
+// restore sequence and its verify. The CK half is studio_ck_state.*, the host's own members are the host's
+// (studio_host.cpp hands them in as bytes). A state lives only in the process that took it.
+//
+// A restore is checked first and refused, with the reason, before anything changes; once it has started, any failure,
+// or a verify (a capture right after the restore) that differs from the stored state, makes the engine lost: it must
+// not play on.
+//
+// Compiled out in the x86p2002 build, which keeps no savestates.
+#pragma once
+
+#ifndef BTS_PHYS2002_HOST
+
+#include "studio_ck_state.h"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+class CKContext;
+class CKIpionManager;
+namespace bmmo::sim { class headless_engine; }
+
+namespace bts_ss {
+
+struct config {
+    double interval_ms = 2000;   // game time between states
+    // Gate and test switches (batch only):
+    bool witness = false;        // keep the witness (ck_witness) with every state and compare it as the states are
+    ck_options options;          // parts a restore leaves out (negative controls)
+    bool corrupt = false;        // every restore stores the ball one ulp off in its state (negative control)
+    size_t budget_bytes = 0;     // the states' bytes an engine keeps at most (0: no bound); over it, see thin()
+};
+
+// The host's own members as bytes (save), and back (load: false with an error leaves the engine lost).
+struct host_half {
+    std::function<void(bytes &)> save;
+    std::function<bool(const bytes &, std::string &)> load;
+    std::function<std::string()> ball;   // the active ball's entity name (the corruption test moves it)
+};
+
+struct state;   // studio_savestate.cpp
+
+struct capture_info {
+    int64_t frame = -1;
+    double ms = 0;
+    size_t host = 0, ck = 0, blob = 0, physics = 0, total = 0;
+    size_t ck_parts[CK_PART_COUNT] = {};
+};
+
+struct restore_info {
+    bool ok = false, lost = false;   // refused: !ok && !lost (nothing changed)
+    std::string reason;
+    int64_t frame = -1;              // the state restored
+    double ms = 0, verify_ms = 0;
+    int born = 0, dead_cells = 0, bodies_destroyed = 0, bodies_revived = 0, blocks_reset = 0, springs_made = 0;
+    int calculators_parsed = 0;      // Calculators whose expression the restore changed (their node stack parsed again)
+    std::string witness;             // the witness after the restore against the state's (gate, --ss-witness)
+    std::string born_classes;
+};
+
+class engine_states {
+public:
+    engine_states(const config &c, bmmo::sim::headless_engine &engine, CKIpionManager *physics, uint32_t *rand_state,
+                  host_half host);
+    ~engine_states();
+
+    // Starts the physics event log's recipe listener: called before the level loads, so every body's birth is known.
+    void start_birth_log();
+    // After every frame f: the bodies made in it go into the birth log.
+    void after_frame(int64_t f);
+    // At the top of the frame loop, before frame `frame` is read: takes a state when the game time crossed the next
+    // interval mark and `ready` (the level is built and has started). Returns true when one was taken.
+    bool maybe_capture(int64_t frame, double game_time_ms, bool ready, std::string &error);
+    bool capture_now(int64_t frame, std::string &error);
+
+    // Restores the newest state at or before frame_max.
+    restore_info restore(int64_t frame_max);
+
+    std::vector<int64_t> frames() const;
+    size_t total_bytes() const;
+    // The engine's first-state baseline every state is stored against (object table, lists, picture records),
+    // counted once and not in total_bytes().
+    size_t baseline_bytes() const;
+    // The frames of the states dropped to stay within the budget, in the order they went.
+    const std::vector<int64_t> &dropped() const { return dropped_; }
+    // A stored state as text: each part of the comparison form in hex, the physics bookkeeping, the blob's size and
+    // hash. Empty when no state is held at `frame`.
+    std::string dump(int64_t frame) const;
+    const capture_info &last_capture() const { return last_; }
+    bool lost() const { return lost_; }
+    const std::string &lost_reason() const { return lost_reason_; }
+    // Frames at which a capture was due but put off because a deferred deletion was pending.
+    int captures_put_off() const { return put_off_; }
+
+    // The gate: a capture at a frame that already holds a state does not replace it but is compared with it (state
+    // equality of a continuation with the straight run). Counts and the first difference.
+    void set_compare_existing(bool on) { compare_existing_ = on; }
+    int compared() const { return compared_; }
+    int differing() const { return differing_; }
+    int witness_differing() const { return witness_differing_; }
+    // Captures after which the witness had changed the state (the witness is read only when this stays 0).
+    int witness_changed() const { return witness_changed_; }
+    const std::string &first_witness_change() const { return first_witness_change_; }
+    // Captures whose witness, taken twice with nothing between, differed (the witness is reproducible when this
+    // stays 0).
+    int witness_unstable() const { return witness_unstable_; }
+    // At the last kept capture with the witness: the objects it saved and those its fixed list left out (-1: none).
+    int witness_objects() const { return witness_objects_; }
+    int witness_skipped() const { return witness_skipped_; }
+    const std::string &first_witness_unstable() const { return first_witness_unstable_; }
+    const std::string &first_difference() const { return first_difference_; }
+    const std::string &first_witness_difference() const { return first_witness_; }
+    void clear_first_difference() { first_difference_.clear(), first_witness_.clear(); }
+
+private:
+    // `checks`: with the witness on, also take the witness twice and the state again after it (the read-only checks
+    // of a capture that is kept; a capture compared with a kept state or a verify needs the witness once).
+    bool capture(state &s, int64_t frame, std::string &error, bool checks = false);
+    std::string compare(const state &a, const state &b, const ck_options &o = {}) const;
+    // Over the budget, the state whose removal leaves the smallest gap between its neighbours goes (ties: the older
+    // one), never the oldest or the newest: a restore's cost is the frames played after it, bounded by the largest
+    // gap, so even spacing keeps the worst case low.
+    void thin();
+
+    config config_;
+    bmmo::sim::headless_engine &engine_;
+    CKContext *ctx_;
+    CKIpionManager *phys_;
+    uint32_t *rand_state_;
+    host_half host_;
+    std::shared_ptr<const ck_baseline> base_;
+    std::map<int64_t, std::unique_ptr<state>> states_;
+    std::vector<int64_t> dropped_;
+    struct birth;
+    std::vector<birth> *births_;   // every body's births, in order, with the frame that made it
+    std::map<std::string, size_t> lifetime_;   // per body name, the index of its current life's birth in births_
+    double next_mark_;
+    bool lost_ = false;
+    std::string lost_reason_;
+    int put_off_ = 0;
+    capture_info last_;
+    bool compare_existing_ = false;
+    int compared_ = 0, differing_ = 0, witness_differing_ = 0;
+    int witness_changed_ = 0, witness_unstable_ = 0, witness_objects_ = -1, witness_skipped_ = -1;
+    bool in_witness_check_ = false;
+    std::string first_witness_change_, first_witness_unstable_;
+    std::string first_difference_, first_witness_;
+};
+
+}  // namespace bts_ss
+
+#endif

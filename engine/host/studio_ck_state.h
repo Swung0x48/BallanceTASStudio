@@ -1,0 +1,200 @@
+// The CK half of a savestate (studio_savestate.h): the run-time data of the CK objects, by CK id, read and written
+// through the friends of common patch 0009, and the object set (which ids exist, with which class) with the id
+// allocator. Every part is written as canonical bytes that hold no address (objects by id, messages by content, lists
+// in their order, floats as their bits), so a restore can be verified by capturing again and comparing.
+// Compiled out in the x86p2002 build, which keeps no savestates.
+#pragma once
+
+#ifndef BTS_PHYS2002_HOST
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+class CKContext;
+class CKObject;
+class CKMessage;
+class CKParameter;
+namespace bmmo::sim {
+struct null_sound_source;
+struct null_sound_minion;
+}
+
+namespace bts_ss {
+
+using bytes = std::vector<uint8_t>;
+
+// The parts, in the order a capture writes them. The names are what size reports and a failed verify print.
+enum ck_part : int {
+    CK_TIME,        // CK time manager (deterministic fields)
+    CK_TT_TIME,     // the TT_Toolbox chronometer
+    CK_BEHAVIOURS,  // behaviour flags, IO flags, each graph's delayed-link list
+    CK_LINKS,       // link delays and old flags
+    CK_PARAMS,      // parameter values (plain bytes)
+    CK_BEOBJECTS,   // waiting flag, priority, last execution time, last-frame messages
+    CK_MESSAGES,    // message manager: wait lists, messages received this frame, last-frame objects
+    CK_BEHMANAGER,  // behaviour manager: object order, next-frame table, executed list
+    CK_SCENES,      // scene descriptor flags
+    CK_ARRAYS,      // data arrays: rows and cells (parameter cells by id with their value)
+    CK_ENTITIES,    // 3D entities: parent, children order, matrices, flags, boxes
+    CK_RENDER,      // render manager: moved entities, last frame's entities
+    CK_2D,          // 2D entities: rects, flags, parent, children order, material, z order
+    CK_EXTRA,       // TT Extra small-ball lists
+    CK_SHADOW,      // TT Simple Shadow structs (their material by id)
+    CK_PARTICLES,   // particle emitters: values, particle pools (links as indices), impacts
+    CK_INPUT,       // null input manager: keys, previous keys, edges
+    CK_SOUND,       // wave sounds (state, times, positions), their null sources, the sound minions
+    CK_GROUPS,      // group members in order
+    CK_ATTRIBUTES,  // per BeObject its attribute types, per attribute type its objects in order (checked, not written)
+    CK_HEAP_PARAMS, // parameters of types that own heap memory: their value through the type's own save function
+    CK_OPAQUE,      // blocks holding a set opaque local (address, buffer, object array, curve), by prototype
+    CK_2D_DERIVED,  // 2D entities' clipped vertex and source rects (carried, not compared: see compared())
+    // Picture state scripts change in play. Stored as the records that differ from the engine's first state (the
+    // baseline keeps every object's record once), written back raw:
+    CK_MATERIALS,   // materials: colours, texture ids, blend, filter, shade and fill modes, flags, alpha reference
+    CK_LIGHTS,      // lights: light data, flags, power, target
+    CK_CAMERAS,     // cameras: field of view, clip planes, projection, zoom, aspect, target
+    CK_TEXTURES,    // textures: current slot, transparent colour, bitmap flags
+    CK_SCENE_ENV,   // scenes: background colour and texture, ambient light, fog
+    CK_MESHES,      // meshes: flags, bounds, vertices, colours, faces, lines, weights, channels, material groups
+    CK_SKY,         // TT Sky blocks: their struct (sky entity, orientation object, distortion, projection matrix)
+    CK_DEPENDENCIES,// dependency-option values (Object Copy's and Object Delete's settings): checked, not written
+    CK_OBJECTS,     // the object set: per id class and fingerprint, object flags (as a difference to the baseline)
+    CK_ALLOCATOR,   // id allocator: last id, free ids, class lists, dynamic objects (difference to the baseline)
+    CK_PART_COUNT
+};
+const char *ck_part_name(int part);
+// The part of a name (ck_part_name), or -1.
+int ck_part_of(const std::string &name);
+// Whether a part is in the comparison form. CK_2D_DERIVED is not: a 2D entity's m_VtxPos and m_SrcRect are written
+// only by UpdateExtents when it is drawn (RenderEngine/src/CK2dEntity.cpp), and a new entity's constructor leaves
+// them unset, so an entity made again after a restore holds other bytes there than the one of the straight run.
+bool ck_part_compared(int part);
+// Whether a restore can leave a part out (a negative control): the parts it writes. The object set, the allocator, the
+// attributes, the opaque-block list and the 2D derived rects are checked or written in ways an omission does not reach.
+bool ck_part_omittable(int part);
+
+// Test switches of a restore (the gate's negative controls): parts whose write is skipped and which the verify does
+// not compare, so the gate's later checks must find what is missing.
+struct ck_options {
+    std::vector<int> omit;   // ck_part values
+    bool omits(int part) const;
+};
+
+// The first state's object table and lists, shared by every later state of the engine (states store differences).
+struct ck_baseline {
+    std::vector<uint64_t> objects;                 // by id: fingerprint << 32 | object flags; 0: no object
+    std::unordered_map<uint32_t, bytes> picture;   // by id: the picture record of every material, light, camera,
+                                                   // texture, scene and mesh at the first state
+    std::vector<std::vector<uint32_t>> class_lists;
+    std::vector<uint32_t> dynamic;
+};
+
+struct ck_state {
+    std::shared_ptr<const ck_baseline> base;
+    int32_t object_count = 0;                       // the allocator's last id
+    std::vector<std::pair<uint32_t, uint64_t>> object_diff;   // ids whose entry differs from the baseline's
+    bytes parts[CK_PART_COUNT];
+    std::vector<CKMessage *> messages;              // held (AddRef) for the restore, in the order the parts name them
+    std::vector<bmmo::sim::null_sound_source> sources;   // the wave sounds' null sources, in the sound part's order
+    std::vector<bmmo::sim::null_sound_minion> minions;   // the sound minions (sources named again at the restore)
+    std::string unrestorable;                       // why no restore can be exact to this state ("": it can)
+    ck_state();
+    ck_state(const ck_state &) = delete;
+    ck_state &operator=(const ck_state &) = delete;
+    ~ck_state();
+    uint64_t object_entry(uint32_t id) const;      // the entry of id at this state
+    size_t size() const;
+};
+
+// What a restore must do to the object set, found by check() before anything is touched.
+struct ck_plan {
+    std::vector<uint32_t> born;        // live now, not at the state (or another class or fingerprint): destroyed
+    std::vector<uint32_t> dead_cells;  // data-array parameter cells alive at the state, gone now: made again
+    std::vector<uint32_t> dead_shadow_materials;   // TT Simple Shadow materials of the state, gone now: made again
+    int born_by_class[64] = {};
+};
+
+// The parameter types that own heap memory (a create, delete or save function) and the blocks holding set opaque
+// locals, counted at a capture: the census the run reports.
+struct ck_census {
+    struct type_count {
+        std::string name;
+        int parameters = 0;
+        bool create = false, destroy = false, save = false, copy = false;
+    };
+    std::vector<type_count> heap_types;              // by type
+    std::vector<std::pair<std::string, int>> opaque_blocks;   // prototype, blocks holding a set opaque local
+};
+
+// The gate's independent witness of a world (not the carrier): per object the hash of CKSaveObjectState(o,
+// CK_STATESAVE_ALL), also per identifier section of the chunk (to name what differs), and a hand-written dump of every
+// 3D entity's members and scene-graph node (pointers as CK ids).
+struct ck_witness {
+    std::vector<std::pair<uint32_t, uint64_t>> chunks;   // id, FNV-1a of the chunk's buffer
+    std::vector<uint32_t> section_at;                   // per chunk, its first entry in `sections` (one more at the end)
+    std::vector<std::pair<uint32_t, uint64_t>> sections; // identifier, FNV-1a of the section
+    bytes entities;
+    std::vector<std::pair<uint32_t, size_t>> entity_at;  // each entity's first byte in `entities`
+    int skipped = 0;                                    // objects the fixed list leaves out
+};
+
+}  // namespace bts_ss
+
+class BtsCkAccess {
+public:
+    // Reads every part. base: the engine's baseline, made from this capture when null.
+    static void capture(CKContext *ctx, bts_ss::ck_state &out, std::shared_ptr<const bts_ss::ck_baseline> &base);
+    // The census of heap-owning parameter types and of blocks holding set opaque locals.
+    static void census(CKContext *ctx, bts_ss::ck_census &out);
+    // Whether a capture now would hold a deferred deletion (no state is taken then: the next frame is tried).
+    static bool deletions_pending(CKContext *ctx);
+    // The gate's witness (read only, but CKSaveObjectState is engine code: G0 shows it changes nothing).
+    static void witness(CKContext *ctx, bts_ss::ck_witness &out);
+    // Every difference of two witnesses: the number of objects whose saved state differs (or that are in one only)
+    // and of 3D entities whose dump differs, with the first few named (class, name, first differing section
+    // identifier); empty when equal. `count` (optional) gets the number of differing objects and entities.
+    static std::string compare_witness(CKContext *ctx, const bts_ss::ck_witness &a, const bts_ss::ck_witness &b,
+                                       int *count = nullptr);
+    // Refuses (false, why) a state whose object-set difference the restore cannot undo, or whose scene membership or
+    // attribute lists differ from the world's once the objects born since are left out; touches nothing. `ahead`: the
+    // state is later than the world (a restore forward), so an object of the state missing now has not been made yet.
+    static bool check(CKContext *ctx, const bts_ss::ck_state &s, bts_ss::ck_plan &plan, std::string &why,
+                      bool ahead = false);
+    // T0: data-array cells pointing at a born parameter set to 0, so nothing reads a destroyed object.
+    static void clear_born_cells(CKContext *ctx, const bts_ss::ck_plan &plan);
+    // T1: every TT Simple Shadow whose struct is not the state's reset (its material and struct go).
+    static int reset_shadows(CKContext *ctx, const bts_ss::ck_state &s);
+    // T3: the born objects still alive destroyed, in one call.
+    static void destroy_born(CKContext *ctx, const bts_ss::ck_plan &plan);
+    // C: the CK parts that run engine code or must come before the physics (time, arrays with the cells made again,
+    // behaviours, links, parameters, BeObjects and messages, TT Extra, hierarchy, input).
+    // `parsed` (optional) counts the Calculators whose expression the restore changed and parsed again.
+    static bool restore_ck(CKContext *ctx, const bts_ss::ck_state &s, const bts_ss::ck_options &o, std::string &error,
+                           int *parsed = nullptr);
+    // E: the final raw write that no API call follows (entities, render and behaviour manager lists, behaviour flags,
+    // object flags, the allocator).
+    static bool restore_final(CKContext *ctx, const bts_ss::ck_state &s, const bts_ss::ck_options &o,
+                              std::string &error);
+    // The first compared part in which two states differ, with the first differing byte offset; empty when equal.
+    // Parts the options omit are left out.
+    static std::string compare(const bts_ss::ck_state &a, const bts_ss::ck_state &b,
+                               const bts_ss::ck_options &o = {});
+    // Every part in which two states differ, by name ("a, b, c"); empty when equal.
+    static std::string differing_parts(const bts_ss::ck_state &a, const bts_ss::ck_state &b);
+
+private:
+    // A stored value into the parameter's own buffer (resized through the base SetValue only when the size differs).
+    static void write_param(CKParameter *p, const uint8_t *data, uint32_t n);
+    // The picture record of an object of a picture part (CK_MATERIALS .. CK_MESHES), canonical bytes.
+    static void picture_record(CKObject *o, int part, bts_ss::bytes &out);
+    // Whether a record can be written into the object as it is now (same mesh structure, same material callback):
+    // empty, or why not. Nothing is touched.
+    static std::string picture_fits(CKContext *ctx, CKObject *o, int part, const uint8_t *rec, size_t n);
+    // The record written back raw (no setter: they post messages or mark render caches).
+    static bool picture_write(CKContext *ctx, CKObject *o, int part, const uint8_t *rec, size_t n);
+};
+
+#endif
