@@ -35,6 +35,8 @@ struct AppOptions {
     std::string engine;            // overrides the user setting engine.<backend> ("" = use the setting)
     std::string game_root;         // overrides game_root.<backend>
     std::string render_engine;     // overrides the user setting engine.render (the Game View)
+    bool ask_level = true;         // importing a .tas always asks for its level (false: a --screenshot run takes
+                                   // a level guessed from the name without asking)
 };
 
 // Playback speeds at or above this are "unlimited" (the playhead jumps to the newest frame ready).
@@ -142,6 +144,7 @@ struct App {
     void request_import(const std::string& path);
     std::string import_path;         // the shell's import dialog is open for this file
     int32_t import_level = 1;
+    bool import_guessed = false;     // import_level was guessed from the name (the dialog says so)
 
     // Native file dialogs (SDL). The callback runs on the UI thread in a later poll(), only if a path was chosen.
     using PathFn = std::function<void(const std::string&)>;

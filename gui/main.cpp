@@ -27,7 +27,8 @@ namespace {
 const char* kUsage =
     "usage: btstudio-gui [FILE] [options]\n"
     "  FILE, --open FILE    a project (.btsproj) or a record (.tas) to open\n"
-    "  --level N            the level of a .tas (else guessed from its name, or asked)\n"
+    "  --level N            the level of a .tas, taken without asking (else the import dialog asks, preset to\n"
+    "                       the level guessed from its name)\n"
     "  --config-dir DIR     user settings and layout directory (default: the platform's config directory)\n"
     "  --engine EXE         engine executable (overrides the setting engine.<backend>)\n"
     "  --game-root DIR      game copy (overrides the setting game_root.<backend>)\n"
@@ -43,12 +44,14 @@ const char* kUsage =
     "  --frame K            move the playhead to frame K before the capture\n"
     "  --save-layout FILE   also write the layout ini there (load it again with --layout FILE)\n"
     "  --timeout S          give up waiting for runs after S seconds (default 300)\n"
-    "  --input FILE         after the runs, play this input script, one step per frame (docs/gui.md)\n";
+    "  --input FILE         after the runs, play this input script, one step per frame (docs/gui.md)\n"
+    "  --ask-level 0|1      ask for the level of an imported .tas (default: 1, and 0 in a --screenshot run,\n"
+    "                       which then takes a guessed level without asking)\n";
 
 struct Args {
     std::string file, screenshot, layout = "default", save_layout, config_dir, engine, game_root, focus, lang, input;
     std::string render_engine;
-    int level = 0, frames = 3, width = 1600, height = 1000;
+    int level = 0, frames = 3, width = 1600, height = 1000, ask_level = -1;
     int64_t frame = -1;
     double timeout = 300;
     float scale = 1;
@@ -86,6 +89,7 @@ bool parse(int argc, char** argv, Args& a) {
             if (!(a.scale >= 0.5f && a.scale <= 4.0f)) return false;
         }
         else if (k == "--input") a.input = v;
+        else if (k == "--ask-level") a.ask_level = std::atoi(v) != 0;
         else return false;
     }
     return true;
@@ -287,7 +291,7 @@ int main(int argc, char** argv) {
         io.IniFilename = ini.c_str();
     }
 
-    auto app = std::make_unique<App>(AppOptions{window, a.engine, a.game_root, a.render_engine});
+    auto app = std::make_unique<App>(AppOptions{window, a.engine, a.game_root, a.render_engine, a.ask_level < 0 ? !shot : a.ask_level != 0});
     if (!init_error.empty()) app->log_line(3, init_error);
     if (!a.lang.empty()) app->chinese = a.lang == "zh";
     shell::install(*app);

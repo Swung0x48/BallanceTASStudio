@@ -593,12 +593,15 @@ bool App::import_tas(const std::string& path, int32_t level) {
 }
 
 void App::request_import(const std::string& path) {
-    if (int32_t level = guess_level(path)) {
+    // A .tas does not hold its level. The name is only a guess, so the dialog always asks and the guess presets it.
+    int32_t level = guess_level(path);
+    if (level > 0 && !opt_.ask_level) {
         import_tas(path, level);
-    } else {
-        import_path = path;
-        import_level = 1;
+        return;
     }
+    import_path = path;
+    import_level = level > 0 ? level : 1;
+    import_guessed = level > 0;
 }
 
 void App::add_recent(const std::string& path) {

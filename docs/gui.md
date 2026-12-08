@@ -22,7 +22,7 @@ SDL needs the X11 and/or Wayland development packages at build time.
 | Option | Meaning |
 |---|---|
 | `FILE`, `--open FILE` | a project (`.btsproj`) or a record (`.tas`) to open; a `.tas` opens in a new in-memory project |
-| `--level N` | the level of a `.tas`; otherwise guessed from the file or folder name (`SR01…`, `HS05…`, `Level_3`), otherwise asked |
+| `--level N` | the level of a `.tas`, taken without asking. Without it the import dialog always asks (a `.tas` does not hold its level), preset to the level guessed from the file or folder name (`SR01…`, `HS05…`, `Level_3`) when there is one, else to 1. A `--screenshot` run takes a guessed level without asking unless `--ask-level 1` is given |
 | `--config-dir DIR` | the user settings and layout directory (default: the core's per-user config directory) |
 | `--engine EXE`, `--game-root DIR` | override the user settings `engine.<backend>` and `game_root.<backend>` for this run (the project's backend; `--game-root` also feeds the Game View) |
 | `--render-engine EXE` | the Game View's render engine (overrides the user setting `engine.render`) |

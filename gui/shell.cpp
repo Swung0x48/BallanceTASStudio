@@ -450,6 +450,11 @@ void dialogs(App& app) {
     if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted(app.import_path.c_str());
         ui::note(tr("Which level is this record for?", "这个记录是哪一关的？"));
+        if (app.import_guessed)
+            ui::note(tr("Preset from the file or folder name; change it if it is wrong.",
+                        "已按文件名或文件夹名预选，不对请改。"));
+        else
+            ui::note(tr("The name does not say the level.", "从名字看不出是哪一关。"));
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.5f);
         ImGui::SliderInt(tr("Level", "关卡"), &app.import_level, 1, 13);
         if (ImGui::Button(tr("Import", "导入"), button_size())) {
