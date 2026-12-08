@@ -36,6 +36,8 @@ struct KeyAction {
 };
 const std::vector<KeyAction>& key_actions();
 ImGuiKeyChord key_chord(const char* action);
+// An arrow key or Space, with or without Shift: the keys the Timeline's key paint takes (Shift is one of them).
+bool is_paint_key(ImGuiKeyChord chord);
 bool parse_chord(const std::string& text, ImGuiKeyChord* out);
 
 // Registers the layout ini's GUI preferences (window visibility, display rate, recent files). Before the first frame.

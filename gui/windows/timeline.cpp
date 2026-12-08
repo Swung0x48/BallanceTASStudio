@@ -974,11 +974,13 @@ void keyboard(App& app, Data& d, Geo& G, bool focused) {
     // Key paint. Shift is a paint key, but the shell's step and play shortcuts want their exact modifiers, so with Shift
     // held the Timeline takes those keys itself.
     bool on = g.paint_armed && focused && !ImGui::GetIO().WantTextInput && d.n > 0;
+    app.paint_takes_keys = on;  // Space and the arrows are painted, not shortcuts (Space is Play / pause by default)
     if (on && ImGui::GetIO().KeyShift) {
-        for (const char* action : {"prev", "next", "play"}) {
+        for (const char* action : {"prev", "next", "play", "play_alt"}) {
             ImGuiKeyChord c = shell::key_chord(action);
-            if (!c || (c & ImGuiMod_Mask_) || !ImGui::IsKeyPressed(ImGuiKey(c), std::strcmp(action, "play") != 0)) continue;
-            if (std::strcmp(action, "play") == 0) app.toggle_play();
+            const bool toggles = std::strncmp(action, "play", 4) == 0;
+            if (!c || (c & ImGuiMod_Mask_) || shell::is_paint_key(c) || !ImGui::IsKeyPressed(ImGuiKey(c), !toggles)) continue;
+            if (toggles) app.toggle_play();
             else app.step(action[0] == 'n' ? 1 : -1);
         }
     }

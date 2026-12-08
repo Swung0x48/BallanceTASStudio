@@ -420,9 +420,13 @@ void setup_banner(App& app) {
 
 void shortcuts(App& app) {
     bool typing = ImGui::GetIO().WantTextInput;
+    // While the Timeline paints keys (set by it last frame), the arrow keys and Space are game keys, not shortcuts.
+    const bool painting = app.paint_takes_keys;
+    app.paint_takes_keys = false;
     auto hit = [&](const char* action, bool repeat = false) {
         ImGuiKeyChord c = key_chord(action);
         if (!c || (typing && !(c & (ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiMod_Super)))) return false;
+        if (painting && is_paint_key(c)) return false;
         return ImGui::Shortcut(c, ImGuiInputFlags_RouteGlobal | (repeat ? ImGuiInputFlags_Repeat : 0));
     };
     if (hit("open"))
@@ -431,7 +435,7 @@ void shortcuts(App& app) {
     // While a text field is being edited, Ctrl+Z / Ctrl+Y are the field's own undo.
     if (!typing && hit("undo", true)) undo(app);
     if (!typing && hit("redo", true)) redo(app);
-    if (hit("play")) app.toggle_play();
+    if (hit("play") || hit("play_alt")) app.toggle_play();
     if (hit("prev", true)) app.step(-1);
     if (hit("next", true)) app.step(1);
     if (hit("start")) app.seek(0);
@@ -561,7 +565,8 @@ const std::vector<KeyAction>& key_actions() {
         {"save", "Save", "保存", "Ctrl+S"},
         {"undo", "Undo", "撤销", "Ctrl+Z"},
         {"redo", "Redo", "重做", "Ctrl+Y"},
-        {"play", "Play / pause", "播放 / 暂停", "K"},
+        {"play", "Play / pause", "播放 / 暂停", "Space"},
+        {"play_alt", "Play / pause (second key)", "播放 / 暂停（第二个键）", "K"},
         {"prev", "Previous frame", "上一帧", "Comma"},
         {"next", "Next frame", "下一帧", "Period"},
         {"start", "To start", "到开头", "Home"},
@@ -600,6 +605,16 @@ bool parse_chord(const std::string& text, ImGuiKeyChord* out) {
     if (!key) return false;
     *out = chord;
     return true;
+}
+
+bool is_paint_key(ImGuiKeyChord chord) {
+    if (chord & (ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiMod_Super)) return false;
+    switch (chord & ~ImGuiMod_Mask_) {
+    case ImGuiKey_UpArrow: case ImGuiKey_DownArrow: case ImGuiKey_LeftArrow: case ImGuiKey_RightArrow: case ImGuiKey_Space:
+        return true;
+    default:
+        return false;
+    }
 }
 
 ImGuiKeyChord key_chord(const char* action) {

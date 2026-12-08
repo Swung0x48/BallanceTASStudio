@@ -572,8 +572,10 @@ Log as tabs) and Frame Inspector below. View → Reset layout restores it.
 ## Shortcuts
 
 Defaults, each changeable in Settings → User (stored as the user setting `key.<action>`): Open Ctrl+O, Save Ctrl+S,
-Undo Ctrl+Z, Redo Ctrl+Y, Play / pause K, previous / next frame Comma / Period, to start / end Home / End, Simulate
-record F5. The arrow keys, Shift, Space, Q, Esc and Enter are left free for the timeline's key painting. While a text
+Undo Ctrl+Z, Redo Ctrl+Y, Play / pause Space (and K as a second key), previous / next frame Comma / Period, to start /
+end Home / End, Simulate record F5. While the Timeline's key paint is on and the Timeline has focus, the arrow keys
+and Space are game keys: a shortcut bound to one of them does nothing then, so K plays and pauses there. Shift, Q,
+Esc and Enter have no default shortcut. While a text
 field is being edited, Ctrl+Z and Ctrl+Y are the field's own; the other shortcuts with Ctrl still work. The frame keys
 and Home / End stop playback, as every other move of the playhead does. The Help menu's ImGui and ImPlot demos are in
 debug builds only.
