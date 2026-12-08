@@ -3,6 +3,7 @@
 #include "compare.hpp"
 #include "map.hpp"
 #include "project.hpp"
+#include "retail.hpp"
 #include "session.hpp"
 #include "settings.hpp"
 #include "setup.hpp"
@@ -62,6 +63,34 @@ void give(const T& value, T* out) {
     out->struct_size = size;
 }
 
+void windows_only() {
+#ifndef _WIN32
+    fail(BTS_E_UNSUPPORTED, "playback in the original game is supported on Windows only");
+#endif
+}
+
+// The game copy: the argument, else the setting retail.copy; it must be a folder.
+fs::path retail_copy(const char* copy) {
+    std::string root = str(copy);
+    if (!copy) {
+        std::lock_guard lock(settings_mutex());
+        root = user_settings().get("retail.copy");
+    }
+    if (root.empty()) fail(BTS_E_NOT_FOUND, "no game copy: the setting retail.copy is empty");
+    fs::path folder = fs::absolute(path_from_utf8(root));
+    if (std::string why = not_a_folder(folder); !why.empty())
+        fail(BTS_E_NOT_FOUND, "the game copy " + why + ": " + path_to_utf8(folder));
+    return folder;
+}
+
+// The mod by the engine rule; it must exist.
+fs::path retail_mod(const char* mod_path) {
+    ResolvedEngine e = resolve_engine(BTS_ENGINE_KIND_RETAIL, str(mod_path));
+    fs::path mod = engine_or_fail(e);
+    if (!e.exists) fail(BTS_E_NOT_FOUND, "the mod BTStudioIO is missing: " + path_to_utf8(mod));
+    return mod;
+}
+
 void engine_info(const ResolvedEngine& e, bts_engine_info* out) {
     thread_local std::string path, setting, bundled, build_id;
     path = path_to_utf8(e.path), setting = e.setting, bundled = path_to_utf8(e.bundled), build_id = e.build_id;
@@ -95,6 +124,7 @@ BTS_API const char* bts_status_name(bts_status s) {
         case BTS_E_RATE_MISMATCH: return "BTS_E_RATE_MISMATCH";
         case BTS_E_NOTHING: return "BTS_E_NOTHING";
         case BTS_E_TIMEOUT: return "BTS_E_TIMEOUT";
+        case BTS_E_UNSUPPORTED: return "BTS_E_UNSUPPORTED";
         default: return "BTS_E_UNKNOWN";
     }
 }
@@ -185,7 +215,7 @@ BTS_API bts_status bts_engine_resolve_at(const char* base_dir, int32_t kind, con
 BTS_API const char* bts_engine_bundled_path(int32_t kind) {
     thread_local std::string s;
     s.clear();
-    if (kind >= BTS_ENGINE_KIND_X87SOFT && kind <= BTS_ENGINE_KIND_RENDER) {
+    if (kind >= BTS_ENGINE_KIND_X87SOFT && kind <= BTS_ENGINE_KIND_RETAIL) {
         // An explicit path skips the settings: this never fails on a malformed settings file.
         guard([&] { s = path_to_utf8(resolve_engine(kind, ".").bundled); });
     }
@@ -196,12 +226,14 @@ BTS_API bts_status bts_game_check(const char* game_root, int32_t kind, const bts
                                   int32_t* ok) {
     return guard([&] {
         need(items, "items"), need(count, "count"), need(ok, "ok");
-        check_kind(kind);
+        check_any_kind(kind);
         std::string root = str(game_root);
         if (!game_root) {
             std::lock_guard lock(settings_mutex());
             root = user_settings().get(game_root_setting(kind));
-            if (root.empty()) fail(BTS_E_NOT_FOUND, "no game folder: the setting " + game_root_setting(kind) + " is empty");
+            if (root.empty())
+                fail(BTS_E_NOT_FOUND, std::string(kind == BTS_ENGINE_KIND_RETAIL ? "no game copy" : "no game folder") +
+                                          ": the setting " + game_root_setting(kind) + " is empty");
         }
         const fs::path folder = root.empty() ? fs::path() : fs::absolute(path_from_utf8(root));
         if (!folder.empty())
@@ -209,7 +241,8 @@ BTS_API bts_status bts_game_check(const char* game_root, int32_t kind, const bts
                 fail(BTS_E_NOT_FOUND, "the game folder " + why + ": " + path_to_utf8(folder));
         thread_local GameCheck check;
         thread_local std::vector<bts_game_item> view;
-        check = check_game(folder, kind, false);
+        check = kind == BTS_ENGINE_KIND_RETAIL ? check_retail_copy(folder, resolve_engine(kind, "").path).check
+                                               : check_game(folder, kind, false);
         view.clear();
         for (const GameItem& it : check.items)
             view.push_back({it.id.c_str(), it.path.c_str(), it.required, it.state, it.detail.c_str()});
@@ -846,6 +879,135 @@ BTS_API bts_status bts_view_records(bts_view* v, const bts_trace_record** record
         const auto& r = v->records();
         *records = r.data();
         *count = static_cast<int64_t>(r.size());
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Retail (retail.hpp)
+
+BTS_API bts_status bts_retail_copy_check(const char* copy, const char* mod_path, const bts_game_item** items,
+                                         int32_t* count, bts_retail_copy_info* info) {
+    return guard([&] {
+        need(items, "items"), need(count, "count");
+        fs::path folder = retail_copy(copy);
+        // The check also runs without a mod to compare with (the mod item then says so).
+        thread_local RetailCopyCheck c;
+        thread_local std::vector<bts_game_item> view;
+        c = check_retail_copy(folder, resolve_engine(BTS_ENGINE_KIND_RETAIL, str(mod_path)).path);
+        view.clear();
+        for (const GameItem& it : c.check.items)
+            view.push_back({it.id.c_str(), it.path.c_str(), it.required, it.state, it.detail.c_str()});
+        *items = view.data();
+        *count = static_cast<int32_t>(view.size());
+        if (info) {
+            const RetailCopyInfo& i = c.info;
+            bts_retail_copy_info r{sizeof r};
+            r.ok = i.ok;
+            r.player_version = i.player_version.c_str();
+            r.bml_version = i.bml_version.c_str();
+            r.bml_supported = i.bml_supported;
+            r.mod_state = i.mod_state;
+            r.mod_build = i.mod_build.c_str();
+            r.other_mods = i.other_mods.c_str();
+            r.conflicts = i.conflicts.c_str();
+            r.width = i.width, r.height = i.height, r.fullscreen = i.fullscreen, r.skip_opening = i.skip_opening;
+            r.running_pid = static_cast<int64_t>(i.running_pid);
+            give(r, info);
+        }
+    });
+}
+
+BTS_API bts_status bts_retail_install_plan(const char* copy, const char* mod_path, const char** text) {
+    return guard([&] {
+        need(text, "text");
+        thread_local std::string plan;
+        plan = install_plan(retail_copy(copy), retail_mod(mod_path));
+        *text = plan.c_str();
+    });
+}
+
+BTS_API bts_status bts_retail_install(const char* copy, const char* mod_path) {
+    return guard([&] {
+        windows_only();
+        install_mod(retail_copy(copy), retail_mod(mod_path));
+    });
+}
+
+BTS_API bts_status bts_retail_uninstall(const char* copy) {
+    return guard([&] {
+        windows_only();
+        uninstall_mod(retail_copy(copy));
+    });
+}
+
+BTS_API bts_status bts_retail_open(const bts_retail_options* o, bts_retail** out) {
+    return guard([&] {
+        need(out, "out");
+        windows_only();
+        auto opt = options(o);
+        RetailSpec spec;
+        spec.copy = retail_copy(opt.copy);
+        spec.mod = retail_mod(opt.mod_path);
+        {
+            std::lock_guard lock(settings_mutex());
+            std::string scratch = opt.scratch_dir ? opt.scratch_dir : user_settings().get("scratch_dir");
+            spec.scratch_dir = fs::absolute(scratch.empty() ? fs::temp_directory_path() / "btstudio" : path_from_utf8(scratch));
+        }
+        if (opt.width < 0 || opt.height < 0 || opt.width > 4096 || opt.height > 4096) fail(BTS_E_ARG, "bad picture size");
+        if ((opt.width > 0 || opt.height > 0) && int64_t(opt.width) * 3 != int64_t(opt.height) * 4)
+            fail(BTS_E_ARG, "the picture size must be 4:3");
+        if (opt.width > 0 || opt.height > 0)
+            fail(BTS_E_UNSUPPORTED, "pictures from the original game are not supported by this version; open it "
+                                    "without a picture size (0 x 0)");
+        spec.width = opt.width, spec.height = opt.height;
+        if (opt.load_timeout_ms > 0) spec.load_timeout_ms = opt.load_timeout_ms;
+        if (opt.stall_timeout_ms > 0) spec.stall_timeout_ms = opt.stall_timeout_ms;
+        if (opt.hang_timeout_ms > 0) spec.hang_timeout_ms = opt.hang_timeout_ms;
+        spec.run_delay_ms = std::max(opt.run_delay_ms, 0);
+        spec.flags = opt.flags;
+        *out = new bts_retail(std::move(spec));
+    });
+}
+BTS_API void bts_retail_close(bts_retail* r) { delete r; }
+BTS_API bts_status bts_retail_set_target(bts_retail* r, bts_project* p, bts_record_id record, int64_t frame, uint32_t flags) {
+    return guard([&] {
+        need(r, "retail");
+        r->set_target(proj(p), record, frame, flags);
+    });
+}
+BTS_API bts_status bts_retail_poll(bts_retail* r, bts_session*, bts_retail_status* out) {
+    return guard([&] {
+        need(r, "retail"), need(out, "out");
+        if (out->struct_size < sizeof(uint32_t)) fail(BTS_E_ARG, "out struct_size is not set");
+        r->poll(out);
+    });
+}
+BTS_API bts_status bts_retail_wait(bts_retail* r, int32_t timeout_ms) {
+    if (!r) return BTS_E_ARG;
+    bts_status st = BTS_OK;
+    bts_status g = guard([&] { st = r->wait(std::max(timeout_ms, 0)); });
+    if (g != BTS_OK) return g;
+    if (st == BTS_E_TIMEOUT) set_last_error("timeout");
+    return st;
+}
+BTS_API bts_status bts_retail_trace(bts_retail* r, const bts_trace** out) {
+    return guard([&] {
+        need(r, "retail"), need(out, "out");
+        if (!r->trace()) fail(BTS_E_NOT_READY, "no run yet");
+        *out = r->trace();
+    });
+}
+BTS_API bts_status bts_retail_get_result(bts_retail* r, bts_retail_run_result* out) {
+    return guard([&] {
+        need(r, "retail"), need(out, "out");
+        if (out->struct_size < sizeof(uint32_t)) fail(BTS_E_ARG, "out struct_size is not set");
+        if (!r->result(out)) fail(BTS_E_NOT_READY, "the run has not ended");
+    });
+}
+BTS_API bts_status bts_retail_verify_traces(const bts_trace* retail, const bts_trace* headless, bts_retail_verify* out) {
+    return guard([&] {
+        need(retail, "retail"), need(headless, "headless"), need(out, "out");
+        verify_retail_traces(retail, headless, out);
     });
 }
 

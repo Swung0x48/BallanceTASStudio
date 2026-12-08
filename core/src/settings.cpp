@@ -10,7 +10,8 @@ namespace {
 // (A key a file holds but this list lacks, such as an older build's cache_dir, is kept as it is and never read.)
 const char* const kKeys[] = {"game_root.x87soft", "game_root.phys2002", "engine.x87soft", "engine.phys2002", "pool_size",
                              "scratch_dir",       "language",
-                             "engine.render",     "view.size"};  // the Game View's render engine and picture size
+                             "engine.render",     "view.size",   // the Game View's render engine and picture size
+                             "retail.copy",       "retail.mod"}; // the game copy for retail runs; the mod ("" = bundled)
 
 [[maybe_unused]] fs::path env_path(const char* name) {
     const char* v = std::getenv(name);

@@ -14,12 +14,13 @@ btstudio edit <file.tas> [--set-keys A:B up=1,shift=0] [--insert AT:COUNT] [--de
 btstudio compare <ref.tas> <other.tas> --level N [--splits] [--delta-curve OUT.csv]
 btstudio map <file.tas> --level N --png OUT [--colour CHANNEL] [--width PX]
 btstudio render ...        not available yet
-btstudio retail ...        not available yet
+btstudio retail check|install|uninstall [--copy DIR] [--mod FILE] [--yes]
+btstudio retail play <file.tas> --level N [--copy DIR] [--verify] [--raw OUT] [--trace-text OUT] [--events OUT]
 btstudio project <sub> FILE.btsproj ...
 btstudio channels
 btstudio quirks
 btstudio settings [KEY [VALUE]] [--unset KEY]
-btstudio check [--backend B] [--probe] [--level N]
+btstudio check [--backend B] [--probe] [--level N] [--copy DIR] [--mod FILE]
 btstudio repl
 btstudio help
 ```
@@ -77,7 +78,7 @@ btstudio help
 | 0 | the command succeeded |
 | 1 | the command failed: a file, format or core error, a run that did not complete (engine error, crash, stall, cancel), or a timeout |
 | 2 | usage error: unknown command or option, missing or malformed argument |
-| 3 | not available yet (`render`, `retail`) |
+| 3 | not available yet (`render`) |
 
 The REPL itself exits 0 at end of input or `quit`; each command's own outcome is in its `ok` field.
 
@@ -91,8 +92,8 @@ With `--json` every command prints exactly one line on stdout:
 ```
 
 - `error.code` is the name of the core's status code (`bts_status_name`: `BTS_E_ARG`, `BTS_E_IO`, `BTS_E_FORMAT`,
-  `BTS_E_ENGINE`, `BTS_E_CANCELLED`, `BTS_E_NOT_FOUND`, `BTS_E_RANGE`, `BTS_E_TIMEOUT`, …), `usage`, `not_available`
-  or `internal`. `error.message` is the core's message (`bts_last_error`) or the CLI's.
+  `BTS_E_ENGINE`, `BTS_E_CANCELLED`, `BTS_E_NOT_FOUND`, `BTS_E_RANGE`, `BTS_E_TIMEOUT`, …), `usage`, `not_available`,
+  `not_ready` (`check`, `retail check`), `confirm` (`retail install` and `uninstall` without `--yes`) or `internal`. `error.message` is the core's message (`bts_last_error`) or the CLI's.
 - When a run ended without completing (engine error, crash, stall, cancel), `result` still holds what is known (the
   run summary below), so a partial trace's frame count and the engine's error are both visible. After a `--timeout`
   it is `null`.
@@ -213,10 +214,132 @@ split's `delta_ms` equals `sr_delta_ms` when both runs finished (docs/core.md, C
 (x to the right, z upward) with the route, solid or coloured by a channel. Result: `record`, `level`, `png`, `colour`,
 `frames`.
 
-### render, retail
+### render
 
-Not available yet: `render` comes in phase 2 and `retail` in phase 3. Both fail with exit code 3 and
-`error.code` = `not_available`.
+Not available yet: `render` comes in phase 2. It fails with exit code 3 and `error.code` = `not_available`.
+
+### retail
+
+`btstudio retail` plays a record in the original game: `Player.exe` of a game copy with BML+ and the mod BTStudioIO,
+started hidden (docs/retail.md). Windows only; elsewhere the commands that start or change a copy fail with
+`BTS_E_UNSUPPORTED`.
+
+```
+btstudio retail check [--copy DIR] [--mod FILE]
+btstudio retail install [--copy DIR] [--mod FILE] [--yes]
+btstudio retail uninstall [--copy DIR] [--yes]
+btstudio retail play <file.tas> --level N [--copy DIR] [--mod FILE] [--verify] [--raw OUT] [--trace-text OUT]
+                     [--events OUT] [--visible] [--keep-focus] [--run-delay-ms N]
+```
+
+- **The game copy** is `--copy DIR`, else the user setting `retail.copy`. It is a Ballance folder the user prepared:
+  BallancePlayer, BML+, the 2002 `physics_RT.dll` and `Bin/Player.ini` with `FullScreen=0`. The Studio changes it
+  only by installing or removing `ModLoader/Mods/BTStudioIO.bmodp`.
+- **The mod** is `--mod FILE`, else the setting `retail.mod`, else the one beside the core library
+  (`mod/BTStudioIO.bmodp`), the engine rule of docs/core.md.
+
+**check** reads the copy and changes nothing. Result: `copy`, `ok` (every required item is OK), `player_version`,
+`bml_version`, `bml_supported` (the BML+ release the mod is built for), `mod_state` (`missing`, `installed` = the
+resolved build byte for byte, `other_build`), `mod_build`, `other_mods[]`, `conflicts[]` (mods that also drive the
+game: BallrainIO, TASSupport, BallanceTAS), `width`, `height`, `fullscreen`, `skip_opening` (from `Bin/Player.ini`;
+`null` when not set), `running_pid` (a `Player.exe` of this copy that runs now, else `null`), `items[]` (`id`,
+`path`, `required`, `state`: `ok`, `missing`, `wrong_hash` or `bad`, `detail`) and `mod` (the resolved mod, as
+`check`'s `engine` object). Exit 0 when `ok`; otherwise 1 with `error.code` `not_ready`, the whole result, and a
+message naming each required item that is not OK.
+
+**install** and **uninstall** ask first. Without `--yes` the result is the plan (`copy`, `plan`: the text of what
+would change, `changed` `false`), nothing changes, and the command exits 1 with `error.code` `confirm`. With `--yes`
+the plan is carried out and `changed` says whether the copy changed (installing the build that is already there
+byte for byte writes nothing). Both touch only
+`ModLoader/Mods/BTStudioIO.bmodp`, and both are refused (`BTS_E_BUSY`) while a `Player.exe` of the copy runs.
+Install is also refused, and its plan ends with a `Refused:` line saying why, when the mod would be of no use in the
+copy: no `ModLoader/Mods` folder or no `BuildingBlocks/BMLPlus.dll` (`BTS_E_NOT_FOUND`: BML+ is not installed), a BML+
+that is not the release this build of the mod is made for (it would not load), or a mod that also drives the game
+(BallrainIO, TASSupport, BallanceTAS: `BTS_E_NOT_READY`, as `play` refuses it). Installing the build that is already
+there byte for byte writes nothing and is not refused for these.
+
+**play** runs the copy check first. It refuses the run (exit 1, `BTS_E_NOT_READY`, the copy check as `result`) when
+a required item is missing or not usable as it is: no player, full screen, `Tweak.Overclock` on in `BML.cfg`,
+another BML+ release than the mod's, the mod not installed or another build of it, a mod that also drives the game,
+a missing game file. A required file with another hash is only a warning (`copy_warnings`), with the warnings of
+`Player.ini` (not 4:3, `SkipOpening=0`) and a problem with the record's own level file: the game plays with the
+copy's own files, the game checks `physics_RT.dll` itself when it starts, and `--verify` shows what a file changes.
+Then the game starts hidden, plays the whole record and stops at LevelFinish (after the SR timer's tail frames), at
+GameOver or at the end of the input. The game takes only the legacy edit (`--legacy-edit`) from the record's quirks;
+the other quirk options act on the headless run of `--verify`.
+
+| Field | Meaning |
+|---|---|
+| `record`, `tas`, `level`, `legacy_edit` | what was played |
+| `copy`, `player_version`, `bml_version`, `mod_build` | the game copy |
+| `engine_build` | the mod's build string, as the game started it |
+| `state` | `ended` or `failed` |
+| `end_reason` | as `sim`: `finish`, `gameover`, `input`, `error`, ... |
+| `frames`, `record_frames` | frames played (records written), frames in the record |
+| `finish_frame` | event number n of LevelFinish, `null` if the level was not finished |
+| `sr_ms`, `sr` | the SR timer at the end (tail frames included), as a double and as `m:ss.mmm` (truncated) |
+| `sr_at_finish` | the SR timer after the LevelFinish frame |
+| `sr_tail_frames` | frames the SR timer ran after LevelFinish |
+| `points`, `lives`, `life_bonus`, `level_bonus`, `followers`, `hs` | the game's own final HS and its parts; `null` while the mod does not read them |
+| `bml_hs` | BML+'s own HS counter |
+| `trace_hash` | the run's TraceHash (FNV-1a over frame and ball matrix, as the engines'); `null` unless `ended` |
+| `delta_mismatches`, `key_blocked_frames`, `fpu_restores` | the mod's checks: frames whose delta the game did not keep, frames where BML+ held the keyboard, picture frames after which the FPU state was restored; 0 in a good run |
+| `movement_check_0`, `rand_seed_0`, `cold_start` | the physics values read at frame 0, and whether they are a freshly started game's (4 and 3560118427), as when the references were recorded |
+| `menu_wait_ms` | how long the game waited at its main menu for the run |
+| `launch_s` | from the start of `Player.exe` to its main menu (the Studio's clock) |
+| `level_load_s`, `run_s`, `frames_per_second` | the mod's clock: the level load (to frame 0), the frames to the end, frames per second of `run_s` |
+| `wall_s` | from the start of the game to the end of the run |
+| `error` | why the run failed, `""` otherwise |
+| `copy_warnings[]` | the copy check's warnings that concern this run |
+| `raw`, `trace_text`, `events` | the files written |
+| `verify` | with `--verify`, below |
+
+- `--raw OUT`: every record, 392 bytes each (`bts_trace_record`), as `trace --raw` writes them.
+- `--trace-text OUT`: the SimTool `--tas-trace` line of every record with a ball: `n Ball_Wood m0 ... m11`, n = frame
+  + 1, each matrix float as `%.9g`, `\n` line ends; the form of the reference `trace.txt` files, so a run is compared
+  line by line. The run also has a line at n = LevelFinish, which the references do not.
+- `--events OUT`: the object `btstudio events` prints (`record`, `events[]`), one line of JSON.
+- The files are written also when the run fails, with the frames it played.
+- `--verify` runs the same record headless on `--backend` (default here `phys2002`, the physics the game has) while
+  the game plays, with `--engine` and `--game-root` as on every command, and compares the two runs
+  (`bts_retail_verify_traces`, docs/retail.md). `verify`: `backend`; `equal` (the ball, LevelFinish and both SR
+  values equal); `frames_compared`; `first_ball_difference` (n of the first frame whose ball differs bitwise: its
+  presence or one of the 12 matrix floats, or the first frame only one run played; `null`); `max_position_error`
+  (world units); `finish_equal`, `sr_equal`, `hash_equal`; `first_other_difference` and `other_field` (the first
+  frame and field where a secondary field differs: input, ball type, sector, Energy, SR, the state flags, and the IVP
+  fields where both runs have them; `null`); `headless` (the headless run's summary, as `sim`). A difference is a
+  result, not a failure: the command exits 0. It fails (exit 1) when the headless run did not complete.
+- A run that did not end normally (the game crashed, stalled, or refused the run) fails the command: exit 1,
+  `BTS_E_ENGINE`, the message says what happened and what to look at, and `result` holds what is known (`state`
+  `failed`, the frames played). The core's own refusals come before the game starts: `BTS_E_BUSY` (the copy's
+  `Player.exe` runs), `BTS_E_NOT_READY`, `BTS_E_NOT_FOUND`, `BTS_E_RANGE` (more than 131 072 frames). On `--timeout` the
+  game is stopped and the command fails with `BTS_E_TIMEOUT` and `result` `null`.
+- `--visible` shows the game window (to see a dialog it shows), `--keep-focus` stops the mod from handing the
+  foreground back, and `--run-delay-ms N` holds the run N ms at the main menu (diagnosis only; the recordings never
+  waited there).
+
+```
+$ btstudio retail play SR01_1_14_457_264.tas --level 1 --verify --trace-text sr01.txt
+...
+state: ended
+end_reason: finish
+frames: 20587
+finish_frame: 20587
+sr_ms: 74446.96898698807
+sr: 1:14.446
+sr_at_finish: 74439.39322948456
+sr_tail_frames: 3
+trace_hash: 9457cc005e379549
+cold_start: true
+launch_s: 2.6880491
+run_s: 1.9595494
+frames_per_second: 10506
+verify:
+  backend: phys2002
+  equal: true
+  frames_compared: 20587
+  ...
+```
 
 ### project
 
@@ -261,7 +384,7 @@ shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` remov
 `btstudio check [--backend B] [--probe] [--level N]` says whether the Studio can run here (docs/core.md "Engines and
 setup"). For each backend (`x87soft`, `phys2002`) it gives `ready` (the core's `bts_backend_ready`), `problems` (one
 string per reason when not ready), `engine` (`path`, `source`: `option`, `setting`, `bundled` or `none`, `exists`,
-`build_id` of a bundled engine, `setting`, `bundled_path`), `game_root`, and when a game folder is set
+`build_id` of a bundled engine, and of the retail mod whatever its source, `setting`, `bundled_path`), `game_root`, and when a game folder is set
 `game_check_ok` and `game_check[]` (`id`, `path`, `required`, `state`: `ok`, `missing` or `wrong_hash`, `detail`). A
 game folder that does not exist (or is a file) is one reason, not every file missing: `problems` says
 `the game folder DIR does not exist`, `game_check_error` the core's message, and `game_check[]` is empty.
@@ -272,6 +395,14 @@ and adds `probe` (`state`, `level`, `engine_build`, `proto_version`, `physics_sh
 `render` is the Game View's engine (resolved, and probed with `--probe` on the game folder given by `--game-root` or
 `BTS_GAME_ROOT` whatever the backend, as the GUI's Game View does, else `game_root.x87soft`); it does not count toward
 the exit status. `usable` is `ready`, and with `--probe` also a probe that reached LOADED.
+
+`retail` is the original game (`btstudio retail`): `mod` (the resolved mod, `--mod` else the setting `retail.mod`),
+and for the copy `--copy`, else the setting `retail.copy`, the fields of `retail check` (with `problems`, the
+required items that are not OK). Without a copy it says so in `problems` and `copy` is `null`. With `--probe` and a
+copy that can play, the game is started hidden to its main menu and asked to exit (`probe`: `state` `ok`, `failed` or
+`cancelled`, `level`, `engine_build`, `load_ms` from the start to the main menu, `total_ms` with the exit, and
+`error`); a copy that cannot play is not started. `usable` is that the copy can play, and with `--probe` also that the
+probe reached the main menu. It never counts toward the exit status.
 
 `--engine` and `--game-root` (and `BTS_ENGINE`, `BTS_GAME_ROOT`) apply to the backend `--backend` names, else to
 `x87soft`, as on every command. Exit status 0 only when `x87soft` is usable, and with `--backend` also that backend;

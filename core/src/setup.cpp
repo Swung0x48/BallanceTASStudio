@@ -1,6 +1,7 @@
 #include "setup.hpp"
 
 #include "hash.hpp"
+#include "retail.hpp"
 #include "settings.hpp"
 
 #include <algorithm>
@@ -149,16 +150,24 @@ void check_kind(int32_t kind) {
     if (kind < BTS_ENGINE_KIND_X87SOFT || kind > BTS_ENGINE_KIND_RENDER) fail(BTS_E_ARG, "unknown engine kind");
 }
 
+void check_any_kind(int32_t kind) {
+    if (kind != BTS_ENGINE_KIND_RETAIL) check_kind(kind);
+}
+
 std::string game_root_setting(int32_t kind) {
+    if (kind == BTS_ENGINE_KIND_RETAIL) return "retail.copy";
     return std::string("game_root.") + (kind == BTS_ENGINE_KIND_PHYS2002 ? "phys2002" : "x87soft");
 }
 
 ResolvedEngine resolve_engine(int32_t kind, const std::string& explicit_path, const fs::path& base_dir) {
-    check_kind(kind);
+    check_any_kind(kind);
     ResolvedEngine e;
     e.kind = kind;
-    e.setting = std::string("engine.") + kind_name(kind);
-    if (!base_dir.empty()) e.bundled = base_dir / "engine" / flavour(kind) / kEngineFile;
+    // The retail kind resolves the mod the same way (docs/retail-design.md 3.2): its setting and bundled place differ.
+    const bool retail = kind == BTS_ENGINE_KIND_RETAIL;
+    e.setting = retail ? std::string("retail.mod") : std::string("engine.") + kind_name(kind);
+    if (!base_dir.empty())
+        e.bundled = retail ? base_dir / "mod" / kModFileName : base_dir / "engine" / flavour(kind) / kEngineFile;
     std::error_code ec;
     // Absolute: an engine runs in its own scratch directory, where a relative path would point elsewhere.
     if (!explicit_path.empty()) {
@@ -180,6 +189,8 @@ ResolvedEngine resolve_engine(int32_t kind, const std::string& explicit_path, co
         }
     }
     e.exists = !e.path.empty() && fs::is_regular_file(e.path, ec);
+    // The mod carries its build id (it names it in HELLO), so it is known whatever the source.
+    if (retail && e.exists && e.build_id.empty()) e.build_id = mod_build_id(e.path);
     return e;
 }
 
@@ -189,6 +200,9 @@ ResolvedEngine resolve_engine(int32_t kind, const std::string& explicit_path) {
 }
 
 fs::path engine_or_fail(const ResolvedEngine& e) {
+    if (e.path.empty() && e.kind == BTS_ENGINE_KIND_RETAIL)
+        fail(BTS_E_NOT_FOUND, "no mod BTStudioIO: the setting " + e.setting + " is empty and there is no bundled mod at " +
+                                  (e.bundled.empty() ? std::string("(unknown)") : path_to_utf8(e.bundled)));
     if (e.path.empty())
         fail(BTS_E_NOT_FOUND, std::string("no ") + engine_label(e.kind) + " engine: the setting " + e.setting +
                                   " is empty and there is no bundled engine at " +

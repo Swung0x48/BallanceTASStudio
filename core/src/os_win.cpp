@@ -1,8 +1,10 @@
 #include "os.hpp"
 
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
+#include <cwctype>
 #include <atomic>
 #include <mutex>
 
@@ -50,10 +52,12 @@ std::string win_error(const char* what) {
 
 class WinProcess final : public Process {
 public:
-    explicit WinProcess(PROCESS_INFORMATION pi) : pi_(pi) {}
+    // job: a job object holding only this child, with kill-on-close (the SpawnOptions form), or null.
+    explicit WinProcess(PROCESS_INFORMATION pi, HANDLE job = nullptr) : pi_(pi), job_(job) {}
     ~WinProcess() override {
         CloseHandle(pi_.hThread);
         CloseHandle(pi_.hProcess);
+        if (job_) CloseHandle(job_);  // the last handle of the job: a child still running ends here
     }
     bool running() override { return WaitForSingleObject(pi_.hProcess, 0) == WAIT_TIMEOUT; }
     int exit_code() override {
@@ -73,6 +77,7 @@ public:
 
 private:
     PROCESS_INFORMATION pi_;
+    HANDLE job_ = nullptr;
 };
 
 class Overlapped {
@@ -214,6 +219,121 @@ std::unique_ptr<Process> spawn(const fs::path& exe, const std::vector<std::strin
         fail(BTS_E_IO, "cannot start " + path_to_utf8(exe) + " (Windows error " + std::to_string(err) + ")");
     return std::make_unique<WinProcess>(pi);
 }
+
+std::unique_ptr<Process> spawn(const fs::path& exe, const std::vector<std::string>& args, const SpawnOptions& options) {
+    std::wstring cmd;
+    append_arg(cmd, exe.wstring());
+    for (const auto& a : args) append_arg(cmd, widen(a));
+
+    // This process's environment with the options' variables put in place of any of the same name. Windows compares
+    // variable names without case; the block is sorted that way, as CreateProcess documents it.
+    auto upper = [](std::wstring v) {
+        for (auto& c : v) c = static_cast<wchar_t>(std::towupper(c));
+        return v;
+    };
+    std::vector<std::pair<std::wstring, std::wstring>> vars;  // name, "name=value"
+    if (wchar_t* block = GetEnvironmentStringsW()) {
+        for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
+            std::wstring entry = p;
+            size_t eq = entry.find(L'=', 1);  // the "=C:=..." entries (a drive's current folder) start with '='
+            vars.emplace_back(upper(entry.substr(0, eq)), entry);
+        }
+        FreeEnvironmentStringsW(block);
+    }
+    for (const auto& [name, value] : options.env) {
+        std::wstring key = upper(widen(name));
+        std::erase_if(vars, [&](const auto& v) { return v.first == key; });
+        if (!value.empty()) vars.emplace_back(key, widen(name) + L"=" + widen(value));
+    }
+    std::stable_sort(vars.begin(), vars.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::wstring env;
+    for (const auto& v : vars) env += v.second + L'\0';
+    env += L'\0';
+
+    // The job is made before the child and the child joins it while suspended, so no instant of the child's life is
+    // outside it; the job handle is not inheritable and lives in the Process.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) fail(BTS_E_IO, win_error("CreateJobObject"));
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
+        std::string e = win_error("SetInformationJobObject");
+        CloseHandle(job);
+        fail(BTS_E_IO, e);
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = options.hidden ? SW_HIDE : SW_SHOWNORMAL;
+    PROCESS_INFORMATION pi{};
+    BOOL ok = CreateProcessW(exe.wstring().c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                             CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED, env.data(),
+                             options.cwd.empty() ? nullptr : options.cwd.wstring().c_str(), &si, &pi);
+    if (!ok) {
+        DWORD err = GetLastError();
+        CloseHandle(job);
+        fail(BTS_E_IO, "cannot start " + path_to_utf8(exe) + " (Windows error " + std::to_string(err) + ")");
+    }
+    if (!AssignProcessToJobObject(job, pi.hProcess)) {
+        std::string e = win_error("AssignProcessToJobObject");
+        TerminateProcess(pi.hProcess, 0xDEAD);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        CloseHandle(job);
+        fail(BTS_E_IO, e);
+    }
+    auto process = std::make_unique<WinProcess>(pi, job);
+    ResumeThread(pi.hThread);
+    return process;
+}
+
+std::vector<uint64_t> processes_of(const fs::path& exe) {
+    std::vector<uint64_t> pids;
+    std::error_code ec;
+    if (!fs::is_regular_file(exe, ec)) return pids;
+    const std::wstring name = exe.filename().wstring();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return pids;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof pe;
+    for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe)) {
+        if (_wcsicmp(pe.szExeFile, name.c_str()) != 0) continue;
+        // Read only: the process's image path, compared as a file (8.3 names, links and case do not matter).
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+        if (!h) continue;
+        std::wstring path(32768, L'\0');
+        DWORD n = static_cast<DWORD>(path.size());
+        if (QueryFullProcessImageNameW(h, 0, path.data(), &n)) {
+            path.resize(n);
+            if (fs::equivalent(fs::path(path), exe, ec)) pids.push_back(pe.th32ProcessID);
+        }
+        CloseHandle(h);
+    }
+    CloseHandle(snap);
+    return pids;
+}
+
+std::string file_version(const fs::path& file) {
+    DWORD ignored = 0, size = GetFileVersionInfoSizeW(file.wstring().c_str(), &ignored);
+    if (!size) return "";
+    std::vector<uint8_t> data(size);
+    if (!GetFileVersionInfoW(file.wstring().c_str(), 0, size, data.data())) return "";
+    struct Lang {
+        WORD lang, codepage;
+    }* langs = nullptr;
+    UINT len = 0;
+    if (!VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&langs), &len) ||
+        len < sizeof(Lang))
+        return "";
+    wchar_t key[64];
+    swprintf(key, 64, L"\\StringFileInfo\\%04x%04x\\FileVersion", langs[0].lang, langs[0].codepage);
+    wchar_t* value = nullptr;
+    if (!VerQueryValueW(data.data(), key, reinterpret_cast<void**>(&value), &len) || !len) return "";
+    std::wstring w(value, wcsnlen(value, len));
+    return path_to_utf8(fs::path(w));
+}
+
+uint64_t current_pid() { return GetCurrentProcessId(); }
 
 std::unique_ptr<Channel> create_channel(const std::string& unique, const fs::path&) {
     return std::make_unique<PipeChannel>(unique);

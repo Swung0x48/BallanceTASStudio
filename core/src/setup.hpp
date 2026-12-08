@@ -17,10 +17,14 @@ struct ResolvedEngine {
     bool exists = false;
     std::string setting;    // "engine.<kind>"
     fs::path bundled;       // <base>/engine/<flavour>/BallanceMMOSimTool[.exe], whether or not it is there
-    std::string build_id;   // BUILD_ID beside a bundled engine, first line
+    std::string build_id;   // BUILD_ID beside a bundled engine, first line; the retail mod's id from any source
 };
 
-void check_kind(int32_t kind);
+// The mod's file name, in a game copy's ModLoader/Mods and beside the core (<core dir>/mod/).
+inline constexpr const char* kModFileName = "BTStudioIO.bmodp";
+
+void check_kind(int32_t kind);      // an engine kind: x87soft, phys2002, render
+void check_any_kind(int32_t kind);  // also BTS_ENGINE_KIND_RETAIL (the mod and the game copy)
 // The one engine rule: explicit path > the setting engine.<kind> when not empty > the bundled engine under base_dir.
 // Takes the settings lock itself.
 ResolvedEngine resolve_engine(int32_t kind, const std::string& explicit_path, const fs::path& base_dir);
@@ -28,7 +32,7 @@ ResolvedEngine resolve_engine(int32_t kind, const std::string& explicit_path, co
 ResolvedEngine resolve_engine(int32_t kind, const std::string& explicit_path);
 // The path to start; throws BTS_E_NOT_FOUND naming the setting and the bundled path when nothing resolves.
 fs::path engine_or_fail(const ResolvedEngine& e);
-// The setting game_root.<backend> for a kind (the render engine uses the x87-soft game copy).
+// The setting game_root.<backend> for a kind (the render engine uses the x87-soft game copy; retail: retail.copy).
 std::string game_root_setting(int32_t kind);
 
 // The game folder check (docs/core.md "The game folder check").

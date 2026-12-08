@@ -1,5 +1,7 @@
 #include "engine.hpp"
 
+#include "bts_retail.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -183,10 +185,13 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
                 fail(BTS_E_ENGINE, "engine speaks protocol " + std::to_string(hello.proto_version) + ", the core " +
                                        std::to_string(BTS_PROTO_VERSION));
             if (!(hello.engine_flags & spec_.backend_flag))
-                fail(BTS_E_ENGINE, std::string("engine is not the requested backend: ") + hello.build);
+                fail(BTS_E_ENGINE, std::string(retail() ? "the game's mod is not the Studio's retail mod: "
+                                                        : "engine is not the requested backend: ") + hello.build);
             hello.physics_sha256[sizeof hello.physics_sha256 - 1] = 0;
-            if (spec_.backend_flag == BTS_ENGINE_PHYS2002 && std::strcmp(hello.physics_sha256, kPhys2002Sha256) != 0)
-                fail(BTS_E_ENGINE, std::string("the engine's physics_RT.dll is not the 2002 one (sha256 ") +
+            if ((spec_.backend_flag & (BTS_ENGINE_PHYS2002 | BTS_ENGINE_RETAIL)) &&
+                std::strcmp(hello.physics_sha256, kPhys2002Sha256) != 0)
+                fail(BTS_E_ENGINE, std::string(retail() ? "the game copy's" : "the engine's") +
+                                       " physics_RT.dll is not the 2002 one (sha256 " +
                                        (hello.physics_sha256[0] ? hello.physics_sha256 : "none") + ")");
             {
                 std::lock_guard lock(mutex_);
@@ -202,6 +207,7 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
             if (payload.size() < sizeof l) fail(BTS_E_ENGINE, "short LOADED");
             std::memcpy(&l, payload.data(), sizeof l);
             l.error[sizeof l.error - 1] = 0;
+            if (!l.ok && retail()) fail(BTS_E_ENGINE, std::string("the mod BTStudioIO refused the run: ") + l.error);
             if (!l.ok) fail(BTS_E_ENGINE, std::string("the engine could not load level ") + std::to_string(key_.level) +
                                               ": " + l.error);
             loaded_ = true;
@@ -244,7 +250,14 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
             break;
         }
         default:
-            push([&](EngineOutput& o) { o.logs.emplace_back(2, "unknown engine message " + std::to_string(type)); });
+            if (type >= BTS_MSG_RETAIL_FIRST && type <= BTS_MSG_RETAIL_LAST) {
+                push([&](EngineOutput& o) { o.extra.emplace_back(type, std::move(payload)); });
+                break;
+            }
+            push([&](EngineOutput& o) {
+                o.logs.emplace_back(2, (retail() ? "the mod sent an unknown message " : "unknown engine message ") +
+                                           std::to_string(type));
+            });
     }
 }
 
@@ -279,7 +292,7 @@ void Engine::work() {
         error = e.what();
     }
     if (!error.empty()) {
-        if (process_) error += " (engine log: " + path_to_utf8(scratch_ / "engine.log") + ")";
+        if (process_ && !retail()) error += " (engine log: " + path_to_utf8(scratch_ / "engine.log") + ")";
         // Decided under one lock with start_run: a run given after this point gets its DONE there.
         bool had_run;
         {
@@ -306,10 +319,9 @@ void Engine::work() {
         if (!clean) process_->kill();
     }
     channel_.reset();
-    if (!failed_) {
-        std::error_code ec;
-        fs::remove_all(scratch_, ec);
-    }
+    std::error_code ec;
+    if (!failed_) fs::remove_all(scratch_, ec);
+    else if (retail()) fs::remove(scratch_, ec);  // nothing to keep: the game logs into its copy, and only if empty
     worker_done_ = true;
     signal_->notify();
 }
@@ -321,15 +333,22 @@ void Engine::run_engine() {
     if (!spec_.game_root.empty()) args.insert(args.end(), {"--root", path_to_utf8(spec_.game_root)});
     args.insert(args.end(), spec_.extra_args.begin(), spec_.extra_args.end());
     if (stop_) return;
-    process_ = os::spawn(spec_.exe, args, scratch_, scratch_ / "engine.log");
+    if (retail()) {
+        os::SpawnOptions so{spec_.cwd, spec_.env, spec_.hidden};
+        so.env.insert(so.env.end(), {{BTS_RETAIL_ENV_PIPE, channel_->name()}, {BTS_RETAIL_ENV_SHM, shm_->name()}});
+        process_ = os::spawn(spec_.exe, {}, so);
+    } else {
+        process_ = os::spawn(spec_.exe, args, scratch_, scratch_ / "engine.log");
+    }
+    pid_ = process_->pid();
 
     auto exited = [&](const std::string& when) {
         int code = process_->exit_code();
         char hex[16];
         std::snprintf(hex, sizeof hex, "0x%08X", static_cast<unsigned>(code));
         // Negative codes are Windows exception codes (0xC0000005 is an access violation): shown in hex.
-        std::string text = "engine exited with code " + (code < 0 ? std::string(hex) : std::to_string(code)) + " " + when;
-        if (!hello_ && spec_.game_root.empty()) text += "; no game root was given";
+        std::string text = who() + " exited with code " + (code < 0 ? std::string(hex) : std::to_string(code)) + " " + when;
+        if (!hello_ && spec_.game_root.empty() && !retail()) text += "; no game root was given";
         fail(BTS_E_ENGINE, text);
     };
     auto deadline = Clock::now() + std::chrono::milliseconds(spec_.load_timeout_ms);
@@ -338,7 +357,7 @@ void Engine::run_engine() {
         if (!process_->running()) exited("before it connected");
         if (stop_) return;
         if (Clock::now() > deadline)
-            fail(BTS_E_ENGINE, "engine did not connect within " + std::to_string(spec_.load_timeout_ms) + " ms");
+            fail(BTS_E_ENGINE, who() + " did not connect within " + std::to_string(spec_.load_timeout_ms) + " ms");
     }
     auto wait_for = [&](const char* what, auto pred) {
         while (!pred()) {
@@ -350,7 +369,7 @@ void Engine::run_engine() {
             if (pred()) break;
             if (!process_->running()) exited(std::string("while waiting for ") + what);
             if (Clock::now() > deadline)
-                fail(BTS_E_ENGINE, std::string("engine timed out waiting for ") + what);
+                fail(BTS_E_ENGINE, who() + " timed out waiting for " + what);
         }
         return true;
     };
@@ -420,13 +439,15 @@ void Engine::run_engine() {
                 if (caught) push([](EngineOutput& o) { o.caught_up = true; });
             }
         }
-        // The stall clock runs only while the engine owes something, so a live run may wait for input for any time.
-        bool outstanding = seen_records_ < input || cancel_sent;
+        // The stall clock runs only while the engine owes something, so a live run may wait for input for any time. A
+        // batch run owes its DONE until it comes, even with every record in: the retail game plays its SR tail and
+        // reads its results after the last record, and may hang or sit in a hidden dialog there.
+        bool outstanding = !live || seen_records_ < input || cancel_sent;
         if (!outstanding || seen_records_ + seen_event_bytes_ != before) last_progress = Clock::now();
         if (ms_since(last_progress) > spec_.stall_timeout_ms) {
             process_->kill();
             copy_shared();
-            fail(BTS_E_ENGINE, "engine made no progress for " + std::to_string(spec_.stall_timeout_ms) +
+            fail(BTS_E_ENGINE, who() + " made no progress for " + std::to_string(spec_.stall_timeout_ms) +
                                    " ms and was killed (PID " + std::to_string(process_->pid()) + ")");
         }
         // Records accumulate in the shared block; collecting them every millisecond or so is enough.

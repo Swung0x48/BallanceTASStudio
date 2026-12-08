@@ -3,8 +3,13 @@
 Status: design of 2026-12-08, first written against `cfe9374`, revised against HEAD `3059f30` after two code reviews.
 Step S0 (section 9) is built: `proto/bts_retail.h`, `scripts/retail_copy.py`, `docs/retail.md`. Where S0 found the
 code different from the text, the text below was corrected and says so ("S0:"). Step S1 (the mod, `mod/`) is built
-and was run live on SR01 (`docs/retail.md`, "First live result"); its corrections say "S1:". The rest is not
-built. Read-only
+and was run live on SR01 (`docs/retail.md`, "First live result"); its corrections say "S1:". Step S2 (the core's
+launcher, copy check, install and batch handle, `core/src/retail.*`) is built and played SR01 once through the core
+(`docs/retail.md`, "First run through the core"); its corrections say "S2:". Steps S3 (the CLI) and S8a (verify,
+core and CLI) are built and played SR01 and SR11 through `btstudio retail play --verify` (`docs/retail.md`, "First runs
+through the command line"); their corrections say "S3:" and "S8a:". Step S4 (`scripts/gate_retail.py`) ran the
+11.2 gate on 2026-12-08 and it passes, 32 of 32 judged records with 3 of 3 runs each (`docs/retail.md`, "The first
+gate"); its corrections say "S4:". The rest is not built. Read-only
 inputs: `docs/design.md` (8, 10, 11, 17, 18, 19), `docs/engine.md`,
 `proto/bts_proto.h`, `core/src/{engine,view,os_win,setup}.cpp`, `engine/host/studio_host.cpp`,
 `engine/host/x86p2002/*`, `engine/build/build_engine.py`, `scripts/package.py`, `scripts/gate_reference.py`,
@@ -108,7 +113,7 @@ These come from reading the files named. Section 12 lists them again as edits to
 | Render and x87 | Around every drawn frame the mod saves the x87 control word and MXCSR before rendering. At the next frame's time-PreProcess hook it restores them, counting a restore when they changed. | The references never rendered during the level (BallrainIO skips render from PreLoadLevel on). If D3D8 changed the precision on a drawn frame, a drawn run would leave the references (design 18, first risk). Restoring the words makes a drawn run's FPU state equal to a skipped one's. Gate S6c checks the effect. |
 | Frame rate | The mod sets `CK_FRAMERATE_FREE` at `OnLoad` and checks the time manager's limit option at every F1, setting it again when it differs. | BML+ 0.3.14 re-applies its `UnlockFrameRate` setting at level init (`v0.3.14:src/Mods/BMLMod.cpp`, `OnChange \| OnLevelInit`), which would cap a copy whose setting is 0 mid-run. This affects speed only: the injected delta wins over the real one. |
 | Waits | A run without `BTS_RUN_WAIT_FOR_INPUT` (batch, the gate) waits with `WaitForMultipleObjects` only, as BallrainIO 0.3.1 did (`Agent.cpp` `AgentWaitAction`, the path without a banner frame). A paced run (`WAIT_FOR_INPUT`) also calls `PeekMessage(PM_NOREMOVE)` every 100 ms, as BallrainIO 0.3.5's play tool does. S1: the mod's pipe is a synchronous client handle (the host's `studio_ipc` form), which cannot be waited on, so every wait (LOAD, M1, the ended state, missing input) polls: `PeekNamedPipe`, the parent's handle and the block's counters, with `Sleep(1)` between. No message is peeked or dispatched in these waits, so a batch run still never pumps messages; only the paced input wait peeks every 100 ms. | `PeekMessage` delivers pending sent messages to the game's window procedure, which the references never did. A paced run needs it: a thread that never pumps blocks every broadcast `SendMessage` from other programs. Gate S6 checks that a paced run's records equal the batch run's. |
-| Copy changes | The Studio writes only `ModLoader/Mods/BTStudioIO.bmodp`, and only after asking. Everything else (`Player.ini`, `BML.cfg`, the splash, other mods, BML+ itself) stays unchanged. The frame-rate unlock and the mute are done in the mod through CK calls. S1: BML+ 0.3.14 itself rewrites `ModLoader/Configs/BML.cfg` in its own format on its first start in a copy that held 0.3.12's file (seen in `copy-0314`; the values, `UnlockFrameRate 1`, `Overclock 0` and `FixLifeBallFreeze 1` among them, were kept). The Studio does not cause it. | This is the maintainer's rule. A CLI cannot ask, so `retail install` prints the plan and changes nothing without `--yes`. |
+| Copy changes | The Studio writes only `ModLoader/Mods/BTStudioIO.bmodp`, and only after asking. Everything else (`Player.ini`, `BML.cfg`, the splash, other mods, BML+ itself) stays unchanged in content. retail-fixall0: the game itself rewrites `Bin/Player.ini` (the same bytes) and BML+ `ModLoader/ImGui.ini` and `ModLoader/Configs/BML.cfg` at every start, so their file times change (checked by the independent check's before/after snapshots of `copy-0314`). The frame-rate unlock and the mute are done in the mod through CK calls. S1: BML+ 0.3.14 itself rewrites `ModLoader/Configs/BML.cfg` in its own format on its first start in a copy that held 0.3.12's file (seen in `copy-0314`; the values, `UnlockFrameRate 1`, `Overclock 0` and `FixLifeBallFreeze 1` among them, were kept). The Studio does not cause it. | This is the maintainer's rule. A CLI cannot ask, so `retail install` prints the plan and changes nothing without `--yes`. |
 | Inert mod | Without `BTS_RETAIL_PIPE` in its environment, the mod installs no hook, edits no script, writes nothing and logs one line. | A user who starts the game by hand sees the plain game. |
 
 ## 3. The mod: BTStudioIO
@@ -133,8 +138,10 @@ mod/
                             engine/host/x86p2002/phys2002.cpp (S1 takes the clock part; S5 the rest)
     phys_patch.cpp          the RVA 0x28E1 bounded read, with byte check (site and bytes from phys2002.cpp kPatches;
                             the call target is rewritten for the retail CK2: a thiscall shim taking the retail
-                            CKBehavior that copies at most 4 bytes of local 2 through GetLocalParameterReadDataPtr;
-                            the host's S_Behavior shim sits over the Ballanced classes and cannot be reused)
+                            CKBehavior that copies at most 4 bytes of local 2; S1: like the host's
+                            S_Behavior::GetLocalIntValue it reads GetDataSize, then GetLocalParameterValue or GetValue
+                            into a buffer, then copies 4 bytes; the host's shim sits over the Ballanced classes and
+                            cannot be reused)
     capture.cpp             back buffer -> view block (S6)
     fpu.cpp                 x87 control word and MXCSR save and restore (S6)
     focus.cpp               foreground hand-back (ported from BallrainIO.cpp ReturnForeground)
@@ -344,7 +351,7 @@ Command line: none. The working directory is `<copy>/Bin`. Section 6 describes t
 | CANCEL, `cancel_run_id` | Checked before every frame and while waiting, as in the host. |
 | DONE (mod -> core) | `frames_played` = records written; `finish_frame` = n of the LevelFinish frame (index + 1); `sr_ms` = the double SR including the tail; `trace_hash` = the host's FNV-1a over `frame` and `ball_matrix` (`studio_host.cpp` `fill`), so a retail hash equals a headless one when the ball records agree. |
 | LOG (mod -> core) | The mod's lines. They also go to BML's `ModLoader.log` through the shell. |
-| LEVEL | Not sent in the first steps. `BTS_LOAD_EXPORT_LEVEL` is refused, `ball_name` and `contacts[].other` are `0xFFFFFFFF`, and the Studio takes level data from its headless session. A port of `Host::export_level` (S5c) is optional. |
+| LEVEL | Not sent in the first steps. `BTS_LOAD_EXPORT_LEVEL` is refused, `ball_name` is `0xFFFFFFFF` (S1: `contacts[].other` stays 0, as in the host's records; 3.1), and the Studio takes level data from its headless session. A port of `Host::export_level` (S5c) is optional. |
 | BYE (core -> mod) | The mod calls `ExitGame()` (BML). The core kills the process by its handle if it has not exited after 3 s (the existing `Engine::work` rule, which applies only after LOADED; before LOADED the core kills at once). |
 
 ### 4.3 LOAD fields in retail
@@ -516,9 +523,11 @@ loop (`studio_host.cpp`: `while (host.sr_running() && tail_frames < sr_tail)`):
 
 ### 5.5 Ended state, failures, exit
 
-- **Ended:** every later time-PreProcess hook blocks as M1 does: the pipe for BYE or RUN (DONE ERROR), the parent,
-  and, in a paced run, the message peek. The game stays frozen on its last frame, and the view block keeps the last
-  picture.
+- **Ended:** every later time-PreProcess hook blocks as M1 does: the pipe for BYE or RUN (DONE ERROR) and the parent.
+  The game stays frozen on its last frame, and the view block keeps the last picture. S1: this wait never peeks
+  messages, in a paced run either (only the missing-input wait of F2 peeks every 100 ms, section 2 "Waits"); so a
+  paced session held in the ended state does not pump messages for as long as it is held, which blocks other
+  programs' broadcast `SendMessage` (for S6).
 - **`OnPreResetLevel` / `OnPreExitLevel` while playing:** end with ERROR "the level was reset/exited". Nothing in a
   record should cause either.
 - **Pipe closed or parent gone:** `ExitGame()`; if the process still runs 2 s later, `TerminateProcess` on its own
@@ -589,6 +598,48 @@ loop (`studio_host.cpp`: `while (host.sr_running() && tail_frames < sr_tail)`):
   build and ship).
 - **Sound:** the mod mutes through the CK sound manager (5.1). The OS-level per-process mute (Ballrain `audio.py`)
   is not used: Windows remembers that setting per executable path, so it would persist on the user's own copy.
+
+S2 as built:
+- `os::spawn(exe, args, SpawnOptions)` with `SpawnOptions{cwd, env, hidden}`: `env` replaces variables of the same
+  name (case ignored; the block sorted that way) and an empty value removes one, so the core passes
+  `BTS_RETAIL_VIEW_SHM` empty for a batch run (a stale value in the Studio's own environment is not inherited). The
+  child is created suspended, assigned to its job, then resumed; the job handle is owned by the `Process` (closing it
+  ends the child). `os::processes_of(exe)` (Toolhelp plus `QueryFullProcessImageNameW`, compared with
+  `fs::equivalent`), `os::file_version` (`GetFileVersionInfoW`; the core links `version`) and `os::current_pid` are
+  new. POSIX: the spawn form throws `BTS_E_UNSUPPORTED`, the others return nothing.
+- `EngineSpec` gains `launch` (`Launch::host` | `Launch::retail`), `cwd`, `env`, `hidden`. The worker adds
+  `BTS_RETAIL_PIPE` and `BTS_RETAIL_SHM` itself (only it knows the names). The backend flag is `BTS_ENGINE_RETAIL`;
+  the HELLO hash check runs for PHYS2002 or RETAIL. Texts: the subject is "the game" instead of "engine", no
+  `(engine log: ...)` suffix and no "no game root was given" for retail, and LOADED `ok` 0 reads "the mod BTStudioIO
+  refused the run: <reason>". `EngineOutput::extra` holds the retail messages in order; `Engine::pid()` is new.
+- Preflight: also refuses a conflicting mod (Q5's default) and `FullScreen` other than 0 in `Bin/Player.ini`, before
+  the start. The installed mod is "the resolved build" when it is byte-equal (sha256) to the resolved file.
+- The core's reads never block on the pipe: `Engine::pump` peeks (`PeekNamedPipe`) and reads only what is there, and
+  writes are overlapped on the server end, so no read is pending while it writes.
+- Focus, measured once (SR01, `docs/retail.md`): no visible window, but a (hidden) window of the game held the
+  foreground in 8 of 81 samples taken about every 50 ms from the start to DONE. The hand-back from `OnLoad` and every
+  100 ms does not prevent it; the options above are open.
+- Review of S2: the stall rule above was narrower in the code than here. The clock ran only while records were owed,
+  so a batch run whose every input frame had its record and whose game then hung or sat in a dialog (the SR tail, the
+  end of input, the RESULT reads) was never ended. Now a run without `WAIT_FOR_INPUT` owes its DONE until it comes
+  (`Engine::run_engine`), as the "Crash or dialog" rule says. So the mod must send DONE within the stall timeout of
+  its last record or event: the SR tail writes no record, and the HS readout (S5) and RESULT must fit there too. A
+  failed retail run's scratch folder is removed (it is empty: the game writes nothing there).
+- Review of S2, focus timed: two more SR01 runs put the game in front in one stretch each, 1075 to 1571 ms and 890
+  to 1325 ms after the start, while the mod's own clock (started in `OnLoad`) places its start at about 1344 and
+  1102 ms (the core's LOADED time minus the mod's `ms_to_loaded`). So the steal begins 0.2 to 0.27 s before the mod
+  is loaded: the first option above, a hook installed by the mod, cannot cover that part. What is left is a
+  Studio-side measure around the launch or the no-focus launcher. `LockSetForegroundWindow` works only for the
+  foreground process (a CLI in a terminal is not one), so it cannot be tested from the test runner. To be settled
+  before S4's starts.
+- S4: not settled; the gate's 111 starts (and 14 more in its arms) were made with it. Every start held the
+  foreground for 7 to 11 samples at 50 ms (882 of 14 967 samples in the gate), and no window of the game was ever
+  visible. The machine's foreground lock timeout is not 0 (`SPI_GETFOREGROUNDLOCKTIMEOUT` reads 2147483647), so the
+  foreground lock is in force and the steal is not explained by that setting. Still open, with the options above, before S6 relaunches the game while a
+  user types.
+- The independent check `retail-verify0`: in 15 gate starts the game held the foreground in 7 to 8 samples (about
+  0.35 to 0.4 s) in 4 and in 0 samples in the other 11; in its other starts 6 to 8 samples each. No window was
+  visible. So the steal does not happen at every start; what decides it is not known. Still open before S6.
 
 ## 7. The core `retail` module and C API
 
@@ -686,7 +737,32 @@ BTS_API bts_status bts_retail_verify_traces(const bts_trace* retail, const bts_t
 ```
 
 S2 declares the whole section and writes every `api.cpp` wrapper. `bts_retail_verify_traces` is a stub returning
-`BTS_E_UNSUPPORTED` in `retail_verify.cpp` until S8a.
+`BTS_E_UNSUPPORTED` in `retail_verify.cpp` until S8a. S8a: built (8.3 "S8a as built"); the comments of the struct's
+fields in `btstudio.h` say n for both differences and name the secondary fields.
+
+S2 as built (`core/include/btstudio/btstudio.h`, section "Retail"; the code wins):
+- `bts_retail_result(...)` is `bts_retail_get_result(...)`: the design's name is the wire struct's
+  (`proto/bts_retail.h`), and C has one namespace for both.
+- `bts_retail_copy_check(copy, mod_path, items, count, info)` takes the mod to compare with; `info` may be NULL and
+  gains `mod_build`. `bts_retail_status` gains a `reserved` int after `launches`; `bts_retail_run_result` gains
+  `ms_load` and a `reserved` int; `bts_retail_verify` puts the three `*_equal` ints first. The copy and install calls
+  read without Windows; the others return `BTS_E_UNSUPPORTED` there.
+- `bts_game_item_state` gains `BTS_GAME_ITEM_BAD` (3) for the kind-3 items that are present but not usable (full
+  screen, Overclock, another mod build, an unsupported BML+, a conflicting mod) and for warnings (not 4:3,
+  `SkipOpening=0`, with `required` 0). The item ids are listed in `docs/core.md` "Retail". A missing `BML.cfg` is OK
+  (BML+ 0.3.14's default is `Overclock` off, `GameplayTweaks::InitConfig`).
+- `set_target`: `BTS_RETAIL_FOLLOW` returns `BTS_E_UNSUPPORTED` until S6; without `TO_END` it is `BTS_E_ARG`. A
+  record above `kRetailMaxFrames` (131 072, section 14) or empty is `BTS_E_RANGE`, one without a level 1..13
+  `BTS_E_ARG`; a preflight refusal is returned at once (`BTS_E_BUSY` copy in use, `BTS_E_NOT_READY` mod or copy not
+  ready, `BTS_E_NOT_FOUND` no `Player.exe`) and is also the FAILED state's message. The same record, version and
+  retail key again do nothing; another waits for the previous process to end, then starts.
+- States as built: LAUNCHING to LOADED, MENU from LOADED to the first record, FAST_FORWARD while records come (batch),
+  ENDED, FAILED. `bts_retail_poll`'s headless session is not read yet (S8a).
+- Review of S2: `bts_retail_open` refuses a picture size other than 0 x 0 with `BTS_E_UNSUPPORTED` until S6 (one that
+  is not 4:3 stays `BTS_E_ARG`); before, it was accepted and not used. The core's checks of what the mod sends (its
+  protocol version, a message too short or too long, a DONE for another run, counters past the block) read, in the
+  retail failure text, as faults of the mod in the game copy with "install the mod that came with this Studio" as the
+  remedy, not in the engine's wording.
 
 Behaviour of `set_target`, following `bts_view::set_target`:
 - **Another record, or a level, legacy-edit or tail change:** retire the process and launch a new one.
@@ -775,9 +851,34 @@ btstudio retail play <file.tas> --level N [--copy DIR] [--legacy-edit on|off] [-
 - `--verify` (S8a) also runs the record on the configured headless backend (default `phys2002`) and adds the
   `bts_retail_verify` fields.
 - `--run-delay-ms` is for the delayed-RUN arm only.
+- retail-fixall0: `install` is refused (and its plan says why) without BML+, with a BML+ release other than the mod
+  build's, or with a conflicting mod in the copy; not when the same bytes are already installed (nothing is
+  written). Uninstall is never refused for these. A copy holding a rebuild of the same sources (same id, other bytes:
+  the mod is not byte-reproducible) is named so instead of with the same id twice. The `mod` object's `build_id` is
+  read from the mod file whatever its source (it was set only for a bundled mod).
 - Exit codes: those of `cli.md`. Code 3 is retired for `retail`. The dispatcher's special case that calls
   `cmd_retail` with an empty `Args` before parsing (`cli/commands.cpp` `run_command`) goes; `retail` parses its
   subcommand and options like the other commands.
+
+S3 as built (`cli/commands.cpp`, `docs/cli.md` "retail"; the code wins):
+- `retail check` and `retail play` also take `--mod FILE` (the copy check compares the installed mod with it).
+  `retail check` exits 1 with `error.code` `not_ready` when the copy is not `ok`; `install` and `uninstall` without
+  `--yes` exit 1 with `confirm` and the plan as the result. The uninstall plan is composed by the CLI from the copy
+  check (the core has no plan call for it).
+- `retail play` runs the copy check first and refuses a run for a required item that is missing or `bad`; a required
+  item with another hash is a warning (`copy_warnings`), with `Player.ini`'s warnings and the record's own level file.
+  Without this the fake player's synthetic copy (made-up 2002 DLLs) could not be played in the tests, and the mod
+  checks `physics_RT.dll` itself (B4).
+- Quirk options are accepted: the game takes only the legacy edit, the others set the record for `--verify`'s
+  headless run.
+- The times are `launch_s` (the core's clock, spawn to LOADED), `level_load_s` (`ms_load`), `run_s` (`ms_run`),
+  `frames_per_second` and `wall_s`, not `launch_s, loaded_s, run_s`; `hs` and its parts are `null` while the mod
+  reads none (-1), and `cold_start` is the "cold" mark.
+- `--events` writes the object `btstudio events` prints (one line of JSON).
+- `--verify` runs the headless record while the game plays; a difference exits 0 (`verify.equal` false).
+- `btstudio check` got its retail entry here, ahead of S9's CLI part: `--copy` and `--mod`, the copy check, and with
+  `--probe` a start to LOADED and BYE through the retail handle (a one-frame record whose RUN is held back by
+  `run_delay_ms`), with no new core call. It never counts toward check's exit status.
 
 ### 8.2 GUI (later steps)
 
@@ -825,6 +926,16 @@ btstudio retail play <file.tas> --level N [--copy DIR] [--legacy-edit on|off] [-
   - decorations;
   - `ball_name` and partner indices;
   - anything `rand()` drives.
+- S8a as built (`core/src/retail_verify.cpp`): the BALL flag and the matrix are compared where both runs have a
+  ball, and a frame only one run played is a ball difference (n = the shorter run's frames + 1). LevelFinish is a
+  trace's `finish_frame`, else its first LEVEL_FINISH event (a standalone trace has no run end; `compare.cpp` does the
+  same). The SR at LevelFinish is each run's LevelFinish record's `sr_ms`, which equals RESULT's `sr_at_finish` (SR01
+  and SR11 live). The secondary groups, in the order reported: `delta_ms`, `keys`, `game_time_ms`, `ball_type`,
+  `sector`, `points`, `lives`, `life_bonus`, `sr_ms`, the flags INGAME, PAUSED, FINISHED and SR_RUNNING; with
+  BTS_TF_IVP on both sides `ivp_time` (frame 0's left out), `psi_count`, `psis_this_frame`, `ivp_pos`, `ivp_quat`,
+  `velocity`, `angular_velocity`. Not compared besides the list above: the AIRBORNE, IVP and CAMERA flag bits (the
+  mod does not fill them yet). `first_other_difference` is an n, like `first_ball_difference`. Events are not part
+  of the comparison (`bts_retail_verify` has no field for them; S4's gate compares them per kind).
 - The retail run is the game's truth. Nothing is corrected or re-synced. The divergence frame shows in four places:
   - the Game View badge;
   - a marker in the Timeline's event lane ("retail ≠ headless");
@@ -915,6 +1026,32 @@ GUI part) starts before S4 has a result.
     column point at it.
   - If both fail, the mod is wrong.
 
+S4 as built (`scripts/gate_retail.py`, `docs/retail.md` "The first gate"; the code wins):
+- Options beyond the list above: `--mod FILE` (passed to every run; the copy check compares the installed mod with
+  it), `--timeout S` (per run, default 300), `--compare SUMMARY` (per record, what changed against an earlier
+  `summary.json`: pass, the judged values, events, tail, the cold values and the raw records' sha256; the delayed-RUN
+  arm is this with `--repeat 1 --run-delay-ms 10000`).
+- The gate was run with one copy (`copy-0314`), serially, so the machine runs one game at a time; `--copies` still
+  takes several, one worker each.
+- Events are compared by event number n (the record index + 1) with the `events.txt` labels, through `gate_host.py`
+  `compare_events` itself; "labels minus 1" above meant the same pairing.
+- `--headless` reads `gate_reference.py`'s `cli.trace.txt` per record and reports the first n where it differs from
+  the run's trace over all lines (not only up to LevelFinish).
+- "Runs equal" is the sha256 of the raw records (all 392 bytes), stricter than TraceHash; the raw records of a repeat
+  equal to the first run's are not kept.
+- Added, all fail-closed: a read-only window sampler (every 50 ms: a visible window, the foreground) per run; the gate
+  stops on a visible window, a run that never reached HELLO, two failed runs in a row on one copy, a `Player.exe` of
+  the copy left 10 s after a run (named by PID, never killed), and a change of the mod build, the BML+ or the player
+  version.
+- The summary line ends with `GATE PASS` or `GATE FAIL`; HS reads "(not read)" while the mod reads none (S5).
+- Result: PASS, 32/32 judged, every repeat byte-equal, events 32/32, cold values 37/37. The not-judged SR09, HS09 and
+  HS13 differ from their references on 0.3.14; on 0.3.12 SR09 and HS09 (one run each) equal their references, and
+  HS13 is not single-valued: in 5 runs (S4's and 4 of the independent check `retail-verify0`) 2 equal its reference
+  and 3 leave it at n 42 749, where the headless engine also leaves it, and end three ways (end of input, LevelFinish
+  63 278, GameOver 54 441); on 0.3.14 it leaves it at n 35 831 in 4 of 4 runs. The loader changes these
+  CK-id-sensitive records (section 14). The delayed-RUN arm on the six records of the render
+  gate's view-rule set (`docs/engine.md` 11.4, "the view draw rule") gave records byte-equal to the gate's (Q10).
+
 ## 10. Determinism rules in one place
 
 | Rule | Basis |
@@ -943,7 +1080,8 @@ GUI part) starts before S4 has a result.
 S1's live run (SR01 twice on BML+ 0.3.14, `docs/retail.md`) supports the first three on that one record: every frame
 had one time and one input hook call, the events and both SRs equal the reference, and the first ball line (n 104)
 and the whole trace equal the reference, so frame 0 did not move. They stay assumptions for the other 36 records
-until S4.
+until S4. S4: the 11.2 gate supports them on all 37 records on BML+ 0.3.14 (111 runs, no hook error; events equal on
+the 32 judged records; the traces equal on 34 records, the three others differ for the loader's reason in 14).
 
 - CK2 calls the time and input managers' `PreProcess` through the vtable (every run checks the hook counts).
 - The time manager's `PreProcess` is the first manager `PreProcess` in a tick, or the ones before it change nothing
@@ -1008,6 +1146,7 @@ Each question has a recommendation and the default taken if there is no answer.
   live playback comes later. No OS-level mute (6).
 - **Q10. Spare process on a second copy** to hide the about 3 s relaunch.
   - Recommendation: later (after S7), as the setting `retail.copies`, and only after the delayed-RUN arm agrees.
+  - S4: the arm agrees on its six records (a 10 s hold at the menu, raw records byte-equal to the gate's runs).
   - Default: one copy, no spare.
 - **Q11. Licences of the mod (3.4), before S10.**
   - Recommendation: option 1 (ship the mod with a notice that the Virtools SDK terms apply to that binary, plus the
@@ -1025,6 +1164,15 @@ Each question has a recommendation and the default taken if there is no answer.
   - Any change in when PreLoadLevel fires or in how many menu ticks pass moves frame 0, and so the whole trace.
   - The gate's first trace line (n 109 on SR06) and the LEVEL_START event show it at once. The 0.3.12 arm
     separates mod bugs from loader changes.
+  - S4: on the 32 judged records 0.3.14 gives the references exactly (frame 0, the trace, the events, both SRs).
+    It changes three not-judged records that are known to depend on the CK id order (`docs/engine.md` 9.2, 9.4):
+    SR09 leaves its reference at n 12 284 and finishes the level, HS09 leaves it at n 7 565, HS13 at n 35 831 (4 of 4
+    runs); on 0.3.12 in the same player SR09 and HS09 (one run each) equal their references to the end, and HS13
+    equals its reference in 2 of 5 runs and leaves it at n 42 749 in the other 3, where the headless engine also
+    leaves it, with three different endings (why a run takes that branch is not explained; **assumption**:
+    something that varies between starts, as heap order does). **Assumption**: 0.3.14 makes a different number of CK objects than 0.3.12, which moves the
+    ids; not measured. So retail outcomes are per loader as well as per machine, and a record whose outcome is
+    id-sensitive can differ between a user's BML+ and the one it was recorded on.
 - **The event sampling assumption** (5.3): if a manager's PreProcess ahead of the time manager changes block outputs
   or `Energy` cells, events or points shift by a frame. That would show in the events column while trajectories stay
   equal. The fallback is BML's own callbacks, as BallrainIO used them, with the same frame mapping.
@@ -1052,7 +1200,10 @@ Each question has a recommendation and the default taken if there is no answer.
   beside the game; S4 runs HS12. retail-fix0 (review, for S2): nothing bounds the block yet. The mod maps the whole
   block (`MapViewOfFile` with size 0); a map that fails is now answered with LOADED `ok` 0 and the error (5.1), but a
   map that succeeds can still leave too little address space for the game. S2's core should give a retail block an
-  upper size and refuse a record past it with its own message, instead of sizing it as for a 64-bit engine.
+  upper size and refuse a record past it with its own message, instead of sizing it as for a 64-bit engine. S2: a
+  retail run takes at most `kRetailMaxFrames` = 131 072 frames (`core/src/retail.hpp`; a block of about 61 MB: 400
+  bytes a frame and the 8 MB event area; twice HS12); a longer record is refused with `BTS_E_RANGE` before anything
+  starts. **Assumption:** 61 MB fits beside the game.
 - **Hidden-window failures:**
   - error dialogs are invisible and show as timeouts;
   - an overlay hook (RTSS) crashes d3d8 at start;
@@ -1072,9 +1223,15 @@ Each question has a recommendation and the default taken if there is no answer.
 
 ## 15. Review points not taken
 
-- **Guarding `retail install --copy runtime/game` in the product.** Not taken in the core or CLI: installing into
-  the user's own copy is the feature, and the product cannot know this repository's layout. Taken in the
-  development scripts instead: `retail_copy.py` and `gate_retail.py` refuse `runtime/game` (3.3, 9).
+- **Guarding `retail install --copy runtime/game` in the product.** Not taken in the core or CLI as a path rule:
+  installing into the user's own copy is the feature, and the product cannot know this repository's layout. Taken in
+  the development scripts instead: `retail_copy.py` and `gate_retail.py` refuse `runtime/game` (3.3, 9).
+  retail-fixall0 (the independent check failed install for writing into a mirror of `runtime/game` without a word):
+  install now refuses, in the core, with the reason in its plan, a copy where the mod would be of no use: no BML+, a
+  BML+ release other than the mod build's (it would not load), or a mod that also drives the input (a run refuses
+  it). `runtime/game` holds BallrainIO and BML+ 0.3.12, so it is refused with either mod build. A folder with the
+  matching BML+ and no such mod is still accepted whatever it is: the maintainer to confirm that this, and not a path
+  guard, is the rule.
 - **Clamping the menu-tick delta after a wait at M1.** Not taken: the references' menu deltas were real-time and
   never controlled, so a clamp value would have no basis. Instead the core never waits there in the first steps,
   RESULT reports `menu_wait_ms` and the cold values, and the delayed-RUN arm decides whether a spare may wait.

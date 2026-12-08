@@ -8,6 +8,8 @@ add_library(btstudio SHARED
         src/map.cpp
         src/project.cpp
         src/quirks.cpp
+        src/retail.cpp
+        src/retail_verify.cpp
         src/session.cpp
         src/settings.cpp
         src/setup.cpp
@@ -16,6 +18,7 @@ add_library(btstudio SHARED
         src/view.cpp)
 if (WIN32)
     target_sources(btstudio PRIVATE src/os_win.cpp)
+    target_link_libraries(btstudio PRIVATE version)  # GetFileVersionInfo: the game copy's player and BML+ versions
 else ()
     target_sources(btstudio PRIVATE src/os_posix.cpp)
 endif ()

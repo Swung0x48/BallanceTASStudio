@@ -233,6 +233,15 @@ std::unique_ptr<Process> spawn(const fs::path& exe, const std::vector<std::strin
     return std::make_unique<PosixProcess>(pid);
 }
 
+// The retail game exists only on Windows (docs/retail-design.md 6).
+std::unique_ptr<Process> spawn(const fs::path&, const std::vector<std::string>&, const SpawnOptions&) {
+    fail(BTS_E_UNSUPPORTED, "the original game can be started on Windows only");
+}
+
+std::vector<uint64_t> processes_of(const fs::path&) { return {}; }
+std::string file_version(const fs::path&) { return ""; }
+uint64_t current_pid() { return static_cast<uint64_t>(getpid()); }
+
 std::unique_ptr<Channel> create_channel(const std::string& unique, const fs::path& scratch_dir) {
     return std::make_unique<SocketChannel>(unique, scratch_dir);
 }

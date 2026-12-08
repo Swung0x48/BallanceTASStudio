@@ -43,6 +43,12 @@ struct EngineSpec {
     uint32_t backend_flag = BTS_ENGINE_X87_SOFT;
     int load_timeout_ms = 120000;
     int stall_timeout_ms = 20000;
+    // host: the engine host's command line. retail: Player.exe of a game copy with no arguments, the pipe and the block
+    // named in its environment (bts_retail.h), started by the SpawnOptions form of os::spawn (docs/retail-design.md 6).
+    enum class Launch { host, retail } launch = Launch::host;
+    fs::path cwd;                                          // retail: <copy>/Bin
+    std::vector<std::pair<std::string, std::string>> env;  // retail: added to the environment
+    bool hidden = true;                                    // retail
 };
 
 // What an engine is loaded with; a spare engine serves a run only with the same key.
@@ -59,6 +65,7 @@ struct EngineOutput {
     int64_t first_frame = 0;
     std::vector<uint8_t> events;  // whole bts_event records
     std::vector<std::pair<int32_t, std::string>> logs;
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> extra;  // retail-only messages (bts_retail.h), in order
     std::vector<uint8_t> level_blob;
     bool has_level = false;
     bool caught_up = false;  // a live run has played all its input (set on each transition)
@@ -102,6 +109,8 @@ public:
     bool loaded() const { return loaded_seen_; }
     // Its scratch directory (kept when the engine failed; engine.log is there).
     const fs::path& scratch() const { return scratch_; }
+    // The process id once started (0 before), from any thread.
+    uint64_t pid() const { return pid_; }
 
 private:
     void work();
@@ -113,6 +122,8 @@ private:
     void push(const std::function<void(EngineOutput&)>& f);
     void end_with_error(EngineOutput& o, int64_t frames_played);  // a DONE with BTS_END_ERROR; mutex_ held
     bts_shm_header* header() { return reinterpret_cast<bts_shm_header*>(shm_->data()); }
+    bool retail() const { return spec_.launch == EngineSpec::Launch::retail; }
+    std::string who() const { return retail() ? "the game" : "engine"; }  // the subject of the failure texts
 
     EngineSpec spec_;
     LoadKey key_;
@@ -136,6 +147,7 @@ private:
     std::string build_, physics_sha256_;
     uint32_t proto_version_ = 0;
     std::atomic<bool> loaded_seen_{false};
+    std::atomic<uint64_t> pid_{0};
     bool run_given_ = false;  // API thread only
 
     // Worker state.

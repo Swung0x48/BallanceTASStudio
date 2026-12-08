@@ -5,13 +5,14 @@
 #include "common.hpp"
 
 #include <memory>
+#include <utility>
 
 namespace bts::os {
 
 // A child process this library started. It is never killed by name: kill() acts on this child's own handle / PID.
 class Process {
 public:
-    virtual ~Process() = default;  // closes handles; does not kill
+    virtual ~Process() = default;  // closes handles; does not kill (but see the SpawnOptions form of spawn)
     virtual bool running() = 0;
     virtual int exit_code() = 0;  // valid once !running()
     virtual bool wait(int timeout_ms) = 0;
@@ -22,6 +23,25 @@ public:
 // Runs in `cwd` (the engine's scratch directory); stdout and stderr go to log_file there.
 std::unique_ptr<Process> spawn(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd,
                                const fs::path& log_file);
+
+// How the retail game is started (docs/retail-design.md 6).
+struct SpawnOptions {
+    fs::path cwd;
+    // Set on top of this process's environment, replacing a variable of the same name (case ignored on Windows); an
+    // empty value removes the variable.
+    std::vector<std::pair<std::string, std::string>> env;
+    bool hidden = true;  // the window's first ShowWindow hides it
+};
+// Inherits no handle and redirects no output; the child is in a new process group and in a job object that ends it
+// when its Process is destroyed or this process goes away. Windows only: elsewhere it throws BTS_E_UNSUPPORTED.
+std::unique_ptr<Process> spawn(const fs::path& exe, const std::vector<std::string>& args, const SpawnOptions& options);
+
+// The process ids of the running processes whose executable is this file (fs::equivalent), read only; empty off
+// Windows.
+std::vector<uint64_t> processes_of(const fs::path& exe);
+// The FileVersion string of a Windows binary ("" if it has none, and off Windows).
+std::string file_version(const fs::path& file);
+uint64_t current_pid();
 
 // The server end of one engine's control channel.
 class Channel {

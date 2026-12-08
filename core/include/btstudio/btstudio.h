@@ -54,7 +54,8 @@ enum {
     BTS_E_RANGE = -9,          /* a frame range outside the record */
     BTS_E_RATE_MISMATCH = -10, /* paste: the clipboard and the target have different rates; choose a mode */
     BTS_E_NOTHING = -11,       /* undo / redo with an empty history */
-    BTS_E_TIMEOUT = -12
+    BTS_E_TIMEOUT = -12,
+    BTS_E_UNSUPPORTED = -13    /* not possible on this platform or in this version (retail playback off Windows) */
 };
 
 /* ---------------------------------------------------------------------------------------------------------------- */
@@ -118,7 +119,10 @@ BTS_API bts_status bts_settings_at(int32_t index, const char** key, const char**
 enum bts_engine_kind {
     BTS_ENGINE_KIND_X87SOFT = 0,   /* the x87-soft backend (same value as BTS_BACKEND_X87SOFT) */
     BTS_ENGINE_KIND_PHYS2002 = 1,  /* the 2002 physics_RT.dll backend, Windows x86 (BTS_BACKEND_PHYS2002) */
-    BTS_ENGINE_KIND_RENDER = 2     /* the Game View's render engine (x87-soft with pictures) */
+    BTS_ENGINE_KIND_RENDER = 2,    /* the Game View's render engine (x87-soft with pictures) */
+    BTS_ENGINE_KIND_RETAIL = 3     /* the original game: bts_engine_resolve finds the mod BTStudioIO (setting
+                                      retail.mod, bundled <core dir>/mod/BTStudioIO.bmodp); bts_game_check checks a
+                                      game copy (setting retail.copy). See "Retail" below. */
 };
 enum bts_engine_source {
     BTS_ENGINE_SOURCE_NONE = 0,     /* nothing resolves: no option, the setting empty, no bundled engine */
@@ -136,7 +140,9 @@ typedef struct bts_engine_info {
     const char* setting;         /* the setting's key, e.g. "engine.x87soft" */
     const char* bundled_path;    /* where the bundled engine is looked for, whether or not it is there ("" if the
                                     core's directory is unknown) */
-    const char* build_id;        /* the first line of engine/<flavour>/BUILD_ID beside a bundled engine; "" otherwise */
+    const char* build_id;        /* the first line of engine/<flavour>/BUILD_ID beside a bundled engine; for the retail
+                                    mod, its id (BUILD_ID beside it, else the one in the file) whatever the source;
+                                    "" otherwise */
 } bts_engine_info;
 
 /* Resolves the engine of a kind. engine_path is the explicit path (NULL or "" = none; a relative one is made absolute
@@ -151,7 +157,9 @@ BTS_API const char* bts_engine_bundled_path(int32_t kind);
 enum bts_game_item_state {
     BTS_GAME_ITEM_OK = 0,
     BTS_GAME_ITEM_MISSING = 1,
-    BTS_GAME_ITEM_WRONG_HASH = 2   /* present, but not the retail file (detail names both digests) */
+    BTS_GAME_ITEM_WRONG_HASH = 2,  /* present, but not the retail file (detail names both digests) */
+    BTS_GAME_ITEM_BAD = 3          /* a game copy (BTS_ENGINE_KIND_RETAIL): present but not usable as it is, or a file
+                                      that must not be there; detail says why and what to do */
 };
 typedef struct bts_game_item {
     const char* id;              /* stable, e.g. "base_cmo", "physics_rt_dll", "level_01" */
@@ -559,7 +567,7 @@ typedef struct bts_session_options {
     int32_t spare;               /* 0 = keep one booted spare engine (default), -1 = none */
     int32_t debounce_ms;         /* delay before an edit restarts a run; 0 = 30 */
     int32_t load_timeout_ms;     /* launch, HELLO and LOAD; 0 = 120000 */
-    int32_t stall_timeout_ms;    /* no progress while frames are outstanding; 0 = 20000 */
+    int32_t stall_timeout_ms;    /* no progress while frames or a batch run's end are outstanding; 0 = 20000 */
 } bts_session_options;
 
 enum bts_priority {
@@ -710,6 +718,162 @@ BTS_API bts_status bts_view_set_target(bts_view* view, bts_project* project, bts
 BTS_API bts_status bts_view_poll(bts_view* view, bts_session* session, bts_view_status* out);
 /* The current render run's trace records (record i = frame i); valid until the next poll or set_target. */
 BTS_API bts_status bts_view_records(bts_view* view, const bts_trace_record** records, int64_t* count);
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* Retail (docs/retail.md): a record played in the original game, Player.exe in a game copy with the mod BTStudioIO */
+/* ---------------------------------------------------------------------------------------------------------------- */
+/*
+ * Windows only: elsewhere every call of this section returns BTS_E_UNSUPPORTED (the copy check and the install plan
+ * excepted, which only read files). A game copy is a Ballance folder with BallancePlayer, BML+ and the 2002
+ * physics_RT.dll that the user prepared for the Studio; the Studio changes it only by installing or removing
+ * ModLoader/Mods/BTStudioIO.bmodp. The game runs hidden, one Player.exe per copy, and dies with the process that
+ * started it. Strings returned by the copy and install calls are thread-local and valid until the next call of the
+ * same function on that thread.
+ */
+
+typedef struct bts_retail_copy_info {   /* bts_retail_copy_check */
+    uint32_t struct_size;
+    int32_t ok;                  /* every required item OK, the mod installed as resolved, no conflicting mod */
+    const char* player_version;  /* Bin/Player.exe FileVersion; "" if none */
+    const char* bml_version;     /* BuildingBlocks/BMLPlus.dll FileVersion; "" if none */
+    int32_t bml_supported;       /* 1: the BML+ release the resolved mod build was built for */
+    int32_t mod_state;           /* 0 not installed, 1 the resolved build, 2 another build */
+    const char* mod_build;       /* the installed mod's build id; "" if none or unknown */
+    const char* other_mods;      /* other mods in ModLoader/Mods, one file name per line */
+    const char* conflicts;       /* mods that also drive the game (BallrainIO, TASSupport, BallanceTAS), one per
+                                    line: playing is refused while one is there */
+    int32_t width, height;       /* Bin/Player.ini; -1 if not set */
+    int32_t fullscreen;          /* Bin/Player.ini FullScreen; -1 if not set */
+    int32_t skip_opening;        /* Bin/Player.ini SkipOpening; -1 if not set */
+    int64_t running_pid;         /* a Player.exe of this copy that runs now, else 0 */
+} bts_retail_copy_info;
+/* Checks a game copy (NULL = the setting retail.copy) against the mod that bts_engine_resolve(BTS_ENGINE_KIND_RETAIL,
+ * mod_path) finds. The items are bts_game_check's for BTS_ENGINE_KIND_RETAIL: the player, its Player.ini
+ * (FullScreen=0 required; another shape than 4:3 and SkipOpening=0 are warnings), VxMath.dll and physics_RT.dll
+ * (sha256), BML+ (version), BML.cfg (Tweak Overclock off; a missing file is BML+'s default, off), the mod, the
+ * conflicting mods (state BAD when present), then the x87-soft game files. Reads only; info may be NULL. */
+BTS_API bts_status bts_retail_copy_check(const char* copy, const char* mod_path, const bts_game_item** items,
+                                         int32_t* count, bts_retail_copy_info* info);
+/* What bts_retail_install would do, as text for the user to confirm; changes nothing. mod_path NULL = the engine rule
+ * for BTS_ENGINE_KIND_RETAIL. BTS_E_NOT_FOUND without a copy or mod; the text also says when the install is refused. */
+BTS_API bts_status bts_retail_install_plan(const char* copy, const char* mod_path, const char** text);
+/* Copies the mod to ModLoader/Mods/BTStudioIO.bmodp of the copy and changes nothing else. BTS_E_BUSY while a
+ * Player.exe of the copy runs; BTS_E_NOT_FOUND when the copy has no ModLoader/Mods (BML+ is not installed). */
+BTS_API bts_status bts_retail_install(const char* copy, const char* mod_path);
+/* Removes ModLoader/Mods/BTStudioIO.bmodp of the copy, and nothing else (BTS_OK when it is not there). BTS_E_BUSY
+ * while a Player.exe of the copy runs. */
+BTS_API bts_status bts_retail_uninstall(const char* copy);
+
+typedef struct bts_retail bts_retail;
+enum bts_retail_flags {
+    BTS_RETAIL_VISIBLE = 1u << 0,      /* show the game window (to see a dialog the game shows) */
+    BTS_RETAIL_KEEP_FOCUS = 1u << 1,   /* the mod does not hand the foreground back */
+    BTS_RETAIL_SOUND = 1u << 2         /* the game is not muted */
+};
+typedef struct bts_retail_options {
+    uint32_t struct_size;
+    const char* copy;            /* NULL = setting retail.copy */
+    const char* mod_path;        /* NULL = the engine rule for BTS_ENGINE_KIND_RETAIL */
+    const char* scratch_dir;     /* NULL = setting scratch_dir, else <temp>/btstudio */
+    int32_t width, height;       /* pictures, 4:3; 0 = none (not supported yet by this version: BTS_E_UNSUPPORTED) */
+    int32_t load_timeout_ms;     /* start, main menu and the mod's answer; 0 = 120000 */
+    int32_t stall_timeout_ms;    /* a run that writes no record for this long before its end is stopped; 0 = 20000 */
+    int32_t hang_timeout_ms;     /* paced playback; 0 = 60000 */
+    int32_t run_delay_ms;        /* tests and diagnosis only: hold the first run this long after the main menu */
+    uint32_t flags;              /* bts_retail_flags */
+} bts_retail_options;
+/* Checks that the copy and the mod are given and exist (BTS_E_NOT_FOUND with the reason otherwise). Nothing starts
+ * until the first target. A handle is used from one thread at a time. */
+BTS_API bts_status bts_retail_open(const bts_retail_options* options, bts_retail** out);
+/* Stops the game: asked to exit, then ended by its handle after 3 s; one still starting is ended at once. */
+BTS_API void bts_retail_close(bts_retail* retail);
+
+enum bts_retail_target_flags {
+    BTS_RETAIL_FOLLOW = 1u << 0,   /* playback: the target moves with the playhead (not supported yet by this version:
+                                      BTS_E_UNSUPPORTED) */
+    BTS_RETAIL_TO_END = 1u << 1    /* batch: the whole record, no pacing, no pictures, to LevelFinish or GameOver */
+};
+/* Plays the record. With TO_END the frame is ignored: another record, version, level or quirk starts a new game (once
+ * the previous one has exited); the same one again changes nothing. Refused at once (the handle then reads FAILED
+ * with the same text): BTS_E_BUSY when a Player.exe of the copy is running that this handle did not start;
+ * BTS_E_NOT_READY when the mod is not installed in the copy as resolved, a conflicting mod is there or Player.ini
+ * asks for full screen; BTS_E_NOT_FOUND without Bin/Player.exe; BTS_E_RANGE for a record longer than one game can
+ * hold (131 072 frames) or an empty one. Never waits for the game. */
+BTS_API bts_status bts_retail_set_target(bts_retail* retail, bts_project* project, bts_record_id record, int64_t frame,
+                                         uint32_t flags);
+enum bts_retail_state {
+    BTS_RETAIL_IDLE = 0,           /* no target */
+    BTS_RETAIL_LAUNCHING = 1,      /* the game starts (up to its main menu) */
+    BTS_RETAIL_MENU = 2,           /* at the main menu: the level loads */
+    BTS_RETAIL_FAST_FORWARD = 3,   /* the level plays with rendering off */
+    BTS_RETAIL_PLAYING = 4,        /* paced playback */
+    BTS_RETAIL_ENDED = 5,          /* the run ended (LevelFinish, GameOver or the end of the record) */
+    BTS_RETAIL_FAILED = 6          /* message says why */
+};
+typedef struct bts_retail_status {
+    uint32_t struct_size;
+    int32_t state;               /* bts_retail_state */
+    int32_t progress;            /* per mille of the record played (FAST_FORWARD) */
+    int64_t target, engine_frame, fast_forward_to;   /* engine_frame: the last frame played, -1 before frame 0 */
+    const char* message;         /* FAILED: why and what to do; else "" */
+    const char* engine_build;    /* the mod's build string; "" before the game answered */
+    int32_t launches;            /* games started by this handle so far */
+    int32_t reserved;
+    double last_launch_ms;       /* from the start of the last game to its main menu; -1 before */
+    double last_fast_forward_fps;   /* frames per second of the last run, on the mod's clock; -1 before */
+    int64_t prefix_difference;   /* a relaunch's prefix differed from the previous retail run here; -1 */
+    int64_t headless_difference; /* first frame where the ball differs from the headless session's trace; -1 */
+    const char* headless_field;
+    /* The picture, as bts_view_status (rgba NULL if none). */
+    const uint8_t* rgba;
+    int32_t width, height, stride;
+    uint32_t flags;              /* bts_view_picture_flags */
+    int64_t frame;
+    uint64_t serial;
+} bts_retail_status;
+/* Takes the game's output and fills *out (set out->struct_size first); strings and the picture are valid until the
+ * next poll or close. headless (may be NULL) is the session to compare with. Never waits. */
+BTS_API bts_status bts_retail_poll(bts_retail* retail, bts_session* headless, bts_retail_status* out);
+/* Blocks until the run has ended or failed (or there is no target), for at most timeout_ms; BTS_E_TIMEOUT if not. */
+BTS_API bts_status bts_retail_wait(bts_retail* retail, int32_t timeout_ms);
+/* The run's trace (records and events so far; finish frame, SR and hash once it ended). Owned by the handle: valid
+ * until the next set_target or close; bts_trace_free ignores it. */
+BTS_API bts_status bts_retail_trace(bts_retail* retail, const bts_trace** out);
+typedef struct bts_retail_run_result {
+    uint32_t struct_size;
+    int32_t end_reason;          /* bts_end_reason */
+    int64_t frames, finish_frame;    /* finish_frame: event number n of LevelFinish, -1 */
+    double sr_ms, sr_at_finish;  /* SR with the tail, and at LevelFinish; -1 if none */
+    int32_t sr_tail_frames;
+    int32_t points, lives, life_bonus, level_bonus, followers, hs, bml_hs;   /* -1 unread */
+    int32_t reserved;
+    uint64_t trace_hash;
+    uint32_t delta_mismatches, fpu_restores, key_blocked_frames, movement_check_0, rand_seed_0, menu_wait_ms;
+    double ms_to_hello, ms_to_loaded, ms_load, ms_run;   /* the mod's clock: from its start to HELLO and to the main
+                                                            menu; from the run's start to frame 0; frame 0 to the end */
+    double frames_per_second;    /* frames / ms_run */
+    const char* error;           /* "" unless end_reason is BTS_END_ERROR */
+} bts_retail_run_result;
+/* The last run's result (set out->struct_size first; error valid until the next call on this handle).
+ * BTS_E_NOT_READY until the run has ended or failed. */
+BTS_API bts_status bts_retail_get_result(bts_retail* retail, bts_retail_run_result* out);
+
+typedef struct bts_retail_verify {   /* a retail trace against a headless trace of the same record */
+    uint32_t struct_size;
+    int32_t finish_equal, sr_equal, hash_equal;
+    int64_t frames_compared;
+    int64_t first_ball_difference;   /* n of the first frame whose BALL flag or ball_matrix differs (bitwise), or the
+                                        first frame only one of the runs played; -1 */
+    double max_position_error;       /* over the compared frames with a ball in both, world units */
+    int64_t first_other_difference;  /* n of the first frame where a secondary field differs (input, ball_type,
+                                        sector, Energy, SR, state flags, and the IVP fields where both runs have
+                                        them); -1 */
+    const char* other_field;         /* that field's name ("sector", "points", "ivp_pos", ...); "" */
+} bts_retail_verify;
+/* Compares the valid frames both traces hold. LevelFinish is a trace's finish_frame, else its first LEVEL_FINISH
+ * event; the SR at LevelFinish is that frame's record. Camera, contacts, ball_name and frame 0's ivp_time are not
+ * compared (docs/retail.md). Pure; other_field is a static string. */
+BTS_API bts_status bts_retail_verify_traces(const bts_trace* retail, const bts_trace* headless, bts_retail_verify* out);
 
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* Traces (design 9): the per-frame state cache of one record in one session                                        */

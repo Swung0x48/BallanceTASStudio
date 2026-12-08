@@ -12,6 +12,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <optional>
 
 namespace fs = std::filesystem;
 
@@ -154,7 +155,8 @@ const std::map<std::string, int> kArity = {
     {"--every", 1},    {"--csv", 1},         {"--raw", 1},       {"--png", 1},      {"--colour", 1},   {"--width", 1},
     {"--splits", 0},   {"--delta-curve", 1}, {"-o", 1},          {"--set-keys", 2}, {"--insert", 1},
     {"--delete", 1},   {"--rate", 2},        {"--keep-time", 0}, {"--name", 1},     {"--unset", 1},
-    {"--probe", 0}};
+    {"--probe", 0},    {"--copy", 1},        {"--mod", 1},       {"--yes", 0},      {"--verify", 0},
+    {"--trace-text", 1}, {"--events", 1},    {"--visible", 0},   {"--keep-focus", 0}, {"--run-delay-ms", 1}};
 const std::vector<std::string> kGlobal = {"--json", "--engine", "--game-root", "--backend", "--config-dir", "--timeout"};
 
 bool contains(const std::vector<std::string>& v, const std::string& s) {
@@ -983,9 +985,6 @@ yyjson_mut_val* cmd_not_available(const char* what) {
 yyjson_mut_val* cmd_render(Context&, const Args&, Out&) {
     return cmd_not_available("render (headless frame rendering)");
 }
-yyjson_mut_val* cmd_retail(Context&, const Args&, Out&) {
-    return cmd_not_available("retail (playback in the original game)");
-}
 
 yyjson_mut_val* cmd_channels(Context&, const Args& a, Out& out) {
     if (!a.pos.empty()) usage("channels takes no arguments");
@@ -1106,8 +1105,510 @@ yyjson_mut_val* probe_json(Out& out, int32_t kind, const std::string& engine, co
     return o;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Retail: a record played in the original game, Player.exe of a game copy with the mod BTStudioIO (docs/retail.md)
+
+const char* item_state_name(int32_t s) {
+    static const char* const names[] = {"ok", "missing", "wrong_hash", "bad"};
+    return names[std::clamp(s, 0, 3)];
+}
+
+yyjson_mut_val* items_json(Out& out, const bts_game_item* items, int32_t count) {
+    yyjson_mut_val* list = out.arr();
+    for (int32_t i = 0; i < count; ++i) {
+        yyjson_mut_val* x = out.obj();
+        out.put(x, "id", items[i].id);
+        out.put(x, "path", items[i].path);
+        out.put(x, "required", items[i].required != 0);
+        out.put(x, "state", item_state_name(items[i].state));
+        out.put(x, "detail", items[i].detail);
+        out.push(list, x);
+    }
+    return list;
+}
+
+yyjson_mut_val* strings_json(Out& out, const std::vector<std::string>& items) {
+    yyjson_mut_val* list = out.arr();
+    for (const std::string& s : items)
+        if (!s.empty()) out.push(list, out.str(s));
+    return list;
+}
+// "a\nb\n" as ["a", "b"].
+yyjson_mut_val* lines_json(Out& out, const std::string& text) { return strings_json(out, split(text, '\n')); }
+
+std::string join(const std::vector<std::string>& parts, const char* sep) {
+    std::string s;
+    for (const auto& p : parts) s += (s.empty() ? "" : sep) + p;
+    return s;
+}
+
+// The game copy: --copy, else the setting retail.copy, absolute; "" when neither is there. The core always gets the
+// path, so a message can name it.
+std::string copy_or_empty(const Args& a) {
+    if (const std::string* c = a.get("--copy")) return absolute(*c);
+    const char* v = nullptr;
+    if (bts_settings_get("retail.copy", &v) == BTS_OK && v && *v) return absolute(v);
+    return "";
+}
+std::string copy_of(const Args& a) {
+    std::string copy = copy_or_empty(a);
+    if (copy.empty()) fail("BTS_E_NOT_FOUND", "no game copy: give --copy DIR, or set one with btstudio settings retail.copy DIR");
+    return copy;
+}
+const char* mod_of(const Args& a) {
+    const std::string* m = a.get("--mod");
+    return m ? m->c_str() : nullptr;
+}
+
+// The copy check: its JSON, and a line "path: what" per item that is not OK. A run is refused for a required item
+// that is missing or not usable as it is (full screen, Overclock, another BML+ release, another build of the mod, a mod
+// that also drives the game). A required file with another hash is only a warning for a run: the game plays with the
+// copy's own files, physics_RT.dll is checked again when the game starts, and --verify shows what the files change.
+struct CopyCheck {
+    struct Item {
+        std::string id, line;
+        bool required;
+        int32_t state;
+    };
+    yyjson_mut_val* json = nullptr;
+    bts_retail_copy_info info{};
+    std::vector<Item> not_ok;
+    std::vector<std::string> blocking, required_not_ok;
+    // What a run of a level is told: the required files with another hash, the warnings (picture shape, SkipOpening)
+    // and the level's own file when it is not right.
+    std::vector<std::string> warnings(int32_t level) const {
+        char own[16];
+        std::snprintf(own, sizeof own, "level_%02d", level);
+        std::vector<std::string> out;
+        for (const Item& it : not_ok)
+            if ((it.required && it.state == BTS_GAME_ITEM_WRONG_HASH) || (!it.required && it.state == BTS_GAME_ITEM_BAD) ||
+                it.id == own)
+                out.push_back(it.line);
+        return out;
+    }
+};
+CopyCheck copy_check(Out& out, const std::string& copy, const char* mod) {
+    CopyCheck c;
+    const bts_game_item* items = nullptr;
+    int32_t count = 0;
+    c.info.struct_size = sizeof c.info;
+    check(bts_retail_copy_check(copy.c_str(), mod, &items, &count, &c.info));
+    const bts_retail_copy_info& i = c.info;
+    yyjson_mut_val* o = c.json = out.obj();
+    out.put(o, "copy", copy);
+    out.put(o, "ok", i.ok != 0);
+    out.put(o, "player_version", i.player_version);
+    out.put(o, "bml_version", i.bml_version);
+    out.put(o, "bml_supported", i.bml_supported != 0);
+    static const char* const mod_states[] = {"missing", "installed", "other_build"};
+    out.put(o, "mod_state", mod_states[std::clamp(i.mod_state, 0, 2)]);
+    out.put(o, "mod_build", *i.mod_build ? out.str(i.mod_build) : out.null());
+    out.put(o, "other_mods", lines_json(out, i.other_mods));
+    out.put(o, "conflicts", lines_json(out, i.conflicts));
+    out.put_opt(o, "width", i.width);
+    out.put_opt(o, "height", i.height);
+    out.put_opt(o, "fullscreen", i.fullscreen);
+    out.put_opt(o, "skip_opening", i.skip_opening);
+    out.put_opt(o, "running_pid", i.running_pid > 0 ? i.running_pid : -1);
+    out.put(o, "items", items_json(out, items, count));
+    for (int32_t k = 0; k < count; ++k) {
+        const bts_game_item& it = items[k];
+        if (it.state == BTS_GAME_ITEM_OK) continue;
+        std::string line = std::string(it.path) + ": " + (*it.detail ? it.detail : item_state_name(it.state));
+        c.not_ok.push_back({it.id, line, it.required != 0, it.state});
+        if (it.required) c.required_not_ok.push_back(line);
+        if (it.required && it.state != BTS_GAME_ITEM_WRONG_HASH) c.blocking.push_back(line);
+    }
+    return c;
+}
+
+using RetailHandle = std::unique_ptr<bts_retail, void (*)(bts_retail*)>;  // closed on every way out: no game is left
+
+RetailHandle open_retail(const std::string& copy, const char* mod, int32_t run_delay_ms, uint32_t flags) {
+    bts_retail_options o{};
+    o.struct_size = sizeof o;
+    o.copy = copy.c_str();
+    o.mod_path = mod;
+    o.run_delay_ms = run_delay_ms;
+    o.flags = flags;
+    bts_retail* h = nullptr;
+    check(bts_retail_open(&o, &h));
+    return RetailHandle(h, bts_retail_close);
+}
+
+double seconds_since(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+}
+
+// Starts the game of a copy to its main menu and asks it to exit (check --probe): a one-frame record whose run is
+// held back, so the level never starts. Result as the engines' probes: state ok, failed or cancelled.
+yyjson_mut_val* retail_probe_json(Out& out, const std::string& copy, const char* mod, int level, double timeout_s, bool* ok) {
+    *ok = false;
+    bts_project* raw = nullptr;
+    check(bts_project_new(&raw));
+    std::unique_ptr<bts_project, void (*)(bts_project*)> p(raw, bts_project_close);
+    bts_record_id id = 0;
+    check(bts_record_create(p.get(), "probe", level, 1, 264, &id));
+    const auto start = std::chrono::steady_clock::now();
+    RetailHandle h = open_retail(copy, mod, 600000, 0);
+    yyjson_mut_val* o = out.obj();
+    bts_retail_status st{};
+    st.last_launch_ms = -1;
+    std::string state = "failed", error;
+    if (bts_retail_set_target(h.get(), p.get(), id, 0, BTS_RETAIL_TO_END) != BTS_OK) {
+        error = bts_last_error();
+    } else {
+        for (;;) {
+            bts_retail_wait(h.get(), 50);
+            st.struct_size = sizeof st;
+            check(bts_retail_poll(h.get(), nullptr, &st));
+            if (st.state == BTS_RETAIL_MENU) {
+                state = "ok";
+                break;
+            }
+            if (st.state == BTS_RETAIL_FAILED || st.state == BTS_RETAIL_ENDED) {
+                error = st.message;
+                break;
+            }
+            if (timeout_s > 0 && seconds_since(start) > timeout_s) {
+                state = "cancelled";
+                error = "the game did not reach its main menu within --timeout " + number(timeout_s) + " s; it was stopped";
+                break;
+            }
+        }
+    }
+    out.put(o, "state", state);
+    out.put(o, "level", level);
+    out.put(o, "engine_build", st.engine_build ? st.engine_build : "");
+    out.put(o, "load_ms", st.last_launch_ms < 0 ? out.null() : out.num(std::round(st.last_launch_ms)));
+    h.reset();  // the game is asked to exit, then ended by its handle
+    out.put(o, "total_ms", std::round(seconds_since(start) * 1000));
+    if (state != "ok") out.put(o, "error", error);
+    *ok = state == "ok";
+    return o;
+}
+
+// check's retail entry: the mod and the game copy (--copy, else retail.copy); with --probe and a copy that can play,
+// the game started to its main menu. Never part of check's exit status.
+yyjson_mut_val* retail_check_entry(Context& ctx, const Args& a, Out& out, bool probe, int level) {
+    const std::string copy = copy_or_empty(a);
+    yyjson_mut_val* o = nullptr;
+    bool usable = false;
+    if (copy.empty()) {
+        o = out.obj();
+        out.put(o, "copy", out.null());
+        yyjson_mut_val* problems = out.arr();
+        out.push(problems, out.str("no game copy is set: set one with btstudio settings retail.copy DIR"));
+        out.put(o, "problems", problems);
+    } else {
+        try {
+            CopyCheck c = copy_check(out, copy, mod_of(a));
+            o = c.json;
+            usable = c.blocking.empty();
+            if (!c.required_not_ok.empty()) out.put(o, "problems", strings_json(out, c.required_not_ok));
+        } catch (const Error& e) {  // no such folder
+            o = out.obj();
+            out.put(o, "copy", copy);
+            out.put(o, "copy_check_error", e.message);
+        }
+        if (probe && usable) {
+            bool probed = false;
+            yyjson_mut_val* p = nullptr;
+            try {
+                p = retail_probe_json(out, copy, mod_of(a), level, ctx.timeout_s, &probed);
+            } catch (const Error& e) {  // the game could not be started at all (BTS_E_UNSUPPORTED off Windows)
+                p = out.obj();
+                out.put(p, "state", "failed");
+                out.put(p, "error", e.message);
+            }
+            out.put(o, "probe", p);
+            usable = probed;
+        }
+    }
+    out.put(o, "mod", engine_json(out, BTS_ENGINE_KIND_RETAIL, a.get("--mod") ? *a.get("--mod") : ""));
+    out.put(o, "usable", usable);
+    return o;
+}
+
+yyjson_mut_val* retail_check(Context&, const Args& a, Out& out) {
+    CopyCheck c = copy_check(out, copy_of(a), mod_of(a));
+    out.put(c.json, "mod", engine_json(out, BTS_ENGINE_KIND_RETAIL, a.get("--mod") ? *a.get("--mod") : ""));
+    if (!c.info.ok)
+        throw Error{"not_ready", "the game copy is not ready: " + join(c.required_not_ok, "; "), kExitFailed, c.json};
+    return c.json;
+}
+
+// Without --yes: the plan as the result, nothing changed, exit 1 with error code "confirm".
+void confirm(const Args& a, Out& out, yyjson_mut_val* o, const char* what) {
+    if (a.has("--yes")) return;
+    out.put(o, "changed", false);
+    throw Error{"confirm", std::string("nothing was changed: read the plan, then run the command again with --yes to ") +
+                               what, kExitFailed, o};
+}
+
+yyjson_mut_val* retail_install(Context&, const Args& a, Out& out) {
+    std::string copy = copy_of(a);
+    const char* plan = nullptr;
+    check(bts_retail_install_plan(copy.c_str(), mod_of(a), &plan));
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "copy", copy);
+    out.put(o, "plan", plan);
+    confirm(a, out, o, "install the mod");
+    // The same build byte for byte is already there: nothing to write.
+    const bts_game_item* items = nullptr;
+    int32_t count = 0;
+    bts_retail_copy_info info{};
+    info.struct_size = sizeof info;
+    check(bts_retail_copy_check(copy.c_str(), mod_of(a), &items, &count, &info));
+    if (info.mod_state != 1) check(bts_retail_install(copy.c_str(), mod_of(a)));
+    out.put(o, "changed", info.mod_state != 1);
+    return o;
+}
+
+yyjson_mut_val* retail_uninstall(Context&, const Args& a, Out& out) {
+    std::string copy = copy_of(a);
+    const bts_game_item* items = nullptr;
+    int32_t count = 0;
+    bts_retail_copy_info info{};
+    info.struct_size = sizeof info;
+    check(bts_retail_copy_check(copy.c_str(), nullptr, &items, &count, &info));
+    // The core has no plan call for this: the one file, as the copy check found it.
+    const std::string file = from_path((to_path(copy) / "ModLoader" / "Mods" / "BTStudioIO.bmodp").make_preferred());
+    std::string plan;
+    if (info.mod_state == 0) {
+        plan = "The mod BTStudioIO is not installed in the game copy " + copy + ": nothing to do.";
+    } else {
+        plan = "Remove the mod BTStudioIO" + (*info.mod_build ? " (build " + std::string(info.mod_build) + ")" : "") +
+               " from the game copy " + copy + ":\n  delete " + file + "\nNothing else in the copy changes.";
+        if (info.running_pid > 0)
+            plan += "\nRefused now: the copy's Player.exe runs (process " + std::to_string(info.running_pid) +
+                    "); close the game first.";
+    }
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "copy", copy);
+    out.put(o, "plan", plan);
+    confirm(a, out, o, "remove the mod");
+    check(bts_retail_uninstall(copy.c_str()));
+    out.put(o, "changed", info.mod_state != 0);
+    return o;
+}
+
+// The trace's records as SimTool --tas-trace lines (n = frame + 1, the ball's CK name, its 12 matrix floats), the form
+// of the reference trace.txt files; frames without a ball have no line.
+void write_trace_text(const bts_trace* t, const std::string& path) {
+    std::ofstream f(to_path(path), std::ios::binary);
+    if (!f) fail("BTS_E_IO", "cannot write " + path);
+    static const char* const names[] = {"?", "Ball_Wood", "Ball_Stone", "Ball_Paper"};
+    bts_trace_record r;
+    char buf[64];
+    for (int64_t i = 0; i < bts_trace_frames_ready(t); ++i) {
+        check(bts_trace_frame(t, i, &r));
+        if (!(r.flags & BTS_TF_BALL)) continue;
+        f << r.frame + 1 << ' ' << (r.ball_type <= 3 ? names[r.ball_type] : "?");
+        for (float v : r.ball_matrix) {
+            std::snprintf(buf, sizeof buf, " %.9g", double(v));
+            f << buf;
+        }
+        f << '\n';
+    }
+    if (!f.flush()) fail("BTS_E_IO", "cannot write " + path);
+}
+
+void write_raw(const bts_trace* t, const std::string& path) {
+    std::ofstream f(to_path(path), std::ios::binary);
+    if (!f) fail("BTS_E_IO", "cannot write " + path);
+    bts_trace_record r;
+    for (int64_t i = 0; i < bts_trace_frames_ready(t); ++i) {
+        check(bts_trace_frame(t, i, &r));
+        f.write(reinterpret_cast<const char*>(&r), sizeof r);
+    }
+    if (!f.flush()) fail("BTS_E_IO", "cannot write " + path);
+}
+
+// The object `btstudio events` prints.
+void write_events(Out& out, const bts_trace* t, const std::string& record, const std::string& path) {
+    yyjson_mut_val* list = out.arr();
+    for (int64_t e = 0; e < bts_trace_event_count(t); ++e) {
+        bts_event_info ev{};
+        check(bts_trace_event(t, e, &ev));
+        if (!ev.stale) out.push(list, event_json(out, ev));
+    }
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "record", record);
+    out.put(o, "events", list);
+    size_t len = 0;
+    char* text = yyjson_mut_val_write(o, 0, &len);
+    std::ofstream f(to_path(path), std::ios::binary);
+    if (f) f.write(text, std::streamsize(len)) << '\n';
+    std::free(text);
+    if (!f || !f.flush()) fail("BTS_E_IO", "cannot write " + path);
+}
+
+// -1 (none) as null.
+yyjson_mut_val* sr_json(Out& out, double ms) { return ms >= 0 ? out.num(ms) : out.null(); }
+yyjson_mut_val* opt_int(Out& out, int64_t v) { return v < 0 ? out.null() : out.integer(v); }
+yyjson_mut_val* opt_seconds(Out& out, double ms) { return ms < 0 ? out.null() : out.num(ms / 1000); }
+
+// The headless side of --verify runs on --backend, else phys2002 (the backend whose physics the game has). The
+// context's backend string is put back afterwards; a REPL whose session runs on another backend gets a new session
+// for the verify and again for its next command (its traces are lost, as with a --backend change).
+struct BackendScope {
+    Context& ctx;
+    std::string saved;
+    explicit BackendScope(Context& c) : ctx(c), saved(c.backend) {
+        if (ctx.backend.empty()) ctx.backend = "phys2002";
+    }
+    ~BackendScope() { ctx.backend = saved; }
+};
+
+yyjson_mut_val* retail_play(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() != 2) usage("retail play takes one record: retail play <file.tas> --level N");
+    int64_t delay = a.get_int("--run-delay-ms", 0);
+    if (delay < 0 || delay > 600000) usage("--run-delay-ms is 0..600000");
+    bts_record_id id = resolve(ctx, a, &a.pos[1]);
+    bts_record_info ri = record_info(ctx, id);
+    if (ri.level < 1) usage("--level N (1..13) is required for " + std::string(ri.name));
+    const std::string copy = copy_of(a);
+    const char* mod = mod_of(a);
+
+    // The copy check first: the game's own start does not look at Overclock, the BML+ release or the game files.
+    CopyCheck c = copy_check(out, copy, mod);
+    if (!c.blocking.empty())
+        throw Error{"BTS_E_NOT_READY", "the game copy cannot play this record: " + join(c.blocking, "; ") +
+                                           " (btstudio retail check lists the copy)", kExitFailed, c.json};
+
+    const auto start = std::chrono::steady_clock::now();
+    RetailHandle h = open_retail(copy, mod, int32_t(delay),
+                                 (a.has("--visible") ? BTS_RETAIL_VISIBLE : 0u) | (a.has("--keep-focus") ? BTS_RETAIL_KEEP_FOCUS : 0u));
+    check(bts_retail_set_target(h.get(), project(ctx), id, 0, BTS_RETAIL_TO_END));
+
+    // --verify: the same record headless while the game plays.
+    std::optional<BackendScope> backend;
+    std::vector<Note> notes;
+    double headless_wall = -1;
+    if (a.has("--verify")) {
+        backend.emplace(ctx);
+        headless_wall = run_records(ctx, {id}, notes);
+    }
+    for (bts_status w; (w = bts_retail_wait(h.get(), 200)) != BTS_OK;) {
+        if (w != BTS_E_TIMEOUT) check(w);
+        if (ctx.timeout_s > 0 && seconds_since(start) > ctx.timeout_s)
+            fail("BTS_E_TIMEOUT", "the game did not end the run within --timeout " + number(ctx.timeout_s) + " s; it was stopped");
+    }
+    const double wall = seconds_since(start);
+    bts_retail_status st{};
+    st.struct_size = sizeof st;
+    check(bts_retail_poll(h.get(), nullptr, &st));
+    bts_retail_run_result res{};
+    res.struct_size = sizeof res;
+    check(bts_retail_get_result(h.get(), &res));
+    const bts_trace* tr = nullptr;
+    check(bts_retail_trace(h.get(), &tr));
+    const bool ended = st.state == BTS_RETAIL_ENDED;
+
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "record", ri.name);
+    out.put(o, "tas", ri.tas_path);
+    out.put(o, "level", ri.level);
+    int32_t legacy = 1;
+    check(bts_record_quirk_get(project(ctx), id, "legacy_edit", &legacy));
+    out.put(o, "legacy_edit", legacy != 0);  // the only quirk the game takes from the record
+    out.put(o, "copy", copy);
+    out.put(o, "player_version", c.info.player_version);
+    out.put(o, "bml_version", c.info.bml_version);
+    out.put(o, "mod_build", *c.info.mod_build ? out.str(c.info.mod_build) : out.null());
+    out.put(o, "engine_build", st.engine_build);
+    out.put(o, "state", ended ? "ended" : "failed");
+    const char* end = end_name(res.end_reason);
+    out.put(o, "end_reason", end ? out.str(end) : out.null());
+    out.put(o, "frames", res.frames);
+    out.put(o, "record_frames", ri.frames);
+    out.put_opt(o, "finish_frame", res.finish_frame);
+    out.put(o, "sr_ms", sr_json(out, res.sr_ms));
+    out.put(o, "sr", res.sr_ms >= 0 ? out.str(sr_text(res.sr_ms)) : out.null());
+    out.put(o, "sr_at_finish", sr_json(out, res.sr_at_finish));
+    out.put(o, "sr_tail_frames", res.sr_tail_frames);
+    out.put(o, "points", opt_int(out, res.points));
+    out.put(o, "lives", opt_int(out, res.lives));
+    out.put(o, "life_bonus", opt_int(out, res.life_bonus));
+    out.put(o, "level_bonus", opt_int(out, res.level_bonus));
+    out.put(o, "followers", opt_int(out, res.followers));
+    out.put(o, "hs", opt_int(out, res.hs));  // the game's own final HS
+    out.put(o, "bml_hs", opt_int(out, res.bml_hs));
+    out.put(o, "trace_hash", ended ? out.str(hex64(res.trace_hash)) : out.null());
+    out.put(o, "delta_mismatches", res.delta_mismatches);
+    out.put(o, "key_blocked_frames", res.key_blocked_frames);
+    out.put(o, "fpu_restores", res.fpu_restores);
+    out.put(o, "movement_check_0", res.movement_check_0);
+    out.put(o, "rand_seed_0", res.rand_seed_0);
+    // The values a freshly started game holds at frame 0 (the recordings were made in such games).
+    out.put(o, "cold_start", res.movement_check_0 == 4 && res.rand_seed_0 == 3560118427u);
+    out.put(o, "menu_wait_ms", res.menu_wait_ms);
+    out.put(o, "launch_s", opt_seconds(out, st.last_launch_ms));
+    out.put(o, "level_load_s", opt_seconds(out, res.ms_load));
+    out.put(o, "run_s", opt_seconds(out, res.ms_run));
+    out.put(o, "frames_per_second", res.frames_per_second > 0 ? out.num(std::round(res.frames_per_second)) : out.null());
+    out.put(o, "wall_s", wall);
+    out.put(o, "error", res.error);
+    out.put(o, "copy_warnings", strings_json(out, c.warnings(ri.level)));
+
+    // The files: also after a failed run, with the frames it played.
+    if (const std::string* p = a.get("--raw")) write_raw(tr, *p), out.put(o, "raw", absolute(*p));
+    if (const std::string* p = a.get("--trace-text")) write_trace_text(tr, *p), out.put(o, "trace_text", absolute(*p));
+    if (const std::string* p = a.get("--events")) write_events(out, tr, ri.name, *p), out.put(o, "events", absolute(*p));
+
+    if (backend) {
+        yyjson_mut_val* v = out.obj();
+        out.put(v, "backend", backend_of(ctx));
+        bts_trace* ht = trace_of(ctx, id);
+        if (trace_info(ht).state == BTS_TRACE_COMPLETE) {
+            bts_retail_verify rv{};
+            rv.struct_size = sizeof rv;
+            check(bts_retail_verify_traces(tr, ht, &rv));
+            out.put(v, "equal", rv.first_ball_difference < 0 && rv.finish_equal && rv.sr_equal);
+            out.put(v, "frames_compared", rv.frames_compared);
+            out.put_opt(v, "first_ball_difference", rv.first_ball_difference);
+            out.put(v, "max_position_error", rv.max_position_error);
+            out.put(v, "finish_equal", rv.finish_equal != 0);
+            out.put(v, "sr_equal", rv.sr_equal != 0);
+            out.put(v, "hash_equal", rv.hash_equal != 0);
+            out.put_opt(v, "first_other_difference", rv.first_other_difference);
+            out.put(v, "other_field", *rv.other_field ? out.str(rv.other_field) : out.null());
+        }
+        out.put(v, "headless", summary(ctx, out, id, notes, headless_wall));
+        out.put(o, "verify", v);
+    }
+    if (!ended) throw Error{"BTS_E_ENGINE", std::string(ri.name) + ": " + st.message, kExitFailed, o};
+    if (backend) require_complete(ctx, id, o);
+    return o;
+}
+
+yyjson_mut_val* cmd_retail(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.empty()) usage("retail check|install|uninstall|play ...");
+    const std::string& sub = a.pos[0];
+    static const std::map<std::string, std::vector<std::string>> options = {
+        {"check", {"--copy", "--mod"}},
+        {"install", {"--copy", "--mod", "--yes"}},
+        {"uninstall", {"--copy", "--yes"}},
+        {"play", {"--level", "--copy", "--mod", "--verify", "--raw", "--trace-text", "--events", "--visible",
+                  "--keep-focus", "--run-delay-ms"}}};
+    auto it = options.find(sub);
+    if (it == options.end()) usage("unknown retail command " + sub + " (check, install, uninstall, play)");
+    for (const auto& [option, values] : a.opts) {
+        bts_quirk_info q{};
+        bool quirk = sub == "play" && quirk_option(option, &q);
+        if (!quirk && !contains(it->second, option) && !contains(kGlobal, option))
+            usage("retail " + sub + " takes no option " + option);
+    }
+    if (sub != "play" && a.pos.size() > 1) usage("retail " + sub + " takes no arguments besides its options");
+    if (sub == "check") return retail_check(ctx, a, out);
+    if (sub == "install") return retail_install(ctx, a, out);
+    if (sub == "uninstall") return retail_uninstall(ctx, a, out);
+    return retail_play(ctx, a, out);
+}
+
 yyjson_mut_val* cmd_check(Context& ctx, const Args& a, Out& out) {
-    if (!a.pos.empty()) usage("check [--backend B] [--probe] [--level N]");
+    if (!a.pos.empty()) usage("check [--backend B] [--probe] [--level N] [--copy DIR] [--mod FILE]");
     for (const auto& opt : a.opts) {
         bts_quirk_info q{};
         if (quirk_option(opt.first, &q)) usage("check takes no quirk options (" + opt.first + ")");
@@ -1156,19 +1657,8 @@ yyjson_mut_val* cmd_check(Context& ctx, const Args& a, Out& out) {
             bts_status st = bts_game_check(ri.game_root, backend, &items, &count, &all_ok);
             if (st == BTS_E_NOT_FOUND) out.put(b, "game_check_error", bts_last_error());  // not there, or a file
             else check(st);
-            static const char* const states[] = {"ok", "missing", "wrong_hash"};
-            yyjson_mut_val* list = out.arr();
-            for (int32_t i = 0; i < count; ++i) {
-                yyjson_mut_val* x = out.obj();
-                out.put(x, "id", items[i].id);
-                out.put(x, "path", items[i].path);
-                out.put(x, "required", items[i].required != 0);
-                out.put(x, "state", states[std::clamp(items[i].state, 0, 2)]);
-                out.put(x, "detail", items[i].detail);
-                out.push(list, x);
-            }
             out.put(b, "game_check_ok", all_ok != 0);
-            out.put(b, "game_check", list);
+            out.put(b, "game_check", items_json(out, items, count));
         }
         if (probe) {
             bool probed = false;
@@ -1196,6 +1686,8 @@ yyjson_mut_val* cmd_check(Context& ctx, const Args& a, Out& out) {
                 probe_json(out, BTS_ENGINE_KIND_RENDER, "", ctx.game_root, level, ctx.timeout_s, &probed));
     }
     out.put(o, "render", render);
+    // The original game: shown, and with --probe started to its main menu, but not part of the exit status.
+    out.put(o, "retail", retail_check_entry(ctx, a, out, probe, level));
     out.put(o, "usable", usable);
     if (!usable) throw Error{"not_ready", "not usable: " + why, kExitFailed, o};
     return o;
@@ -1511,13 +2003,14 @@ const std::vector<Command>& commands() {
         {"edit", false, {"--level", "--set-keys", "--insert", "--delete", "--rate", "--keep-time", "-o"}, cmd_edit},
         {"compare", false, {"--level", "--splits", "--delta-curve"}, cmd_compare},
         {"map", false, {"--level", "--png", "--colour", "--width"}, cmd_map},
-        {"render", false, {}, cmd_render},  // render and retail refuse before looking at their arguments
-        {"retail", false, {}, cmd_retail},
+        {"render", false, {}, cmd_render},  // render refuses before looking at its arguments
+        {"retail", false, {"--level", "--copy", "--mod", "--yes", "--verify", "--raw", "--trace-text", "--events",
+                           "--visible", "--keep-focus", "--run-delay-ms"}, cmd_retail},
         {"project", false, {"--level", "--name", "--colour"}, cmd_project},
         {"channels", false, {}, cmd_channels},
         {"quirks", false, {}, cmd_quirks},
         {"settings", false, {"--unset"}, cmd_settings},
-        {"check", false, {"--probe", "--level"}, cmd_check},
+        {"check", false, {"--probe", "--level", "--copy", "--mod"}, cmd_check},
         {"help", false, {}, cmd_help},
         {"open", true, {"--level"}, cmd_open},
         {"save", true, {}, cmd_save},
@@ -1536,7 +2029,7 @@ yyjson_mut_val* run_command(Context& ctx, const std::vector<std::string>& argv, 
     auto it = std::find_if(commands().begin(), commands().end(), [&](const Command& c) { return name == c.name; });
     if (it == commands().end()) usage("unknown command " + name + " (btstudio help)");
     if (it->repl_only && !ctx.repl) usage(name + " works only in the REPL (btstudio repl)");
-    if (it->fn == cmd_render || it->fn == cmd_retail) return it->fn(ctx, Args{}, out);
+    if (it->fn == cmd_render) return it->fn(ctx, Args{}, out);
     Args a = parse_args(std::vector<std::string>(argv.begin() + 1, argv.end()), it->options);
     if (ctx.repl && a.has("--config-dir")) usage("--config-dir works only on the btstudio command line");
     apply_globals(ctx, a);
@@ -1544,7 +2037,7 @@ yyjson_mut_val* run_command(Context& ctx, const std::vector<std::string>& argv, 
 }
 
 const char* help_text() {
-    return R"(btstudio - Ballance TAS Studio command line (docs/cli.md)
+    return R"(btstudio - Ballance TAS Studio command line
 
   btstudio info <file.tas>
   btstudio sim <file.tas> --level N
@@ -1556,18 +2049,28 @@ const char* help_text() {
   btstudio compare <ref.tas> <other.tas> --level N [--splits] [--delta-curve OUT.csv]
   btstudio map <file.tas> --level N --png OUT [--colour CHANNEL] [--width PX]
   btstudio render ...            not available yet
-  btstudio retail ...            not available yet
+  btstudio retail check [--copy DIR] [--mod FILE]
+                                 the game copy for playing in the original game: files, versions, the mod
+  btstudio retail install [--copy DIR] [--mod FILE] [--yes]
+  btstudio retail uninstall [--copy DIR] [--yes]
+                                 without --yes: show what would change and change nothing
+  btstudio retail play <file.tas> --level N [--copy DIR] [--mod FILE] [--verify] [--raw OUT]
+                [--trace-text OUT] [--events OUT] [--visible] [--keep-focus] [--run-delay-ms N]
+                                 the record in the original game, hidden; --verify also runs it headless
+                                 (--backend, default phys2002) and compares the ball frame by frame
   btstudio project new|show|add|remove|record|setting|marker-add|marker-remove FILE.btsproj ...
   btstudio channels              trace channel names
   btstudio quirks                the engine's accuracy switches; set one with --<id> VALUE on any command
                                  that takes --level (--extra-x87 off, --screen-modes 28)
   btstudio settings [KEY [VALUE]] [--unset KEY]
-  btstudio check [--backend B] [--probe] [--level N]
-                                 the engines, game folders and (--probe) a test load; exit 0 when x87soft runs
+  btstudio check [--backend B] [--probe] [--level N] [--copy DIR] [--mod FILE]
+                                 the engines, game folders, the game copy and (--probe) a test load;
+                                 exit 0 when x87soft runs
   btstudio repl                  one command per line; also open, save, seek, undo, redo, wait, quit
 
 Ranges A:B are frames A to B-1. Global options: --json, --engine EXE, --game-root DIR,
 --backend x87soft|phys2002, --timeout SECONDS, --config-dir DIR.
+The game copy is --copy, else the setting retail.copy.
 Exit codes: 0 ok, 1 failed, 2 usage error, 3 not available yet.
 )";
 }

@@ -14,7 +14,16 @@
 // STOP_AT_FINISH, N more ticks with no trace record whose frames can still be the view's target: the host's SR tail).
 // The environment variable BTS_FAKE_NO_HELLO=1 acts as --no-hello (for a child process whose arguments a test cannot
 // give, such as the CLI's probe).
+//
+// Built with BTS_FAKE_PLAYER defined it is bts_fake_player, the retail game's stand-in (Windows only): see player_main.
 #include "bts_proto.h"
+#ifdef BTS_FAKE_PLAYER
+#include "bts_retail.h"
+
+#include <filesystem>
+#include <fstream>
+#include <map>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -411,8 +420,190 @@ out:
     return done;
 }
 
+#ifdef BTS_FAKE_PLAYER
+// ---- the fake player -------------------------------------------------------------------------------------------
+// The tests copy bts_fake_player to <copy>/Bin/Player.exe of a synthetic game copy. It takes no command line, as the
+// game: the environment names the pipe, the block and the parent (proto/bts_retail.h). It answers as the mod does
+// (HELLO with RETAIL | PHYS2002 and the 2002 DLL's sha256, LOAD refused by table 4.3 of docs/retail-design.md with
+// LOADED ok 0 and the reason, RESULT right before DONE) and plays as the fake engine. Knobs are "key value" lines in
+// fake_player.txt in its working directory:
+//   inert_ms N       with no BTS_RETAIL_PIPE (a start by hand): stay this long, then exit 0
+//   exit_early N     exit with code N before connecting
+//   no_retail_flag 1 HELLO without BTS_ENGINE_RETAIL;   physics SHA   HELLO's physics_sha256;   proto N   its version
+//   refuse TEXT      answer LOAD with LOADED ok 0 and TEXT (as the mod does for a block it cannot open)
+//   no_loaded 1      never answer LOAD
+//   crash_at N, crash_dump 1 (write crash-<pid>.dmp first), hang_at N, finish_z Z, frame_sleep_us N, tail_frames N
+//   hang_before_done 1  after the run's last record, hang before RESULT and DONE (a game stuck in its SR tail or in a
+//                    dialog at the end; hang_at cannot reach that point, its check comes after the end-of-input one)
+//   inherit H        a handle value the test made inheritable: whether it is valid here is reported
+// It writes fake_player_seen.txt beside them ("key value" lines): cwd_ok, hidden, in_job, kill_on_close, inherited, the
+// BTS_RETAIL_* variables and the LOAD it got. It refuses the LOAD when its working directory is not its own folder or
+// its window is not hidden, so a test of those sees the refusal text arrive too.
+std::map<std::string, std::string> g_knobs;
+FILE* g_seen = nullptr;
+
+std::string knob(const char* key, const char* def = "") {
+    auto it = g_knobs.find(key);
+    return it == g_knobs.end() ? def : it->second;
+}
+void see(const std::string& key, const std::string& value) {
+    std::fprintf(g_seen, "%s %s\n", key.c_str(), value.c_str());
+    std::fflush(g_seen);
+}
+std::string env_or(const char* name, const char* def) {
+    const char* v = std::getenv(name);
+    return v ? v : def;
+}
+
+// Table 4.3 as the mod's take_load checks it (mod/src/player.cpp); "" when the LOAD is one retail can honour.
+std::string retail_load_error(const bts_msg_load& l) {
+    const uint32_t f = l.load_flags;
+    if (l.level < 1 || l.level > 13) return "level " + std::to_string(l.level) + " is not 1..13";
+    if (f & ~BTS_LOAD_KNOWN_FLAGS) return "unknown load flags";
+    if (l.boot_ticks >= 0 || l.offset_ticks >= 0 || l.reset_frame >= 0 || l.movement_check >= 0)
+        return "boot ticks, offset ticks, reset frame and movement check must be negative";
+    if (l.seed) return "seed must be 0";
+    if (f & BTS_LOAD_RESET_PRECISION) return "RESET_PRECISION must be off";
+    if (!(f & BTS_LOAD_ORIG_RANDOM)) return "ORIG_RANDOM must be on";
+    if (!(f & BTS_LOAD_EXTRA_X87)) return "EXTRA_X87 must be on";
+    if (f & BTS_LOAD_EXPORT_LEVEL) return "EXPORT_LEVEL is refused";
+    if (l.screen_modes >= 0) return "screen_modes must be negative";
+    if (l.ball_order[0]) return "ball_order must be empty";
+    return "";
+}
+
+int player_main() {
+    namespace fs = std::filesystem;
+    {
+        std::ifstream in("fake_player.txt");
+        for (std::string line; std::getline(in, line);) {
+            size_t sp = line.find(' ');
+            if (sp != std::string::npos) g_knobs[line.substr(0, sp)] = line.substr(sp + 1);
+        }
+    }
+    g_seen = std::fopen("fake_player_seen.txt", "w");
+    if (!g_seen) return 9;
+
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::error_code ec;
+    const bool cwd_ok = fs::equivalent(fs::current_path(ec), fs::path(exe).parent_path(), ec);
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    GetStartupInfoW(&si);
+    const bool hidden = (si.dwFlags & STARTF_USESHOWWINDOW) && si.wShowWindow == SW_HIDE;
+    BOOL in_job = FALSE;
+    IsProcessInJob(GetCurrentProcess(), nullptr, &in_job);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+    const bool kill_on_close = in_job &&
+                               QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &li, sizeof li, nullptr) &&
+                               (li.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+    see("cwd_ok", cwd_ok ? "1" : "0");
+    see("hidden", hidden ? "1" : "0");
+    see("in_job", in_job ? "1" : "0");
+    see("kill_on_close", kill_on_close ? "1" : "0");
+    // The processes of its immediate job: 1 when the job is the game's own (a job the test runner sits in holds more).
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acct{};
+    see("job_processes", in_job && QueryInformationJobObject(nullptr, JobObjectBasicAccountingInformation, &acct,
+                                                             sizeof acct, nullptr)
+                             ? std::to_string(acct.ActiveProcesses)
+                             : "0");
+    if (std::string h = knob("inherit"); !h.empty())
+        see("inherited", WaitForSingleObject(reinterpret_cast<HANDLE>(std::strtoull(h.c_str(), nullptr, 10)), 0) == WAIT_OBJECT_0 ? "1" : "0");
+    for (const char* v : {BTS_RETAIL_ENV_PIPE, BTS_RETAIL_ENV_SHM, BTS_RETAIL_ENV_VIEW_SHM, BTS_RETAIL_ENV_PARENT_PID,
+                          BTS_RETAIL_ENV_OPTIONS})
+        see(std::string("env_") + v, env_or(v, "(unset)"));
+    see("pid", std::to_string(pid()));
+
+    opt.pipe = env_or(BTS_RETAIL_ENV_PIPE, "");
+    if (opt.pipe.empty()) {  // the game started by hand: the mod is inert
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(knob("inert_ms", "0").c_str())));
+        return 0;
+    }
+    if (std::string e = knob("exit_early"); !e.empty()) return std::atoi(e.c_str());
+    opt.shm = env_or(BTS_RETAIL_ENV_SHM, "");
+    opt.crash_at = std::atoll(knob("crash_at", "-1").c_str());
+    opt.hang_at = std::atoll(knob("hang_at", "-1").c_str());
+    opt.finish_z = std::atof(knob("finish_z", "150").c_str());
+    opt.frame_sleep_us = std::atoi(knob("frame_sleep_us", "0").c_str());
+    opt.tail_frames = std::atoi(knob("tail_frames", "0").c_str());
+    connect_pipe();
+    g_shm = map_shm();
+    if (hdr()->magic != BTS_SHM_MAGIC || hdr()->proto_version != BTS_PROTO_VERSION ||
+        hdr()->trace_record_size != sizeof(bts_trace_record))
+        die("shared memory layout mismatch");
+
+    bts_msg_hello hello{};
+    hello.proto_version = std::atoi(knob("proto", std::to_string(BTS_PROTO_VERSION).c_str()).c_str());
+    hello.engine_flags = (knob("no_retail_flag") == "1" ? 0u : uint32_t{BTS_ENGINE_RETAIL}) | BTS_ENGINE_PHYS2002;
+    hello.pointer_bits = 32;
+    std::snprintf(hello.build, sizeof hello.build, "BTStudioIO 0.1.0 btsio-0314-fake0000; BML+ SDK 0.3.14 (fake player)");
+    std::snprintf(hello.physics_sha256, sizeof hello.physics_sha256, "%s",
+                  knob("physics", "e72e4afcfa5c33a7d3d27776137f8c997b3c52d89d8a8a4745f1ca21e45893ec").c_str());
+    send_msg(BTS_MSG_HELLO, &hello, sizeof hello);
+
+    int32_t level = 0;
+    double height = 2;
+    bool refused = false;
+    uint32_t type;
+    std::vector<uint8_t> p;
+    while (recv_msg(&type, p)) {
+        if (type == BTS_MSG_LOAD && p.size() >= sizeof(bts_msg_load)) {
+            if (knob("no_loaded") == "1") continue;
+            bts_msg_load load;
+            std::memcpy(&load, p.data(), sizeof load);
+            see("load", std::to_string(load.level) + " " + std::to_string(load.load_flags) + " " +
+                            std::to_string(load.boot_ticks) + " " + std::to_string(load.offset_ticks) + " " +
+                            std::to_string(load.reset_frame) + " " + std::to_string(load.movement_check) + " " +
+                            std::to_string(load.seed) + " " + std::to_string(load.screen_modes) + " " +
+                            std::to_string(load.sr_tail_max) + " [" + load.ball_order + "]");
+            std::string error = knob("refuse");
+            if (error.empty() && !cwd_ok) error = "fake player: the working directory is not Bin";
+            if (error.empty() && !hidden) error = "fake player: the window was not started hidden";
+            if (error.empty()) error = retail_load_error(load);
+            level = load.level;
+            height = quirk_height(load);
+            bts_msg_loaded loaded{};
+            loaded.ok = error.empty();
+            refused = !error.empty();
+            std::snprintf(loaded.error, sizeof loaded.error, "%s", error.c_str());
+            send_msg(BTS_MSG_LOADED, &loaded, sizeof loaded);
+        } else if (type == BTS_MSG_RUN && p.size() >= sizeof(bts_msg_run) && !refused) {
+            bts_msg_run r;
+            std::memcpy(&r, p.data(), sizeof r);
+            if (opt.crash_at >= 0 && knob("crash_dump") == "1")
+                std::fclose(std::fopen(("crash-" + std::to_string(pid()) + ".dmp").c_str(), "w"));
+            bts_msg_done d = run(r, level, height);
+            if (knob("hang_before_done") == "1")
+                for (;;) sleep_us(1000000);
+            bts_retail_result res{};
+            res.version = BTS_RETAIL_VERSION;
+            res.run_id = r.run_id;
+            res.level_finished = d.finish_frame >= 0;
+            res.sr_tail_frames = res.level_finished ? opt.tail_frames : 0;
+            res.sr_at_finish = res.level_finished ? d.sr_ms : -1;
+            res.points = res.lives = res.life_bonus = res.level_bonus = res.followers = res.hs = -1;
+            res.movement_check_0 = 4;
+            res.rand_seed_0 = 3560118427u;
+            res.ms_to_hello = 1;
+            res.ms_to_loaded = 2;
+            res.ms_load = 3;
+            res.ms_run = 4;
+            send_msg(BTS_MSG_RETAIL_RESULT, &res, sizeof res);
+            send_msg(BTS_MSG_DONE, &d, sizeof d);
+        } else if (type == BTS_MSG_BYE) {
+            break;
+        }
+    }
+    return 0;
+}
+#endif
+
 }  // namespace
 
+#ifdef BTS_FAKE_PLAYER
+int main() { return player_main(); }
+#else
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -500,3 +691,4 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
+#endif

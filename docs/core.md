@@ -16,7 +16,7 @@ threading and ownership rules, the scheduler's behaviour and the file formats. T
 | `src/quirks.*` | the table of the engine's accuracy switches and their LOAD bits |
 | `src/settings.*` | the per-user settings file |
 | `src/setup.*`, `src/hash.*` | engine resolution, the game folder check, readiness, the probe; SHA-256 and MD5 |
-| `src/os.hpp`, `src/os_win.cpp`, `src/os_posix.cpp` | child processes, the control channel, shared memory |
+| `src/os.hpp`, `src/os_win.cpp`, `src/os_posix.cpp` | child processes (the engines'; the game's with spawn options and a job object), the control channel, shared memory |
 | `src/engine.*` | one engine process and its worker thread |
 | `src/session.*` | the scheduler |
 | `src/trace.*` | the column store, events, channels |
@@ -24,6 +24,7 @@ threading and ownership rules, the scheduler's behaviour and the file formats. T
 | `src/compare.*` | distance alignment, metrics, splits |
 | `src/map.*` | the top-down map, PNG output |
 | `src/view.*` | the game view: render engines, pictures, previews, the check against the trace |
+| `src/retail.*`, `src/retail_verify.cpp` | retail playback: the game copy check, the mod's install, the handle that plays a record in the original game |
 
 ## API shape
 
@@ -102,8 +103,8 @@ This is the host's own command line (`engine/host/studio_host.h`).
   `BTS_END_ERROR` ("engine exited with code N during the run, after K frames"). N is in hex when it is a Windows
   exception code (0xC0000005 is an access violation). The message adds "no game root was given" when an engine started
   without `--root` exits before HELLO. If neither `trace_count` nor `event_bytes` moves for `stall_timeout_ms` (default 20 s)
-  while input is outstanding or a cancel is pending, the core kills the process by its own handle or PID, keeps the
-  partial trace and reports the stall. The stall clock starts again whenever the engine owes nothing, so a live run may
+  while input is outstanding, a cancel is pending or a batch run (no `BTS_RUN_WAIT_FOR_INPUT`) has not sent DONE, the
+  core kills the process by its own handle or PID, keeps the partial trace and reports the stall. The stall clock starts again whenever the engine owes nothing, so a live run may
   wait for input for any time. Nothing is ever killed by name.
 - An engine runs one level and is then sent BYE. If it does not exit within 3 s it is killed by its handle or PID. An
   engine retired before it has loaded (still starting, connecting or loading) is killed at once.
@@ -536,10 +537,137 @@ killed at once. `bts_probe_close` does not wait once the probe has ended; on a r
 wait up to about 3 s for an engine that had loaded to take its BYE. So a UI cancels, polls until the state is not
 RUNNING, then closes.
 
+## Retail
+
+`src/retail.*` (with `src/retail_verify.cpp`): a record played in the original game, `Player.exe` (BallancePlayer)
+of a game copy with BML+ and the mod BTStudioIO (`docs/retail.md`; the design is `docs/retail-design.md`). Windows
+only: elsewhere every call of the section returns `BTS_E_UNSUPPORTED` (new status, -13), except the copy check and the
+install plan, which only read files. What is built is the batch path: the whole record to LevelFinish or GameOver
+(`BTS_RETAIL_TO_END`). Following the playhead (`BTS_RETAIL_FOLLOW`) and a picture size in `bts_retail_open` return
+`BTS_E_UNSUPPORTED`; edits ahead of the game and relaunches are not built (a changed record starts a new game).
+`bts_retail_verify_traces` compares a retail trace with a headless one (`src/retail_verify.cpp`; the rules are in
+`docs/retail.md`).
+
+### The mod and the copy
+
+The mod resolves as engine kind `BTS_ENGINE_KIND_RETAIL` (3) by the engine rule: the option (`mod_path`), else the
+setting `retail.mod`, else `<dir>/mod/BTStudioIO.bmodp` beside the core, whose `mod/BUILD_ID` is reported. The game
+copy is the option or the setting `retail.copy`; `bts_game_check(copy, BTS_ENGINE_KIND_RETAIL, ...)` and
+`bts_retail_copy_check` check it (read only):
+
+| Item | Required | Rule |
+|---|---|---|
+| `player_exe` `Bin/Player.exe` | yes | present; its FileVersion is reported |
+| `player_ini` `Bin/Player.ini` | yes | present; `Language` reported (assumption: the player reads this file, not the root's) |
+| `fullscreen` | yes | `FullScreen=0` (state BAD otherwise): a hidden start of a full-screen game is not supported |
+| `picture_shape` | no | `Width` x `Height` 4:3, else BAD (pictures are letterboxed) |
+| `skip_opening` | no | `SkipOpening=0` is BAD (the intro plays at every start) |
+| `vxmath_dll`, `physics_rt_dll` | yes | the retail sha256s, as the 2002 backend checks them |
+| `bmlplus_dll` `BuildingBlocks/BMLPlus.dll` | yes | its FileVersion is the release the mod build was made for (`btsio-0314-...` needs 0.3.14) |
+| `bml_cfg` `ModLoader/Configs/BML.cfg` | yes | `Tweak` `Overclock` 0 (it rewires spawn and respawn delays); a missing file is BML+'s default, off; `FixLifeBallFreeze` and `UnlockFrameRate` reported |
+| `mod` `ModLoader/Mods/BTStudioIO.bmodp` | yes | byte-equal to the resolved mod (`mod_state` 1), else BAD (`mod_state` 2, the installed build id named, or "a rebuild with the same id ... but other bytes" when the ids are equal: the mod's binary is not byte-reproducible, its link time stamp differs) or MISSING |
+| `conflict_ballrainio`, `conflict_tassupport`, `conflict_ballancetas` | yes | no such `.bmodp` / `.bmod` in `ModLoader/Mods` (they also drive the input) |
+| the x87-soft items | as there | the game files of the table above, the level md5s reported |
+
+`BTS_GAME_ITEM_BAD` (3) is the new state for "present but not usable as it is"; its `detail` says why and what to do.
+`bts_retail_copy_info` adds the versions, `bml_supported`, the mod's state and build, the other mods and the conflicts
+(one file name per line), the `Player.ini` values and `running_pid`: a `Player.exe` of this copy that runs now, found
+by a Toolhelp snapshot and each candidate's image path compared with `fs::equivalent` (8.3 names and links do not
+fool it). The mod's build id is the first line of `BUILD_ID` beside the file, else the `btsio-<sdk>-<hex>` string the
+binary carries for its HELLO.
+
+`bts_retail_install_plan` returns the text a front end shows before it asks: the file copied, its target, whether it
+is new, already this build, or replaces a named build, "Nothing else in the copy changes", and a refusal line
+("Refused: ...") when the install would be refused, or ("Refused now: ...") while its `Player.exe` runs.
+`bts_retail_install` refuses, with the plan's reason, a copy the mod would be useless in: no `ModLoader/Mods` or no
+`BuildingBlocks/BMLPlus.dll` (`BTS_E_NOT_FOUND`: BML+ is not installed), a BML+ that is not the release the mod build
+was made for (it would not load), or a mod that also drives the input, which a run refuses (`BTS_E_NOT_READY`); and,
+while a `Player.exe` of the copy runs, `BTS_E_BUSY`. When the copy already holds the same bytes nothing is written and
+only the running game refuses. It writes only `ModLoader/Mods/BTStudioIO.bmodp` (through a temporary file and a
+rename) and `bts_retail_uninstall` removes only it, refused only while a `Player.exe` of the copy runs. Neither guards
+any particular folder by its path: installing into the user's own copy is the feature (`docs/retail-design.md` 15);
+the refusals above keep the mod out of a folder that runs another input mod or another BML+.
+
+### The launch
+
+`Engine` serves the game as it serves an engine, with `EngineSpec::launch` `retail`: no command line, the pipe and the
+shared block named in the environment (`BTS_RETAIL_PIPE`, `BTS_RETAIL_SHM`, added by the worker, which alone knows the
+names), and the `SpawnOptions` form of `os::spawn`:
+
+- the working directory `<copy>/Bin`;
+- this process's environment with `BTS_RETAIL_PARENT_PID` (the core's process id), `BTS_RETAIL_OPTIONS`
+  (`keep_focus`, `sound` from the flags) put in place of any variable of the same name, case ignored, and
+  `BTS_RETAIL_VIEW_SHM` removed (a batch run has no view block);
+- `STARTF_USESHOWWINDOW` with `SW_HIDE` (`BTS_RETAIL_VISIBLE`: `SW_SHOWNORMAL`), so the game's first `ShowWindow`
+  hides;
+- no inherited handle (`bInheritHandles` FALSE, no redirected output), `CREATE_NEW_PROCESS_GROUP`;
+- created suspended, put in a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then resumed: no instant of the
+  game's life is outside the job. The job handle lives in the `Process` and is not inheritable, so destroying the
+  `Process`, or the end of the Studio's process, ends the game. The mod's parent watch is the second guard.
+
+HELLO must carry `BTS_ENGINE_RETAIL` and the 2002 `physics_sha256`. Messages 0x0200 to 0x02FF go to
+`EngineOutput::extra` in order (the handle reads `BTS_MSG_RETAIL_RESULT` from there). A LOADED `ok` 0 fails the run with
+"the mod BTStudioIO refused the run: <the mod's reason>". The engine client's own reads never block: `Engine::pump`
+peeks the pipe (`PeekNamedPipe`) and reads only what is there, and writes are overlapped I/O on the server end, so
+no read is pending while it writes (the rule the mod's synchronous pipe needs).
+
+### The handle
+
+`bts_retail_open` checks that the copy is a folder and that the mod resolves and exists; nothing starts. A picture
+size other than 0 x 0 is refused (`BTS_E_UNSUPPORTED`; one that is not 4:3 is `BTS_E_ARG`).
+`bts_retail_set_target(..., BTS_RETAIL_TO_END)` checks the record (level 1..13, not empty, at most
+`kRetailMaxFrames` = 131 072 frames: `BTS_E_RANGE`), then the copy's preflight, then starts the game:
+
+1. `Bin/Player.exe` exists (`BTS_E_NOT_FOUND`);
+2. no `Player.exe` of the copy runs (`BTS_E_BUSY`, naming its process id; it is left alone);
+3. the installed mod is byte-equal to the resolved one (`BTS_E_NOT_READY`, naming both builds, or saying the copy
+   holds a rebuild with the same id but other bytes);
+4. no conflicting mod (`BTS_E_NOT_READY`, naming the files);
+5. `Player.ini` does not ask for full screen (`BTS_E_NOT_READY`).
+
+A refusal is also the handle's FAILED state with the same text. The LOAD is the retail one (`retail_load_key`,
+`docs/retail-design.md` 4.3): the record's level and legacy edit, `ORIG_RANDOM`, `EXTRA_X87` and `DEFAULT_MAT` on,
+`RESET_PRECISION` off, every int field and `screen_modes` -1, seed 0, no ball order, `sr_tail_max` 0. The run is given
+to the `Engine` at once, so its worker sends RUN (`STOP_AT_FINISH | STOP_AT_GAMEOVER`, the whole record written) the
+moment LOADED comes; `run_delay_ms` (tests and diagnosis) holds it. The shared block is sized for the record
+(`kRetailMaxFrames` bounds it at about 61 MB, because `Player.exe` is 32-bit without LARGE_ADDRESS_AWARE and maps the
+whole block; assumption: that fits beside the game). The same record, version and key again change nothing; another
+starts a new game once the old one's process has ended (one `Player.exe` per copy).
+
+`bts_retail_poll` takes the output: records into the handle's `bts_trace`, events, the mod's log lines, RESULT. States:
+LAUNCHING (to LOADED), MENU (LOADED, no record yet: the level loads), FAST_FORWARD (records come; `progress` per mille
+of the record), ENDED (DONE with any reason but ERROR), FAILED. `last_launch_ms` is the core's time from the start to
+LOADED, `last_fast_forward_fps` the frames over the mod's `ms_run`. `bts_retail_wait` blocks in 20 ms slices until
+ENDED or FAILED. `bts_retail_trace` is the run's trace (owned by the handle; `engine_build`, `finish_frame`, `sr_ms`,
+`trace_hash` and `end_reason` from DONE). `bts_retail_get_result` merges DONE and RESULT; it is `BTS_E_NOT_READY`
+until the run ended. (The design called it `bts_retail_result`, which is the wire struct's name in `bts_retail.h`.)
+
+Timeouts and failures (the engine rules): the load timeout (default 120 s) covers start, HELLO and LOADED; the stall
+rule (default 20 s) ends a run that makes no progress (no record, no event) while it owes something, by
+`TerminateProcess` on its own handle, and the text names the PID. A batch run (no `BTS_RUN_WAIT_FOR_INPUT`, the only
+kind retail makes) owes its DONE until it comes, so a game that hangs after its last record (in the SR tail, or in a
+hidden dialog before RESULT) is ended too; a live run owes only the records of the input written and may wait for
+input for any time. A process that exits is reported with its exit code (hex for exception codes) and the frames
+played. A failed retail run's scratch folder is removed (it is empty). The handle adds, in the user's terms: the waits
+("the mod BTStudioIO did not answer within ...", "the game did not reach its main menu within ..."); the core's checks
+of what the mod sent (another protocol version, a message too short or too long, the end of another run, counters past
+the shared block) as "the mod BTStudioIO in the game copy ...; install the mod that came with this Studio into the
+copy again"; when the mod never answered, the hints (BML+ loading the mod, a visible start to see a
+dialog, an overlay such as RivaTuner Statistics Server crashing d3d8 at the start); the mod's last log line; the crash
+dump `Bin/crash-<pid>.dmp` of that PID if one appeared; and the copy's `ModLoader/ModLoader.log`. After DONE the worker
+sends BYE and ends the process by its handle 3 s later if it has not exited; before LOADED it is ended at once.
+`bts_retail_close` waits for that (the `Engine` destructor).
+
+Tests: `tests/test_retail.cpp` against `bts_fake_player`, `tests/fake_engine/main.cpp` built with `BTS_FAKE_PLAYER`
+and copied to `Bin/Player.exe` (and, for its version resource, `BuildingBlocks/BMLPlus.dll`) of a synthetic copy. The
+fake reads the environment, enforces table 4.3, refuses (LOADED `ok` 0) a start that is not hidden or not in its own
+folder, and writes what it saw. A case that plays SR01 in the real game is skipped unless asked for
+(`--test-case="retail live*" --no-skip` with the `BTS_RETAIL_LIVE_*` variables; see the file).
+
 ## Not done yet
 
 - §6.3 trace cache files (`.btstrace`, zstd): not built; there is no cache directory setting until there is one.
-- Retail playback (§11). The game view has no savestates (§8.5), so a seek back replays from the load.
+- Retail playback (§11) beyond the batch run: playback that follows the playhead, pictures. The game view has no savestates (§8.5), so a seek back replays from the load.
 - Savestates (§8.5): runs always replay from frame 0.
 - Reference lines from Ballrain benchmarks or Ballistics route files: `bts_trace_create` can carry a line, but no
   importer exists.

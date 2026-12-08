@@ -1,5 +1,6 @@
 // The btstudio CLI as a child process against the fake engine: every command's JSON object, the exit codes, and a
-// REPL session whose edits re-simulate and whose undo gives the first trace back.
+// REPL session whose edits re-simulate and whose undo gives the first trace back. On Windows also the retail commands
+// against the fake player (bts_fake_player as Player.exe of a synthetic game copy).
 #include "common.hpp"
 
 #include <yyjson.h>
@@ -10,7 +11,9 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
+#include <sstream>
 #ifndef _WIN32
 #include <sys/wait.h>
 #endif
@@ -193,7 +196,8 @@ TEST_CASE("one-shot commands print one JSON object and exit with the documented 
     CHECK(std::string(sig + 1, 3) == "PNG");
 
     CHECK(one({"render", a}, 3).str("/error/code") == "not_available");
-    CHECK(one({"retail", "play", a}, 3).str("/error/code") == "not_available");
+    CHECK(one({"retail", "play", a}, 2).str("/error/code") == "usage");  // no --level
+    CHECK(one({"retail", "bogus"}, 2).str("/error/code") == "usage");
     CHECK(one({"sim", a}, 2).str("/error/code") == "usage");  // no --level
     CHECK(one({"sim", a, "--level", "1", "--bogus"}, 2).str("/error/code") == "usage");
     CHECK(one({"sim", u8(test_dir() / "missing.tas"), "--level", "1"}, 1).str("/error/code") == "BTS_E_NOT_FOUND");
@@ -315,5 +319,241 @@ TEST_CASE("the REPL keeps the project, the session and the undo history") {
     CHECK(r.out[7].str("/result/records/0/trace_hash") == first);
     CHECK(r.out[7].num("/result/records/0/determinism_errors") == 0);
 }
+
+#ifdef _WIN32
+// ---- retail, against the fake player ----------------------------------------------------------------------------
+
+namespace {
+
+void touch(const fs::path& p, const std::string& content = "x") {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << content;
+}
+std::string slurp(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+// A game copy as test_retail.cpp makes one: the fake player as Bin/Player.exe (and as BMLPlus.dll, for its version),
+// Player.ini, BML.cfg, made-up 2002 DLLs (a wrong hash: a warning for play) and the game files; no mod.
+fs::path retail_copy(const std::string& name, const std::string& knobs = "") {
+    fs::path root = test_dir() / ("cli_retail_" + name);
+    fs::remove_all(root);
+    fs::create_directories(root / "Bin");
+    fs::create_directories(root / "ModLoader" / "Mods");
+    fs::create_directories(root / "BuildingBlocks");
+    fs::copy_file(BTS_FAKE_PLAYER, root / "Bin" / "Player.exe");
+    fs::copy_file(BTS_FAKE_PLAYER, root / "BuildingBlocks" / "BMLPlus.dll");
+    touch(root / "Bin" / "Player.ini", "[Graphics]\nWidth=640\nHeight=480\nFullScreen=0\n[Game]\nSkipOpening=1\n");
+    touch(root / "Bin" / "VxMath.dll");
+    touch(root / "BuildingBlocks" / "physics_RT.dll");
+    touch(root / "ModLoader" / "Configs" / "BML.cfg", "Tweak {\n\tB Overclock 0\n}\n");
+    for (const char* f : {"base.cmo", "Database.tdb", "3D Entities/Gameplay.nmo", "3D Entities/Menu.nmo",
+                          "3D Entities/Sound.nmo", "3D Entities/Language.nmo", "3D Entities/Balls.nmo",
+                          "3D Entities/Levelinit.nmo", "3D Entities/Camera.nmo", "3D Entities/AnimTrafo.nmo",
+                          "3D Entities/MenuLevel.nmo", "3D Entities/Musicfiles.nmo", "3D Entities/PH/P_Box.nmo"})
+        touch(root / f);
+    touch(root / "Bin" / "fake_player.txt", knobs);
+    return root;
+}
+
+std::string retail_mod() {
+    fs::path p = test_dir() / "cli_retail_mod" / "BTStudioIO.bmodp";
+    touch(p, "MZ test mod btsio-0314-0123abcd end");
+    return u8(p);
+}
+
+// fake_player_seen.txt: "key value" lines, the last of a key wins.
+std::map<std::string, std::string> seen(const fs::path& copy) {
+    std::map<std::string, std::string> out;
+    std::ifstream in(copy / "Bin" / "fake_player_seen.txt");
+    for (std::string line; std::getline(in, line);)
+        if (size_t sp = line.find(' '); sp != std::string::npos) out[line.substr(0, sp)] = line.substr(sp + 1);
+    return out;
+}
+
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+}  // namespace
+
+TEST_CASE("retail check, install and uninstall: without --yes nothing changes") {
+    fs::path copy = retail_copy("install");
+    const std::string c = u8(copy), mod = retail_mod();
+    const fs::path installed = copy / "ModLoader" / "Mods" / "BTStudioIO.bmodp";
+
+    Doc check = one({"retail", "check", "--copy", c, "--mod", mod}, 1);
+    CHECK(check.str("/error/code") == "not_ready");
+    CHECK(check.str("/result/mod_state") == "missing");
+    CHECK(check.str("/result/player_version") == "0.3.14+fake");
+    CHECK(yyjson_get_bool(check["/result/bml_supported"]));
+    CHECK(check.str("/result/mod/path") == mod);
+    CHECK(has(check.str("/error/message"), "ModLoader/Mods/BTStudioIO.bmodp"));
+
+    Doc plan = one({"retail", "install", "--copy", c, "--mod", mod}, 1);
+    CHECK(plan.str("/error/code") == "confirm");
+    CHECK(has(plan.str("/result/plan"), "(new file)"));
+    CHECK_FALSE(yyjson_get_bool(plan["/result/changed"]));
+    CHECK_FALSE(fs::exists(installed));
+    Doc done = one({"retail", "install", "--copy", c, "--mod", mod, "--yes"}, 0);
+    CHECK(yyjson_get_bool(done["/result/changed"]));
+    CHECK(slurp(installed) == slurp(fs::path(mod)));
+    CHECK_FALSE(yyjson_get_bool(one({"retail", "install", "--copy", c, "--mod", mod, "--yes"}, 0)["/result/changed"]));
+
+    // Installed; the made-up 2002 DLLs are what is left (the copy check counts them, play only warns).
+    check = one({"retail", "check", "--copy", c, "--mod", mod}, 1);
+    CHECK(check.str("/result/mod_state") == "installed");
+    CHECK(check.str("/result/mod_build") == "btsio-0314-0123abcd");
+    CHECK(has(check.str("/error/message"), "physics_RT.dll"));
+    CHECK_FALSE(has(check.str("/error/message"), "BTStudioIO"));
+
+    Doc remove = one({"retail", "uninstall", "--copy", c}, 1);
+    CHECK(remove.str("/error/code") == "confirm");
+    CHECK(has(remove.str("/result/plan"), "btsio-0314-0123abcd"));
+    CHECK(fs::exists(installed));
+    CHECK(yyjson_get_bool(one({"retail", "uninstall", "--copy", c, "--yes"}, 0)["/result/changed"]));
+    CHECK_FALSE(fs::exists(installed));
+    CHECK(has(one({"retail", "uninstall", "--copy", c}, 1).str("/result/plan"), "not installed"));
+
+    CHECK(one({"retail", "check", "--copy", c, "--yes"}, 2).str("/error/code") == "usage");
+    CHECK(one({"retail", "install", "--copy", c, "--level", "1"}, 2).str("/error/code") == "usage");
+    CHECK(one({"retail", "check", "--copy", u8(test_dir() / "cli_retail_none")}, 1).str("/error/code") == "BTS_E_NOT_FOUND");
+}
+
+TEST_CASE("retail play: the run, its files and --verify") {
+    fs::path copy = retail_copy("play", "tail_frames 3\n");
+    const std::string c = u8(copy), mod = retail_mod();
+    one({"retail", "install", "--copy", c, "--mod", mod, "--yes"}, 0);
+    std::string tas = make_tas("cli_retail", 264, BTS_KEY_UP);
+    const std::string raw = u8(test_dir() / "cli_retail.raw"), text = u8(test_dir() / "cli_retail.txt"),
+                      events = u8(test_dir() / "cli_retail_events.json");
+
+    Doc d = one({"retail", "play", tas, "--level", "1", "--copy", c, "--mod", mod, "--raw", raw, "--trace-text", text,
+                 "--events", events, "--verify", "--backend", "x87soft"}, 0);
+    CHECK_MESSAGE(d.ok(), d.str("/error/message"));
+    CHECK(d.str("/result/state") == "ended");
+    CHECK(d.str("/result/end_reason") == "finish");
+    const int64_t frames = int64_t(d.num("/result/frames"));
+    CHECK(frames > 10);
+    CHECK(d.num("/result/finish_frame") == frames);
+    CHECK(d.num("/result/sr_tail_frames") == 3);
+    CHECK(d.num("/result/sr_ms") > 0);
+    CHECK(d.str("/result/trace_hash").size() == 16);
+    CHECK(yyjson_get_bool(d["/result/cold_start"]));
+    CHECK(yyjson_get_bool(d["/result/legacy_edit"]));
+    CHECK(yyjson_is_null(d["/result/hs"]));  // the fake player reads no HS
+    CHECK(has(d.str("/result/engine_build"), "BTStudioIO"));
+    CHECK(d.str("/result/mod_build") == "btsio-0314-0123abcd");
+    CHECK(d.num("/result/run_s") == 0.004);
+    // The made-up DLLs and the missing level file: warnings, not a refusal (other levels' files are not named).
+    CHECK(yyjson_arr_size(d["/result/copy_warnings"]) == 3);
+    CHECK(has(d.str("/result/copy_warnings/2"), "Level_01.NMO"));
+    CHECK(has(d.str("/result/copy_warnings/0") + d.str("/result/copy_warnings/1"), "physics_RT.dll"));
+
+    // --raw: every record; --trace-text: SimTool's lines, n = frame + 1; --events: what btstudio events prints.
+    CHECK(fs::file_size(raw) == uint64_t(frames) * sizeof(bts_trace_record));
+    std::ifstream tf(text, std::ios::binary);
+    std::string first, line;
+    std::getline(tf, first);
+    int64_t lines = 1;
+    while (std::getline(tf, line)) ++lines;
+    CHECK(lines == frames);  // the fake's ball exists in every frame
+    CHECK(first.rfind("1 Ball_Wood 1 0 0 0 1 0 0 0 1 ", 0) == 0);
+    CHECK(first.find('\r') == std::string::npos);
+    std::string ev = slurp(events);
+    yyjson_doc* evd = yyjson_read(ev.data(), ev.size(), 0);
+    REQUIRE(evd);
+    yyjson_val* list = yyjson_obj_get(yyjson_doc_get_root(evd), "events");
+    CHECK(std::string(yyjson_get_str(yyjson_obj_get(yyjson_arr_get_last(list), "kind"))) == "level_finish");
+    CHECK(yyjson_get_int(yyjson_obj_get(yyjson_arr_get_last(list), "n")) == frames);
+    yyjson_doc_free(evd);
+
+    // The headless run of the same record: the fake engine's LOAD carries the record's quirks, the game's its own
+    // (the fake's ball height depends on them), so the ball differs from the first frame and the rest is reported.
+    CHECK(d.str("/result/verify/backend") == "x87soft");
+    CHECK(d.str("/result/verify/headless/state") == "complete");
+    CHECK_FALSE(yyjson_get_bool(d["/result/verify/equal"]));
+    CHECK(d.num("/result/verify/first_ball_difference") == 1);
+    CHECK(d.num("/result/verify/frames_compared") == frames);
+    CHECK(d.num("/result/verify/max_position_error") > 0);
+
+    // The record's legacy edit reaches the game; its other quirks do not.
+    one({"retail", "play", tas, "--level", "1", "--copy", c, "--mod", mod, "--legacy-edit", "off", "--extra-x87", "off"}, 0);
+    CHECK(seen(copy)["load"] == "1 " + std::to_string(BTS_LOAD_ORIG_RANDOM | BTS_LOAD_EXTRA_X87 | BTS_LOAD_DEFAULT_MAT) +
+                                    " -1 -1 -1 -1 0 -1 0 []");
+
+    // Overclock on: refused before the game starts, with the copy check as the result.
+    fs::remove(copy / "Bin" / "fake_player_seen.txt");
+    touch(copy / "ModLoader" / "Configs" / "BML.cfg", "Tweak {\n\tB Overclock 1\n}\n");
+    Doc oc = one({"retail", "play", tas, "--level", "1", "--copy", c, "--mod", mod}, 1);
+    CHECK(oc.str("/error/code") == "BTS_E_NOT_READY");
+    CHECK(has(oc.str("/error/message"), "Overclock"));
+    CHECK(oc.str("/result/copy") == c);
+    CHECK_FALSE(fs::exists(copy / "Bin" / "fake_player_seen.txt"));
+    touch(copy / "ModLoader" / "Configs" / "BML.cfg", "Tweak {\n\tB Overclock 0\n}\n");
+
+    // A game that crashes: the command fails, the result holds the frames played and the files are written.
+    touch(copy / "Bin" / "fake_player.txt", "crash_at 50\n");
+    Doc crash = one({"retail", "play", tas, "--level", "1", "--copy", c, "--mod", mod, "--raw", raw}, 1);
+    CHECK(crash.str("/error/code") == "BTS_E_ENGINE");
+    CHECK(has(crash.str("/error/message"), "exited with code 3"));
+    CHECK(crash.str("/result/state") == "failed");
+    CHECK(crash.str("/result/end_reason") == "error");
+    CHECK(crash.num("/result/frames") == 50);
+    CHECK(yyjson_is_null(crash["/result/trace_hash"]));
+    CHECK(fs::file_size(raw) == 50 * sizeof(bts_trace_record));
+    CHECK(yyjson_is_null(one({"retail", "check", "--copy", c, "--mod", mod}, 1)["/result/running_pid"]));
+
+    // --timeout: a game that never reaches its main menu is stopped; no result, no game left.
+    touch(copy / "Bin" / "fake_player.txt", "no_loaded 1\n");
+    auto start = std::chrono::steady_clock::now();
+    Doc late = one({"retail", "play", tas, "--level", "1", "--copy", c, "--mod", mod, "--timeout", "1"}, 1);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
+    CHECK(late.str("/error/code") == "BTS_E_TIMEOUT");
+    CHECK(has(late.str("/error/message"), "--timeout 1 s"));
+    CHECK(yyjson_is_null(late["/result"]));
+    CHECK(yyjson_is_null(one({"retail", "check", "--copy", c, "--mod", mod}, 1)["/result/running_pid"]));
+}
+
+TEST_CASE("check: the retail entry never counts; --probe starts the game to its main menu") {
+    std::string game = u8(cli_game());
+    REQUIRE(cli({"settings", "engine.render", BTS_FAKE_ENGINE}).exit == 0);  // as the render probe test does
+    // No copy set: said so, and check still passes on x87soft.
+    Doc none = one({"check", "--game-root", game}, 0);
+    CHECK(yyjson_is_null(none["/result/retail/copy"]));
+    CHECK(has(none.str("/result/retail/problems/0"), "retail.copy"));
+    CHECK_FALSE(yyjson_get_bool(none["/result/retail/usable"]));
+
+    fs::path copy = retail_copy("probe");
+    const std::string c = u8(copy), mod = retail_mod();
+    Doc missing = one({"check", "--game-root", game, "--copy", c, "--mod", mod, "--probe"}, 0);
+    CHECK(missing.str("/result/retail/mod_state") == "missing");
+    CHECK_FALSE(yyjson_get_bool(missing["/result/retail/usable"]));
+    CHECK(missing["/result/retail/probe"] == nullptr);  // a copy that cannot play is not started
+    CHECK_FALSE(fs::exists(copy / "Bin" / "fake_player_seen.txt"));
+
+    one({"retail", "install", "--copy", c, "--mod", mod, "--yes"}, 0);
+    Doc ok = one({"check", "--game-root", game, "--copy", c, "--mod", mod, "--probe"}, 0);
+    CHECK(ok.str("/result/retail/probe/state") == "ok");
+    CHECK(has(ok.str("/result/retail/probe/engine_build"), "BTStudioIO"));
+    CHECK(ok.num("/result/retail/probe/load_ms") >= 0);
+    CHECK(yyjson_get_bool(ok["/result/retail/usable"]));
+    CHECK(ok.str("/result/retail/items/0/state") == "ok");
+    auto s = seen(copy);
+    CHECK(s["load"].rfind("1 ", 0) == 0);  // the game got its LOAD and reached the menu; no run followed
+    // The game was asked to exit: the copy is free.
+    Doc after = one({"retail", "check", "--copy", c, "--mod", mod}, 1);
+    CHECK(yyjson_is_null(after["/result/running_pid"]));
+
+    // A game that never reaches its main menu: the probe fails, check does not.
+    touch(copy / "Bin" / "fake_player.txt", "no_loaded 1\n");
+    Doc late = one({"check", "--game-root", game, "--copy", c, "--mod", mod, "--probe", "--timeout", "1"}, 0);
+    CHECK(late.str("/result/retail/probe/state") == "cancelled");
+    CHECK(has(late.str("/result/retail/probe/error"), "--timeout 1 s"));
+    CHECK(yyjson_is_null(one({"retail", "check", "--copy", c, "--mod", mod}, 1)["/result/running_pid"]));
+    REQUIRE(cli({"settings", "--unset", "engine.render"}).exit == 0);
+}
+#endif  // _WIN32
 
 }  // TEST_SUITE
