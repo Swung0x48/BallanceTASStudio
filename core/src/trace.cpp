@@ -112,7 +112,7 @@ std::vector<ChannelDesc> make_channels() {
     derived("height", "u", "touching: centre to the lowest contact under it; else the centre above the floor");
     derived("contact", "", "0 airborne, else the first contact's kind (an unknown kind is 0 too); NaN without physics");
     derived("pressure", "", "sum of the stored contacts' friction pressure");
-    derived("hs", "", "points + lives x life_bonus");
+    derived("hs", "", "points + lives x life_bonus + the level bonus (100 x level)");
     derived("psi_phase", "", "PSIs the frame ran (up to 132 fps); above, frames since the last frame that ran one");
     derived("camera_quarter", "", "camera_yaw's nearest quarter turn, 0..3; NaN without a camera");
     derived("sector_time_ms", "ms", "SR time since the last checkpoint lit (or the SR start); NaN before the SR start");
@@ -376,7 +376,12 @@ void bts_trace::compute(const std::string& name, std::vector<double>& out) const
             out[i] = s;
         }
     } else if (name == "hs") {
-        for (int64_t i = 0; i < n; ++i) out[i] = raw(f_points, 0, i) + raw(f_lives, 0, i) * raw(f_bonus, 0, i);
+        // The level bonus is 100 x the level number: the retail score screen's value on every finished reference
+        // record (levels 1 to 12; `hs_level_bonus` of their metadata). Not counted: the score balls' small balls
+        // still flying at the finish, 20 each in the retail total.
+        const double bonus = level > 0 ? 100.0 * level : 0.0;
+        for (int64_t i = 0; i < n; ++i)
+            out[i] = raw(f_points, 0, i) + raw(f_lives, 0, i) * raw(f_bonus, 0, i) + bonus;
     } else if (name == "psi_phase") {
         // The physics runs at 132 PSIs per game second (design 2). Up to 132 fps a frame runs whole PSIs: its count.
         // Above, a PSI falls every fps / 132 frames: the frame's place in that cycle, 1 on a frame that ran one.

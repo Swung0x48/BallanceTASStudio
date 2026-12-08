@@ -37,7 +37,7 @@ btstudio channels --json                           # every field name trace acce
 | `state`, `end_reason` | `complete` + `finish` = the level was finished; `input` = the record ran out first |
 | `finish_frame` | event number n of LevelFinish (index + 1); `null` if not finished |
 | `sr_ms`, `sr` | the SR when `finish_frame` is set |
-| `hs_headless`, `points`, `lives`, `life_bonus` | headless score at the last frame (points + lives × life_bonus) |
+| `hs_headless`, `points`, `lives`, `life_bonus` | headless score at the last frame (points + lives × life_bonus + 100 × level; small score balls still flying at the finish are not counted) |
 | `deaths` | deaths during the run |
 | `trace_hash` | 16 hex digits; the same record on the same `engine_build` must give the same hash |
 | `determinism_errors`, `notices` | must be 0 / empty; anything else is a finding |

@@ -374,8 +374,10 @@ void win::dashboard(App& app) {
     else if (o.psi_k > 1) std::snprintf(psi, sizeof psi, "%.0f / %.3g", o.psi_n, o.psi_k);
     tiles({
         {"SR", o.have && r.sr_ms >= 0 ? ui::sr(r.sr_ms) : "–"},
-        {"HS", dfmt("%.0f", o.hs), tr("Points + lives × life bonus (headless HS is not final).",
-                                     "分数 + 生命 × 每条生命的奖励分（无头模拟的 HS 不是最终值）。")},
+        {"HS", dfmt("%.0f", o.hs), tr("Points + lives × life bonus + level bonus (100 × level). Small score balls still flying at "
+                                     "the finish (20 each) are not counted, so the retail HS can be higher.",
+                                     "分数 + 生命 × 每条生命的奖励分 + 关卡奖励（关卡号 × 100）。"
+                                     "过关时还在飞的分数小球（每个 20 分）没有计入，原版的最终 HS 可能更高。")},
         {tr("Sector", "小节"), sector},
         {tr("Points", "分数"), o.have ? std::to_string(r.points) : "–"},
         {tr("Lives", "生命"), o.have ? std::to_string(r.lives) : "–"},

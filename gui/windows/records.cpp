@@ -156,13 +156,17 @@ void row(App& app, const bts_record_info& r) {
         ImGui::TextDisabled("-");
     }
     ImGui::TableNextColumn();
-    bts_trace_record last{};
-    if (has && ti.valid_frames > 0 && bts_trace_frame(t, ti.valid_frames - 1, &last) == BTS_OK)
-        ImGui::Text("%d", last.points + last.lives * last.life_bonus);
+    double hs = 0;  // the core's "hs" channel at the last valid frame
+    if (has && ti.valid_frames > 0 && bts_trace_channel(t, "hs", ti.valid_frames - 1, 1, &hs) == BTS_OK &&
+        std::isfinite(hs))
+        ImGui::Text("%.0f", hs);
     else ImGui::TextDisabled("-");
     ui::pop_font();
-    if (has) ui::tip(tr("Headless HS: points + lives × life bonus. Only a retail run gives the final HS (design 8.6).",
-                        "无头 HS：分数 + 生命 × 生命奖励。只有原版游戏运行给出最终 HS（设计 8.6）。"));
+    if (has) ui::tip(tr("Headless HS: points + lives × life bonus + level bonus (100 × level). Small score balls still "
+                        "flying at the finish (20 each) are not counted; only a retail run gives the final HS "
+                        "(design 8.6).",
+                        "无头 HS：分数 + 生命 × 生命奖励 + 关卡奖励（关卡号 × 100）。过关时还在飞的分数小球"
+                        "（每个 20 分）没有计入，只有原版游戏运行给出最终 HS（设计 8.6）。"));
     ImGui::PopID();
 }
 

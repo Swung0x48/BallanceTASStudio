@@ -37,7 +37,8 @@ shown inside the Studio.
 - **Rate**: frames per second of game time, which is 1000 / delta(ms). A rate whose PSI ratio is not whole (for
   example 240) is allowed but flagged in the UI.
 - **Game time** is the sum of frame deltas. **SR time** follows the BML+ SR timer rule (Ballrain's `headless.md` §3,
-  point 8). **HS** is Points + Lives × LifeBonus.
+  point 8). **HS** is Points + Lives × LifeBonus + the level bonus (100 × the level number; the retail total also adds 20 for each
+  small score ball still flying at the finish, which the headless HS leaves out).
 - **Coordinates**: the game is left-handed. Top-down views draw x to the right and z upward and never flip z. "Left"
   and "right" in text mean the player's view.
 - **Chinese UI text** uses the Ballance community terms (盘点, 小节, 飞船, 变球器, 分数球, 生命球, 机关, 钢轨, 死亡区…),

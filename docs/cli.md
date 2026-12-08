@@ -62,8 +62,9 @@ btstudio help
 - **Simulation**: a command that needs a trace simulates the record's current version (from frame 0, phase 1) and
   waits for the run. A one-shot command starts one engine per record and no spare. Runs stop at LevelFinish, plus the
   SR timer's tail frames.
-- **Headless HS is not final.** `hs_headless` is Points + Lives × LifeBonus at the last frame of a headless run, with no
-  level bonus. Only a retail run gives the definitive HS (design §8.6).
+- **Headless HS is not final.** `hs_headless` is Points + Lives × LifeBonus + the level bonus (100 × the level
+  number) at the last frame of a headless run. It leaves out the score balls' small balls that are still flying at
+  the finish (20 each in the retail total). Only a retail run gives the definitive HS (design §8.6).
 - **Processes**: the core starts and stops only the engines it launched, by their own handle or PID.
 
 ### Exit codes
@@ -131,7 +132,7 @@ REPL's `wait` also use:
 | `sr_ms`, `sr` | SR timer after the run (BML+ rule) as a double and as `m:ss.mmm` (truncated); `null` if never started. It is the SR only when `finish_frame` is set; otherwise it is the timer where the input ran out |
 | `sr_f32_ms`, `sr_f32` | the same run's SR on a float32 timer (`bts_trace_sr_f32`, docs/core.md "The SR clock"), the value record names usually carry; `null` unless the level was finished |
 | `points`, `lives`, `life_bonus` | Energy at the last frame |
-| `hs_headless` | points + lives × life_bonus at the last frame: **not the final HS** |
+| `hs_headless` | points + lives × life_bonus + 100 × level at the last frame: **not the final HS** |
 | `deaths` | death events |
 | `trace_hash` | the engine's TraceHash (FNV-1a over frame and ball matrix, docs/engine.md §3); `null` unless complete |
 | `determinism_errors`, `first_mismatch` | frames of a re-run that differed from the cached trace before the edit point, and the first one; never ignored |
@@ -350,7 +351,8 @@ python scripts/gate_reference.py --cli build/x64/bin/btstudio --engine ENGINE --
   at LevelFinish equal `meta.json`, and the ball trace equals the retail `trace.txt` through LevelFinish. The SR tail
   frame count is not checked here: the core does not receive it (`bts_msg_done` has no field for it); the engine's
   own gate checks it (docs/engine.md section 5).
-- Headless HS is shown against `hs_bml` and not judged.
+- Headless HS (with the level bonus since 2026-12-08) is shown against `hs_mod`, the recording mod's points + lives ×
+  life bonus + level bonus, and not judged. Before that it had no level bonus and was shown against `hs_bml`.
 
 Result, 2026-12-07, Windows x64, engine `bts-x64soft-ba5ba279-535005ae` (protocol 3): **CLI = batch 37/37; retail 32/32 judged
 (LevelFinish 32, SR 32, ball trace 32)**. Not judged, all equal to batch: HS09 and HS13 differ from retail from n 7565

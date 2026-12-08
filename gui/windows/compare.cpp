@@ -124,9 +124,9 @@ bool due(const std::string& old_key, double made, const std::string& key, bool r
 }
 
 double headless_hs(bts_trace* t, int64_t valid) {
-    bts_trace_record r{};
-    if (!t || valid <= 0 || bts_trace_frame(t, valid - 1, &r) != BTS_OK) return kNaN;
-    return r.points + double(r.lives) * r.life_bonus;
+    double hs = kNaN;  // the core's "hs" channel: points + lives x life_bonus + the level bonus
+    if (!t || valid <= 0 || bts_trace_channel(t, "hs", valid - 1, 1, &hs) != BTS_OK) return kNaN;
+    return hs;
 }
 
 void update_reference(App& app, const std::string& key, const bts_trace_info& ti) {

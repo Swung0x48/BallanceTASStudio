@@ -16,7 +16,7 @@ Per record:
           equal meta.json, and the ball trace equals the retail trace.txt on every retail line through LevelFinish.
           The SR tail frame count is not checked: the core does not receive it (bts_msg_done has no field for it).
 Judged and not judged as in engine/tools/gate_simtool.py. CLI = batch is required on every record.
-Headless HS (points + lives x life_bonus) is shown against meta's hs_bml and never judged.
+Headless HS (points + lives x life_bonus + 100 x level) is shown against meta's hs_mod and never judged.
 Writes OUT/<record>/ and OUT/summary.json, prints one row per record; exit 0 only when every required check passes.
 """
 import argparse
@@ -168,7 +168,7 @@ def check_one(a, rec_dir):
     r["retail_finish"] = meta.get("levelfinish_frame")
     r["retail_sr"] = meta.get("sr_double_final") if meta.get("levelfinish_frame") else None
     r["retail_sr_at_finish"] = meta.get("sr_double_at_levelfinish") if meta.get("levelfinish_frame") else None
-    r["retail_hs"] = meta.get("hs_bml")
+    r["retail_hs"] = meta.get("hs_mod")
     r["finish_ok"] = s.get("finish_frame") == r["retail_finish"]
     r["sr_ok"] = r["sr_ms"] == r["retail_sr"] and r["sr_at_finish"] == r["retail_sr_at_finish"] \
         if r["retail_finish"] else None
