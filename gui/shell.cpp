@@ -423,6 +423,11 @@ void shortcuts(App& app) {
     // While the Timeline paints keys (set by it last frame), the arrow keys and Space are game keys, not shortcuts.
     const bool painting = app.paint_takes_keys;
     app.paint_takes_keys = false;
+    // Settings waits for the key of a binding: the key pressed now is that binding, not a command.
+    if (app.capturing_key) {
+        app.capturing_key = false;
+        return;
+    }
     auto hit = [&](const char* action, bool repeat = false) {
         ImGuiKeyChord c = key_chord(action);
         if (!c || (typing && !(c & (ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiMod_Super)))) return false;

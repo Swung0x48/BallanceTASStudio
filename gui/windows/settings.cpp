@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <array>
 #include <map>
 #include <string>
@@ -368,15 +369,46 @@ void user_tab(App& app) {
         ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
         ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("d", ImGuiTableColumnFlags_WidthFixed);
+        // A binding is set by pressing it: a click on the row's button waits for the next key (with the modifiers held
+        // at that moment); Esc or a click elsewhere leaves it as it was. While a row waits, the shell's shortcuts stand
+        // back (App::capturing_key), so the key pressed is not also carried out.
+        static std::string waiting;  // the action whose row waits for a key
         for (const shell::KeyAction& a : shell::key_actions()) {
             ImGui::PushID(a.id);
             row_label(tr(a.en, a.zh));
-            std::string key = std::string("key.") + a.id, text;
-            ImGuiKeyChord c = 0;
-            if (text_field(key, ImGui::GetKeyChordName(shell::key_chord(a.id)), -1, &text)) {
-                if (shell::parse_chord(text, &c)) set_user_setting(app, key, ImGui::GetKeyChordName(c));
-                else app.log_line(2, std::string(tr("not a key: ", "不是按键：")) + text);
+            std::string key = std::string("key.") + a.id;
+            const ImGuiKeyChord chord = shell::key_chord(a.id);
+            const bool waits = waiting == a.id;
+            if (waits) ImGui::PushStyleColor(ImGuiCol_Button, ui::col::vec(ui::col::warn_bg));
+            std::string label = waits ? tr("Press the key… (Esc cancels)", "请按下要用的键…（Esc 取消）")
+                                      : chord ? ImGui::GetKeyChordName(chord) : tr("(none)", "（无）");
+            ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));  // reads like the fields above
+            bool clicked = ImGui::Button((label + "###bind").c_str(), ImVec2(-1, 0));
+            ImGui::PopStyleVar();
+            bool hovered = ImGui::IsItemHovered();
+            if (waits) ImGui::PopStyleColor();
+            if (clicked) waiting = waits ? "" : a.id;
+            if (waits && !clicked) {
+                app.capturing_key = true;
+                const ImGuiIO& io = ImGui::GetIO();
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || (ImGui::IsMouseClicked(0) && !hovered)) {
+                    waiting.clear();
+                } else {
+                    for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_GamepadStart; ++k) {
+                        if (k >= ImGuiKey_LeftCtrl && k <= ImGuiKey_RightSuper) continue;  // modifiers are not keys
+                        if (!ImGui::IsKeyPressed(ImGuiKey(k), false)) continue;
+                        ImGuiKeyChord c = k | (io.KeyCtrl ? ImGuiMod_Ctrl : 0) | (io.KeyShift ? ImGuiMod_Shift : 0) |
+                                          (io.KeyAlt ? ImGuiMod_Alt : 0) | (io.KeySuper ? ImGuiMod_Super : 0);
+                        set_user_setting(app, key, ImGui::GetKeyChordName(c));
+                        waiting.clear();
+                        break;
+                    }
+                }
             }
+            // The same key on two actions: both rows say so (the first in the list would win).
+            for (const shell::KeyAction& b : shell::key_actions())
+                if (chord && std::strcmp(a.id, b.id) != 0 && shell::key_chord(b.id) == chord)
+                    ImGui::TextColored(ui::col::vec(ui::col::warn), "%s%s", tr("Also bound to: ", "与此重复："), tr(b.en, b.zh));
             ImGui::TableNextColumn();
             ImGui::BeginDisabled(user_setting(key.c_str()).empty());
             if (ImGui::SmallButton(tr("default", "默认"))) set_user_setting(app, key, "");
@@ -385,8 +417,8 @@ void user_tab(App& app) {
         }
         ImGui::EndTable();
     }
-    ui::note(tr("Keys are written like Ctrl+S, Shift+F5, K, Comma, Period, Home.",
-                "按键写法如 Ctrl+S、Shift+F5、K、Comma、Period、Home。"));
+    ui::note(tr("Click a key, then press the one you want, with Ctrl, Shift or Alt held if you like. Esc cancels.",
+                "点击按键框，再按下想用的键，可以同时按住 Ctrl、Shift 或 Alt。Esc 取消。"));
 
     ImGui::Spacing();
     ImGui::TextColored(ui::col::vec(ui::col::faint), "%s %s", tr("Settings file:", "设置文件："), bts_settings_path());

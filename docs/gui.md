@@ -571,7 +571,9 @@ Log as tabs) and Frame Inspector below. View → Reset layout restores it.
 
 ## Shortcuts
 
-Defaults, each changeable in Settings → User (stored as the user setting `key.<action>`): Open Ctrl+O, Save Ctrl+S,
+Defaults, each changeable in Settings → User by clicking the key and pressing the new one, with its modifiers held (Esc
+cancels; while a row waits for its key no shortcut is carried out; a key bound to two actions is marked on both rows;
+stored as the user setting `key.<action>`): Open Ctrl+O, Save Ctrl+S,
 Undo Ctrl+Z, Redo Ctrl+Y, Play / pause Space (and K as a second key), previous / next frame Comma / Period, to start /
 end Home / End, Simulate record F5. While the Timeline's key paint is on and the Timeline has focus, the arrow keys
 and Space are game keys: a shortcut bound to one of them does nothing then, so K plays and pauses there. Shift, Q,

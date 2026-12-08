@@ -147,6 +147,8 @@ struct App {
     bool import_guessed = false;     // import_level was guessed from the name (the dialog says so)
     bool paint_takes_keys = false;   // set by the Timeline each frame while key paint has the arrow keys, Shift and
                                      // Space; the shell's shortcuts on those keys then stand back
+    bool capturing_key = false;      // set by Settings each frame while a key binding waits for its key: no shortcut
+                                     // is carried out then
 
     // Native file dialogs (SDL). The callback runs on the UI thread in a later poll(), only if a path was chosen.
     using PathFn = std::function<void(const std::string&)>;
