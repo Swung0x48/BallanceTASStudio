@@ -1,6 +1,8 @@
-// Game View (design 10, 13): the game's picture at the playhead, with the source choice, the posed / exact badge and the
-// playback controls. No source exists yet (the render engine is a spike), so the picture area shows a placeholder
-// with the score and SR from the trace. A source plugs in at latest_picture().
+// Game View (design 10, 13): the game's picture at the playhead, with the source choice, the exact / preview badge,
+// the picture size and the playback controls. The headless source is the core's view (bts_view_*): the render engine
+// replays the record and draws the playhead's frame; while it replays, a posed preview may stand in. The view is
+// opened when this window is first drawn and closed when the window is closed (game_view_close). Nothing here waits:
+// the view is polled once per UI frame.
 #include "windows/windows.hpp"
 
 #include "app.hpp"
@@ -11,40 +13,116 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <string>
 
 using ui::tr;
 
 namespace {
 
-// One picture from a source: RGBA8, row 0 at the top.
-struct Picture {
-    const uint8_t* rgba = nullptr;
-    int width = 0, height = 0, stride = 0;
-    int64_t frame = -1;
-    bool exact = false;  // false = posed from the trace (design 10.3)
-};
-
 enum class Source { headless, retail };
+
+// The picture sizes offered: the game's 4:3 modes and two larger ones. The Game View is 4:3 only (the game's shape).
+const char* const kSizes[] = {"640x480", "800x600", "960x720", "1024x768", "1280x960", "1440x1080"};
+constexpr const char* kDefaultSize = "960x720";
 
 struct State {
     Source source = Source::headless;
     gl::Texture texture;
-    int64_t shown = -1;      // frame of the picture in the texture
-    bool exact = false;
+    uint64_t serial = ~0ull;  // of the picture in the texture
+    uint32_t flags = 0;       // its bts_view_picture_flags
+    int64_t shown = -1;       // its frame
     uint64_t uploaded_ns = 0;
+
+    bts_view* view = nullptr;
+    std::string opened;       // engine | game root | size the view was opened with
+    std::string open_error;   // why it could not open (for `opened`)
+    bts_view_status st{};
+    int drawn_frame = -2;     // the UI frame (ImGui frame count) the window was last drawn in
 } g;
 
-// The newest picture of the chosen source, if it has one. This is where the core's view feed goes once it exists
-// (design 5.3: bts_view_open / bts_view_seek / bts_view_latest_frame on the render engine or the retail game).
-bool latest_picture(App&, Source, Picture&) { return false; }
+std::string user_setting(const char* key) {
+    const char* v = nullptr;
+    return bts_settings_get(key, &v) == BTS_OK && v ? v : "";
+}
 
-void header(App& app, bool have_picture) {
-    if (!have_picture) ui::badge(tr("NO PICTURE", "无画面"), ui::col::dim, ui::col::field);
-    else if (g.exact) ui::badge(tr("EXACT", "精确"), ui::col::ok, ui::col::ok_bg);
-    else ui::badge(tr("POSED", "摆放"), ui::col::warn, ui::col::warn_bg);
-    ui::tip(tr("Exact: the engine simulated and rendered this frame. Posed: the ball, bodies and camera were set from "
-               "the trace while scrubbing; effects are approximate (design 10.3).",
-               "精确：引擎模拟并渲染了这一帧。摆放：拖动时按轨迹放置球、物体和视角，特效是近似的（设计 10.3）。"));
+std::string picture_size() {
+    std::string s = user_setting("view.size");
+    for (const char* k : kSizes)
+        if (s == k) return s;
+    return kDefaultSize;
+}
+
+void close_view() {
+    if (g.view) bts_view_close(g.view);
+    g.view = nullptr;
+    g.st = bts_view_status{};
+    g.st.frame = -1;
+}
+
+// Opens the view when it is not open (or reopens it after a change of the engine, the game folder or the size), sets
+// the target to the playhead and polls.
+void update_view(App& app) {
+    if (g.source != Source::headless) {
+        close_view();
+        return;
+    }
+    std::string exe = app.options().render_engine.empty() ? user_setting("engine.render") : app.options().render_engine;
+    std::string root = app.options().game_root.empty() ? user_setting("game_root.x87soft") : app.options().game_root;
+    std::string size = picture_size(), key = exe + "|" + root + "|" + size;
+    if (g.view && key != g.opened) close_view();
+    if (!g.view && key != g.opened) {
+        g.opened = key;
+        g.open_error.clear();
+        int w = 0, h = 0;
+        std::sscanf(size.c_str(), "%dx%d", &w, &h);
+        bts_view_options o{};
+        o.struct_size = sizeof o;
+        o.engine_path = exe.empty() ? nullptr : exe.c_str();
+        o.game_root = root.empty() ? nullptr : root.c_str();
+        o.width = w;
+        o.height = h;
+        if (bts_view_open(&o, &g.view) != BTS_OK) {
+            g.view = nullptr;
+            g.open_error = bts_last_error();
+            app.log_line(2, std::string(tr("Game View: ", "游戏画面：")) + g.open_error);
+        }
+    }
+    if (!g.view) return;
+    if (app.record) bts_view_set_target(g.view, app.project, app.record, app.frame, app.playing ? BTS_VIEW_FOLLOW : 0);
+    g.st.struct_size = sizeof g.st;
+    double seek_ms = g.st.last_seek_ms;
+    if (bts_view_poll(g.view, app.session, &g.st) != BTS_OK) app.log_line(3, std::string("Game View: ") + bts_last_error());
+    if (g.st.last_seek_ms != seek_ms && g.st.last_seek_ms >= 0 && !app.playing) {
+        char t[128];
+        // The drawn frame: past the run's end it is the run's last frame, not the target.
+        std::snprintf(t, sizeof t, tr("Game View: frame %lld drawn %.2f s after it was asked for",
+                                      "游戏画面：第 %lld 帧在请求后 %.2f 秒绘制完成"),
+                      static_cast<long long>(g.st.state == BTS_VIEW_PAST_END ? g.st.frame : g.st.target),
+                      g.st.last_seek_ms / 1000.0);
+        app.log_line(0, t);
+    }
+}
+
+void header(App& app) {
+    const bool have = g.texture && g.serial != ~0ull;
+    if (!have) ui::badge(tr("NO PICTURE", "无画面"), ui::col::dim, ui::col::field);
+    else if (g.flags & BTS_VIEW_OLD) ui::badge(tr("OTHER FRAME", "其他帧"), ui::col::dim, ui::col::field);
+    else if (g.flags & BTS_VIEW_EXACT) ui::badge(tr("EXACT", "精确"), ui::col::ok, ui::col::ok_bg);
+    else ui::badge(tr("PREVIEW", "预览"), ui::col::warn, ui::col::warn_bg);
+    ui::tip(tr("Exact: the render engine simulated and drew this frame. Preview: the ball and the camera were set from "
+               "the trace on another frame's level while the engine replays; moving bodies, the HUD and effects are "
+               "that frame's (design 10.3). Other frame: the last picture, until this frame's arrives.",
+               "精确：渲染引擎模拟并绘制了这一帧。预览：引擎重放期间，在另一帧的关卡状态上按轨迹放置球和视角；"
+               "移动物体、HUD 和特效属于那一帧（设计 10.3）。其他帧：在这一帧的画面到达之前显示上一张画面。"));
+    if (have && (g.flags & BTS_VIEW_MISMATCH)) {
+        ImGui::SameLine();
+        ui::badge(tr("DIFFERS FROM TRACE", "与轨迹不符"), ui::col::error, ui::col::error_bg);
+        char t[256];
+        std::snprintf(t, sizeof t, tr("The render run differs from the session's trace at frame %lld (%s).",
+                                      "渲染重放与会话轨迹在第 %lld 帧不同（%s）。"),
+                      static_cast<long long>(g.st.mismatch_frame), g.st.mismatch_field ? g.st.mismatch_field : "");
+        ui::tip(t);
+    }
     ImGui::SameLine();
     const char* names[] = {tr("Headless render", "无头渲染"), tr("Retail game", "原版游戏")};
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.5f);
@@ -58,38 +136,111 @@ void header(App& app, bool have_picture) {
         ImGui::EndCombo();
     }
     ImGui::SameLine();
-    std::string w = app.project_setting("view.width"), h = app.project_setting("view.height");
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s × %s", w.empty() ? "1280" : w.c_str(), h.empty() ? "720" : h.c_str());
+    std::string size = picture_size();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
+    if (ImGui::BeginCombo("##size", size.c_str())) {
+        for (const char* k : kSizes)
+            if (ImGui::Selectable(k, size == k) && size != k)
+                app.check(bts_settings_set("view.size", k), "view.size") && app.check(bts_settings_save(), "save settings");
+        ImGui::EndCombo();
+    }
+    ui::tip(tr("Picture size (4:3, the game's shape).", "画面尺寸（4:3，即游戏的画面比例）。"));
     char rate[64];
     if (app.display_rate() > 0) std::snprintf(rate, sizeof rate, tr("Display ≤ %d fps", "显示 ≤ %d fps"), app.display_rate());
     else std::snprintf(rate, sizeof rate, "%s", tr("Display every picture", "显示每一张画面"));
     ImGui::SameLine();
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(rate).x));
+    ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", rate);
 }
 
+// One line on the render engine's state; its colour.
+std::string status_line(App& app, uint32_t* colour) {
+    char t[512];
+    *colour = ui::col::dim;
+    if (g.source == Source::retail) return tr("Retail playback comes in phase 3.", "原版游戏播放在第 3 阶段实现。");
+    if (!g.view) {
+        *colour = ui::col::error;
+        std::snprintf(t, sizeof t, tr("No render engine: %s. Set it in Settings → Render engine, or pass --render-engine.",
+                                      "没有渲染引擎：%s。请在 设置 → 渲染引擎 中设置，或使用 --render-engine。"),
+                      g.open_error.c_str());
+        return t;
+    }
+    if (!app.record) return tr("No record.", "没有记录。");
+    const long long target = static_cast<long long>(g.st.target);
+    switch (g.st.state) {
+        case BTS_VIEW_STARTING: return tr("Starting the render engine…", "正在启动渲染引擎…");
+        case BTS_VIEW_SEEKING:
+            std::snprintf(t, sizeof t, tr("Replaying to frame %lld: %d%%", "正在重放到第 %lld 帧：%d%%"), target,
+                          g.st.progress / 10);
+            return t;
+        case BTS_VIEW_PAST_END:
+            if (g.st.rgba)
+                std::snprintf(t, sizeof t, tr("Frame %lld is after the run's end (level finished or game over): showing "
+                                              "its last frame, %lld.",
+                                              "第 %lld 帧在重放结束（通关或游戏结束）之后：显示最后一帧，第 %lld 帧。"),
+                              target, static_cast<long long>(g.st.frame));
+            else
+                std::snprintf(t, sizeof t, tr("Frame %lld is after the run's end (level finished or game over): no picture.",
+                                              "第 %lld 帧在重放结束（通关或游戏结束）之后：没有画面。"), target);
+            return t;
+        case BTS_VIEW_FAILED:
+            *colour = ui::col::error;
+            std::snprintf(t, sizeof t, tr("The render engine failed: %s", "渲染引擎失败：%s"), g.st.message ? g.st.message : "");
+            return t;
+        case BTS_VIEW_READY:
+            if (app.playing)
+                std::snprintf(t, sizeof t, tr("Playing · picture of frame %lld · %dx%d", "播放中 · 第 %lld 帧的画面 · %dx%d"),
+                              static_cast<long long>(g.st.frame), g.st.width, g.st.height);
+            else if (g.st.last_seek_ms >= 0)
+                std::snprintf(t, sizeof t, tr("Frame %lld · last picture after %.2f s · %dx%d",
+                                              "第 %lld 帧 · 上一张画面用时 %.2f 秒 · %dx%d"),
+                              target, g.st.last_seek_ms / 1000.0, g.st.width, g.st.height);
+            else std::snprintf(t, sizeof t, tr("Frame %lld · %dx%d", "第 %lld 帧 · %dx%d"), target, g.st.width, g.st.height);
+            if (g.st.flags & BTS_VIEW_UNCHECKED) {
+                std::string s = t;
+                return s + tr(" · not checked against the trace yet", " · 尚未与轨迹核对");
+            }
+            return t;
+        default: return "";
+    }
+}
+
 // The picture, letterboxed, or the placeholder; with the score and SR of the trace drawn over it.
-void picture_area(App& app, ImVec2 size, bool have_picture) {
+void picture_area(App& app, ImVec2 size) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), ui::col::rgb(ui::col::picture), 3.0f);
-    if (have_picture && g.texture) {
+    const bool have = g.texture && g.serial != ~0ull;
+    if (have) {
         float s = std::min(size.x / float(g.texture.width()), size.y / float(g.texture.height()));
         ImVec2 img(float(g.texture.width()) * s, float(g.texture.height()) * s);
         ImVec2 at(p.x + (size.x - img.x) * 0.5f, p.y + (size.y - img.y) * 0.5f);
         dl->AddImage(g.texture.id(), at, ImVec2(at.x + img.x, at.y + img.y));
+        if (!(g.flags & BTS_VIEW_EXACT) || (g.flags & BTS_VIEW_OLD)) {
+            // Not this frame's exact picture: say so on the picture itself.
+            char label[96];
+            if (g.flags & BTS_VIEW_OLD) std::snprintf(label, sizeof label, tr("frame %lld", "第 %lld 帧"), static_cast<long long>(g.shown));
+            else std::snprintf(label, sizeof label, "%s", tr("PREVIEW", "预览"));
+            ImFont* mono = ui::font_mono();
+            float fs = ImGui::GetFontSize() * 1.6f, pad = ImGui::GetFontSize() * 0.5f;
+            ImVec2 ts = mono->CalcTextSizeA(fs, FLT_MAX, 0, label);
+            ImVec2 a(at.x + (img.x - ts.x) * 0.5f, at.y + img.y - ts.y - pad * 3);
+            dl->AddRectFilled(ImVec2(a.x - pad, a.y - pad * 0.4f), ImVec2(a.x + ts.x + pad, a.y + ts.y + pad * 0.4f),
+                              ui::col::rgb(ui::col::warn_bg, 220), 4.0f);
+            dl->AddText(mono, fs, a, ui::col::rgb(ui::col::warn), label);
+        }
     } else {
         const char* line1 = tr("No game picture yet", "暂无游戏画面");
-        const char* line2 = g.source == Source::headless
-                                ? tr("The render engine is not ready (design 10). Its pictures will show here.",
-                                     "渲染引擎尚未就绪（设计 10）。画面会显示在这里。")
-                                : tr("Retail playback comes in phase 3.", "原版游戏播放在第 3 阶段实现。");
-        ImVec2 s1 = ImGui::CalcTextSize(line1), s2 = ImGui::CalcTextSize(line2);
-        float cy = p.y + size.y * 0.5f;
-        float gap = ImGui::GetFontSize() * 0.15f;
+        uint32_t c2 = ui::col::dim;
+        std::string line2 = status_line(app, &c2);
+        ImVec2 s1 = ImGui::CalcTextSize(line1);
+        float wrap = std::max(size.x - ImGui::GetFontSize() * 2, 50.0f);
+        ImVec2 s2 = ImGui::CalcTextSize(line2.c_str(), nullptr, false, wrap);
+        float cy = p.y + size.y * 0.5f, gap = ImGui::GetFontSize() * 0.15f;
         dl->AddText(ImVec2(p.x + (size.x - s1.x) * 0.5f, cy - s1.y - gap), ui::col::rgb(ui::col::soft), line1);
-        dl->AddText(ImVec2(p.x + (size.x - s2.x) * 0.5f, cy + gap), ui::col::rgb(ui::col::dim), line2);
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x + (size.x - s2.x) * 0.5f, cy + gap),
+                    ui::col::rgb(c2), line2.c_str(), nullptr, wrap);
     }
 
     bts_trace* t = app.trace(app.record);
@@ -126,21 +277,71 @@ void controls(App& app) {
 }  // namespace
 
 void win::game_view(App& app) {
-    Picture pic;
-    bool have = latest_picture(app, g.source, pic);
-    if (have && pic.frame != g.shown) {
-        // At most display_rate pictures per second of wall time (design 13); the rest are skipped.
+    g.drawn_frame = ImGui::GetFrameCount();
+    update_view(app);
+    if (g.view && g.st.rgba && g.st.serial != g.serial) {
+        // While playing, at most display_rate pictures per second of wall time (design 13); the rest are skipped.
         uint64_t now = SDL_GetTicksNS();
-        if (app.display_rate() <= 0 || now - g.uploaded_ns >= 1000000000ull / uint64_t(app.display_rate())) {
-            g.texture.upload(pic.rgba, pic.width, pic.height, pic.stride);
-            g.shown = pic.frame;
-            g.exact = pic.exact;
+        bool due = !app.playing || app.display_rate() <= 0 || now - g.uploaded_ns >= 1000000000ull / uint64_t(app.display_rate());
+        if (due) {
+            g.texture.upload(g.st.rgba, g.st.width, g.st.height, g.st.stride);
+            g.serial = g.st.serial;
+            g.flags = g.st.flags;
+            g.shown = g.st.frame;
             g.uploaded_ns = now;
         }
+    } else if (g.view && !g.st.rgba && g.serial != ~0ull) {
+        g.serial = ~0ull;  // the view dropped its picture (another record, or an edit before it)
     }
-    header(app, have);
+    header(app);
+    float line = ImGui::GetTextLineHeightWithSpacing();
     float controls_h = ImGui::GetFrameHeightWithSpacing() + ImGui::GetFontSize() * 0.15f;
     ImVec2 avail = ImGui::GetContentRegionAvail();
-    picture_area(app, ImVec2(avail.x, std::max(avail.y - controls_h, ImGui::GetFontSize() * 3)), have);
+    picture_area(app, ImVec2(avail.x, std::max(avail.y - controls_h - line, ImGui::GetFontSize() * 3)));
+    uint32_t colour = ui::col::dim;
+    std::string status = status_line(app, &colour);
+    ImGui::TextColored(ui::col::vec(colour), "%s", status.c_str());
+    if (ImGui::IsItemHovered() && g.view && *g.st.engine_build) ui::tip(g.st.engine_build);
     controls(app);
+}
+
+void win::game_view_close() {
+    close_view();
+    g.texture.reset();
+    g.serial = ~0ull;
+    g.opened.clear();
+}
+
+bool win::game_view_settled(App& app, bool checked) {
+    // A window not drawn in the last UI frame (closed, or a hidden tab) polls nothing: nothing to wait for.
+    const bool shown = g.drawn_frame >= ImGui::GetFrameCount() - 1;
+    if (!shown || g.source != Source::headless || !g.view || !app.record) return true;
+    switch (g.st.state) {
+        case BTS_VIEW_READY:  // with checked: also compared with the session's trace (equal or marked)
+            return g.st.target == app.frame && g.serial == g.st.serial &&
+                   !(checked && (g.st.flags & BTS_VIEW_UNCHECKED));
+        case BTS_VIEW_PAST_END: return g.serial == g.st.serial;  // the run's last frame, uploaded
+        case BTS_VIEW_FAILED: return true;
+        default: return false;
+    }
+}
+
+// The picture has arrived: the loop may sleep again even when the session has no trace to check it against yet (no
+// engine, or its run failed).
+bool win::game_view_waiting(App& app) { return g.view && !game_view_settled(app, false); }
+
+std::string win::game_view_report() {
+    static const char* const states[] = {"IDLE", "STARTING", "SEEKING", "READY", "PAST_END", "FAILED"};
+    // Not drawn: the view was not polled, so its state would be an old one (game_view_settled did not wait).
+    if (g.drawn_frame < ImGui::GetFrameCount() - 1) return "not drawn (closed or a hidden tab): no picture waited for";
+    if (!g.view) return "no view: " + g.open_error;
+    char t[512];
+    std::snprintf(t, sizeof t, "state %s target %lld picture frame %lld %dx%d flags%s%s%s%s%s mismatch %lld%s%s",
+                  g.st.state >= 0 && g.st.state <= 5 ? states[g.st.state] : "?", static_cast<long long>(g.st.target),
+                  static_cast<long long>(g.st.frame), g.st.width, g.st.height,
+                  (g.st.flags & BTS_VIEW_EXACT) ? " EXACT" : "", (g.st.flags & BTS_VIEW_PREVIEW) ? " PREVIEW" : "",
+                  (g.st.flags & BTS_VIEW_OLD) ? " OLD" : "", (g.st.flags & BTS_VIEW_UNCHECKED) ? " UNCHECKED" : "",
+                  (g.st.flags & BTS_VIEW_MISMATCH) ? " MISMATCH" : "", static_cast<long long>(g.st.mismatch_frame),
+                  g.st.state == BTS_VIEW_FAILED ? " message " : "", g.st.state == BTS_VIEW_FAILED && g.st.message ? g.st.message : "");
+    return t;
 }

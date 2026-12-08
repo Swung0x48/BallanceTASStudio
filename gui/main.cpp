@@ -4,6 +4,7 @@
 #include "gl.hpp"
 #include "shell.hpp"
 #include "ui.hpp"
+#include "windows/windows.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -30,6 +31,7 @@ const char* kUsage =
     "  --config-dir DIR     user settings and layout directory (default: the platform's config directory)\n"
     "  --engine EXE         engine executable (overrides the setting engine.<backend>)\n"
     "  --game-root DIR      game copy (overrides the setting game_root.<backend>)\n"
+    "  --render-engine EXE  the Game View's render engine (overrides the setting engine.render)\n"
     "  --lang en|zh         UI language for this run\n"
     "debug:\n"
     "  --screenshot OUT.png run hidden, wait for the runs to end, render and write the window to a PNG, exit\n"
@@ -45,6 +47,7 @@ const char* kUsage =
 
 struct Args {
     std::string file, screenshot, layout = "default", save_layout, config_dir, engine, game_root, focus, lang, input;
+    std::string render_engine;
     int level = 0, frames = 3, width = 1600, height = 1000;
     int64_t frame = -1;
     double timeout = 300;
@@ -67,6 +70,7 @@ bool parse(int argc, char** argv, Args& a) {
         else if (k == "--config-dir") a.config_dir = v;
         else if (k == "--engine") a.engine = v;
         else if (k == "--game-root") a.game_root = v;
+        else if (k == "--render-engine") a.render_engine = v;
         else if (k == "--lang") a.lang = v;
         else if (k == "--screenshot") a.screenshot = v;
         else if (k == "--frames") a.frames = std::max(1, std::atoi(v));
@@ -104,6 +108,8 @@ struct Script {
     size_t next = 0;
     int wait = 0;
     bool idle = false;
+    bool picture = false;    // "picture": wait for the Game View (win::game_view_settled)
+    uint64_t until_ns = 0;   // "sleep MS"
 };
 
 bool load_script(const std::string& path, Script& s) {
@@ -130,6 +136,11 @@ bool script_step(Script& s, App& app) {
     if (s.wait > 0) return --s.wait, true;
     if (s.idle && app.busy()) return true;
     s.idle = false;
+    if (s.picture && !win::game_view_settled(app)) return true;
+    if (s.picture) std::fprintf(stderr, "picture: %s\n", win::game_view_report().c_str());
+    s.picture = false;
+    if (s.until_ns && SDL_GetTicksNS() < s.until_ns) return true;
+    s.until_ns = 0;
     if (s.next >= s.steps.size()) return false;
     const std::string& line = s.steps[s.next++];
     char word[32] = {}, arg[64] = {};
@@ -165,6 +176,12 @@ bool script_step(Script& s, App& app) {
         s.wait = std::max(0, std::atoi(arg) - 1);
     } else if (w == "idle") {
         s.idle = true;
+    } else if (w == "picture") {
+        s.picture = true;
+    } else if (w == "sleep") {
+        s.until_ns = SDL_GetTicksNS() + uint64_t(std::max(0, std::atoi(arg))) * 1000000ull;
+    } else if (w == "seek") {
+        app.seek(std::atoll(arg));
     } else {
         app.log_line(2, "input script: cannot read \"" + line + "\"");
     }
@@ -253,7 +270,7 @@ int main(int argc, char** argv) {
         io.IniFilename = ini.c_str();
     }
 
-    auto app = std::make_unique<App>(AppOptions{window, a.engine, a.game_root});
+    auto app = std::make_unique<App>(AppOptions{window, a.engine, a.game_root, a.render_engine});
     if (!init_error.empty()) app->log_line(3, init_error);
     if (!a.lang.empty()) app->chinese = a.lang == "zh";
     shell::install(*app);
@@ -299,7 +316,7 @@ int main(int argc, char** argv) {
     int rc = 0;
     std::vector<double> frame_ms;  // screenshot: the cost of the UI frames after the runs (CPU and GL submission)
     while (!app->quit) {
-        if (!shot && !app->playing && !app->busy()) SDL_WaitEventTimeout(nullptr, 100);
+        if (!shot && !app->playing && !app->busy() && !win::game_view_waiting(*app)) SDL_WaitEventTimeout(nullptr, 100);
         if (shot && app->busy()) bts_session_wait(app->session, 20);
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -390,6 +407,7 @@ int main(int argc, char** argv) {
         break;
     }
 
+    win::game_view_close();  // its render engines, and its texture while the GL context lives
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImPlot::DestroyContext();

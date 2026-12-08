@@ -564,6 +564,8 @@ void draw(App& app) {
     }
     for (const Window& w : windows())
         if (w.draw == win::timeline && !w.visible) win::timeline_end_paint(app);
+    for (const Window& w : windows())
+        if (w.draw == win::game_view && !w.open) win::game_view_close();
     // After the windows, so that a window opened this frame exists. One a frame: only the last focus of a frame picks
     // the front tab of its dock node.
     if (!app.focus.empty()) {

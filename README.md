@@ -29,11 +29,14 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
   Accuracy, Log; English or Chinese). The x64 x87-soft and the x86 2002 engines reproduce retail's finish frame, SR
   and ball trajectory on all 32 judged reference records and match plain SimTool on all 37
   ([docs/engine.md](docs/engine.md) 5).
-- **In progress:** the game picture in the GUI's Game View (from the render engine flavour,
-  [docs/render-spike.md](docs/render-spike.md)).
-- **Phase 2:** savestates (today every run replays from frame 0). **Phase 3:** retail playback.
-- **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux. macOS
-  is untested.
+- **Game View:** the game's picture at the playhead, drawn by the render engine flavour and checked against the
+  session's trace ([docs/engine.md](docs/engine.md) 11). While a seek back replays from the load, a preview poses the
+  ball and the camera only; moving bodies are another frame's.
+- **Phase 2:** savestates (today every run, and every seek back in the Game View, replays from frame 0).
+  **Phase 3:** retail playback.
+- **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux.
+  The render engine was tried on Linux only in WSL2 (WSLg, X11, a CPU renderer): the Game View picture works there.
+  macOS is untested.
 - **Binaries** are not released until the license of the IVP physics source in BallanceMMO is settled (see
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Build from source.
 

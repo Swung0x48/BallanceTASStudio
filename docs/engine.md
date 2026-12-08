@@ -906,3 +906,73 @@ rows it listed back (`listedRows`), and batch `done.json` reports it as `screen_
 - **Not implemented**: the 2002 `Logics.dll` Test with an unconnected operand (section 7: retail's value is unknown) and
   the 19 other callers of `Vx3DMatrixFromRotation` (section 7: not compared with the 2002 binaries). Neither has a
   measured retail value to switch to.
+
+## 11. The picture mode (render flavour, the Game View)
+
+The `render` flavour (docs/render-spike.md) has a picture mode for the GUI's Game View (design 10). The engine plays
+the record as an ordinary IPC run (section 2.3) and draws only the frames the core asks for. Code:
+`engine/host/render/studio_view.cpp`, which uses the spike module `studio_render.cpp` for `Render()`, the screenshot
+read-back, the menu hiding and the camera turn. `studio_host.cpp` is unchanged. The run is the record's: LOAD carries
+its level, ball order and accuracy switches (section 10) like any other run.
+
+### 11.1 Options and the view block
+
+```sh
+$ENGINE --studio-host --pipe NAME --shm NAME --root GAME --render 960x720 --view-shm VIEW     # what the core starts
+$ENGINE --studio-host --batch ... --render 960x720 --view-frames 5000,15000 --view-dir DIR    # the same draw rule, PNGs
+```
+
+- `--view-shm NAME` maps a second shared block the core created, `bts_view_header` in `proto/bts_proto.h`: the
+  picture size, the target frame, the mode, the quit flag and the core's heartbeat (written by the core); the engine's
+  frame, the published count and two picture slots (written by the engine). Each slot is RGBA8 with alpha 255, row 0
+  at the top, under a seqlock. `--render WxH` must give the block's size. The block has its own magic and
+  `BTS_VIEW_VERSION` (1), which the engine checks; the protocol version stays 3 (proto/README.md). An engine without
+  the picture mode stops at `--view-shm` ("unknown arguments"), and the core's message quotes that line.
+- `--view-frames LIST` (batch): draw and save only these frames as `DIR/frame_<i>.png` (`--view-dir`, default the
+  working directory at start-up). `--view-draw-every N` also draws every N-th frame without reading it back (a
+  diagnostic for 11.3).
+
+### 11.2 The draw rule
+
+- Boot and hidden ticks (before frame 0) are not drawn (render-spike 9, recommendation 6).
+- After frame i's tick, the engine draws and reads back only when i is the target. It then publishes the picture and
+  stores i as its frame. Every other tick gets only the camera turn `Render()` would make (`look_at`), so the camera
+  is in the state drawing every frame leaves it in, whichever frames were drawn. The trace does not depend on it:
+  `camera_dir` is the direction to the camera's target (protocol 3, section 3), equal with and without drawing.
+- When the run stops at LevelFinish or GameOver, the stopping frame's tick is followed by its after-tick hook like any
+  other, so the core can draw the run's last frame by naming it as the target (a target past the end shows it).
+- The core paces the run: it writes the target first, then raises `input_count` to target + 1. The engine waits at the
+  end of its input (`BTS_RUN_WAIT_FOR_INPUT`), so playback, stepping and jumps forward are the same path.
+- The read-back is the rasterizer's screenshot, requested from a post-sprite callback (render-spike 4.1), converted
+  to RGBA. The frame-rate limit is off around `Render()`, and the main menu's `M_*` entities are hidden as in the spike.
+- On Linux, when `WAYLAND_DISPLAY` is set and `SDL_VIDEO_DRIVER` is not, the engine uses X11 (XWayland) if `DISPLAY`
+  is set; with Wayland alone it fails with a message (render-spike 6.2: the hidden window hangs on Wayland).
+
+### 11.3 Posing
+
+With `mode` = `BTS_VIEW_MODE_POSE` the engine stops simulating at its next tick and serves pose requests until quit:
+the core writes a trace record, the engine sets the ball (the other ball types hidden), `InGameCam`, its target and the
+sky box from it (render-spike 7), renders and publishes the picture as POSED. Moving bodies, the HUD and script
+animations stay as they are in that process. A posing process never simulates again. It exits on quit, or when the
+core's heartbeat has not moved for 60 s.
+
+### 11.4 Gates (2026-12-07, builds `bts-render-ba5ba279-bb22fa45`, `bts-x64soft-ba5ba279-1105411b`, `bts-x86p2002-ba5ba279-7357b36c`, 960x720, D3D11)
+
+Nothing masked: `camera_dir` is compared like every other field.
+
+| Check | Result |
+|---|---|
+| The picture-mode builds' default runs against the builds before it (x64soft, x86p2002 with source and 2002 physics, render without a window) | byte-equal 37/37 each (trace, events, level): the picture mode changed no output |
+| Render without a window, and x86 source physics, against x64soft | byte-equal 37/37 each; GATE A, X, R, B as in section 5 |
+| Render with a window, drawing every tick at 1280x720 (`render_gate.py`, 6 records) | byte-equal 6/6 |
+| The view draw rule (only the target frames drawn) against x64soft: SR01_1_14_457_264, HS04_6925_2_27_295, SR06_1_36_163_132, HS09_6170_2_04_662, HS11_6040_2_59_745, SR08_1_59_626_264 | 6/6 byte-equal |
+| SR08_1_59_626_264 with `--screen-modes 5`, frames 7000, 7171, 20000 and 32983 drawn, against x64soft with `--screen-modes 5` | byte-equal (the run reaches LevelFinish at 32 984, where 18 rows give game over at 14 745) |
+| The same frame in 3 processes: SR01 frames 5000 and 15000, HS04 frames 12004 and 30000 | 4/4 identical pixels |
+| Replay speed with drawing off (batch, two or three runs beside each other) | 4 800-9 300 frames/s |
+| Linux (WSL2 Arch, gcc, WSLg; the same patched tree built natively, `WAYLAND_DISPLAY` set, so the engine chose X11; bgfx on Vulkan, which is Mesa's CPU renderer there): SR01 frames 5000 and 15000 | trace, events and level byte-equal to the Windows x64soft run; pictures not equal to D3D11's (26 % and 30 % of the pixels differ, by up to 89 and 48 levels, where render-spike 6.2 found 1-3 levels at 1280x720; the difference was not investigated); the Linux GUI showed frame 15000 EXACT and checked, 5.3 s after it was asked for |
+
+The game-view step measured, on its build: frame 15000 of SR01 1 pixel 1 level off when only the target is drawn
+against every frame or every third frame drawn, frame 5000 identical in all three (not re-run here).
+
+The pictures therefore depend very slightly on which earlier frames were drawn (render-spike 5.2's per-`Render()`
+animation): playback, which draws every target, and a seek, which draws one frame, can differ by a pixel.

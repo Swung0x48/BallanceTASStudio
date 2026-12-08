@@ -2,6 +2,8 @@
 // pushed by the keys), so the client and the scheduler can be tested without the game.
 //
 //   bts_fake_engine --studio-host --pipe NAME --shm NAME [--root DIR] [test knobs]   (the host's command line)
+//   ... --render WxH --view-shm NAME: the render engine's picture mode (bts_view_header): a synthetic picture of the
+//   target frame, every pixel (frame & 255, frame >> 8 & 255, 0, 255). No posing.
 //
 // Test knobs: --frame-sleep-us N (play at most one frame per N us), --crash-at N (exit before frame N), --hang-at N (stop
 // answering before frame N), --jitter-from N (frames from N on depend on the process id, to break determinism),
@@ -35,7 +37,7 @@
 namespace {
 
 struct Options {
-    std::string pipe, shm;
+    std::string pipe, shm, view_shm;
     long long crash_at = -1, hang_at = -1, jitter_from = -1;
     int frame_sleep_us = 0, boot_ms = 0;
     double finish_z = 150;
@@ -80,8 +82,8 @@ bool readable() {
     if (!PeekNamedPipe(g_pipe, nullptr, 0, nullptr, &avail, nullptr)) std::exit(0);  // the core went away
     return avail > 0;
 }
-uint8_t* map_shm() {
-    std::wstring w(opt.shm.begin(), opt.shm.end());
+uint8_t* map_shm(const std::string& name = opt.shm) {
+    std::wstring w(name.begin(), name.end());
     HANDLE m = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, w.c_str());
     if (!m) die("cannot open the shared memory");
     auto* p = static_cast<uint8_t*>(MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0));
@@ -117,8 +119,8 @@ bool readable() {
     if (n == 0) std::exit(0);
     return true;
 }
-uint8_t* map_shm() {
-    int fd = shm_open(opt.shm.c_str(), O_RDWR, 0);
+uint8_t* map_shm(const std::string& name = opt.shm) {
+    int fd = shm_open(name.c_str(), O_RDWR, 0);
     if (fd < 0) die("cannot open the shared memory");
     struct stat st{};
     fstat(fd, &st);
@@ -150,6 +152,28 @@ bts_shm_header* hdr() { return reinterpret_cast<bts_shm_header*>(g_shm); }
 template <class T>
 std::atomic_ref<T> at(T& v) {
     return std::atomic_ref<T>(v);
+}
+
+// The render engine's view block (--view-shm): after frame i, its picture when i is the target.
+bts_view_header* g_view = nullptr;
+void view_frame(int64_t i) {
+    if (!g_view) return;
+    if (at(g_view->quit).load()) std::exit(0);
+    if (at(g_view->target).load(std::memory_order_acquire) == i) {
+        const uint64_t n = at(g_view->published).load();
+        bts_view_slot& s = g_view->slots[n % BTS_VIEW_SLOTS];
+        at(s.seq).fetch_add(1);
+        s.frame = i;
+        s.width = g_view->width;
+        s.height = g_view->height;
+        s.kind = BTS_VIEW_PIC_EXACT;
+        uint8_t* px = reinterpret_cast<uint8_t*>(g_view) + s.offset;
+        for (size_t k = 0; k < size_t(s.width) * s.height; ++k)
+            px[4 * k] = uint8_t(i), px[4 * k + 1] = uint8_t(i >> 8), px[4 * k + 2] = 0, px[4 * k + 3] = 255;
+        at(s.seq).fetch_add(1);
+        at(g_view->published).store(n + 1, std::memory_order_release);
+    }
+    at(g_view->engine_frame).store(i, std::memory_order_release);
 }
 
 // The seqlock read of design 8.2, in the host's order (engine/host/studio_host.cpp): frames_consumed is published
@@ -359,6 +383,7 @@ bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
         }
         std::memcpy(g_shm + hdr()->trace_offset + i * sizeof rec, &rec, sizeof rec);
         at(hdr()->trace_count).store(i + 1, std::memory_order_release);
+        view_frame(int64_t(i));
         int64_t fi = int64_t(i);
         hash = fnv(fnv(hash, &fi, 8), rec.ball_matrix, sizeof rec.ball_matrix);
         done.frames_played = int64_t(i) + 1;
@@ -394,11 +419,18 @@ int main(int argc, char** argv) {
         else if (a == "--boot-ms") opt.boot_ms = std::atoi(v), ++i;
         else if (a == "--finish-z") opt.finish_z = std::atof(v), ++i;
         else if (a == "--fail-load") opt.fail_load = true;
+        else if (a == "--view-shm") opt.view_shm = v, ++i;
+        else if (a == "--render") ++i;
         else die(("unknown argument " + a).c_str());
     }
     if (opt.pipe.empty() || opt.shm.empty()) die("--pipe and --shm are required");
     connect_pipe();
     g_shm = map_shm();
+    if (!opt.view_shm.empty()) {
+        g_view = reinterpret_cast<bts_view_header*>(map_shm(opt.view_shm));
+        if (g_view->magic != BTS_VIEW_MAGIC || g_view->version != BTS_VIEW_VERSION) die("not a version 1 view block");
+        at(g_view->attached).store(1, std::memory_order_release);
+    }
     if (hdr()->magic != BTS_SHM_MAGIC || hdr()->proto_version != BTS_PROTO_VERSION ||
         hdr()->trace_record_size != sizeof(bts_trace_record))
         die("shared memory layout mismatch");

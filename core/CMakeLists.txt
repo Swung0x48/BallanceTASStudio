@@ -10,7 +10,8 @@ add_library(btstudio SHARED
         src/session.cpp
         src/settings.cpp
         src/tas.cpp
-        src/trace.cpp)
+        src/trace.cpp
+        src/view.cpp)
 if (WIN32)
     target_sources(btstudio PRIVATE src/os_win.cpp)
 else ()

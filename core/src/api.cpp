@@ -6,6 +6,7 @@
 #include "session.hpp"
 #include "settings.hpp"
 #include "tas.hpp"
+#include "view.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -636,6 +637,66 @@ BTS_API bts_status bts_session_wait(bts_session* s, int32_t timeout_ms) {
     return st;
 }
 BTS_API int32_t bts_session_busy(bts_session* s) { return s && s->busy(); }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Game view (view.hpp)
+
+BTS_API bts_status bts_view_open(const bts_view_options* o, bts_view** out) {
+    return guard([&] {
+        need(out, "out");
+        auto opt = options(o);
+        ViewSpec spec;
+        {
+            std::lock_guard lock(settings_mutex());
+            const UserSettings& us = user_settings();
+            std::string exe = opt.engine_path ? opt.engine_path : us.get("engine.render");
+            if (exe.empty()) fail(BTS_E_NOT_FOUND, "no render engine is set (setting engine.render)");
+            spec.engine.exe = fs::absolute(path_from_utf8(exe));
+            std::error_code ec;
+            if (!fs::is_regular_file(spec.engine.exe, ec))
+                fail(BTS_E_NOT_FOUND, "the render engine is missing: " + path_to_utf8(spec.engine.exe));
+            std::string root = opt.game_root ? opt.game_root : us.get("game_root.x87soft");
+            spec.engine.game_root = root.empty() ? fs::path() : fs::absolute(path_from_utf8(root));
+            std::string scratch = opt.scratch_dir ? opt.scratch_dir : us.get("scratch_dir");
+            spec.engine.scratch_dir = fs::absolute(scratch.empty() ? fs::temp_directory_path() / "btstudio" : path_from_utf8(scratch));
+        }
+        if (opt.width < 0 || opt.height < 0 || opt.width > 4096 || opt.height > 4096) fail(BTS_E_ARG, "bad picture size");
+        if (opt.width > 0 || opt.height > 0) {
+            // The game's picture is 4:3 (its projection); another shape would be stretched, so it is refused.
+            if (int64_t(opt.width) * 3 != int64_t(opt.height) * 4) fail(BTS_E_ARG, "the picture size must be 4:3");
+            spec.width = opt.width, spec.height = opt.height;
+        }
+        for (int32_t i = 0; i < opt.engine_arg_count; ++i) spec.engine.extra_args.push_back(str(opt.engine_args[i]));
+        if (opt.load_timeout_ms > 0) spec.engine.load_timeout_ms = opt.load_timeout_ms;
+        spec.spare = opt.spare >= 0;
+        spec.preview = opt.preview >= 0;
+        if (opt.cache > 0) spec.cache = opt.cache;
+        std::error_code ec;
+        fs::create_directories(spec.engine.scratch_dir, ec);
+        *out = new bts_view(std::move(spec));
+    });
+}
+BTS_API void bts_view_close(bts_view* v) { delete v; }
+BTS_API bts_status bts_view_set_target(bts_view* v, bts_project* p, bts_record_id record, int64_t frame, uint32_t flags) {
+    return guard([&] {
+        need(v, "view");
+        v->set_target(proj(p), record, frame, flags);
+    });
+}
+BTS_API bts_status bts_view_poll(bts_view* v, bts_session* s, bts_view_status* out) {
+    return guard([&] {
+        need(v, "view"), need(out, "out");
+        v->poll(s, out);
+    });
+}
+BTS_API bts_status bts_view_records(bts_view* v, const bts_trace_record** records, int64_t* count) {
+    return guard([&] {
+        need(v, "view"), need(records, "records"), need(count, "count");
+        const auto& r = v->records();
+        *records = r.data();
+        *count = static_cast<int64_t>(r.size());
+    });
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Traces

@@ -1,0 +1,265 @@
+// The Game View's picture mode of the render engine (docs/engine.md 11). The engine plays the record as an ordinary
+// IPC run; the core paces it through input_count and names the frame to draw in the view block (bts_proto.h), and
+// this module draws and reads back only that frame. Every other tick gets the camera turn Render() would make
+// (look_at), so the camera's state does not depend on which frames were drawn (the trace's camera_dir, the direction to
+// the camera's target, never reads the turn). The boot and hidden ticks are not drawn.
+//
+//   --view-shm NAME          the view block the core created (IPC mode)
+//   --view-frames LIST       batch mode: draw only these frames and save them as DIR/frame_<i>.png
+//   --view-dir DIR           where those go (default: the working directory at start-up)
+//   --view-draw-every N      batch mode, a diagnostic: also draw (without reading back) every N-th frame
+//
+// A process told to pose (BTS_VIEW_MODE_POSE) stops simulating at its next tick and serves pose requests: the ball
+// and the in-game camera set from a trace record, rendered and read back. It never simulates again (posing writes the
+// ball, the camera, its target and the sky box) and leaves only by quit, a stale core_beat, or being killed.
+
+#include "studio_render.h"
+#include "studio_host.h"
+#include "bts_proto.h"
+#include "headless_engine.hpp"
+
+#include "CKAll.h"
+
+#include <SDL3/SDL.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+using bmmo::sim::headless_engine;
+using clock_type = std::chrono::steady_clock;
+namespace shared = studio_render_shared;
+
+struct options {
+    std::string shm;
+    std::set<long long> frames;
+    long long draw_every = 0;
+    std::filesystem::path dir;
+} o;
+
+bts_view_header *g_view = nullptr;
+int g_frame0 = 0;
+
+template <class T>
+std::atomic_ref<T> at(T &v) {
+    return std::atomic_ref<T>(v);
+}
+
+[[noreturn]] void exit_now(int code) {
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::_Exit(code);
+}
+
+[[noreturn]] void fail(const std::string &why) {
+    std::fprintf(stderr, "render: view: %s\n", why.c_str());
+    if (g_view) {
+        std::snprintf(g_view->error, sizeof g_view->error, "%s", why.c_str());
+        at(g_view->failed).store(1);
+    }
+    exit_now(4);
+}
+
+void publish(long long frame, uint32_t kind, int width, int height, const std::vector<unsigned char> &rgba, double ms) {
+    if (static_cast<uint32_t>(width) != g_view->width || static_cast<uint32_t>(height) != g_view->height)
+        fail("the picture is " + std::to_string(width) + "x" + std::to_string(height) + ", the view block's " +
+             std::to_string(g_view->width) + "x" + std::to_string(g_view->height));
+    const uint64_t n = at(g_view->published).load(std::memory_order_acquire);
+    bts_view_slot &s = g_view->slots[n % BTS_VIEW_SLOTS];
+    at(s.seq).fetch_add(1);   // odd: being written
+    s.frame = frame;
+    s.width = static_cast<uint32_t>(width);
+    s.height = static_cast<uint32_t>(height);
+    s.kind = kind;
+    s.render_ms = ms;
+    std::memcpy(reinterpret_cast<unsigned char *>(g_view) + s.offset, rgba.data(), rgba.size());
+    at(s.seq).fetch_add(1);   // even again
+    at(g_view->published).store(n + 1, std::memory_order_release);
+}
+
+// Ball and in-game camera from a trace record (render-spike 7, 9 recommendation 10). The camera's right and up axes
+// are rebuilt assuming no roll (left-handed: right = up x forward); the camera's target goes on the forward axis
+// (Render() turns a target camera to its target), and the sky box to the camera. The ball types that are not the
+// record's are hidden. Moving bodies, the HUD and script animations stay as they are in this process.
+void pose(CKContext *ctx, const bts_trace_record &r) {
+    static const char *balls[] = {"Ball_Wood", "Ball_Stone", "Ball_Paper"};
+    for (int type = 1; type <= 3; ++type) {
+        auto *ball = static_cast<CK3dEntity *>(
+            ctx->GetObjectByNameAndParentClass(const_cast<char *>(balls[type - 1]), CKCID_3DENTITY, nullptr));
+        if (!ball) continue;
+        if (type != r.ball_type || !(r.flags & BTS_TF_BALL)) {
+            ball->Show(CKHIDE);
+            continue;
+        }
+        VxMatrix m;
+        m.SetIdentity();
+        for (int row = 0; row < 4; ++row)
+            for (int col = 0; col < 3; ++col) m[row][col] = r.ball_matrix[3 * row + col];
+        ball->SetWorldMatrix(m);
+        ball->Show(CKSHOW);
+    }
+    auto *cam = static_cast<CK3dEntity *>(
+        ctx->GetObjectByNameAndParentClass(const_cast<char *>("InGameCam"), CKCID_3DENTITY, nullptr));
+    if (!cam || !(r.flags & BTS_TF_CAMERA)) return;
+    VxVector z(r.camera_dir[0], r.camera_dir[1], r.camera_dir[2]);
+    z.Normalize();
+    VxVector x = CrossProduct(VxVector(0, 1, 0), z);
+    x.Normalize();
+    const VxVector y = CrossProduct(z, x);
+    VxMatrix m;
+    m.SetIdentity();
+    for (int k = 0; k < 3; ++k) {
+        m[0][k] = x[k];
+        m[1][k] = y[k];
+        m[2][k] = z[k];
+        m[3][k] = r.camera_pos[k];
+    }
+    cam->SetWorldMatrix(m);
+    const VxVector pos(r.camera_pos[0], r.camera_pos[1], r.camera_pos[2]);
+    if (CKIsChildClassOf(cam, CKCID_TARGETCAMERA))
+        if (CK3dEntity *target = static_cast<CKCamera *>(cam)->GetTarget()) {
+            const VxVector ahead = pos + z * 10.0f;
+            target->SetPosition(&ahead);
+        }
+    if (auto *sky = static_cast<CK3dEntity *>(
+            ctx->GetObjectByNameAndParentClass(const_cast<char *>("TT_Sky_Entity"), CKCID_3DENTITY, nullptr)))
+        sky->SetPosition(&pos);
+}
+
+[[noreturn]] void pose_loop(headless_engine &engine) {
+    std::fprintf(stderr, "render: view: posing from frame %lld on\n",
+                 static_cast<long long>(at(g_view->engine_frame).load()));
+    CKContext *ctx = engine.context();
+    CKRenderContext *rc = engine.render_context();
+    uint64_t served = at(g_view->pose_done).load(), beat = at(g_view->core_beat).load();
+    auto beat_seen = clock_type::now();
+    std::vector<unsigned char> rgba;
+    for (;;) {
+        if (at(g_view->quit).load()) exit_now(0);
+        const uint64_t b = at(g_view->core_beat).load();
+        if (b != beat) beat = b, beat_seen = clock_type::now();
+        else if (clock_type::now() - beat_seen > std::chrono::seconds(60)) exit_now(0);   // the core is gone
+        const uint64_t seq = at(g_view->pose_seq).load(std::memory_order_acquire);
+        if (seq == served) {
+            studio_ipc::sleep_ms(1);
+            continue;
+        }
+        bts_trace_record r;
+        std::memcpy(&r, &g_view->pose_record, sizeof r);
+        const auto t0 = clock_type::now();
+        pose(ctx, r);
+        shared::render(rc, true);
+        int w = 0, h = 0;
+        if (!shared::take_shot(w, h, rgba)) fail("the read-back of a posed frame failed");
+        publish(r.frame, BTS_VIEW_PIC_POSED, w, h, rgba,
+                std::chrono::duration<double, std::milli>(clock_type::now() - t0).count());
+        served = seq;
+        at(g_view->pose_done).store(seq, std::memory_order_release);
+    }
+}
+
+void after_tick(headless_engine &engine) {
+    static bool checked = false;
+    if (!checked) {
+        checked = true;
+        shared::check_driver(engine);
+    }
+    const long long frame = static_cast<long long>(engine.ticks()) - g_frame0 - 1;
+    if (frame < 0) return;   // boot and hidden ticks: not drawn (render-spike 9, recommendation 6)
+    CKContext *ctx = engine.context();
+    if (frame == 0) shared::hide_menu(ctx);
+    bool draw, read;
+    if (g_view) {
+        if (at(g_view->mode).load(std::memory_order_acquire) == BTS_VIEW_MODE_POSE) pose_loop(engine);
+        draw = read = at(g_view->target).load(std::memory_order_acquire) == frame;
+    } else {
+        read = o.frames.count(frame) != 0;
+        draw = read || (o.draw_every > 0 && frame % o.draw_every == 0);
+    }
+    if (!draw) {
+        shared::look_at(ctx);
+    } else {
+        const auto t0 = clock_type::now();
+        shared::render(engine.render_context(), read);
+        if (read) {
+            std::vector<unsigned char> rgba;
+            int w = 0, h = 0;
+            if (!shared::take_shot(w, h, rgba)) fail("the read-back of frame " + std::to_string(frame) + " failed");
+            const double ms = std::chrono::duration<double, std::milli>(clock_type::now() - t0).count();
+            if (g_view) {
+                publish(frame, BTS_VIEW_PIC_EXACT, w, h, rgba, ms);
+            } else {
+                const std::string path = (o.dir / ("frame_" + std::to_string(frame) + ".png")).string();
+                const bool ok = shared::save_png(path, w, h, rgba);
+                std::fprintf(stderr, "render: view: frame %lld in %.2f ms, %s %s\n", frame, ms,
+                             ok ? "saved" : "COULD NOT SAVE", path.c_str());
+            }
+        }
+    }
+    if (g_view) at(g_view->engine_frame).store(frame, std::memory_order_release);
+}
+
+bool parse_list(const char *s, std::set<long long> &out) {
+    for (const char *p = s; *p;) {
+        char *end = nullptr;
+        out.insert(std::strtoll(p, &end, 10));
+        if (end == p) return false;
+        p = *end == ',' ? end + 1 : end;
+    }
+    return true;
+}
+}  // namespace
+
+bool studio_view_take_options(std::vector<char *> &args) {
+    std::vector<char *> rest;
+    o.dir = std::filesystem::current_path();   // before the host changes the working directory to GAME/Bin
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string_view a = args[i] ? args[i] : "";
+        const bool has = i + 1 < args.size();
+        bool ok = true;
+        if (a == "--view-shm" && has) o.shm = args[++i];
+        else if (a == "--view-dir" && has) o.dir = std::filesystem::absolute(args[++i]);
+        else if (a == "--view-frames" && has) ok = parse_list(args[++i], o.frames);
+        else if (a == "--view-draw-every" && has) o.draw_every = std::atoll(args[++i]);
+        else rest.push_back(args[i]);
+        if (!ok) {
+            std::fprintf(stderr, "render: bad value for %s\n", std::string(a).c_str());
+            return false;
+        }
+    }
+    args = rest;
+    return true;
+}
+
+void studio_view_install(int frame0_tick) {
+    if (o.shm.empty() && o.frames.empty() && o.draw_every <= 0) return;
+    g_frame0 = frame0_tick;
+    if (!o.shm.empty()) {
+        std::string error;
+        uint8_t *block = studio_ipc::map_shared(o.shm, error);
+        if (!block) fail(error);
+        g_view = reinterpret_cast<bts_view_header *>(block);
+        if (g_view->magic != BTS_VIEW_MAGIC || g_view->version != BTS_VIEW_VERSION) {
+            g_view = nullptr;
+            fail("the view block " + o.shm + " is not a version " + std::to_string(BTS_VIEW_VERSION) + " view block");
+        }
+        at(g_view->engine_frame).store(-1);
+        at(g_view->attached).store(1, std::memory_order_release);
+    }
+#if defined(__linux__)
+    // A hidden window on Wayland hangs at the first present (render-spike 6.2): use X11 (XWayland) when there is one.
+    if (!std::getenv("SDL_VIDEO_DRIVER") && std::getenv("WAYLAND_DISPLAY")) {
+        if (std::getenv("DISPLAY")) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
+        else fail("only a Wayland display: the hidden render window needs X11 (XWayland), since it hangs on Wayland");
+    }
+#endif
+    bmmo::sim::g_render_hooks.after_tick = after_tick;
+}

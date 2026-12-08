@@ -9,6 +9,7 @@ add_executable(btstudio_tests
         test_edit.cpp
         test_compare.cpp
         test_session.cpp
+        test_view.cpp
         test_cli.cpp
         c_header.c)
 target_link_libraries(btstudio_tests PRIVATE btstudio bts_doctest bts_miniz bts_yyjson)

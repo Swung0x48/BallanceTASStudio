@@ -497,7 +497,8 @@ TEST_CASE("record properties and map marks are undoable; merge_last; the rate ch
     REQUIRE_OK(bts_project_set_setting(p, "playback_speed", "0"));
     REQUIRE_OK(bts_project_set_setting(p, "view.display_rate", "0"));
     CHECK(bts_project_set_setting(p, "default_rate", "0") == BTS_E_ARG);
-    CHECK(bts_project_set_setting(p, "view.width", "0") == BTS_E_ARG);
+    CHECK(bts_project_set_setting(p, "view.display_rate", "-1") == BTS_E_ARG);
+    CHECK(bts_project_set_setting(p, "view.width", "960") == BTS_E_ARG);  // not a project setting: the size is view.size
     fs::path dir = test_dir() / "props";
     fs::create_directories(dir);
     std::string file = u8(dir / "p.btsproj");

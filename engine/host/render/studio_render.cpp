@@ -467,6 +467,7 @@ void *make_window(int &width, int &height) {
 }  // namespace
 
 bool studio_render_take_options(std::vector<char *> &args) {
+    if (!studio_view_take_options(args)) return false;
     std::vector<char *> rest;
     g.dir = std::filesystem::current_path();
     for (size_t i = 0; i < args.size(); ++i) {
@@ -519,4 +520,43 @@ void studio_render_install(int frame0_tick) {
     if (g.width <= 0) return;
     bmmo::sim::g_render_hooks.window = make_window;
     bmmo::sim::g_render_hooks.after_tick = after_tick;
+    studio_view_install(frame0_tick);   // the Game View's picture mode takes after_tick when it is asked for
 }
+
+// For studio_view.cpp (studio_render.h).
+namespace studio_render_shared {
+void check_driver(headless_engine &engine) { ::check_driver(engine); }
+void hide_menu(CKContext *ctx) { find_menu(ctx); }
+void look_at(CKContext *ctx) { look_at_targets(ctx); }
+double render(CKRenderContext *rc, bool shot) { return ::render(rc, shot); }
+
+bool take_shot(int &width, int &height, std::vector<unsigned char> &rgba) {
+    picture p;
+    if (!wait_shot(p)) return false;
+    VxImageDescEx d;
+    VxPixelFormat2ImageDesc(p.format, d);
+    const auto shift = [](uint32_t mask) {
+        int s = 0;
+        while (mask && !((mask >> s) & 1u)) ++s;
+        return s;
+    };
+    const int sr = shift(d.RedMask), sg = shift(d.GreenMask), sb = shift(d.BlueMask);
+    width = p.width;
+    height = p.height;
+    const size_t n = static_cast<size_t>(p.width) * p.height;
+    rgba.resize(n * 4);
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t v;
+        std::memcpy(&v, p.raw.data() + 4 * i, 4);
+        rgba[4 * i] = static_cast<unsigned char>(v >> sr);
+        rgba[4 * i + 1] = static_cast<unsigned char>(v >> sg);
+        rgba[4 * i + 2] = static_cast<unsigned char>(v >> sb);
+        rgba[4 * i + 3] = 255;
+    }
+    return true;
+}
+
+bool save_png(const std::string &path, int width, int height, const std::vector<unsigned char> &rgba) {
+    return width > 0 && stbi_write_png(path.c_str(), width, height, 4, rgba.data(), width * 4) != 0;
+}
+}  // namespace studio_render_shared

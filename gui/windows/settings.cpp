@@ -145,20 +145,6 @@ void project_tab(App& app) {
     if (ImGui::BeginTable("view", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
         ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
-        row_label(tr("Resolution", "分辨率"));
-        std::string w = app.project_setting("view.width"), h = app.project_setting("view.height");
-        std::string current = (w.empty() ? "1280" : w) + " × " + (h.empty() ? "720" : h);
-        ImGui::SetNextItemWidth(-1);
-        if (ImGui::BeginCombo("##res", current.c_str())) {
-            for (auto [rw, rh] : {std::pair{640, 360}, {1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}}) {
-                std::string item = std::to_string(rw) + " × " + std::to_string(rh);
-                if (ImGui::Selectable(item.c_str(), item == current)) {
-                    app.set_project_setting("view.width", std::to_string(rw));
-                    app.set_project_setting("view.height", std::to_string(rh));
-                }
-            }
-            ImGui::EndCombo();
-        }
         row_label(tr("Display rate", "显示速率"));
         auto rate_text = [](int r) {
             return r > 0 ? "≤ " + std::to_string(r) + tr(" pictures / s", " 张 / 秒") : std::string(tr("every picture", "每一张"));
@@ -266,6 +252,8 @@ void user_tab(App& app) {
         restart |= path_setting(app, "game_root.x87soft", true);
         row_label(tr("Engine (x87-soft)", "引擎（x87-soft）"));
         restart |= path_setting(app, "engine.x87soft", false);
+        row_label(tr("Render engine (Game View)", "渲染引擎（游戏画面）"));
+        path_setting(app, "engine.render", false);  // the Game View reopens by itself
 #if defined(_WIN32)
         row_label(tr("Game folder (2002)", "游戏目录（2002）"));
         restart |= path_setting(app, "game_root.phys2002", true);

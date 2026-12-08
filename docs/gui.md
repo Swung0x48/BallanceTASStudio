@@ -25,11 +25,13 @@ SDL needs the X11 and/or Wayland development packages at build time.
 | `--level N` | the level of a `.tas`; otherwise guessed from the file or folder name (`SR01…`, `HS05…`, `Level_3`), otherwise asked |
 | `--config-dir DIR` | the user settings and layout directory (default: the core's per-user config directory) |
 | `--engine EXE`, `--game-root DIR` | override the user settings `engine.<backend>` and `game_root.<backend>` for this run |
+| `--render-engine EXE` | the Game View's render engine (overrides the user setting `engine.render`) |
 | `--lang en\|zh` | UI language for this run |
 
-The user settings (engine per backend, game folder per backend, pool size, language, key bindings) are set in the
-Settings window and stored by the core (`bts_settings_*`). The dock layout, the open windows, the Game View display
-rate and the recent files are kept in `gui-layout.ini` beside the core's settings file.
+The user settings (engine per backend, the render engine `engine.render`, game folder per backend, pool size,
+language, key bindings, the Game View picture size `view.size`) are set in the Settings window and the Game View and
+stored by the core (`bts_settings_*`). The Game View display rate is the project setting `view.display_rate`. The dock
+layout, the open windows and the recent files are kept in `gui-layout.ini` beside the core's settings file.
 
 ### Screenshot mode (the smoke check)
 
@@ -68,6 +70,9 @@ its last line. Coordinates are window pixels (the capture's pixels). Lines:
 | `text STRING` | the rest of the line typed into the focused text field |
 | `wait N` | N UI frames with no input |
 | `idle` | wait until no run is running or due (after an edit, for a re-simulated trace) |
+| `picture` | wait until the Game View shows the playhead's exact picture, compared with the session's trace (or failed, or, past the run's end, the run's last frame); at once when the Game View is not drawn (closed or a hidden tab). Prints a `picture:` line with the view's state, frame and flags to stderr (`not drawn ...` when the Game View was not drawn) |
+| `seek K` | move the playhead to frame K |
+| `sleep MS` | keep drawing frames for MS milliseconds of wall time (`wait N` counts frames, which in a screenshot run are not a time) |
 | `# ...` | a comment |
 
 ImGui spreads a press and a release given on one line over two frames, so `click` works. A menu opens only after
@@ -215,10 +220,25 @@ A drag is one undo step: `bts_edit_begin` at the start, edits while dragging, `b
 
 ### The Game View's picture source
 
-`gui/windows/game_view.cpp` asks `latest_picture()` for the newest picture of the chosen source (headless render or
-retail). It returns nothing until the core has a view feed (design §5.3 `bts_view_*`). When it does, the picture
-(RGBA8, row 0 at the top) is uploaded into a `gl::Texture` at most `display_rate` times per second and drawn
-letterboxed; the badge shows EXACT or POSED from the picture.
+`gui/windows/game_view.cpp` drives the core's game view (docs/core.md "Game view"). The view is opened when the
+window is first drawn with the headless source chosen (the render engine: `--render-engine`, else the user setting
+`engine.render`, set in Settings → User; the game folder: `--game-root`, else `game_root.x87soft`), and closed when
+the window is closed (the shell calls `win::game_view_close`) or the GUI exits. A change of the engine, the game folder
+or the picture size reopens it. Each UI frame the window sets the target to the playhead (`BTS_VIEW_FOLLOW` while
+playing) and polls; neither call waits, and the main loop does not sleep while the view still waits for a picture
+(`win::game_view_waiting`).
+
+- The picture (RGBA8, row 0 at the top) goes into a `gl::Texture` when its serial changes, while playing at most
+  `display_rate` times per second, and is drawn letterboxed under the trace's score and SR.
+- The badge: EXACT (the engine's own frame), PREVIEW (posed: ball and camera from the trace, the rest another frame's;
+  also written on the picture), OTHER FRAME (the last picture, until the playhead's arrives; its frame is written on the
+  picture), NO PICTURE. DIFFERS FROM TRACE when the core found the render run different from the session's trace.
+- The size combo offers 640 x 480 to 1440 x 1080, all 4:3, the game's shape (the user setting `view.size`; default
+  960 x 720). There is no other shape.
+- The status line under the picture: starting, replaying to frame N with the percentage, the frame and the time its
+  picture took, playing, past the run's end (with the run's last frame shown, OTHER FRAME, and its number in the
+  line), or the failure with its reason. With no render engine it names the missing
+  path and where to set it, also inside the picture area.
 
 ### Dashboard and Frame Inspector
 
@@ -451,13 +471,22 @@ The smoke check is a set of screenshot runs on reference records with the real e
 - Accuracy (`--focus accuracy`, English and `--lang zh`): display modes 5 on SR08 through `--input` (untick the
   default, click 5) re-simulates to SR 1:59.602 and LevelFinish at 32 984 instead of SR 0:40.287 and game over at 14 745,
   with the QUIRKS badge in the window, Records and the toolbar; Ctrl+Z gives TraceHash 5e8a000f338eb8b7 back;
+- the Game View with the render engine (`--render-engine`, `--focus game_view`): SR01 and HS04 exact (`picture`),
+  during playback (`key K`, `sleep 1500`), after a seek back (`seek 5000` then `sleep 400`: PREVIEW; then `picture`:
+  EXACT), in English and Chinese, and with a missing engine; `--frames 300` with the picture on for the UI frame time;
+  a render engine without the picture mode (FAILED, quoting its "unknown arguments"); HS04 at frame 45 000, past its
+  LevelFinish (the last frame, 39 792, marked OTHER FRAME, and the status saying so); SR08 with the Accuracy window
+  docked beside the Game View (`--layout` with the window in the Map's node), display modes 5 clicked there and the
+  playhead at 20 000, which only a rows-5 run reaches (EXACT, checked against the re-simulated trace);
 - the change-rate dialog: the engines stay idle behind it (no STALE badge, no run status); after Cancel the project
   is not modified and there is nothing to undo.
 
 ## Not done yet
 
-- The Game View has no picture source yet; the render engine's view feed (`bts_view_*`) is in progress.
-- Playback speed "unlimited" jumps to the newest simulated frame; it has no picture to pace it.
+- The Game View's retail source (phase 3). A seek back replays the record from the load (no savestates): about
+  1-2 s in SR01, 6 s near the end of HS04 (47 818 frames). The playback picture is the engine's newest, a few
+  frames behind the playhead.
+- Playback speed "unlimited" jumps to the newest simulated frame; the picture does not pace it.
 - Compare aligns by distance only (the mockup's "Align by: game time" is not built). At the default size its split
   table sits below the charts and needs the window's scroll. Reference lines (design 12.3: a route imported from a
   file, not a record) need a core API to load one as a trace and keep it in the project; not built.

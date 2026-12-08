@@ -17,7 +17,7 @@ index 6aa262f..2e1c39a 100644
 -    add_executable(BallanceMMOSimTool sim/sim_tool.cpp sim/rasterizer_stub.cpp sim/crash_report.cpp)
 +    if (BMMO_SIM_RENDER)
 +        # Ballance TAS Studio render build: the real bgfx rasterizer (no stub) and the Studio's render module.
-+        add_executable(BallanceMMOSimTool sim/sim_tool.cpp sim/studio_render.cpp sim/crash_report.cpp)
++        add_executable(BallanceMMOSimTool sim/sim_tool.cpp sim/studio_render.cpp sim/studio_view.cpp sim/crash_report.cpp)
 +        target_compile_definitions(BallanceMMOSimTool PRIVATE BTS_RENDER_HOST=1)
 +    else ()
 +        add_executable(BallanceMMOSimTool sim/sim_tool.cpp sim/rasterizer_stub.cpp sim/crash_report.cpp)

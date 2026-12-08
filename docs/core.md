@@ -22,6 +22,7 @@ threading and ownership rules, the scheduler's behaviour and the file formats. T
 | `src/level.*` | the level blob and the floor lookup |
 | `src/compare.*` | distance alignment, metrics, splits |
 | `src/map.*` | the top-down map, PNG output |
+| `src/view.*` | the game view: render engines, pictures, previews, the check against the trace |
 
 ## API shape
 
@@ -31,7 +32,10 @@ threading and ownership rules, the scheduler's behaviour and the file formats. T
   which the CLI prints as its error code. `BTS_E_CANCELLED` is never returned by a call; it names a cancelled run.
 - **Options structs** start with `struct_size`. The core copies `min(struct_size, sizeof)` bytes into a zeroed struct,
   so an older, shorter struct still works and zero always means "the default".
-- **Handles**: `bts_project`, `bts_session`, `bts_trace`, `bts_level`, `bts_comparison`. Projects, sessions, standalone
+- **Version**: `BTS_API_VERSION` is still 1. Nothing has been released, so additions (the quirk table, the game view's
+  `bts_view_*`) came without a bump; the first release fixes the API, and from then on a change that breaks a caller
+  raises it. A struct that grows keeps working through `struct_size`.
+- **Handles**: `bts_project`, `bts_session`, `bts_trace`, `bts_level`, `bts_comparison`, `bts_view`. Projects, sessions, standalone
   traces (`bts_trace_create`), parsed levels (`bts_level_parse`) and comparisons are freed by their `_close` / `_free`
   call. A session's traces and levels belong to the session.
 - **Records** have an integer id (`bts_record_id`, stable for the life of the project object) and a unique name (the
@@ -253,9 +257,10 @@ never flipped).
   delta is refused (`BTS_E_FORMAT`), and so are such frames given to `bts_edit_set_frames` / `bts_edit_insert_frames`
   (`BTS_E_ARG`). A zero delta is kept, and there is no other range, because TASSupport plays whatever the file holds.
   A new rate must give a positive, finite delta.
-- **Project file** (`.btsproj`, design 6.2): JSON written with yyjson. `settings` holds the five known keys, as nested
-  objects (`view.width` becomes `"view": {"width": …}`) and the numbers as numbers (whole ones as integers); other keys
-  are dropped. Values are checked on open as on `bts_project_set_setting`, and so is each record's level (0..13, the
+- **Project file** (`.btsproj`, design 6.2): JSON written with yyjson. `settings` holds the four known keys, as nested
+  objects (`view.display_rate` becomes `"view": {"display_rate": …}`) and the numbers as numbers (whole ones as
+  integers); other keys are dropped (so are an older file's `view.width` and `view.height`: the picture size is the user
+  setting `view.size`, 4:3 only). Values are checked on open as on `bts_project_set_setting`, and so is each record's level (0..13, the
   rule `bts_record_create`, the imports and `bts_record_set` apply, so a saved project always opens again); a
   marker past the end of its record (a `.tas` shortened outside the Studio) moves to the last frame.
   `records[].tas` is relative to the project file, computed from canonical paths so that a drive letter or folder in
@@ -274,7 +279,8 @@ never flipped).
 - **User settings**: `settings.json` in `%APPDATA%/BallanceTASStudio`, `~/Library/Application Support/BallanceTASStudio`
   or `$XDG_CONFIG_HOME` (or `~/.config`)`/BallanceTASStudio`, or the directory given to `bts_init`. It is a flat JSON
   object of strings. Keys: `game_root.<backend>`, `engine.<backend>`, `pool_size`, `scratch_dir`,
-  `language`, `key.<action>`. A file that does not parse is never written over: every settings call fails with
+  `language`, `engine.render` and `view.size` (the game view's render engine and the GUI's picture size),
+  `key.<action>`. A file that does not parse is never written over: every settings call fails with
   `BTS_E_FORMAT` (naming the file) until it is fixed. `bts_config_dir` names the directory even then, for a front end's own files.
 - **Project settings** (btstudio.h): `playback_speed` 0 means unlimited and `view.display_rate` 0 every picture; the
   other numbers are positive.
@@ -317,10 +323,69 @@ and `project show` print a record's quirks. TraceHash is the engine's and covers
 settings that leave the ball alone (the score-ball arithmetic moves only Points and ExtraPoint events) can give one
 TraceHash; the record version and the load key still keep their runs apart.
 
+## Game view (design 10)
+
+`bts_view_open` / `bts_view_set_target` / `bts_view_poll` / `bts_view_close` give pictures of one record from the
+render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI's Game View is the only user.
+
+- **Open.** The render engine is the setting `engine.render` (or `engine_path`), the game folder `game_root.x87soft`;
+  the picture is 4:3, the game's shape (960 x 720 by default; another shape is `BTS_E_ARG`). A missing engine is
+  `BTS_E_NOT_FOUND` with
+  the path in the message. Nothing starts before the first target, and the view does not keep the project or the
+  session: each call takes the one it needs.
+- **Processes.** Each render engine is an `Engine` (the session's client: HELLO, LOAD with the record's level, quirks
+  and ball order, a live RUN) plus a view block, started with `--render WxH --view-shm NAME`. They are paced by the
+  view, so they have no stall timeout; they are stopped by quit, BYE and their handle. Instead the view fails the
+  exact engine when its frame has not moved for 60 s while it owes frames (a driver or display server that hangs). At most three live at once:
+  the exact engine, a booted spare (launched once the exact engine has delivered, used by the next restart) and a
+  poser.
+- **A target** (record, frame, `BTS_VIEW_FOLLOW` while playing). Never waits.
+  - ahead of the exact engine: the target goes into its view block and its input is raised to target + 1;
+  - at or behind it: a new run from the load (the spare if it has the same load key), whose input stops at the target.
+    The old engine turns into the poser if previews are on, none exists and its ball is in play (`BTS_TF_INGAME`);
+    otherwise it is retired;
+  - another record, level, quirks or ball order (or other frames under the same record id and version, as in another
+    project opened at the same address): everything restarts. An edit (a new version) restarts the run, and
+    the pictures and pose records from the first changed frame on are dropped (refused); earlier ones stay;
+  - a target the engine played past without its picture (moved while it played) is replayed.
+- **Previews.** After a restart, and for a jump of more than 600 frames ahead, the poser renders the target from a
+  trace record: the render runs' own records when they reach it, else the session's trace. Both are posed as they are:
+  since protocol 3 `camera_dir` is the direction to the camera's target in every build, the direction `Render()` turns
+  the camera to. One pose at a time; the picture is flagged `BTS_VIEW_PREVIEW`.
+- **Pictures.** The newest published picture of each engine is copied at each poll. Exact pictures of the current
+  version are kept by frame (16 by default; the one furthest from the target goes first), so going back to a frame
+  seen before is immediate. The poll returns the target's exact picture; while following, the engine's newest one
+  within 64 frames behind the playhead (playback draws the target it was given while the playhead moves on); else the
+  target's preview; else the last picture shown, flagged `BTS_VIEW_OLD`.
+- **Identity.** The render run's own trace records are compared frame by frame with the session's trace of the same
+  record version, every field, `camera_dir` included (`bts_trace::differs`). The first difference, or render and trace
+  engine builds of different BallanceMMO commits, sets `mismatch_frame` / `mismatch_field`, and exact pictures from
+  that frame on are flagged `BTS_VIEW_MISMATCH`. A picture past the session's valid frames is `BTS_VIEW_UNCHECKED`.
+- **Past the end.** When the run stops at LevelFinish or GameOver before the target, the run's last frame is known
+  and drawn instead: the target's picture is the last frame's exact one, flagged `BTS_VIEW_EXACT | BTS_VIEW_OLD`
+  (replayed once to that frame when the run that found the end went past it undrawn).
+- **Status**: `STARTING`, `SEEKING` (per mille of the way to the frame to draw), `READY`, `PAST_END` (the target is
+  after the run's end; the picture is the last frame's, or none when that replay gave none), `FAILED` with the reason:
+  the engine's own when it gave one in the view block, else the core's error and the engine log's last `render:` line
+  (or its last line: an engine without the picture mode stops at `--view-shm` with "unknown arguments"). A new record
+  or version retries.
+  `last_seek_ms` is the wall time from the last target change to its exact picture.
+- `bts_view_records` gives the current render run's trace records (tests and checks).
+
+Measured in the GUI (Windows, D3D11, 960 x 720, other processes on the machine, a booted spare): a seek back in
+SR01_1_14_457_264 (20 590 frames) from 15 000 to 5 000 took 0.61-1.31 s and from 20 000 to 19 000 2.0 s; in
+HS04_6925_2_27_295 (47 818 frames, LevelFinish at 39 793) from 39 500 to 38 500 6.0 s and then to 20 000 4.3 s; in
+HS11_6040_2_59_745 (49 489 frames) from 49 000 to 47 000 7.9 s. A seek replays at about 4 500-7 800 frames per
+second; the preview arrives within a few UI frames. (These numbers are from the game-view step's build,
+`bts-render-ba5ba279-b4f7dde3`.) The merged build (`bts-render-ba5ba279-bb22fa45`, GUI screenshot runs, the machine
+otherwise quiet): SR01 from the start to 15 000 1.56-1.58 s, then back to 5 000 0.56 s; HS04 to 30 000 4.4-4.5 s;
+HS04 to 45 000, past its LevelFinish, the last frame 39 792 after 5.4-5.6 s; the UI frame with an exact picture shown
+0.81 ms mean, 0.77 median, 2.15 max (1600 x 1000, 2 211 frames).
+
 ## Not done yet
 
 - §6.3 trace cache files (`.btstrace`, zstd): not built; there is no cache directory setting until there is one.
-- Game view (§10): the render engine's view feed (`bts_view_*`) is in progress. Retail playback (§11): phase 3.
+- Retail playback (§11). The game view has no savestates (§8.5), so a seek back replays from the load.
 - Savestates (§8.5): runs always replay from frame 0.
 - Reference lines from Ballrain benchmarks or Ballistics route files: `bts_trace_create` can carry a line, but no
   importer exists.

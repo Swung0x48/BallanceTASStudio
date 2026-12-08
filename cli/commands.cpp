@@ -1042,7 +1042,7 @@ yyjson_mut_val* project_json(Context& ctx, Out& out) {
     out.put(o, "path", bts_project_path(p));
     out.put(o, "dirty", bts_project_dirty(p) != 0);
     yyjson_mut_val* settings = out.obj();
-    for (const char* key : {"backend", "default_rate", "playback_speed", "view.width", "view.height", "compare.reference",
+    for (const char* key : {"backend", "default_rate", "playback_speed", "view.display_rate", "compare.reference",
                             "compare.others"}) {
         const char* v = nullptr;
         if (bts_project_get_setting(p, key, &v) == BTS_OK && v) out.put(settings, key, v);

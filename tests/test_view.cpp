@@ -1,0 +1,174 @@
+// The game view against the fake engine's picture mode: a target forward, a seek back (a new run from the load), the
+// check against the session's trace, and an edit refusing the pictures past it.
+#include "common.hpp"
+
+#include <chrono>
+#include <functional>
+
+namespace {
+
+struct ViewHarness {
+    bts_project* p = nullptr;
+    bts_session* s = nullptr;
+    bts_view* v = nullptr;
+    bts_view_status st{};
+    bts_record_id r = 0;
+    std::string scratch = u8(test_dir() / "scratch");
+
+    // keys_up_from >= 0: the up key held from that frame, so the ball reaches the fake engine's finish (LevelFinish).
+    explicit ViewHarness(std::vector<std::string> view_args = {}, int64_t keys_up_from = -1) {
+        REQUIRE_OK(bts_project_new(&p));
+        bts_session_options so{sizeof so};
+        so.engine_path = BTS_FAKE_ENGINE;
+        so.scratch_dir = scratch.c_str();
+        so.pool_size = 1;
+        REQUIRE_OK(bts_session_open(p, &so, &s));
+        REQUIRE_OK(bts_record_create(p, "r", 1, 3000, 264, &r));
+        if (keys_up_from >= 0) REQUIRE_OK(bts_edit_set_keys(p, r, keys_up_from, 3000 - keys_up_from, BTS_KEY_UP, BTS_KEY_UP));
+        REQUIRE_OK(bts_session_simulate(s, r, BTS_PRIORITY_VIEW, 0));
+        args = std::move(view_args);
+        for (auto& a : args) argv.push_back(a.c_str());
+        bts_view_options vo{sizeof vo};
+        vo.engine_path = BTS_FAKE_ENGINE;
+        vo.scratch_dir = scratch.c_str();
+        vo.width = 64;
+        vo.height = 48;
+        vo.preview = -1;  // the fake engine does not pose
+        vo.engine_args = argv.data();
+        vo.engine_arg_count = int32_t(argv.size());
+        REQUIRE_OK(bts_view_open(&vo, &v));
+    }
+    ~ViewHarness() {
+        bts_view_close(v);
+        bts_session_close(s);
+        bts_project_close(p);
+    }
+    void poll() {
+        bts_notice n[64];
+        int32_t count = 0;
+        REQUIRE_OK(bts_session_poll(s, n, 64, &count));
+        st.struct_size = sizeof st;
+        REQUIRE_OK(bts_view_poll(v, s, &st));
+    }
+    void until(const std::function<bool()>& pred) {
+        auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        for (poll(); !pred(); poll()) {
+            REQUIRE_MESSAGE(std::chrono::steady_clock::now() < end, "timed out");
+            bts_session_wait(s, 5);
+        }
+    }
+    // Waits for the exact picture of frame f and checks that it is that frame's.
+    void exact(int64_t f) {
+        REQUIRE_OK(bts_view_set_target(v, p, r, f, 0));
+        until([&] { return st.state == BTS_VIEW_READY || st.state == BTS_VIEW_FAILED; });
+        REQUIRE_MESSAGE(st.state == BTS_VIEW_READY, st.message);
+        CHECK(st.frame == f);
+        CHECK((st.flags & BTS_VIEW_EXACT) != 0);
+        REQUIRE(st.rgba);
+        CHECK(st.width == 64);
+        CHECK(st.rgba[0] == uint8_t(f));
+        CHECK(st.rgba[1] == uint8_t(f >> 8));
+        CHECK(st.rgba[3] == 255);
+    }
+
+private:
+    std::vector<std::string> args;
+    std::vector<const char*> argv;
+};
+
+}  // namespace
+
+TEST_CASE("view: forward, back, checked against the trace, edits") {
+    ViewHarness h;
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(1000);
+    CHECK((h.st.flags & (BTS_VIEW_MISMATCH | BTS_VIEW_UNCHECKED)) == 0);
+    h.exact(2500);  // forward: the same run goes on
+    CHECK(h.st.engine_frame == 2500);
+    h.exact(400);   // back: a new run from the load
+    CHECK(h.st.engine_frame == 400);
+    const bts_trace_record* recs = nullptr;
+    int64_t n = 0;
+    h.until([&] { return bts_view_records(h.v, &recs, &n) == BTS_OK && n == 401; });  // the run's trace, 0..400
+    CHECK(h.st.mismatch_frame == -1);
+    h.exact(2500);  // the cache: the earlier picture of 2500 comes at once
+    CHECK(h.st.engine_frame == 400);
+
+    // An edit at frame 1500: the cached picture of 2500 is refused, 1000 is not.
+    REQUIRE_OK(bts_edit_set_keys(h.p, h.r, 1500, 10, BTS_KEY_UP, BTS_KEY_UP));
+    REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, 2500, 0));
+    h.poll();
+    CHECK(!(h.st.state == BTS_VIEW_READY && h.st.frame == 2500));
+    h.exact(2500);
+}
+
+TEST_CASE("view: a render run that differs from the trace is marked") {
+    ViewHarness h({"--jitter-from", "100"});  // frames from 100 on depend on the process id
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(50);
+    CHECK((h.st.flags & BTS_VIEW_MISMATCH) == 0);
+    h.exact(300);
+    h.until([&] { return h.st.mismatch_frame >= 0; });
+    CHECK(h.st.mismatch_frame == 100);
+    CHECK((h.st.flags & BTS_VIEW_MISMATCH) != 0);
+}
+
+TEST_CASE("view: a target past the run's end shows the run's last frame") {
+    ViewHarness h({}, 0);
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    bts_trace* t = nullptr;
+    REQUIRE_OK(bts_trace_get(h.s, h.r, &t));
+    bts_trace_info ti{};
+    REQUIRE_OK(bts_trace_info_get(t, &ti));
+    const int64_t last = ti.frames - 1;  // the session's run stopped at LevelFinish
+    REQUIRE(last > 100);
+    REQUIRE(last < 2900);
+    h.exact(last);  // the finishing frame itself is drawn
+    // A target past the end: first after a run that stopped there, then with the end already known.
+    for (int64_t target : {int64_t(2900), int64_t(2950)}) {
+        REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, target, 0));
+        h.until([&] { return h.st.state == BTS_VIEW_PAST_END || h.st.state == BTS_VIEW_FAILED; });
+        CHECK(h.st.target == target);
+        REQUIRE(h.st.rgba);
+        CHECK(h.st.frame == last);
+        CHECK((h.st.flags & (BTS_VIEW_EXACT | BTS_VIEW_OLD)) == (BTS_VIEW_EXACT | BTS_VIEW_OLD));
+        CHECK(h.st.rgba[0] == uint8_t(last));
+        CHECK(h.st.rgba[1] == uint8_t(last >> 8));
+    }
+    // A fresh view: the end is found by the run to the target, then the last frame is replayed.
+    bts_view_close(h.v);
+    bts_view_options vo{sizeof vo};
+    vo.engine_path = BTS_FAKE_ENGINE;
+    vo.scratch_dir = h.scratch.c_str();
+    vo.width = 64;
+    vo.height = 48;
+    vo.preview = -1;
+    REQUIRE_OK(bts_view_open(&vo, &h.v));
+    REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, 2999, 0));
+    h.until([&] { return h.st.state == BTS_VIEW_PAST_END || h.st.state == BTS_VIEW_FAILED; });
+    REQUIRE(h.st.rgba);
+    CHECK(h.st.frame == last);
+    CHECK(h.st.rgba[0] == uint8_t(last));
+    CHECK(h.st.mismatch_frame == -1);  // checked against the session's trace, camera_dir included
+}
+
+TEST_CASE("view: the picture is 4:3") {
+    bts_view_options vo{sizeof vo};
+    vo.engine_path = BTS_FAKE_ENGINE;
+    vo.width = 1280;
+    vo.height = 720;
+    bts_view* v = nullptr;
+    CHECK(bts_view_open(&vo, &v) == BTS_E_ARG);
+    vo.width = 1024;
+    vo.height = 768;
+    REQUIRE_OK(bts_view_open(&vo, &v));
+    bts_view_close(v);
+}
+
+TEST_CASE("view: a missing render engine is named") {
+    bts_view_options vo{sizeof vo};
+    vo.engine_path = "no-such-render-engine.exe";
+    bts_view* v = nullptr;
+    CHECK(bts_view_open(&vo, &v) == BTS_E_NOT_FOUND);
+    CHECK(std::string(bts_last_error()).find("no-such-render-engine") != std::string::npos);
+}

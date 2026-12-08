@@ -16,3 +16,16 @@ carry it; the core refuses an engine with another version, and the engine refuse
 | 3 | Meanings only, no layout change. `cancel_run_id` holds the run id + 1 (0: none), so run id 0 is a valid run. `camera_dir` is the unit vector from the in-game camera to its target (before: the camera's z axis, which only drawing turns). `BTS_EV_EXTRA_POINT`'s `a` is the points added since the last such event (before: the change of the event frame alone, usually 0). LEVEL comes during the first RUN and `bts_msg_loaded.level_bytes` is 0; a short LOAD or RUN gets an error answer; the engine's log lines reach the core as `BTS_MSG_LOG`; the core checks HELLO's `physics_sha256` for a 2002 engine. The level blob gains the finish platform's meshes (`PE_Balloon_Platform`, `PE_Balloon_Platte*`) as floors; its version stays 1. |
 
 The trace record, the events and the level blob did not change in version 2.
+
+The view block (`bts_view_header` and `bts_view_slot`: the render engine's pictures for the Game View,
+docs/engine.md 11) is versioned on its own, by `BTS_VIEW_MAGIC` and `BTS_VIEW_VERSION` in its header, which the engine
+checks when it maps the block named by `--view-shm`.
+
+| View version | Change |
+|---|---|
+| 1 | First version, added in protocol 3. |
+
+It came without a protocol bump: no control message, no LOAD or RUN field and no byte of `bts_shm_header` or the trace
+record changed, so the engines that do not draw run exactly as before, and a bump would only make the core refuse
+them. A render engine built before the picture mode refuses `--view-shm` at start ("unknown arguments"), and the
+core's failure message quotes that line.

@@ -54,8 +54,10 @@ struct SettingKey {
     bool number;     // a positive number, written to the file as a number
     bool zero = false;  // 0 is allowed too (playback_speed: unlimited; view.display_rate: every picture)
 };
-const SettingKey kSettingKeys[] = {{"backend", false},   {"default_rate", true}, {"playback_speed", true, true},
-                                   {"view.width", true}, {"view.height", true},  {"view.display_rate", true, true}};
+const SettingKey kSettingKeys[] = {{"backend", false},
+                                   {"default_rate", true},
+                                   {"playback_speed", true, true},
+                                   {"view.display_rate", true, true}};
 
 bool parse_number(const std::string& s, double* out) {
     char* end = nullptr;
@@ -124,8 +126,7 @@ double Record::game_time_ms() const {
 // Project basics
 
 Project::Project() {
-    settings = {{"backend", "x87soft"}, {"default_rate", "264"}, {"playback_speed", "1"},
-                {"view.width", "1280"},  {"view.height", "720"}};
+    settings = {{"backend", "x87soft"}, {"default_rate", "264"}, {"playback_speed", "1"}};
 }
 
 Record& Project::record(int32_t id) {
@@ -840,7 +841,7 @@ std::string number_text(double d) {
     return buf;
 }
 
-// "view.width" is "width" inside the object "view".
+// "view.display_rate" is "display_rate" inside the object "view".
 std::pair<std::string, std::string> split_key(const std::string& key) {
     size_t dot = key.find('.');
     return dot == std::string::npos ? std::pair{std::string(), key} : std::pair{key.substr(0, dot), key.substr(dot + 1)};

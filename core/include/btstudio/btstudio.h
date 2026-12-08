@@ -131,8 +131,8 @@ BTS_API int32_t bts_project_dirty(const bts_project* project);
 
 /*
  * Project settings: backend ("x87soft" | "phys2002"), default_rate (fps, e.g. "264"), playback_speed (e.g. "1"; "0" =
- * unlimited: the playhead follows the newest frame simulated), view.width, view.height, view.display_rate (Game View
- * pictures per second of wall time; unset = 60, "0" = every picture), compare.reference (a record name),
+ * unlimited: the playhead follows the newest frame simulated), view.display_rate (Game View pictures per second of
+ * wall time; unset = 60, "0" = every picture), compare.reference (a record name),
  * compare.others (record names, comma-separated). Values are checked: backend is one of the two, the others are
  * positive numbers, playback_speed and view.display_rate may also be 0 (BTS_E_ARG otherwise). The compare names follow
  * record renames, and a removed record leaves them.
@@ -478,6 +478,86 @@ BTS_API bts_status bts_session_poll(bts_session* session, bts_notice* out, int32
 BTS_API bts_status bts_session_wait(bts_session* session, int32_t timeout_ms);
 /* 1 while any run is running or waiting to start, else 0. */
 BTS_API int32_t bts_session_busy(bts_session* session);
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* Game view (design 10, docs/core.md "Game view"): pictures of one record from the render engine                    */
+/* ---------------------------------------------------------------------------------------------------------------- */
+
+typedef struct bts_view bts_view;
+
+typedef struct bts_view_options {
+    uint32_t struct_size;
+    const char* engine_path;     /* NULL = settings engine.render */
+    const char* game_root;       /* NULL = settings game_root.x87soft */
+    const char* scratch_dir;     /* NULL = settings scratch_dir, else <temp>/btstudio */
+    int32_t width, height;       /* the picture, 4:3 (the game's shape; another is BTS_E_ARG); 0 = 960 x 720 */
+    const char* const* engine_args;  /* extra arguments for the render engine */
+    int32_t engine_arg_count;
+    int32_t spare;               /* 0 = keep one booted render engine for the next replay (default), -1 = none */
+    int32_t preview;             /* 0 = posed previews while an exact picture is on its way (default), -1 = none */
+    int32_t cache;               /* exact pictures kept for going back to them; 0 = 16 */
+    int32_t load_timeout_ms;     /* launch, HELLO and LOAD; 0 = 120000 */
+} bts_view_options;
+
+enum bts_view_target_flags {
+    BTS_VIEW_FOLLOW = 1u << 0    /* playback: the target moves forward with the playhead; no previews */
+};
+
+enum bts_view_state {
+    BTS_VIEW_IDLE = 0,           /* no target */
+    BTS_VIEW_STARTING = 1,       /* the render engine boots and loads */
+    BTS_VIEW_SEEKING = 2,        /* it plays towards the target (progress) */
+    BTS_VIEW_READY = 3,          /* the picture is the target's exact one */
+    BTS_VIEW_PAST_END = 4,       /* the target lies after the run's end (LevelFinish or GameOver): the picture is the
+                                    run's last frame (flagged OLD), or none if that replay gave none */
+    BTS_VIEW_FAILED = 5          /* the render engine failed; message says why. A new record or version retries */
+};
+
+enum bts_view_picture_flags {
+    BTS_VIEW_EXACT = 1u << 0,      /* simulated and rendered by the engine at this frame */
+    BTS_VIEW_PREVIEW = 1u << 1,    /* posed from a trace record: ball and camera only; bodies, HUD and effects are
+                                      another frame's (design 10.3) */
+    BTS_VIEW_OLD = 1u << 2,        /* not the target's: the last picture shown, until the target's comes, or (PAST_END)
+                                      the run's last frame */
+    BTS_VIEW_UNCHECKED = 1u << 3,  /* the session has no trace of this record version up to this frame yet */
+    BTS_VIEW_MISMATCH = 1u << 4    /* the render run differs from the session's trace (mismatch_frame, _field) */
+};
+
+typedef struct bts_view_status {
+    uint32_t struct_size;
+    int32_t state;               /* bts_view_state */
+    int32_t progress;            /* per mille of the way from frame 0 to the frame to draw (SEEKING): the target, or
+                                    past the run's end its last frame */
+    int32_t reserved;
+    int64_t target;
+    int64_t engine_frame;        /* the frame the exact engine last played, -1 before frame 0 */
+    const char* message;         /* FAILED: the reason; else "" */
+    const char* engine_build;    /* HELLO build string of the render engine */
+    int64_t mismatch_frame;      /* first frame where the render run differs from the trace, -1 if none */
+    const char* mismatch_field;  /* the first differing field there */
+    double last_seek_ms;         /* wall time from the last target change to its exact picture; -1 before one */
+    /* The picture (rgba NULL if none yet): RGBA8, alpha 255, row 0 at the top; valid until the next poll or close. */
+    const uint8_t* rgba;
+    int32_t width, height, stride;
+    uint32_t flags;              /* bts_view_picture_flags */
+    int64_t frame;               /* the frame it shows */
+    uint64_t serial;             /* raised whenever the picture or its flags change */
+} bts_view_status;
+
+/* Checks the render engine (BTS_E_NOT_FOUND with the reason when it is not set or not there). Nothing starts until the
+ * first target. The view is independent of sessions and projects: they are passed to the calls that use them. */
+BTS_API bts_status bts_view_open(const bts_view_options* options, bts_view** out);
+/* Stops the render engines (quit, BYE, then by handle). */
+BTS_API void bts_view_close(bts_view* view);
+/* Asks for the picture of the record's frame (clamped to the record). The record, its version (edits), level, quirks
+ * and ball order define the render run: a change restarts it. Never waits. */
+BTS_API bts_status bts_view_set_target(bts_view* view, bts_project* project, bts_record_id record, int64_t frame,
+                                       uint32_t flags);
+/* Takes the engines' output and fills *out (set out->struct_size first). The session (may be NULL) is the one whose
+ * trace of the record the render run is checked against. Never waits. */
+BTS_API bts_status bts_view_poll(bts_view* view, bts_session* session, bts_view_status* out);
+/* The current render run's trace records (record i = frame i); valid until the next poll or set_target. */
+BTS_API bts_status bts_view_records(bts_view* view, const bts_trace_record** records, int64_t* count);
 
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* Traces (design 9): the per-frame state cache of one record in one session                                        */

@@ -25,9 +25,29 @@
 //   --count-objects LIST     print CK object counts per class and the materials at those frames
 //   --render-stats N         print timing every N frames (default 2000)
 
+#include <string>
 #include <vector>
 
 // Removes the options above from args (the rest goes to SimTool's parse()); false on a bad value.
 bool studio_render_take_options(std::vector<char *> &args);
 // Installs the engine hooks; frame i of the run is the engine's tick number frame0_tick + i + 1.
 void studio_render_install(int frame0_tick);
+
+// The Game View's picture mode (studio_view.cpp, docs/engine.md 11): its options and hooks, and the pieces of this
+// module it uses.
+bool studio_view_take_options(std::vector<char *> &args);   // --view-shm, --view-frames, --view-draw-every
+void studio_view_install(int frame0_tick);   // installs the view's after_tick when --view-shm or --view-frames is given
+namespace bmmo::sim {
+class headless_engine;
+}
+class CKContext;
+class CKRenderContext;
+namespace studio_render_shared {
+void check_driver(bmmo::sim::headless_engine &engine);   // exits 3 unless the context is on bgfx
+void hide_menu(CKContext *ctx);                          // the M_* 2D entities visible now: hidden during Render()
+void look_at(CKContext *ctx);                            // the camera turn Render() makes, without drawing
+double render(CKRenderContext *rc, bool shot);           // Render() (frame-rate limit off), a screenshot requested
+// Waits for the screenshot render(rc, true) requested: RGBA8, alpha 255, row 0 at the top.
+bool take_shot(int &width, int &height, std::vector<unsigned char> &rgba);
+bool save_png(const std::string &path, int width, int height, const std::vector<unsigned char> &rgba);
+}

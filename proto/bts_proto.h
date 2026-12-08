@@ -13,7 +13,8 @@
  * is explicit, and nothing depends on the compiler's packing.
  *
  * Versioning: BTS_PROTO_VERSION changes whenever any layout or meaning here changes. HELLO carries it, and the core
- * refuses an engine with another version. proto/README.md lists the versions.
+ * refuses an engine with another version. The view block (below) is versioned on its own by BTS_VIEW_VERSION, which
+ * the render engine checks when it maps the block. proto/README.md lists the versions.
  */
 #ifndef BTS_PROTO_H
 #define BTS_PROTO_H
@@ -286,6 +287,73 @@ typedef struct bts_trace_record {
 } bts_trace_record;
 
 /* ------------------------------------------------------------------------------------------------------------ */
+/* View block: the render engine's pictures for the Game View (docs/engine.md 11)                               */
+/* ------------------------------------------------------------------------------------------------------------ */
+/*
+ * A second shared block, created by the core and named by the render engine's --view-shm option. The run itself is
+ * the ordinary IPC run (LOAD, RUN with BTS_RUN_WAIT_FOR_INPUT); the core paces it through input_count.
+ * Layout: [bts_view_header][slot 0 pixels][slot 1 pixels], each slot width * height * 4 bytes of RGBA8 (alpha 255),
+ * row 0 at the top, at the slot's offset (64-byte aligned).
+ * Version: BTS_VIEW_MAGIC and BTS_VIEW_VERSION in the header; the engine refuses another block (proto/README.md).
+ *  - target (core): after the tick of this frame the engine draws and publishes a picture. The core writes it before
+ *    it raises input_count past it. Other frames are not drawn (the camera turn Render() makes is still done).
+ *  - mode (core): BTS_VIEW_MODE_POSE makes the engine stop simulating at its next tick and serve pose requests until
+ *    quit: pose_record written, then pose_seq raised; the engine answers with a picture flagged POSED and sets
+ *    pose_done to that pose_seq. The core writes pose_record only while pose_done == pose_seq.
+ *  - quit (core): the engine exits at once (also from the pose loop, which reads nothing else).
+ *  - core_beat (core): raised at every poll; a posing engine exits when it has not moved for 60 s.
+ *  - published (engine): pictures published so far; the newest is in slot (published - 1) % BTS_VIEW_SLOTS. A slot's
+ *    seq is odd while the engine writes it; the core copies a slot only when seq was even and unchanged across the copy.
+ * Counters are accessed with acquire / release atomics.
+ */
+#define BTS_VIEW_MAGIC 0x57565442u /* "BTVW" */
+#define BTS_VIEW_VERSION 1u
+#define BTS_VIEW_SLOTS 2
+
+enum bts_view_mode { BTS_VIEW_MODE_PLAY = 0, BTS_VIEW_MODE_POSE = 1 };
+enum bts_view_picture_kind { BTS_VIEW_PIC_EXACT = 1, BTS_VIEW_PIC_POSED = 2 };
+
+typedef struct bts_view_slot {
+    uint64_t seq;                /* engine: odd while the slot is written */
+    int64_t frame;               /* the input frame the picture shows (POSED: the pose record's frame) */
+    uint32_t width;
+    uint32_t height;
+    uint32_t kind;               /* bts_view_picture_kind */
+    uint32_t reserved;
+    uint64_t offset;             /* core: the pixels, from the start of the block */
+    double render_ms;            /* engine: Render() plus read-back of this picture */
+} bts_view_slot;                 /* 48 bytes */
+
+typedef struct bts_view_header {
+    uint32_t magic;              /* BTS_VIEW_MAGIC */
+    uint32_t version;            /* BTS_VIEW_VERSION */
+    uint64_t total_size;
+    uint32_t width;              /* core: the picture size; the engine's --render size must be the same */
+    uint32_t height;
+    uint8_t pad0[40];
+
+    /* core -> engine (offset 64) */
+    int64_t target;              /* -1: none */
+    uint32_t mode;               /* bts_view_mode */
+    uint32_t quit;
+    uint64_t pose_seq;
+    uint64_t core_beat;
+    uint8_t pad1[32];
+
+    /* engine -> core (offset 128) */
+    uint32_t attached;           /* the engine mapped the block (POSIX: the core may unlink the name) */
+    uint32_t failed;             /* the engine cannot render; error says why */
+    int64_t engine_frame;        /* the last frame ticked, -1 before frame 0 */
+    uint64_t published;
+    uint64_t pose_done;
+    uint8_t pad2[32];
+
+    bts_view_slot slots[BTS_VIEW_SLOTS];   /* offset 192 */
+    char error[160];             /* engine, NUL-terminated */
+    bts_trace_record pose_record;          /* core (offset 448) */
+} bts_view_header;
+
+/* ------------------------------------------------------------------------------------------------------------ */
 /* Events: variable-size, 8-byte aligned records in the event area                                              */
 /* ------------------------------------------------------------------------------------------------------------ */
 
@@ -400,6 +468,7 @@ static_assert(sizeof(bts_level_object) == 88, "bts_level_object");
 static_assert(sizeof(bts_level_mesh) == 24, "bts_level_mesh");
 static_assert(sizeof(bts_trace_record) == 392, "bts_trace_record");
 static_assert(sizeof(bts_shm_header) == 448, "bts_shm_header");
+static_assert(sizeof(bts_view_slot) == 48 && sizeof(bts_view_header) == 840, "bts_view_header");
 #endif
 
 #endif /* BTS_PROTO_H */

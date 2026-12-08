@@ -4,6 +4,8 @@
 
 #include <btstudio/btstudio.h>
 
+#include <string>
+
 struct App;
 
 namespace win {
@@ -28,5 +30,14 @@ void log(App& app);
 // Ends the Timeline's key-paint undo group, if one is open. The shell calls it while the Timeline is not drawn and
 // before an undo or redo, so the group never blocks them.
 void timeline_end_paint(App& app);
+
+// The Game View's render engines: stopped when the window is closed (the shell) and at exit (main).
+void game_view_close();
+// Whether the Game View has nothing more coming for the playhead: its exact picture is shown (with checked: and
+// compared with the session's trace), or the view failed, the frame is past the run's end and its last frame is
+// shown, or there is no view or the window is not drawn. A screenshot script's "picture" line waits for it.
+bool game_view_settled(App& app, bool checked = true);
+bool game_view_waiting(App& app);  // a view is open and not settled: keep drawing frames, do not sleep
+std::string game_view_report();    // the view's state, picture frame and flags in one line (screenshot scripts)
 
 }  // namespace win

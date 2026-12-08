@@ -1007,7 +1007,7 @@ void win::map(App& app) {
     if (ball) {
         ImVec2 b = v.screen(rec.ball_matrix[9], rec.ball_matrix[11]);
         // The camera looks at the ball from behind, so its direction from above is camera -> ball. (The trace's
-        // camera_dir is not a world direction: it stays the same for a whole run.)
+        // camera_dir, since protocol 3 the direction from the camera to its target, is not used here.)
         float dx = rec.ball_matrix[9] - rec.camera_pos[0], dz = rec.ball_matrix[11] - rec.camera_pos[2];
         float dlen = std::hypot(dx, dz);
         if (g.layers.camera && (rec.flags & BTS_TF_CAMERA) && dlen > 1e-4f) {

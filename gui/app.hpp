@@ -33,6 +33,7 @@ struct AppOptions {
     SDL_Window* window = nullptr;  // parent of the file dialogs
     std::string engine;            // overrides the user setting engine.<backend> ("" = use the setting)
     std::string game_root;         // overrides game_root.<backend>
+    std::string render_engine;     // overrides the user setting engine.render (the Game View)
 };
 
 // Playback speeds at or above this are "unlimited" (the playhead jumps to the newest frame ready).
@@ -79,6 +80,7 @@ struct App {
     void hover(int64_t f);           // a window reports the frame under the mouse this UI frame
 
     // ---- Reading --------------------------------------------------------------------------------------------------
+    const AppOptions& options() const { return opt_; }
     bts_record_info info(bts_record_id id) const;  // id 0 in the result if there is no such record
     bts_record_info current() const { return info(record); }
     std::string name(bts_record_id id) const;

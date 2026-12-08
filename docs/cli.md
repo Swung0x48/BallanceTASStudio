@@ -223,7 +223,7 @@ project file and any `.tas` whose frames changed). In the REPL, `project SUB ARG
 | `add TAS [--level N] [--name NAME]` | adds a record (the same file twice is one record) |
 | `remove RECORD` | removes a record |
 | `record RECORD key=value...` | sets record properties: `name` (none of `, / \ : * ? " < > \|`), `level`, `colour` (`#rrggbb`), `ball_order`, `notes`, `tas`, and `quirk.ID` (a quirk, as the options above); `level`, `colour`, `ball_order` and quirks are undoable |
-| `setting KEY [VALUE]` | shows or sets a project setting: `backend` (`x87soft` or `phys2002`), `default_rate`, `playback_speed`, `view.width`, `view.height` (positive numbers), `compare.reference`, `compare.others` |
+| `setting KEY [VALUE]` | shows or sets a project setting: `backend` (`x87soft` or `phys2002`), `default_rate` (a positive number), `playback_speed` (0 = unlimited), `view.display_rate` (Game View pictures per second; 0 = every picture), `compare.reference`, `compare.others`. The Game View's picture size is not a project setting: it is the user setting `view.size`, 4:3 only |
 | `marker-add RECORD FRAME NAME [--colour #rrggbb]` | adds a marker (undoable) |
 | `marker-remove ID` | removes a marker |
 
@@ -246,7 +246,7 @@ for completeness and cannot be set.
 The user settings (per machine, never in a project; docs/core.md). `btstudio settings` lists them, `settings KEY`
 shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` removes one. Keys: `game_root.x87soft`,
 `game_root.phys2002`, `engine.x87soft`, `engine.phys2002`, `pool_size`, `scratch_dir`, `language`,
-`key.*`. Result: `path` (the settings file), `values`.
+`engine.render` and `view.size` (the GUI's Game View), `key.*`. Result: `path` (the settings file), `values`.
 
 ## The REPL
 

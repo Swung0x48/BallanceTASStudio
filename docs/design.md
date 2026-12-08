@@ -172,14 +172,15 @@ bts_status   bts_level_get(bts_session*, int32_t level, bts_level** out);
 /* analysis */
 bts_status   bts_compare(bts_session*, bts_record_id a, bts_record_id b, const bts_compare_options*, bts_comparison** out);
 
-/* game view and retail */
+/* game view and retail (superseded: the built view API is bts_view_open(options), bts_view_set_target and
+   bts_view_poll, see 10.4 and docs/core.md "Game view") */
 bts_status   bts_view_open(bts_session*, const bts_view_options*, bts_view** out);  /* source: render engine or retail */
 bts_status   bts_view_seek(bts_view*, bts_record_id, int64_t frame);
 bts_status   bts_view_play(bts_view*, double speed);
 bts_status   bts_view_latest_frame(bts_view*, bts_image_view* out);               /* RGBA8, width, height, stride, frame */
 ```
 
-The exact list is fixed in phase 1. The CLI is a thin layer over these calls: it uses nothing the GUI does not have.
+The exact list is fixed in phase 1; the game view lines above are the first sketch, kept for the record. The CLI is a thin layer over these calls: it uses nothing the GUI does not have.
 
 ## 6. Files
 
@@ -204,7 +205,7 @@ someone asks for it.
 ```jsonc
 {
   "format": 1,
-  "settings": { "backend": "x87soft", "default_rate": 264, "playback_speed": 1.0, "view": { "width": 1280, "height": 720 } },
+  "settings": { "backend": "x87soft", "default_rate": 264, "playback_speed": 1.0, "view": { "display_rate": 60 } },
   "records": [
     { "id": "main", "level": 1, "tas": "main.tas", "colour": "#e0a030",
       "ball_order": "ckid", "notes": "" }
@@ -449,7 +450,8 @@ The source reads back each rendered frame (`CKRenderContext::DumpToMemory` in a 
 3D scene, the interface and sprites are drawn) into the shared-memory video ring. The core hands the newest frame to
 the GUI, which uploads it to a GL texture and draws it with `ImGui::Image` in a dockable **Game View** window. A
 1080p frame is about 8 MB, which is enough for display at 60 fps. Zero-copy GPU sharing (D3D11 shared handles,
-IOSurface, dma-buf) is a later optimisation, not a phase goal. The view resolution is a global setting.
+IOSurface, dma-buf) is a later optimisation, not a phase goal. The picture size is a user setting (`view.size`), 4:3
+only, the game's shape.
 
 ### 10.3 Exact and posed frames
 
@@ -459,6 +461,30 @@ IOSurface, dma-buf) is a later optimisation, not a phase goal. The view resoluti
   follower animation and other script-driven effects are approximate. The view shows a "posed" badge.
 - When scrubbing stops, the view asks for an exact frame. Phase 1 gets it by replaying to k with rendering off; phase 2
   gets it from a savestate. The exact picture then replaces the posed one.
+
+### 10.4 Built and planned (2026-12-07)
+
+Built (docs/engine.md 11, docs/core.md "Game view", docs/gui.md):
+
+- The render engine's picture mode: the `render` flavour plays the record as an ordinary IPC run, the core paces it
+  through `input_count`, and only the target frame is drawn and read back (the rasterizer's screenshot from a
+  post-sprite callback, not `DumpToMemory`, render-spike 4.1) into a second shared block, `bts_view_header`.
+- Exact frames as in 10.3: playback draws the frame the playhead asks for; a seek forward plays on with drawing off; a
+  seek back replays from the load with drawing off (phase 1, no savestates), on a booted spare engine.
+- Posed previews while the exact frame is on its way: the engine that has gone past the target turns into a poser
+  (a process that has posed cannot simulate again). Ball and camera only; moving bodies, the HUD and effects are the
+  poser's own frame's, and the picture is labelled PREVIEW.
+- The picture is checked: the render run's trace against the session's trace of the same version, every field
+  (`camera_dir` too, since protocol 3 the same with and without drawing), marked when it differs. The render run
+  gets the record's accuracy switches (LOAD), so a record with display-mode rows 5 is drawn from its own run.
+- A target past the run's end (LevelFinish or GameOver) shows the run's last frame, and the status says so.
+- 4:3 only (the game's shape), letterboxed.
+- Windows D3D11 checked. Linux: tried once in WSL2 with WSLg (engine.md 11.4): the picture came through the GUI on
+  X11, drawn by Mesa's CPU Vulkan; no Linux desktop with a GPU was tried. macOS untested.
+
+Planned: savestates for seeks back (8.5); posing moving bodies (needs them in the trace, 9.1); retail playback (11);
+the offscreen frame buffer read-back without a stall (render-spike 4.1); macOS (untested); a display server-less
+Linux (render-spike 6.2).
 
 ## 11. Retail playback (BTStudioIO)
 
@@ -544,12 +570,13 @@ ImGui docking. Every panel is a dockable window, and layouts are saved per user.
 **Global settings**:
 
 - **project settings**: backend (x87-soft, or 2002 on Windows); default rate for new frames (66, 132, 264, 396, 528, or
-  custom); playback speed (0.25x to unlimited, as a multiple of game time); view resolution; ball order; colour rules.
+  custom); playback speed (0.25x to unlimited, as a multiple of game time); the Game View's display rate; ball order;
+  colour rules.
   In a TAS the game renders once per frame, so there is no render frame rate separate from the TAS rate. "Frame rate"
   in the settings is the display rate of the Game View: at most this many pictures per second of wall time are shown,
   and the rest are skipped;
-- **user settings**: game root per backend, engine pool size, cache directory, UI language (English or Chinese), and
-  key bindings.
+- **user settings**: game root per backend, engine pool size, UI language (English or Chinese), key bindings, the
+  render engine, and the Game View's picture size (4:3 only, 640x480 to 1440x1080, the game's shape).
 
 Game version: the supported game is the 2004 retail Player.exe with its 2002 physics DLL and the original 13 levels.
 The game root is checked by the hashes of `physics_RT.dll` and the level files. Custom maps are out of scope (§15).
@@ -668,7 +695,7 @@ undoable edit. This document only points there.
 | `bts-engine-x86` with the 2002 DLL | built as flavour `x86p2002` (Windows x86), ported from Ballrain `fc40c8e`; level 9 works | engine.md 8 |
 | Trace writer (CK and IVP fields, pressure, contact normals) | built, with the field differences listed in 19.3 | engine.md 3 |
 | Level export | built, with the limits in 19.3 | engine.md 4 |
-| `bts-engine-render` (bgfx, off-screen target, read-back) | partial: a `render` flavour builds the bgfx rasterizer into a hidden SDL window with read-back and posing, as a spike driven by command-line options; no IPC messages, no video ring, no product engine | render-spike.md; engine.md 9 |
+| `bts-engine-render` (bgfx, off-screen target, read-back) | built as the `render` flavour's picture mode: an ordinary IPC run paced by the core, drawn into a hidden SDL window only at the target frame and read back into the view block; posing for previews. The spike's options stay for diagnostics | engine.md 11; render-spike.md |
 | Display-mode and CK-id determinism | built (not in the original design): patches 0003, 0004 | engine.md 9 |
 
 ### 19.2 The process protocol (8.2)
@@ -676,10 +703,10 @@ undoable edit. This document only points there.
 | Item | State | Pointer |
 |---|---|---|
 | Control channel, length-prefixed messages | built: named pipe on Windows, Unix socket elsewhere (the POSIX paths compile but have not been run). The message set is HELLO, LOADED, LEVEL, DONE, LOG from the engine and LOAD, RUN, CANCEL, BYE to it | engine.md 2.3, proto/bts_proto.h |
-| STATUS, SEEK_POSE, RENDER | not built (SEEK_POSE and RENDER: phase 2, with the render engine; STATUS: not in `bts_proto.h`, no reason given) | proto/bts_proto.h |
+| STATUS, SEEK_POSE, RENDER | changed: no messages; the view block carries the frame to draw (`target`) and the pose requests (`mode`, `pose_record`, `pose_seq`). STATUS: not in `bts_proto.h`, no reason given | proto/bts_proto.h; engine.md 11 |
 | Shared block: input frames with a generation counter per 4096-frame page | built (seqlock, edits ahead of the playhead) | core.md "Edits ahead of the playhead" |
 | Trace ring, event ring | partial: a fixed-capacity trace area and event area with counters, not rings; capacity is the record plus 16384 frames of headroom (at least 65536) | core.md "Engine processes" |
-| Video ring | not built (phase 2) | |
+| Video ring | changed: the view block's two picture slots under a seqlock; only the frames asked for are drawn | engine.md 11.1 |
 | LEVEL follows LOADED | changed: the level is complete only some frames into the run, so LEVEL comes during the first RUN, before frame 0's record, and LOADED carries `level_bytes` 0 (protocol 3 makes this the rule) | engine.md 2.3, proto/README.md |
 | Stalled engine killed by PID, partial trace kept and marked | built (20 s default stall timeout; BYE then kill after 3 s) | core.md "Engine processes" |
 
@@ -715,10 +742,10 @@ undoable edit. This document only points there.
 | Item | State | Pointer |
 |---|---|---|
 | Timeline, Frame Inspector, Map, Dashboard, Compare, Records, Settings, Log | built (Timeline's snap is one toggle; some Compare and Map details listed there) | gui.md; gui.md "Not done yet" |
-| Game View | in progress: the window exists; the picture source (render engine, `bts_view_*`) is being added | gui.md "Not done yet" |
+| Game View | built: the render engine's exact picture at the playhead, posed previews while it replays, 4:3, checked against the trace; no retail source | gui.md; core.md "Game view" |
 | Compare: align by game time, reference lines imported from a file | not built | gui.md "Not done yet" |
 | Savestates (8.5) | not built; every run replays from frame 0 (phase 2) | core.md "Not done yet" |
-| Posed and exact frames, render-build gate in the product (10) | phase 2; the spike shows both work (render-spike.md 5, 7) | render-spike.md |
+| Posed and exact frames, render-build gate in the product (10) | partial: exact frames and posed previews are built (ball and camera only: moving bodies are not in the trace, so a preview's bodies are another frame's); a seek back replays from the load (no savestates); the product check is the view's comparison of the render run with the session's trace | design 10.4; engine.md 11 |
 | Retail playback and BTStudioIO (11) | phase 3, not started (`btstudio retail` is a stub) | cli.md |
 | CLI `info`, `sim`, `trace`, `events`, `edit`, `compare`, `map`, `project`, `channels`, `quirks`, `settings`, `repl` | built; `render` and `retail` print "not available yet" | cli.md |
 | Skills `sim-and-inspect`, `edit-and-resim`, `compare-records` | built | `skills/` |
