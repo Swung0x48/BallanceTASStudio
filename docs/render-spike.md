@@ -12,7 +12,7 @@ evidence (logs, gate summaries, PNGs) is under `runtime/engine/render-spike/` (n
 |---|---|
 | Q1 render build with x87-soft | **Yes.** A `render` flavour of `build_engine.py` builds it. It is the x64soft recipe plus one patch (the CMake option `BMMO_SIM_RENDER` turns on the bgfx rasterizer, SDL video and ImageReader, and adds two hooks in `headless_engine`) and a render module in `engine/host/render/`. It builds in about 3 minutes from scratch here. |
 | Q2 determinism | **Yes, with the fix of docs/engine.md 9.** The render build, with or without a window and drawing or not, is byte-equal to the x64soft build on all 37 records (trace, events, level blob), except `camera_dir` wherever target cameras are turned (drawing, `--lookat-only`): the NULL build's value was stale. Since protocol 3 the host records the direction to the camera's target instead, and all variants are byte-equal, `camera_dir` included (docs/engine.md 3, 9.3). Before the fix the game's CK ids depended on how many display modes render driver 0 lists (18 in the NULL build, 5 in the render build without a window, 28 with one on this PC) and on when the render manager's "Default Mat" was made, and some records changed with them (3.2, 3.3). The first version's "third factor" and ExtraPoint "switch" are withdrawn (3.4). |
-| Q3 read-back | `DumpToMemory` refuses inside the frame (in a post-sprite callback). After `Render()` it works, but it returns **the previous frame** and costs 6.0–6.8 / 12.0–13.5 ms (720p / 1080p). The rasterizer's `RequestScreenShot`, made from a post-sprite callback, returns **the current frame** at 2.1–2.4 / 4.0–4.3 ms. Exact playback with every frame read back runs at 304–338 fps at 720p and 177–199 fps at 1080p; if the copy is not waited for, it runs at 590–700 / 360–390 fps. `Render()` alone costs 0.3–0.6 ms, 1 060–2 060 fps with the simulation, on a shared machine. The PNGs show the level, the ball and the HUD correctly. The exceptions are menu artefacts from SimTool's level-load path (5.4). |
+| Q3 read-back | `DumpToMemory` refuses inside the frame (in a post-sprite callback). After `Render()` it works, but it returns **the previous frame** and costs 6.0–6.8 / 12.0–13.5 ms (720p / 1080p). The rasterizer's `RequestScreenShot`, made from a post-sprite callback, returns **the current frame** at 2.1–2.4 / 4.0–4.3 ms. Exact playback with every frame read back runs at 304–338 fps at 720p and 177–199 fps at 1080p; if the copy is not waited for, it runs at 590–700 / 360–390 fps. `Render()` alone costs 0.3–0.6 ms, 1 060–2 060 fps with the simulation, on a shared machine. The PNGs show the level, the ball and the HUD correctly. The exceptions are menu artefacts from SimTool's level-load path (5.4; fixed later in the engine, docs/engine.md 2.4). |
 | Q4 hidden rendering | **Windows: works.** A hidden SDL window (checked: not visible) renders on D3D11 (the default), D3D12, Vulkan and OpenGL. D3D12's capture is one frame late. **Linux (WSL2, gcc): works** with a hidden SDL window on X11 (WSLg). bgfx picks Vulkan, which in WSL is llvmpipe, a CPU renderer. On the first 6000 frames of SR01 the trace, events and level blob are byte-equal to the Windows D3D11 run, and the picture is within 3 levels of it. Surfaceless rendering (no display server) is not supported by the rasterizer as it stands (6.2). **macOS:** cannot be tested here; 6.3 lists what is needed. |
 | Q5 posed frames | **Works** for the ball and the camera, after two fixes (the camera's target and the sky box). Posed frames differ from the exact frames by a mean of 0.06–0.43 levels per channel and in at most 0.63% of pixels. The differences are the HUD digits, animated pickups and moving bodies, which the prototype does not pose. A posed frame costs about 2 ms, read-back included. |
 
@@ -66,7 +66,8 @@ the NULL rasterizer cannot pass for a rendering run.
 - **The main menu.** SimTool `--tas` loads the level with a "Load Level" message, so the main menu is never closed.
   Its frames (`M_Main_But_1..5`, `M_BlackScreen`) stay visible over the level, and the highlighted button moves with
   the TAS's arrow keys. During `Render()` only, the module hides the `M_*` 2D entities that are visible at frame 0,
-  and restores their flags afterwards. This is a stopgap (5.4, 9).
+  and restores their flags afterwards. This is a stopgap (5.4, 9). Later: the engine's level load closes the main
+  menu as the retail player does (patch `0008`, docs/engine.md 2.4), and the stopgap was removed.
 - **The hidden window.** `SDL_CreateWindow(..., SDL_WINDOW_HIDDEN)`, and it is never shown. The bgfx rasterizer
   takes its native window handle from an SDL window (`CKBgfxFillSDLPlatformData`); with a null window, `Create`
   fails.
@@ -312,6 +313,13 @@ in a record opens its "Do you want to quit the game?" Yes/No dialog (`M_YesNo_*`
 (HS01_4736_1_32_258 frame 8500). Retail does not show that dialog. Hiding `M_BlackScreen` also removes the pause
 menu's darkening.
 
+Later (2026-12-08): fixed at the cause. The 2D render pass draws what the scripts show (a state dump found no hidden
+entity drawn, CK2dEntity's rule in `RenderEngine/src/CK2dEntity.cpp`; the one visible entity not drawn was
+`M_BlackScreen`, hidden by this stopgap); the dialog was the
+main menu's own page, opened by Menu_Main's Esc path because the level was loaded without closing the main menu.
+Engine patch `0008` loads the level as TASSupport does (docs/engine.md 2.4): the pause shows one page, with
+`M_BlackScreen` behind it, and the stopgap and `--keep-menu` are gone.
+
 ## 6. Hidden rendering (Q4)
 
 ### 6.1 Windows
@@ -474,7 +482,8 @@ patch and host files as they are now, so after the patches changed it can name p
 kept tree. Use it for local iteration on host edits only, never for a build that is gated or whose id is quoted.
 
 `engine/host/render/studio_render.h` lists the render module's options. The diagnostics are `--list-2d I` (the 2D
-entities at frame I), `--count-objects LIST` (CK object counts per class), `--render-vsync` and `--keep-menu`.
+entities at frame I), `--count-objects LIST` (CK object counts per class) and `--render-vsync` (`--keep-menu` was
+removed with the menu stopgap, 5.4).
 
 ## 9. Recommended design changes
 
@@ -518,6 +527,10 @@ change, so no reference run had to be redone.
      shares);
    - load the level through the menus as retail does, which changes the frame scheme and needs the full gate;
    - hide by owner: the 2D frames whose script is the main menu's.
+
+   Done (2026-12-08) as none of these: the engine does the rest of TASSupport's level load, which closes the main
+   menu without going through the menus (patch `0008`, docs/engine.md 2.4). The frame scheme is unchanged and the
+   full gate passed.
 8. **bgfx's cache and ini.** Point the shader cache (`CKBgfxCache/`) at the engine's scratch or cache directory, or
    turn it off. Do not depend on `CKBgfxRasterizer.ini` in `GAME/Bin`.
 9. **Video ring:** a 1080p BGRA frame is 8.3 MB; copying the raw rows, as the module does now, fits the 4 ms budget
@@ -549,5 +562,5 @@ change, so no reference run had to be redone.
 - the render build on x86 with the 2002 DLL (design 18's FPU control-word risk);
 - macOS;
 - the offscreen frame buffer path;
-- the menu fix;
+- the menu fix (done later: docs/engine.md 2.4);
 - a gate of recommendation 2 inside the x64soft build itself (recommendation 1 is now in every build).

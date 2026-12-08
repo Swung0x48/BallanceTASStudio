@@ -96,6 +96,12 @@ them, and `finish_load` makes the Default Mat only when the third is on. The com
 the batch output directory, or in IPC mode the working directory the core starts it in (the core's scratch
 directory), before anything else; the game copy is never written.
 
+`engine/patches/common/0008-tassupport-menu-exit.diff`: `headless_engine::load_level` loads the level as the retail
+player does (TASSupport, BallrainIO, the Studio's mod), not with the "Load Level" message alone: it also sends
+"Menu_Load" to `All_Sound`, hides `M_BlackScreen` and activates Menu_Main's "Exit" block, which closes the main menu
+(section 2.4). It is a common patch because it changes the game's script state in every flavour; the gates showed
+no change of the trace, the events or the level (5.1).
+
 Host sources (`engine/host/`): `studio_host.h` (arguments, entry, IPC functions), `studio_host.cpp` (the run, the
 readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or Unix socket, shared block mapping).
 
@@ -118,7 +124,8 @@ directory to `GAME/Bin`; the host makes its own output paths absolute first. It 
 ### 2.1 The frame scheme (run_tas, verbatim)
 
 `set_random_patch`, the boot ticks (400), the legacy edit (`Ball_Explosion_*`'s first `Set Position`), no x87
-precision reset at the load, `load_level`, the hidden offset ticks (34), the keyboard codes from the `Keyboard`
+precision reset at the load, `load_level` (with the main menu closed as retail does, 2.4; run_tas sends only
+"Load Level"), the hidden offset ticks (34), the keyboard codes from the `Keyboard`
 array, then per frame: before frame `reset_frame` (1) the physics clock reset (IVP time 0, next PSI 1/66 s,
 `next_movement_check` 4, `ivp_srand(3560118427)`, the manager's delta), the frame's delta into the time manager,
 the 9 keys into the keyboard state, one tick; after the tick `All_Gameplay->SetAsWaitingForMessages()` as run_tas
@@ -189,6 +196,32 @@ launches the engine. The engine connects, maps the block (checking magic, versio
 During a run only CANCEL and BYE are read from the stream; anything else is dropped. Outside a run a message of
 an unknown type is answered with a LOG warning. The engine blocks while a large
 message (LEVEL, about 0.4-1.7 MB) waits in the stream, so the core must read the stream all the time.
+
+### 2.4 The level load
+
+`headless_engine::load_level` (patch `0008`, section 1) writes the level number into `CurrentLevel`, then does the
+four steps of TASSupport's level load, the same steps and order as the Studio's mod (`mod/src/player.cpp`,
+`Player`'s autoload) and BallrainIO:
+
+1. "Load Level" to the level object (the event handler's owner);
+2. "Menu_Load" to the `All_Sound` group;
+3. `M_BlackScreen` hidden;
+4. Menu_Main's "Exit" block activated: its first sub-behaviour named "Exit" with one input and no output
+   (`FindFirstBB(Menu_Main, "Exit", false, 1, 0)` in the mod), which hides the main menu's buttons and deactivates
+   Menu_Main.
+
+The load fails before step 1 when the block or `M_BlackScreen` is missing, as the mod's load does. Before the patch
+the engine did step 1 only (SimTool's `run_tas`), so Menu_Main kept running under the level: its Keyboard block
+reads the arrow keys, Return and Esc, and on Esc its other "Exit" block runs "YesNo ?", which opens Menu_YesNo's
+"Do you want to quit the game?" page. In a record that pauses, the picture then showed that page together with the
+pause menu (Menu_Pause), and the render module hid the main menu's 2D frames during `Render()` as a stopgap
+(render-spike 2.2, 5.4). With the patch only the pause page shows, with `M_BlackScreen` behind it as Menu_Pause
+shows it; the stopgap is gone. A state dump of HS04_6925_2_27_295_esc (a diagnostic build) shows it: at frame 0
+Menu_Main is inactive and its buttons hidden; at frame 10601 (paused) Menu_Pause is the only menu script active.
+
+The trace, the events and the level of the 37 reference records are byte-equal before and after the patch in every
+flavour (5.1). That is measured, not guaranteed: the patch changes the script state. No reference record presses
+Return, so Menu_Main's Return path under a level, which the patch removes, was not exercised before or after.
 
 ## 3. The trace record
 
@@ -356,6 +389,21 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 - `compare_records.py DIR_A DIR_B` compares two runs' `trace.bin` field by field (section 8.4).
 
 ### 5.1 Latest results
+
+Builds with patch `0008` (section 2.4) `bts-x64soft-ba5ba279-90fbb035`, `bts-x86p2002-ba5ba279-4eb67969` and
+`bts-render-ba5ba279-b9773960`, 2026-12-08, fresh builds (`runtime/engine/final4`): they replace the recipe-2 builds
+below. Every id changed because `0008` is a common patch; the host change of the same step (the menu stopgap
+removed, 11.2) is in the render flavour's host files only. No repository path in any of the three engines.
+`gate_host.py` (exit 0 on each): x64soft GATE A 37/37, GATE R 32/32, GATE B finish 32/32, SR 32/32, events 32/32;
+x86 source and render NULL the same plus GATE X 37/37 and byte-equal to x64soft on 37/37; x86 2002 GATE A, R and B
+the same. `events_vs_retail.py`: 32/32 events and HS equal on each. Against the recipe-2 builds' runs (final3) the
+four runs and x64soft with `--screen-modes 5` are byte-equal on 37/37 (`trace.bin`, `events.bin`, `level.bin`): the
+patch changed no output of the simulation. `scripts/gate_reference.py` through the CLI (built from commit
+`3542403`): PASS 37/37 (CLI = batch 37/37, retail 32/32 judged) on x64soft, on x86p2002 with `--backend phys2002`
+and on render; against final3's runs the summary fields are equal and the batch and CLI files byte-equal on 37/37
+for each flavour. The checks of 11.4 pass (drawing every tick 6/6, the view draw rule 6/6, 4/4 identical pictures in
+3 processes, SR08 with `--screen-modes 5`), and the 16 pictures of those view runs are pixel-identical to final3's;
+the pictures that change are the pause menu's (11.4).
 
 Recipe 2 builds (section 1, the path trims) `bts-x64soft-ba5ba279-d52a3ee4`, `bts-x86p2002-ba5ba279-7af79aa6` and
 `bts-render-ba5ba279-037907d3`, 2026-12-08: they replace the gated final2 builds `bts-x64soft-ba5ba279-1105411b`,
@@ -971,7 +1019,7 @@ rows it listed back (`listedRows`), and batch `done.json` reports it as `screen_
 The `render` flavour (docs/render-spike.md) has a picture mode for the GUI's Game View (design 10). The engine plays
 the record as an ordinary IPC run (section 2.3) and draws only the frames the core asks for. Code:
 `engine/host/render/studio_view.cpp`, which uses the spike module `studio_render.cpp` for `Render()`, the screenshot
-read-back, the menu hiding and the camera turn. `studio_host.cpp` is unchanged. The run is the record's: LOAD carries
+read-back and the camera turn. `studio_host.cpp` is unchanged. The run is the record's: LOAD carries
 its level, ball order and accuracy switches (section 10) like any other run.
 
 ### 11.1 Options and the view block
@@ -1003,7 +1051,9 @@ $ENGINE --studio-host --batch ... --render 960x720 --view-frames 5000,15000 --vi
 - The core paces the run: it writes the target first, then raises `input_count` to target + 1. The engine waits at the
   end of its input (`BTS_RUN_WAIT_FOR_INPUT`), so playback, stepping and jumps forward are the same path.
 - The read-back is the rasterizer's screenshot, requested from a post-sprite callback (render-spike 4.1), converted
-  to RGBA. The frame-rate limit is off around `Render()`, and the main menu's `M_*` entities are hidden as in the spike.
+  to RGBA. The frame-rate limit is off around `Render()`. Nothing is hidden for the picture: the 2D frames are drawn
+as the game's scripts show them (the main menu is closed at the load, 2.4; until patch `0008` the main menu's `M_*`
+entities were hidden as in the spike).
 - On Linux, when `WAYLAND_DISPLAY` is set and `SDL_VIDEO_DRIVER` is not, the engine uses X11 (XWayland) if `DISPLAY`
   is set; with Wayland alone it fails with a message (render-spike 6.2: the hidden window hangs on Wayland).
 
@@ -1037,6 +1087,23 @@ re-run.
 | The same frame in 3 processes: SR01 frames 5000 and 15000, HS04 frames 12004 and 30000 | 4/4 identical pixels |
 | Replay speed with drawing off (batch, two or three runs beside each other) | 4 800-9 300 frames/s |
 | Linux (WSL2 Arch, gcc, WSLg; the same patched tree built natively, `WAYLAND_DISPLAY` set, so the engine chose X11; bgfx on Vulkan, which is Mesa's CPU renderer there): SR01 frames 5000 and 15000 | trace, events and level byte-equal to the Windows x64soft run; pictures not equal to D3D11's (26 % and 30 % of the pixels differ, by up to 89 and 48 levels, where render-spike 6.2 found 1-3 levels at 1280x720; the difference was not investigated); the Linux GUI showed frame 15000 EXACT and checked, 5.3 s after it was asked for |
+
+On 2026-12-08 patch `0008` and the removal of the menu stopgap (2.4, 11.2) replaced the ids again
+(`bts-render-ba5ba279-b9773960`, `bts-x64soft-ba5ba279-90fbb035`, `bts-x86p2002-ba5ba279-4eb67969`). On them the rows
+above were re-run except the Linux row, with the same results (5.1; the batch runs of the view rule ran at
+4 426-9 650 frames/s); the view runs' 16 pictures are also pixel-identical to the previous build's. Only frames with a menu page changed:
+HS04_6925_2_27_295_esc drawn at 13 frames with both render engines, the run byte-equal between them, the pictures
+identical at frames 0, 10590, 10599, 10720 and 10722 and different at 10600, 10601, 10650, 10719, 17030, 24700,
+31400 and 40200. Before, frame 10600 showed Menu_Main's "Do you want to quit the game?" page alone and the pause
+frames showed it over the pause buttons; now 10600 shows no page (the pause page opens at 10601), the pause frames
+show the pause page alone with `M_BlackScreen` behind it, and 10719 (the record's second Esc) the pause buttons alone
+without the dark band (why the band is gone on that frame was not examined). The
+Game View of `btstudio-gui` (commit `3542403`) shows the same at 10590, 10600, 10601, 10700, 10720, 17030 and the
+last frame 40916, and SR01's frame 400, all EXACT; outside the pause frames the picture area is pixel-identical to
+final3's. The other states, drawn with both render engines in the batch view rule, give byte-equal runs and
+pixel-identical pictures (17/17): SR01 frames 120-230 (the fade-in and the tutorial box), 400, 700, 1000, 1500, 3000
+and LevelFinish 20587; SR03 deaths 1828-2451 and GameOver 18909; SR08 14700 and GameOver 14745. Not checked: the dark band against a retail picture (none was found); it follows the scripts (Menu_Pause
+shows `M_BlackScreen`).
 
 The game-view step measured, on its build: frame 15000 of SR01 1 pixel 1 level off when only the target is drawn
 against every frame or every third frame drawn, frame 5000 identical in all three (not re-run here).

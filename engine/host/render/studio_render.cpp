@@ -41,7 +41,6 @@ struct options {
     int width = 0, height = 0;   // 0: no --render
     bool off = false;
     bool vsync = false;
-    bool keep_menu = false;
     bool lookat_only = false;
     std::set<long long> count_objects;
     long long list_2d = -1000000;   // none
@@ -177,19 +176,6 @@ bool wait_shot(picture &p) {
 // Render() with a screenshot request when `shot` (the callback runs inside the frame, after the sprites). The game
 // limits the frame rate (CK_FRAMERATE_LIMIT), which makes Render() wait for the vertical blank: unless --render-vsync,
 // the time manager's frame-rate mode is FREE during Render() only and restored before the next tick.
-// The main menu SimTool --tas leaves open (it loads the level with a "Load Level" message, not through the menu, so
-// the menu's 2D frames stay visible and react to the arrow keys): hidden during Render() only, flags restored after.
-std::vector<CK_ID> g_hidden;
-
-void find_menu(CKContext *ctx) {
-    const int n = ctx->GetObjectsCountByClassID(CKCID_2DENTITY);
-    CK_ID *ids = ctx->GetObjectsListByClassID(CKCID_2DENTITY);
-    for (int i = 0; i < n; ++i) {
-        auto *e = static_cast<CK2dEntity *>(ctx->GetObject(ids[i]));
-        if (e && e->IsVisible() && e->GetName() && std::strncmp(e->GetName(), "M_", 2) == 0) g_hidden.push_back(ids[i]);
-    }
-}
-
 double render(CKRenderContext *rc, bool shot) {
     if (shot) {
         g_shot.state.store(1, std::memory_order_relaxed);
@@ -200,20 +186,9 @@ double render(CKRenderContext *rc, bool shot) {
     const CKDWORD fps_mode = tm->GetLimitOptions() & CK_FRAMERATE_MASK;
     const bool free = !g.vsync && fps_mode != 0;
     if (free) tm->ChangeLimitOptions(CK_FRAMERATE_FREE);
-    std::vector<CKDWORD> flags(g_hidden.size());
-    for (size_t i = 0; i < g_hidden.size(); ++i)
-        if (CKObject *o = ctx->GetObject(g_hidden[i])) {
-            flags[i] = o->GetObjectFlags();
-            o->Show(CKHIDE);
-        }
     const auto t0 = clock_type::now();
     const CKERROR e = rc->Render();
     const double ms = std::chrono::duration<double, std::milli>(clock_type::now() - t0).count();
-    for (size_t i = 0; i < g_hidden.size(); ++i)
-        if (CKObject *o = ctx->GetObject(g_hidden[i])) {
-            const CKDWORD now = o->GetObjectFlags();
-            o->ModifyObjectFlags(flags[i] & ~now, now & ~flags[i]);
-        }
     if (free) tm->ChangeLimitOptions(static_cast<CK_FRAMERATE_LIMITS>(fps_mode));
     if (e != CK_OK) std::fprintf(stderr, "render: Render() returned %d\n", static_cast<int>(e));
     return ms;
@@ -410,7 +385,6 @@ void after_tick(headless_engine &engine) {
         check_driver(engine);
     }
     const long long frame = static_cast<long long>(engine.ticks()) - g_frame0_tick - 1;
-    if (frame == 0 && !g.keep_menu) find_menu(engine.context());
     if (frame == g.list_2d) list_2d(engine.context(), frame);
     if (g.count_objects.count(frame)) count_objects(engine.context(), frame);
     if (frame == g.pose_at && !g.pose_trace.empty()) pose_frames(engine);
@@ -478,7 +452,6 @@ bool studio_render_take_options(std::vector<char *> &args) {
         if (a == "--render" && has) ok = std::sscanf(value(), "%dx%d", &g.width, &g.height) == 2 && g.width > 0;
         else if (a == "--render-off") g.off = true;
         else if (a == "--render-vsync") g.vsync = true;
-        else if (a == "--keep-menu") g.keep_menu = true;
         else if (a == "--lookat-only") g.lookat_only = true;
         else if (a == "--count-objects" && has) {
             std::vector<long long> list;
@@ -526,7 +499,6 @@ void studio_render_install(int frame0_tick) {
 // For studio_view.cpp (studio_render.h).
 namespace studio_render_shared {
 void check_driver(headless_engine &engine) { ::check_driver(engine); }
-void hide_menu(CKContext *ctx) { find_menu(ctx); }
 void look_at(CKContext *ctx) { look_at_targets(ctx); }
 double render(CKRenderContext *rc, bool shot) { return ::render(rc, shot); }
 

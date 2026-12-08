@@ -287,11 +287,11 @@ backends:
     engine:
       path: .../engine/x64soft/BallanceMMOSimTool.exe
       source: bundled
-      build_id: bts-x64soft-ba5ba279-d52a3ee4
+      build_id: bts-x64soft-ba5ba279-90fbb035
     ...
     probe:
       state: ok
-      engine_build: bts-engine x87soft bts-x64soft-ba5ba279-d52a3ee4
+      engine_build: bts-engine x87soft bts-x64soft-ba5ba279-90fbb035
       proto_version: 3
       load_ms: 348
 ```

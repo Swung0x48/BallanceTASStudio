@@ -7,7 +7,6 @@
 //   --render-off             keep the context, but do not call Render() after the ticks (the engine's one Render() at
 //                            composition load still runs)
 //   --render-vsync           keep the game's frame-rate limit during Render() (it waits for the vertical blank)
-//   --keep-menu              do not hide the main menu that SimTool's level-load path leaves open
 //   --readback MODE          none (default); dump (CKRenderContext::DumpToMemory after Render()); shot (the
 //                            rasterizer's RequestScreenShot from a post-sprite callback, waited for); shot-async
 //                            (requested the same way, not waited for); dump-in-callback (DumpToMemory from a
@@ -44,7 +43,6 @@ class CKContext;
 class CKRenderContext;
 namespace studio_render_shared {
 void check_driver(bmmo::sim::headless_engine &engine);   // exits 3 unless the context is on bgfx
-void hide_menu(CKContext *ctx);                          // the M_* 2D entities visible now: hidden during Render()
 void look_at(CKContext *ctx);                            // the camera turn Render() makes, without drawing
 double render(CKRenderContext *rc, bool shot);           // Render() (frame-rate limit off), a screenshot requested
 // Waits for the screenshot render(rc, true) requested: RGBA8, alpha 255, row 0 at the top.

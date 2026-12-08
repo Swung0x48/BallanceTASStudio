@@ -175,7 +175,6 @@ void after_tick(headless_engine &engine) {
     const long long frame = static_cast<long long>(engine.ticks()) - g_frame0 - 1;
     if (frame < 0) return;   // boot and hidden ticks: not drawn (render-spike 9, recommendation 6)
     CKContext *ctx = engine.context();
-    if (frame == 0) shared::hide_menu(ctx);
     bool draw, read;
     if (g_view) {
         if (at(g_view->mode).load(std::memory_order_acquire) == BTS_VIEW_MODE_POSE) pose_loop(engine);

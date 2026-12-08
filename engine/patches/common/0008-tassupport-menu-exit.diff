@@ -1,0 +1,48 @@
+Ballance TAS Studio, common patch 0008: the level load closes the main menu as the retail player does.
+
+headless_engine::load_level sent only "Load Level", so Menu_Main kept running under the level: it read the arrow
+keys, Return and Esc, and on the record's Esc opened its own "Do you want to quit the game?" page (Menu_YesNo) beside
+the pause menu. TASSupport, BallrainIO and the Studio's mod (mod/src/player.cpp) load a level with four steps: "Load
+Level", "Menu_Load" to All_Sound, M_BlackScreen hidden, Menu_Main's "Exit" block activated (FindFirstBB(Menu_Main,
+"Exit", false, 1, 0): hide the main buttons, deactivate Menu_Main). This patch does the same and fails, as the mod
+does, when the block or M_BlackScreen is missing. docs/engine.md 2.4.
+
+diff --git a/BallanceMMOServer/sim/headless_engine.cpp b/BallanceMMOServer/sim/headless_engine.cpp
+index 3bbc8c5..dc4ee21 100644
+--- a/BallanceMMOServer/sim/headless_engine.cpp
++++ b/BallanceMMOServer/sim/headless_engine.cpp
+@@ -578,7 +578,33 @@ namespace bmmo::sim {
+             error = "Event_handler owner (Level) not found";
+             return false;
+         }
+-        return send_message("Load Level", target, error);
++        // Ballance TAS Studio (docs/engine.md 2.4): the rest of TASSupport's level load, as the retail player does it
++        // (mod/src/player.cpp, BallrainIO): the sounds get "Menu_Load", M_BlackScreen is hidden and Menu_Main's "Exit"
++        // block (its first sub-behaviour of that name with one input and no output: hide the main menu's buttons,
++        // deactivate Menu_Main) is activated. Without it the main menu's script keeps running under the level: it
++        // reads the arrow keys, Enter and Esc, and on Esc opens its "Do you want to quit the game?" page.
++        CKBehavior* menu_main = bmmo::game::find_root_script(context_, "Menu_Main");
++        CKBehavior* exit_main = nullptr;
++        for (int i = 0; menu_main && !exit_main && i < menu_main->GetSubBehaviorCount(); ++i) {
++            CKBehavior* sub = menu_main->GetSubBehavior(i);
++            if (sub && sub->GetName() && std::string_view(sub->GetName()) == "Exit" && sub->GetInputCount() == 1
++                    && sub->GetOutputCount() == 0)
++                exit_main = sub;
++        }
++        auto* black = CK2dEntity::Cast(context_->GetObjectByNameAndClass(
++            const_cast<CKSTRING>("M_BlackScreen"), CKCID_2DENTITY, nullptr));
++        if (!exit_main || !black) {
++            error = !exit_main ? "the Menu_Main \"Exit\" block was not found" : "M_BlackScreen was not found";
++            return false;
++        }
++        if (!send_message("Load Level", target, error)) return false;
++        if (auto* sounds = CKGroup::Cast(context_->GetObjectByNameAndClass(
++                const_cast<CKSTRING>("All_Sound"), CKCID_GROUP, nullptr)))
++            if (!send_message("Menu_Load", sounds, error)) return false;
++        black->Show(CKHIDE);
++        exit_main->ActivateInput(0);
++        exit_main->Activate();
++        return true;
+     }
+ 
+     void headless_engine::set_key(unsigned key, bool down) {
