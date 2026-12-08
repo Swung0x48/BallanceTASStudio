@@ -1,6 +1,7 @@
 #include "session.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 using bts::Engine;
@@ -19,11 +20,16 @@ bts::LoadKey load_key(const Record& r) { return {r.level, r.ball_order, r.quirks
 int64_t input_need(const Record& r, uint32_t sim_flags) {
     return static_cast<int64_t>(r.frames.size()) + (sim_flags & BTS_SIM_LIVE ? kInputHeadroom : 0);
 }
+
+uint64_t next_serial() {
+    static std::atomic<uint64_t> n{0};
+    return ++n;
+}
 }  // namespace
 
 bts_session::bts_session(bts::Project* project, const bts::EngineSpec& spec, int pool_size, bool spare, int debounce_ms)
-    : project_(project), spec_(spec), pool_size_(pool_size), keep_spare_(spare), debounce_(debounce_ms),
-      signal_(std::make_shared<bts::Signal>()) {
+    : serial(next_serial()), project_(project), spec_(spec), pool_size_(pool_size), keep_spare_(spare),
+      debounce_(debounce_ms), signal_(std::make_shared<bts::Signal>()) {
     project_->listeners.push_back(this);
 }
 

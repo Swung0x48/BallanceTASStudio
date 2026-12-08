@@ -19,14 +19,9 @@ struct ViewHarness {
     // hang_ms > 0: the view's hang timeout (bts_view_options.hang_timeout_ms).
     explicit ViewHarness(std::vector<std::string> view_args = {}, int64_t keys_up_from = -1, int32_t hang_ms = 0) {
         REQUIRE_OK(bts_project_new(&p));
-        bts_session_options so{sizeof so};
-        so.engine_path = BTS_FAKE_ENGINE;
-        so.scratch_dir = scratch.c_str();
-        so.pool_size = 1;
-        REQUIRE_OK(bts_session_open(p, &so, &s));
         REQUIRE_OK(bts_record_create(p, "r", 1, 3000, 264, &r));
         if (keys_up_from >= 0) REQUIRE_OK(bts_edit_set_keys(p, r, keys_up_from, 3000 - keys_up_from, BTS_KEY_UP, BTS_KEY_UP));
-        REQUIRE_OK(bts_session_simulate(s, r, BTS_PRIORITY_VIEW, 0));
+        reopen();
         args = std::move(view_args);
         for (auto& a : args) argv.push_back(a.c_str());
         bts_view_options vo{sizeof vo};
@@ -44,6 +39,32 @@ struct ViewHarness {
         bts_view_close(v);
         bts_session_close(s);
         bts_project_close(p);
+    }
+    // A new session (the old one closed first, as the GUI's restart does) with these fake engine arguments and
+    // backend, simulating the record; the view keeps its render run.
+    void reopen(std::vector<std::string> engine_args = {}, int32_t backend = BTS_BACKEND_X87SOFT) {
+        if (s) bts_session_close(s), s = nullptr;
+        session_args = std::move(engine_args);
+        session_argv.clear();
+        for (auto& a : session_args) session_argv.push_back(a.c_str());
+        bts_session_options so{sizeof so};
+        so.backend = backend;
+        so.engine_path = BTS_FAKE_ENGINE;
+        so.scratch_dir = scratch.c_str();
+        so.pool_size = 1;
+        so.engine_args = session_argv.data();
+        so.engine_arg_count = int32_t(session_argv.size());
+        REQUIRE_OK(bts_session_open(p, &so, &s));
+        REQUIRE_OK(bts_session_simulate(s, r, BTS_PRIORITY_VIEW, 0));
+        // The session alone (the view may not be open yet).
+        auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        bts_notice n[64];
+        int32_t count = 0;
+        do {
+            REQUIRE_MESSAGE(std::chrono::steady_clock::now() < end, "timed out");
+            bts_session_wait(s, 5);
+            REQUIRE_OK(bts_session_poll(s, n, 64, &count));
+        } while (bts_session_busy(s));
     }
     void poll() {
         bts_notice n[64];
@@ -79,8 +100,8 @@ struct ViewHarness {
     }
 
 private:
-    std::vector<std::string> args;
-    std::vector<const char*> argv;
+    std::vector<std::string> args, session_args;
+    std::vector<const char*> argv, session_argv;
 };
 
 }  // namespace
@@ -216,4 +237,64 @@ TEST_CASE("view: a missing render engine is named") {
     bts_view* v = nullptr;
     CHECK(bts_view_open(&vo, &v) == BTS_E_NOT_FOUND);
     CHECK(std::string(bts_last_error()).find("no-such-render-engine") != std::string::npos);
+}
+
+// Fault F1: the render engine is x87-soft, and a 2002 session's frame 0 has another ivp_time (the clock before the
+// reset, docs/engine.md 8.4). Fault F2: the verdict followed the view across a session restart.
+TEST_CASE("view: a 2002 session's clock before the reset is no mismatch, and a new session is checked anew") {
+    const std::vector<std::string> clock = {"--ivp0", "1e-9"};  // the session's frame 0 ivp_time differs from the view's
+    std::vector<std::string> phys2002 = clock;
+    phys2002.push_back("--phys2002");
+    ViewHarness h;
+    h.reopen(phys2002, BTS_BACKEND_PHYS2002);
+    h.exact(500);
+    CHECK(h.st.mismatch_frame == -1);
+    CHECK((h.st.flags & (BTS_VIEW_MISMATCH | BTS_VIEW_UNCHECKED)) == 0);
+
+    // The same difference against an x87-soft session is one (the rule is the backend's), found by a new session.
+    h.reopen(clock);
+    h.until([&] { return h.st.mismatch_frame >= 0; });
+    CHECK(h.st.mismatch_frame == 0);
+    CHECK(std::string(h.st.mismatch_field) == "ivp_time");
+    CHECK((h.st.flags & BTS_VIEW_MISMATCH) != 0);
+
+    // And back: the stale verdict goes with the session it was against.
+    h.reopen(phys2002, BTS_BACKEND_PHYS2002);
+    h.until([&] { return h.st.mismatch_frame == -1 && (h.st.flags & BTS_VIEW_UNCHECKED) == 0; });
+    CHECK((h.st.flags & BTS_VIEW_MISMATCH) == 0);
+}
+
+TEST_CASE("view: under a 2002 session every other field is still compared") {
+    ViewHarness h({"--jitter-from", "100"});
+    h.reopen({"--phys2002", "--ivp0", "1e-9"}, BTS_BACKEND_PHYS2002);
+    h.exact(300);
+    h.until([&] { return h.st.mismatch_frame >= 0; });
+    CHECK(h.st.mismatch_frame == 100);
+    CHECK(std::string(h.st.mismatch_field) != "ivp_time");
+}
+
+// The host plays the SR tail after LevelFinish (ticks with no trace record) and draws a target among them: such a
+// target got an exact picture that could never be checked, and never came to PAST_END (SR01 at 20588).
+TEST_CASE("view: a target in the SR tail after LevelFinish is past the run's end") {
+    ViewHarness h({"--tail-frames", "5"}, 0);
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    bts_trace* t = nullptr;
+    REQUIRE_OK(bts_trace_get(h.s, h.r, &t));
+    bts_trace_info ti{};
+    REQUIRE_OK(bts_trace_info_get(t, &ti));
+    const int64_t last = ti.frames - 1;
+    REQUIRE(last > 100);
+    REQUIRE(last + 5 < 3000);
+    // The end found by the run to the target (a fresh view), then with the end known.
+    for (int64_t target : {last + 2, last + 1, last + 5}) {
+        REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, target, 0));
+        h.until([&] { return h.st.state == BTS_VIEW_PAST_END || h.st.state == BTS_VIEW_FAILED; });
+        REQUIRE(h.st.rgba);
+        CHECK(h.st.frame == last);
+        CHECK((h.st.flags & (BTS_VIEW_EXACT | BTS_VIEW_OLD | BTS_VIEW_UNCHECKED)) == (BTS_VIEW_EXACT | BTS_VIEW_OLD));
+        CHECK(h.st.rgba[0] == uint8_t(last));
+        CHECK(h.st.rgba[1] == uint8_t(last >> 8));
+    }
+    h.exact(last);
+    CHECK((h.st.flags & BTS_VIEW_UNCHECKED) == 0);
 }

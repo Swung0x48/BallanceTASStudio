@@ -309,6 +309,20 @@ TEST_CASE("an engine crash keeps the partial trace") {
     CHECK(bts_session_busy(h.s) == 0);  // no automatic retry
 }
 
+// The GUI tells a failed run from one never made by the trace info (Records, fault F3): a run whose engine never
+// connected is FAILED with no frame and the engine's reason.
+TEST_CASE("a run whose engine exits before it connects is a failed trace with its error") {
+    Harness h({"--exit-early", "2"});
+    bts_record_id r = h.record(500, 132, BTS_KEY_UP);
+    REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+    h.until([&] { return h.count(BTS_NOTICE_RUN_FINISHED) > 0; });
+    bts_trace_info i = h.info(r);
+    CHECK(i.state == BTS_TRACE_FAILED);
+    CHECK(i.frames == 0);
+    CHECK(i.end_reason == BTS_END_ERROR);
+    CHECK(std::string(i.error).find("exited with code 2 before it connected") != std::string::npos);
+}
+
 TEST_CASE("an engine that stops answering is killed after the stall timeout") {
     Harness h({"--hang-at", "300", "--finish-z", "1e9"}, 500);
     bts_record_id r = h.record(2000, 132, BTS_KEY_UP);

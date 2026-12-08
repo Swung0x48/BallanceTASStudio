@@ -55,14 +55,14 @@ bool text_field(const std::string& id, const std::string& value, float width, st
 }
 
 // The command-line option that overrides a setting in this run ("" if none) and its name: --engine and --game-root
-// are the project backend's (App::open_session), --render-engine the Game View's.
+// are the backend's the run started with (App::engine_override), --render-engine the Game View's.
 std::string override_of(App& app, const std::string& key, const char** option) {
-    const AppOptions& o = app.options();
-    std::string backend = app.backend();
     *option = key == "engine.render" ? "--render-engine" : key.rfind("engine.", 0) == 0 ? "--engine" : "--game-root";
-    if (key == "engine.render") return o.render_engine;
-    if (key == "engine." + backend) return o.engine;
-    if (key == "game_root." + backend) return o.game_root;
+    if (key == "engine.render") return app.options().render_engine;
+    for (const char* b : {"x87soft", "phys2002"}) {
+        if (key == std::string("engine.") + b) return app.engine_override(b);
+        if (key == std::string("game_root.") + b) return app.game_root_override(b);
+    }
     return "";
 }
 
@@ -94,7 +94,7 @@ void path_status(App& app, const std::string& id, Path what, int kind, const std
         }
         return;
     }
-    if (value.empty()) return dim_text(ui::col::faint, tr("not set", "未设置"));
+    if (value.empty()) return;  // the empty field says "not set" already
     if (what == Path::folder) {
         bool found = SDL_GetPathInfo(value.c_str(), nullptr);
         return dim_text(found ? ui::col::ok : ui::col::error, found ? tr("found", "存在") : tr("not found", "不存在"));
@@ -327,6 +327,15 @@ void user_tab(App& app) {
     ImGui::SameLine();
     if (ImGui::SmallButton(tr("Setup wizard…", "设置向导…"))) app.wizard.open(app);
     if (!su.ready) ui::note(su.message.c_str());
+    // A project on the 2002 backend: whether that one can run too.
+    if (app.backend() == "phys2002") {
+        const App::Setup& r = app.run_setup();
+        ui::mark(r.ready);
+        ImGui::SameLine(0, ImGui::GetFontSize() * 0.3f);
+        if (r.ready) ImGui::TextColored(ui::col::vec(ui::col::ok), "%s", tr("The 2002 DLL backend of this project can run.", "这个工程的 2002 DLL 后端可以运行。"));
+        else ImGui::TextColored(ui::col::vec(ui::col::error), "%s", tr("The 2002 DLL backend of this project cannot run yet:", "这个工程的 2002 DLL 后端还不能运行："));
+        if (!r.ready) ui::note(r.message.c_str());
+    }
     ImGui::Spacing();
 
     bool restart = false;
@@ -356,7 +365,7 @@ void user_tab(App& app) {
         row_label(tr("Language", "语言"));
         if (ImGui::RadioButton("English", !app.chinese)) app.chinese = false, set_user_setting(app, "language", "en");
         ImGui::SameLine();
-        if (ImGui::RadioButton(ui::chinese() ? "中文" : "Chinese", app.chinese)) app.chinese = true, set_user_setting(app, "language", "zh");
+        if (ImGui::RadioButton(ui::cjk() ? "中文" : "Chinese", app.chinese)) app.chinese = true, set_user_setting(app, "language", "zh");
         ImGui::EndTable();
     }
     if (restart) app.restart_session();

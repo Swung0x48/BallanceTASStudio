@@ -163,8 +163,9 @@ typedef struct bts_game_item {
     const char* detail;          /* WRONG_HASH: "sha256 <found>, want <retail>" (or md5); "" otherwise */
 } bts_game_item;
 /* Checks a game folder for a kind (bts_engine_kind; the render engine needs what x87soft needs). game_root NULL = the
- * setting game_root.<backend> (render: game_root.x87soft); BTS_E_NOT_FOUND when that is empty. *ok is 1 when every
- * required item is OK. The items (in a fixed order) are valid until the next bts_game_check on this thread. It reads
+ * setting game_root.<backend> (render: game_root.x87soft); BTS_E_NOT_FOUND when that is empty, or when the folder
+ * does not exist or is a file (the message says which and names it: one reason to show, not every item
+ * missing). *ok is 1 when every required item is OK. The items (in a fixed order) are valid until the next bts_game_check on this thread. It reads
  * and hashes files (about 20 MB with the level files): call it off a thread that must stay responsive if that
  * matters. */
 BTS_API bts_status bts_game_check(const char* game_root, int32_t kind, const bts_game_item** items, int32_t* count,
@@ -702,7 +703,10 @@ BTS_API void bts_view_close(bts_view* view);
 BTS_API bts_status bts_view_set_target(bts_view* view, bts_project* project, bts_record_id record, int64_t frame,
                                        uint32_t flags);
 /* Takes the engines' output and fills *out (set out->struct_size first). The session (may be NULL) is the one whose
- * trace of the record the render run is checked against. Never waits. */
+ * trace of the record the render run is checked against: pass the current one on every poll. Its backend decides what
+ * is compared (every field; against a phys2002 session the clock before the reset, frame 0's ivp_time, is left out:
+ * the render engine is x87-soft), and a session other than the last poll's (a restart, a backend switch, NULL) starts
+ * the check over, mismatch_frame included. Never waits. */
 BTS_API bts_status bts_view_poll(bts_view* view, bts_session* session, bts_view_status* out);
 /* The current render run's trace records (record i = frame i); valid until the next poll or set_target. */
 BTS_API bts_status bts_view_records(bts_view* view, const bts_trace_record** records, int64_t* count);

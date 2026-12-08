@@ -348,6 +348,16 @@ std::string backend_of(Context& ctx) {
     return "x87soft";
 }
 
+// The settings that fix a backend's readiness problems (bts_ready_problem bits), naming only the missing part: the
+// engine, the game folder or both.
+std::string fix_settings(const std::string& backend, uint32_t problems) {
+    std::string engine = problems & (BTS_READY_NO_ENGINE | BTS_READY_ENGINE_MISSING)
+                             ? "btstudio settings engine." + backend + " EXE" : "";
+    std::string game = problems & (BTS_READY_NO_GAME_ROOT | BTS_READY_GAME_ROOT_BAD)
+                           ? "btstudio settings game_root." + backend + " DIR" : "";
+    return engine + (!engine.empty() && !game.empty() ? " and " : "") + game;
+}
+
 // When the backend in use cannot run (no engine, no game folder, or one that fails the check), a pointer to the commands
 // that say why and fix it; "" when it can.
 std::string setup_hint(Context& ctx, const std::string& backend) {
@@ -359,8 +369,7 @@ std::string setup_hint(Context& ctx, const std::string& backend) {
     bts_ready_info ri{};
     ri.struct_size = sizeof ri;
     if (bts_backend_ready(&so, &ri) != BTS_OK || ri.ready) return "";
-    return " (" + backend + " is not set up: see btstudio check; set it with btstudio settings engine." + backend +
-           " EXE and btstudio settings game_root." + backend + " DIR)";
+    return " (" + backend + " is not set up: see btstudio check; set it with " + fix_settings(backend, ri.problems) + ")";
 }
 
 bts_session* session(Context& ctx) {
@@ -1050,9 +1059,10 @@ yyjson_mut_val* engine_json(Out& out, int32_t kind, const std::string& explicit_
     return o;
 }
 
-// Probes one engine kind and returns the result (state "ok" is the only pass).
+// Probes one engine kind and returns the result (state "ok" is the only pass). A probe still running after timeout_s
+// (--timeout; 0 = only the core's load timeout) is cancelled and waited for until it has ended (bts_probe_close).
 yyjson_mut_val* probe_json(Out& out, int32_t kind, const std::string& engine, const std::string& game_root, int level,
-                           bool* ok) {
+                           double timeout_s, bool* ok) {
     bts_probe_options po{};
     po.struct_size = sizeof po;
     po.kind = kind;
@@ -1061,7 +1071,14 @@ yyjson_mut_val* probe_json(Out& out, int32_t kind, const std::string& engine, co
     po.level = level;
     bts_probe* probe = nullptr;
     check(bts_probe_start(&po, &probe));
-    while (bts_probe_wait(probe, 1000) == BTS_E_TIMEOUT) {
+    const auto start = std::chrono::steady_clock::now();
+    bool timed_out = false;
+    while (bts_probe_wait(probe, 100) == BTS_E_TIMEOUT) {
+        std::chrono::duration<double> spent = std::chrono::steady_clock::now() - start;
+        if (!timed_out && timeout_s > 0 && spent.count() > timeout_s) {
+            bts_probe_cancel(probe);
+            timed_out = true;
+        }
     }
     bts_probe_result r{};
     r.struct_size = sizeof r;
@@ -1077,7 +1094,9 @@ yyjson_mut_val* probe_json(Out& out, int32_t kind, const std::string& engine, co
         out.put(o, "load_ms", r.load_ms < 0 ? out.null() : out.num(std::round(r.load_ms)));
         out.put(o, "total_ms", std::round(r.total_ms));
         if (r.state != BTS_PROBE_OK) {
-            out.put(o, "error", r.error);
+            out.put(o, "error", timed_out && r.state == BTS_PROBE_CANCELLED
+                                    ? "the probe did not end within --timeout " + number(timeout_s) + " s; cancelled"
+                                    : std::string(r.error));
             out.put(o, "log_tail", r.log_tail);
         }
     }
@@ -1103,6 +1122,7 @@ yyjson_mut_val* cmd_check(Context& ctx, const Args& a, Out& out) {
     out.put(o, "settings", bts_settings_path());
     yyjson_mut_val* backends = out.obj();
     bool usable = true;
+    std::string why;  // per backend that counts and cannot be used: only what is missing
     for (const char* name : {"x87soft", "phys2002"}) {
         int32_t backend = std::string(name) == "phys2002" ? BTS_BACKEND_PHYS2002 : BTS_BACKEND_X87SOFT;
         bool own = asked == name;
@@ -1133,7 +1153,9 @@ yyjson_mut_val* cmd_check(Context& ctx, const Args& a, Out& out) {
         if (*ri.game_root) {
             const bts_game_item* items = nullptr;
             int32_t count = 0, all_ok = 0;
-            check(bts_game_check(ri.game_root, backend, &items, &count, &all_ok));
+            bts_status st = bts_game_check(ri.game_root, backend, &items, &count, &all_ok);
+            if (st == BTS_E_NOT_FOUND) out.put(b, "game_check_error", bts_last_error());  // not there, or a file
+            else check(st);
             static const char* const states[] = {"ok", "missing", "wrong_hash"};
             yyjson_mut_val* list = out.arr();
             for (int32_t i = 0; i < count; ++i) {
@@ -1150,28 +1172,32 @@ yyjson_mut_val* cmd_check(Context& ctx, const Args& a, Out& out) {
         }
         if (probe) {
             bool probed = false;
-            out.put(b, "probe", probe_json(out, backend, engine, root, level, &probed));
+            out.put(b, "probe", probe_json(out, backend, engine, root, level, ctx.timeout_s, &probed));
             ok = ok && probed;
         }
         out.put(b, "usable", ok);
-        if (backend == BTS_BACKEND_X87SOFT || own) usable = usable && ok;
+        const bool counts = backend == BTS_BACKEND_X87SOFT || own;
+        if (counts && !ok) {
+            std::string reason = ri.ready ? "its probe failed: see backends." + std::string(name) + ".probe"
+                                          : "set it with " + fix_settings(name, ri.problems);
+            why += std::string(why.empty() ? "" : "; ") + name + " (" + reason + ")";
+        }
+        if (counts) usable = usable && ok;
         out.put(backends, name, b);
     }
     out.put(o, "backends", backends);
-    // The Game View's render engine: shown, and probed with --probe, but not part of the exit status.
+    // The Game View's render engine: shown, and probed with --probe, but not part of the exit status. It runs on the
+    // game folder given (--game-root or BTS_GAME_ROOT, whatever the backend: the Game View draws that game), else the
+    // setting game_root.x87soft.
     yyjson_mut_val* render = engine_json(out, BTS_ENGINE_KIND_RENDER, "");
     if (probe) {
         bool probed = false;
-        out.put(render, "probe", probe_json(out, BTS_ENGINE_KIND_RENDER, "", "", level, &probed));
+        out.put(render, "probe",
+                probe_json(out, BTS_ENGINE_KIND_RENDER, "", ctx.game_root, level, ctx.timeout_s, &probed));
     }
     out.put(o, "render", render);
     out.put(o, "usable", usable);
-    if (!usable)
-        throw Error{"not_ready",
-                    "not usable: " + (asked == "x87soft" ? std::string("x87soft") : "x87soft or " + asked) +
-                        "; set the engine and the game folder with btstudio settings engine.<backend> EXE and "
-                        "btstudio settings game_root.<backend> DIR",
-                    kExitFailed, o};
+    if (!usable) throw Error{"not_ready", "not usable: " + why, kExitFailed, o};
     return o;
 }
 

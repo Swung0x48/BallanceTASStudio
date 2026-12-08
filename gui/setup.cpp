@@ -242,9 +242,8 @@ void Probe::poll() {
 std::string Wizard::engine_for(App& app, int kind) const {
     if (!pick_[kind].empty()) return absolute(pick_[kind]);
     if (kind == BTS_ENGINE_KIND_RENDER) return app.options().render_engine;
-    // --engine is the engine of the project's backend.
-    bool soft = app.backend() == "x87soft";
-    return (kind == BTS_ENGINE_KIND_X87SOFT) == soft ? app.options().engine : "";
+    // --engine is the engine of the backend the run started with.
+    return app.engine_override(kind == BTS_ENGINE_KIND_X87SOFT ? "x87soft" : "phys2002");
 }
 
 void Wizard::open(App& app, std::function<void()> then) {
@@ -253,7 +252,7 @@ void Wizard::open(App& app, std::function<void()> then) {
     page_ = 0;
     then_ = std::move(then);
     root_ = user_setting("game_root.x87soft");
-    if (root_.empty()) root_ = app.options().game_root;
+    if (root_.empty()) root_ = app.game_root_override("x87soft");
     root2002_ = user_setting("game_root.phys2002");
     other2002_ = !root2002_.empty() && absolute(root2002_) != absolute(root_);
     use2002_ = touched2002_ = false;
@@ -291,7 +290,10 @@ bool Wizard::can_go_on(App& app) {
             const FolderCheck::Result* r = check2002_.get(absolute(other2002_ ? root2002_ : root_), BTS_ENGINE_KIND_PHYS2002);
             return r && (!use2002_ || r->ok);
         }
-        case Page::check: return probes_[BTS_ENGINE_KIND_X87SOFT].result().state == BTS_PROBE_OK;
+        // The 2002 probe, when there is one, has ended too: Finish writes the 2002 folder only if it passed.
+        case Page::check:
+            return probes_[BTS_ENGINE_KIND_X87SOFT].result().state == BTS_PROBE_OK &&
+                   !(probed_[BTS_ENGINE_KIND_PHYS2002] && probes_[BTS_ENGINE_KIND_PHYS2002].result().state == BTS_PROBE_RUNNING);
     }
     return false;
 }
@@ -336,7 +338,9 @@ void Wizard::finish(App& app) {
     auto set = [&app](const char* key, const std::string& value) { app.check(bts_settings_set(key, value.c_str()), key); };
     set("language", app.chinese ? "zh" : "en");
     set("game_root.x87soft", absolute(root_));
-    if (probed_[BTS_ENGINE_KIND_PHYS2002]) set("game_root.phys2002", absolute(other2002_ ? root2002_ : root_));
+    // The 2002 folder only when its probe passed: a folder that failed would make every 2002 run fail.
+    if (probed_[BTS_ENGINE_KIND_PHYS2002] && probes_[BTS_ENGINE_KIND_PHYS2002].result().state == BTS_PROBE_OK)
+        set("game_root.phys2002", absolute(other2002_ ? root2002_ : root_));
     for (int k : {BTS_ENGINE_KIND_X87SOFT, BTS_ENGINE_KIND_RENDER})
         if (!pick_[k].empty()) set(k == BTS_ENGINE_KIND_X87SOFT ? "engine.x87soft" : "engine.render", absolute(pick_[k]));
     app.check(bts_settings_save(), "save settings");
@@ -384,7 +388,7 @@ void Wizard::page_language(App& app) {
     if (ui::toggle_button("English", !app.chinese)) app.chinese = false;
     ImGui::SameLine();
     // "中文" needs the CJK font, which loads only once Chinese is chosen (between frames).
-    if (ui::toggle_button(ui::chinese() ? "中文" : "Chinese", app.chinese)) app.chinese = true;
+    if (ui::toggle_button(ui::cjk() ? "中文" : "Chinese", app.chinese)) app.chinese = true;
     ui::note(tr("The language can be changed later in View → Language and in Settings.",
                 "以后可以在 视图 → 语言 或设置中更改语言。"));
 }
@@ -585,7 +589,12 @@ void Wizard::page_check(App& app) {
     if (x87 == BTS_PROBE_OK) {
         std::string saved = std::string(tr("Finish saves the language and the Ballance game folder ", "“完成”会保存语言和 Ballance 游戏目录 ")) +
                             absolute(root_);
-        if (probed_[BTS_ENGINE_KIND_PHYS2002]) saved += tr(", also for the 2002 backend", "，也用于 2002 后端");
+        if (probed_[BTS_ENGINE_KIND_PHYS2002]) {
+            int state = probes_[BTS_ENGINE_KIND_PHYS2002].result().state;
+            if (state == BTS_PROBE_OK) saved += tr(", also for the 2002 backend", "，也用于 2002 后端");
+            else if (state == BTS_PROBE_FAILED)
+                saved += tr(" (not for the 2002 backend: its check failed)", "（不用于 2002 后端：它的检查未通过）");
+        }
         for (int k : {BTS_ENGINE_KIND_X87SOFT, BTS_ENGINE_KIND_RENDER})
             if (!pick_[k].empty()) saved += std::string(tr(", and the engine ", "，以及引擎 ")) + absolute(pick_[k]);
         saved += tr(". Bundled engines are found by themselves and are not written into the settings.",
@@ -639,7 +648,7 @@ void Wizard::draw(App& app) {
     float bw = em * 7.5f;
     enum { none, leave, back, next } action = none;
     float end = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-    if (ImGui::Button(app.setup().ready ? tr("Cancel", "取消") : tr("Leave unfinished", "暂不完成，退出"), ImVec2(em * 10, 0)))
+    if (ImGui::Button(app.setup().ready ? tr("Cancel", "取消") : tr("Set up later", "稍后再设置"), ImVec2(em * 10, 0)))
         action = leave;
     ImGui::SameLine(end - bw * 2 - st.ItemSpacing.x);
     ImGui::BeginDisabled(page_ == 0);

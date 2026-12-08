@@ -118,6 +118,8 @@ void apply_colours() {
 
 }  // namespace
 
+bool load_cjk();  // merges the CJK font once; setup and set_chinese call it
+
 bool chinese() { return g_chinese; }
 ImFont* font_ui() { return g_ui; }
 ImFont* font_mono() { return g_mono ? g_mono : g_ui; }
@@ -191,11 +193,20 @@ void setup(float scale) {
     g_mono = add(mono, s.FontSizeBase, nullptr);
     if (g_mono) add(sym, 0, g_mono);
     io.FontDefault = g_ui;
+    load_cjk();
 }
 
 bool set_chinese(bool on) {
     g_chinese = on;
-    if (!on || g_cjk_loaded) return true;
+    return !on || load_cjk();
+}
+
+bool cjk() { return g_cjk_loaded; }
+
+// The atlas rasterises glyphs on first use (ImGui 1.92+), so merging the font costs only reading its file: about
+// 20 MB for Microsoft YaHei, kept in memory for the atlas. Measured in docs/gui.md ("Fonts").
+bool load_cjk() {
+    if (g_cjk_loaded) return true;
 #if defined(_WIN32)
     const FontFile* cjk = load_first({"msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc"});
 #elif defined(__APPLE__)

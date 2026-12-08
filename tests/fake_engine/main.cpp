@@ -8,7 +8,12 @@
 // Test knobs: --frame-sleep-us N (play at most one frame per N us), --crash-at N (exit before frame N), --hang-at N (stop
 // answering before frame N), --jitter-from N (frames from N on depend on the process id, to break determinism),
 // --finish-z Z (LevelFinish when the ball passes z = Z; default 150), --boot-ms N (time LOAD takes), --fail-load,
-// --exit-early N (exit with code N before connecting, after a line on stderr), --no-hello (connect, never send HELLO).
+// --exit-early N (exit with code N before connecting, after a line on stderr), --no-hello (connect, never send HELLO),
+// --phys2002 (HELLO as the 2002 backend, with the 2002 physics_RT.dll's sha256), --ivp0 X (add X to frame 0's
+// ivp_time: the clock before the reset, which differs between the backends), --tail-frames N (after LevelFinish with
+// STOP_AT_FINISH, N more ticks with no trace record whose frames can still be the view's target: the host's SR tail).
+// The environment variable BTS_FAKE_NO_HELLO=1 acts as --no-hello (for a child process whose arguments a test cannot
+// give, such as the CLI's probe).
 #include "bts_proto.h"
 
 #include <algorithm>
@@ -42,8 +47,9 @@ struct Options {
     long long crash_at = -1, hang_at = -1, jitter_from = -1;
     int frame_sleep_us = 0, boot_ms = 0;
     double finish_z = 150;
-    bool fail_load = false, no_hello = false;
-    int exit_early = -1;
+    bool fail_load = false, no_hello = false, phys2002 = false;
+    int exit_early = -1, tail_frames = 0;
+    double ivp0 = 0;
 } opt;
 
 [[noreturn]] void die(const char* msg) {
@@ -356,7 +362,7 @@ bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
         rec.keys = f.keys;
         rec.game_time_ms = game;
         rec.sr_ms = sr;
-        rec.ivp_time = ivp;
+        rec.ivp_time = i == 0 ? ivp + opt.ivp0 : ivp;
         rec.psi_count = psi;
         rec.psis_this_frame = psis;
         rec.flags = BTS_TF_BALL | BTS_TF_IVP | BTS_TF_INGAME | BTS_TF_CAMERA | (finished ? BTS_TF_FINISHED : BTS_TF_SR_RUNNING);
@@ -390,6 +396,7 @@ bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
         hash = fnv(fnv(hash, &fi, 8), rec.ball_matrix, sizeof rec.ball_matrix);
         done.frames_played = int64_t(i) + 1;
         if (finishing && (r.run_flags & BTS_RUN_STOP_AT_FINISH)) {
+            for (int k = 1; k <= opt.tail_frames; ++k) view_frame(int64_t(i) + k);
             done.end_reason = BTS_END_FINISH;
             goto out;
         }
@@ -423,11 +430,15 @@ int main(int argc, char** argv) {
         else if (a == "--fail-load") opt.fail_load = true;
         else if (a == "--exit-early") opt.exit_early = std::atoi(v), ++i;
         else if (a == "--no-hello") opt.no_hello = true;
+        else if (a == "--phys2002") opt.phys2002 = true;
+        else if (a == "--ivp0") opt.ivp0 = std::atof(v), ++i;
+        else if (a == "--tail-frames") opt.tail_frames = std::atoi(v), ++i;
         else if (a == "--view-shm") opt.view_shm = v, ++i;
         else if (a == "--render") ++i;
         else die(("unknown argument " + a).c_str());
     }
     if (opt.pipe.empty() || opt.shm.empty()) die("--pipe and --shm are required");
+    if (const char* e = std::getenv("BTS_FAKE_NO_HELLO"); e && std::string(e) == "1") opt.no_hello = true;
     if (opt.exit_early >= 0) {
         std::fprintf(stderr, "fake engine: exiting early as asked\n");
         return opt.exit_early;
@@ -447,7 +458,10 @@ int main(int argc, char** argv) {
 
     bts_msg_hello hello{};
     hello.proto_version = BTS_PROTO_VERSION;
-    hello.engine_flags = BTS_ENGINE_X87_SOFT;
+    hello.engine_flags = opt.phys2002 ? BTS_ENGINE_PHYS2002 : BTS_ENGINE_X87_SOFT;
+    if (opt.phys2002)  // the 2002 physics_RT.dll (core/src/engine.hpp kPhys2002Sha256)
+        std::snprintf(hello.physics_sha256, sizeof hello.physics_sha256, "%s",
+                      "e72e4afcfa5c33a7d3d27776137f8c997b3c52d89d8a8a4745f1ca21e45893ec");
     hello.pointer_bits = sizeof(void*) * 8;
     std::snprintf(hello.build, sizeof hello.build, "bts-fake-engine 1");
     send_msg(BTS_MSG_HELLO, &hello, sizeof hello);

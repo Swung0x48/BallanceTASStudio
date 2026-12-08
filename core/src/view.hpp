@@ -106,6 +106,7 @@ private:
     int64_t checked_ = 0, mismatch_frame_ = -1;
     int64_t covered_ = 0;  // frames of the session's trace of this version
     uint64_t checked_version_ = 0;
+    uint64_t checked_session_ = 0;  // the serial of the session checked against (0: none)
     Clock::time_point target_at_{};
     int64_t progress_frame_ = -2;     // the exact engine's frame when it last moved
     Clock::duration stalled_{};       // polling time since then while it owed frames (each poll counts at most 1 s)

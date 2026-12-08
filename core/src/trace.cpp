@@ -181,11 +181,13 @@ void bts_trace::get(int64_t frame, bts_trace_record* r) const {
     }
 }
 
-std::string bts_trace::differs(int64_t frame, const bts_trace_record& r) const {
+std::string bts_trace::differs(int64_t frame, const bts_trace_record& r, int skip) const {
     bts_trace_record old;
     get(frame, &old);
     const auto& f = trace_fields();
-    for (const Field& fd : f) {
+    for (size_t i = 0; i < f.size(); ++i) {
+        const Field& fd = f[i];
+        if (static_cast<int>(i) == skip) continue;
         if (fd.need_flag && !(r.flags & fd.need_flag) && !(old.flags & fd.need_flag)) continue;
         if (fd.contact >= 0 && fd.contact >= r.contact_count && fd.contact >= old.contact_count) continue;
         if (std::memcmp(reinterpret_cast<const uint8_t*>(&r) + fd.offset, reinterpret_cast<const uint8_t*>(&old) + fd.offset,

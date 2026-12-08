@@ -4,7 +4,9 @@
 
 #include <yyjson.h>
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -225,7 +227,8 @@ TEST_CASE("an engine that cannot start fails the command with the run's summary"
     CHECK(d.str("/result/state") == "failed");
 }
 
-TEST_CASE("check exits 0 only when the x87soft backend can run") {
+// The files the x87-soft game folder check requires, with made-up contents.
+fs::path cli_game() {
     fs::path game = test_dir() / "cli-game";
     for (const char* f : {"base.cmo", "Database.tdb", "Gameplay.nmo", "Menu.nmo", "Sound.nmo", "Language.nmo", "Balls.nmo",
                           "Levelinit.nmo", "Camera.nmo", "AnimTrafo.nmo", "MenuLevel.nmo", "Musicfiles.nmo", "PH/P_Box.nmo"}) {
@@ -233,12 +236,56 @@ TEST_CASE("check exits 0 only when the x87soft backend can run") {
         fs::create_directories(p.parent_path());
         std::ofstream(p) << "x";
     }
-    Doc ok = one({"check", "--game-root", u8(game)}, 0);
+    return game;
+}
+
+void set_env(const char* name, const char* value) {  // value nullptr: unset
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+
+TEST_CASE("check exits 0 only when the x87soft backend can run") {
+    Doc ok = one({"check", "--game-root", u8(cli_game())}, 0);
     CHECK(yyjson_get_bool(ok["/result/backends/x87soft/usable"]));
     CHECK(ok.str("/result/backends/x87soft/engine/source") == "option");
-    Doc bad = one({"check", "--game-root", u8(test_dir() / "cli-no-game")}, 1);
+    // A folder with nothing in it: the missing files. The engine resolves (--engine), so the message names only the
+    // game folder.
+    fs::create_directories(test_dir() / "cli-empty-game");
+    Doc bad = one({"check", "--game-root", u8(test_dir() / "cli-empty-game")}, 1);
     CHECK(bad.str("/error/code") == "not_ready");
     CHECK(bad.str("/result/backends/x87soft/problems/0").find("base.cmo missing") != std::string::npos);
+    CHECK(bad.str("/error/message") == "not usable: x87soft (set it with btstudio settings game_root.x87soft DIR)");
+    // A folder that is not there: said so, once.
+    Doc none = one({"check", "--game-root", u8(test_dir() / "cli-no-game")}, 1);
+    CHECK(none.str("/result/backends/x87soft/problems/0").find("does not exist") != std::string::npos);
+    CHECK(none.str("/result/backends/x87soft/game_check_error").find("does not exist") != std::string::npos);
+    CHECK(none.str("/error/message").find("engine.") == std::string::npos);
+}
+
+TEST_CASE("check: the render probe gets --game-root, and --timeout bounds a probe") {
+    std::string game = u8(cli_game());
+    REQUIRE(cli({"settings", "engine.render", BTS_FAKE_ENGINE}).exit == 0);
+    // No game_root.x87soft setting: the render probe runs only on the folder given.
+    Doc ok = one({"check", "--probe", "--game-root", game}, 0);
+    CHECK(ok.str("/result/backends/x87soft/probe/state") == "ok");
+    CHECK(ok.str("/result/render/probe/state") == "ok");
+
+    // An engine that never says HELLO (the core's own load timeout is 120 s).
+    set_env("BTS_FAKE_NO_HELLO", "1");
+    auto start = std::chrono::steady_clock::now();
+    Doc late = one({"check", "--probe", "--timeout", "1", "--game-root", game}, 1);
+    std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
+    set_env("BTS_FAKE_NO_HELLO", nullptr);
+    CHECK(took.count() < 30);
+    CHECK(late.str("/result/backends/x87soft/probe/state") == "cancelled");
+    CHECK(late.str("/result/backends/x87soft/probe/error").find("--timeout 1 s") != std::string::npos);
+    CHECK(late.str("/result/render/probe/state") == "cancelled");
+    CHECK(late.str("/error/message") == "not usable: x87soft (its probe failed: see backends.x87soft.probe)");
+    REQUIRE(cli({"settings", "--unset", "engine.render"}).exit == 0);
 }
 
 TEST_CASE("the REPL keeps the project, the session and the undo history") {

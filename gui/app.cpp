@@ -127,7 +127,9 @@ void App::poll() {
     }
 
     drop_comparisons(false);
-    if (session && backend() != session_backend_) restart_session();
+    // A backend change (toolbar, Settings, undo) restarts the engines, also when none runs: the readiness and the
+    // overrides are the other backend's now.
+    if (backend() != setup_backend_ || (session && backend() != session_backend_)) restart_session();
     if (!session) return;
     bts_notice notices[64];
     int32_t count = 0;
@@ -416,8 +418,9 @@ bool App::open_session() {
     bts_session_options o{};
     o.struct_size = sizeof o;
     o.backend = backend == "phys2002" ? BTS_BACKEND_PHYS2002 : BTS_BACKEND_X87SOFT;
-    o.engine_path = opt_.engine.empty() ? nullptr : opt_.engine.c_str();
-    o.game_root = opt_.game_root.empty() ? nullptr : opt_.game_root.c_str();
+    std::string engine = engine_override(backend), root = game_root_override(backend);
+    o.engine_path = engine.empty() ? nullptr : engine.c_str();
+    o.game_root = root.empty() ? nullptr : root.c_str();
     if (bts_session_open(project, &o, &session) != BTS_OK) {
         session = nullptr;
         session_error = bts_last_error();
@@ -426,7 +429,8 @@ bool App::open_session() {
     }
     session_backend_ = backend;
     session_error.clear();
-    log_line(1, tr("engines ready, backend ", "引擎就绪，后端 ") + backend);
+    // The session starts its engines with the first run; whether they came up shows in the run's lines.
+    log_line(1, tr("starting engines, backend ", "正在启动引擎，后端 ") + backend);
     return true;
 }
 
@@ -446,6 +450,12 @@ void App::simulate(bts_record_id id) {
         return;
     }
     followed_.insert(id);  // also when the engines cannot start: restart_session() tries again
+    bind_overrides();
+    if (!run_setup_.ready) {
+        log_line(2, std::string(i.name) + tr(": not simulated: the backend ", "：未模拟：后端 ") + backend() +
+                        tr(" is not set up (see the red line under the toolbar)", " 尚未设置完成（见工具栏下的红色提示）"));
+        return;
+    }
     if (!open_session()) return;
     int32_t priority = id == record ? BTS_PRIORITY_EDITING
                        : id == compare_reference || id == compare_other ? BTS_PRIORITY_COMPARE
@@ -470,20 +480,41 @@ void App::restart_session() {
     for (bts_record_id id : again) simulate(id);
 }
 
+bool App::blocked(bts_record_id id) const { return !run_setup_.ready && followed_.count(id); }
+
 bool App::busy() { return session && bts_session_busy(session); }
 
-void App::refresh_setup() {
-    // --engine and --game-root are the project backend's; the x87-soft check takes them only when that is x87-soft.
-    bool soft = backend() == "x87soft";
+void App::bind_overrides() {
+    if (!override_backend_.empty() || (opt_.engine.empty() && opt_.game_root.empty())) return;
+    override_backend_ = backend();
+    refresh_setup();
+}
+
+std::string App::engine_override(const std::string& backend) const {
+    return override_backend_.empty() || override_backend_ == backend ? opt_.engine : "";
+}
+
+std::string App::game_root_override(const std::string& backend) const {
+    return override_backend_.empty() || override_backend_ == backend ? opt_.game_root : "";
+}
+
+App::Setup App::ready(const std::string& backend) const {
+    std::string engine = engine_override(backend), root = game_root_override(backend);
     bts_session_options o{};
     o.struct_size = sizeof o;
-    o.backend = BTS_BACKEND_X87SOFT;
-    o.engine_path = soft && !opt_.engine.empty() ? opt_.engine.c_str() : nullptr;
-    o.game_root = soft && !opt_.game_root.empty() ? opt_.game_root.c_str() : nullptr;
+    o.backend = backend == "phys2002" ? BTS_BACKEND_PHYS2002 : BTS_BACKEND_X87SOFT;
+    o.engine_path = engine.empty() ? nullptr : engine.c_str();
+    o.game_root = root.empty() ? nullptr : root.c_str();
     bts_ready_info r{};
     r.struct_size = sizeof r;
-    if (bts_backend_ready(&o, &r) != BTS_OK) setup_ = {false, 0, bts_last_error()};
-    else setup_ = {r.ready != 0, r.problems, r.message ? r.message : ""};
+    if (bts_backend_ready(&o, &r) != BTS_OK) return {false, 0, bts_last_error()};
+    return {r.ready != 0, r.problems, r.message ? r.message : ""};
+}
+
+void App::refresh_setup() {
+    setup_backend_ = backend();
+    setup_ = ready("x87soft");
+    run_setup_ = setup_backend_ == "x87soft" ? setup_ : ready(setup_backend_);
 }
 
 bool App::setup_busy() const {
@@ -499,6 +530,7 @@ void App::drop_overrides(bool engine, bool game_root, bool render_engine) {
 }
 
 std::string App::status() {
+    if (!session && !run_setup_.ready && !followed_.empty()) return tr("Not set up", "尚未设置完成");
     if (!session) return session_error.empty() ? "" : tr("No engine (see Log)", "没有引擎（见日志）");
     // The current record's run first, then any other running record.
     std::vector<bts_record_id> ids{record};
@@ -544,6 +576,7 @@ void App::after_open() {
     bts_record_find(project, others.substr(0, others.find(',')).c_str(), &other);
     compare_reference = synced_reference_ = ref;
     compare_other = synced_other_ = other;
+    refresh_setup();  // the project's backend may be another one
     ++changes;
 }
 

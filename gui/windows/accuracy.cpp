@@ -144,9 +144,11 @@ void tooltip(const bts_quirk_info& q) {
     ImGui::EndTooltip();
 }
 
+// applies: the quirk applies to the project's backend. One that does not is shown greyed and cannot be changed: a
+// change would re-simulate with no effect on the run.
 void switch_row(App& app, bts_record_id record, const bts_quirk_info& q, bool applies) {
     bool on = value_of(app, record, q) != 0;
-    ImGui::BeginDisabled(q.locked != 0);
+    ImGui::BeginDisabled(q.locked != 0 || !applies);
     if (ImGui::Checkbox(label(q), &on)) set(app, record, q, on ? 1 : 0);
     ImGui::EndDisabled();
     tooltip(q);
@@ -163,7 +165,8 @@ void switch_row(App& app, bts_record_id record, const bts_quirk_info& q, bool ap
     ImGui::Unindent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
 }
 
-void count_row(App& app, bts_record_id record, const bts_quirk_info& q) {
+void count_row(App& app, bts_record_id record, const bts_quirk_info& q, bool applies) {
+    ImGui::BeginDisabled(!applies);
     int32_t v = value_of(app, record, q);
     if (g.open_count == q.id && v != q.default_value) g.count_moved = true;
     if (g.open_count == q.id && v == q.default_value && g.count_moved && !g.editing) g.open_count.clear();
@@ -184,6 +187,10 @@ void count_row(App& app, bts_record_id record, const bts_quirk_info& q) {
     if (v != q.default_value) {
         ImGui::SameLine();
         ui::badge(tr("changed", "已修改"), ui::col::warn, ui::col::warn_bg);
+    }
+    if (const char* b = applies ? nullptr : backend_note(q)) {
+        ImGui::SameLine();
+        ImGui::TextColored(ui::col::vec(ui::col::faint), "(%s)", b);
     }
     float indent = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
     ImGui::Indent(indent);
@@ -209,6 +216,7 @@ void count_row(App& app, bts_record_id record, const bts_quirk_info& q) {
     }
     ui::note(description(q));
     ImGui::Unindent(indent);
+    ImGui::EndDisabled();
 }
 
 }  // namespace
@@ -301,7 +309,7 @@ void win::accuracy(App& app) {
     for (const bts_quirk_info& q : quirks()) {
         if (q.locked || q.kind != BTS_QUIRK_COUNT) continue;
         ImGui::PushID(q.id);
-        count_row(app, cur.id, q);
+        count_row(app, cur.id, q, (q.backends & bit) != 0);
         ImGui::PopID();
     }
 

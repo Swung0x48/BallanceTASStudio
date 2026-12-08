@@ -25,6 +25,10 @@ struct bts_session final : bts::ProjectListener {
     void poll(bts_notice* out, int32_t max, int32_t* count);
     bts_status wait(int32_t timeout_ms);
     bool busy() const;
+    // The backend's engine flag (BTS_ENGINE_X87_SOFT or BTS_ENGINE_PHYS2002).
+    uint32_t backend_flag() const { return spec_.backend_flag; }
+    // Unique in the process: a session opened later at the same address is another session (the view's check).
+    const uint64_t serial;
 
     void record_changed(int32_t record, int64_t first, int64_t old_count, int64_t new_count) override;
     void record_removed(int32_t record) override;

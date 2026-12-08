@@ -31,6 +31,9 @@ constexpr int64_t kInputHeadroom = 16384;
 constexpr int64_t kFollowLag = 64;
 // The most one poll adds to the stall clock (the GUI polls every UI frame, at least every 100 ms).
 constexpr int kHangPollMs = 1000;
+// The engine resets the physics clock before this frame (bts_msg_load.reset_frame: the core always sends the default,
+// engine.cpp).
+constexpr int64_t kClockReset = 1;
 
 // "bts-engine x87soft bts-render-ba5ba279-b4f7dde3" -> "ba5ba279": the BallanceMMO commit of a HELLO build string.
 std::string commit_of(const std::string& build) {
@@ -148,11 +151,17 @@ void bts_view::release_to(int64_t frame) {
         start(frame);
 }
 
-// The run's last frame, once the exact engine of this version stopped at LevelFinish or GameOver.
+// The run's last frame, once the exact engine of this version stopped at LevelFinish or GameOver. After LevelFinish
+// the engine plays a few more ticks while the SR timer runs (the host's SR tail, at most 32 by default) and draws a
+// target that falls among them, but those ticks have no trace record and could never be checked: their pictures go,
+// and a target past the last record is past the end (PAST_END) like any other.
 void bts_view::note_end() {
     if (end_ < 0 && exact_ && exact_->done && exact_->error.empty() && exact_->version == version_ &&
-        !exact_->records.empty() && !at(exact_->h()->failed).load())
+        !exact_->records.empty() && !at(exact_->h()->failed).load()) {
         end_ = static_cast<int64_t>(exact_->records.size()) - 1;
+        cache_.erase(cache_.upper_bound(end_), cache_.end());
+        if (shown_ && shown_->frame > end_) shown_.reset();
+    }
 }
 
 int64_t bts_view::drawn_target() const { return end_ >= 0 && target_ > end_ ? end_ : target_; }
@@ -316,8 +325,18 @@ void bts_view::request_preview(bts_session* session) {
 }
 
 // The render run against the session's trace of the same record version: every field, camera_dir included (since
-// protocol 3 it does not depend on drawing), must be equal, frame by frame.
+// protocol 3 it does not depend on drawing), must be equal, frame by frame. The render engine is x87-soft: against a
+// 2002 session the clock before its reset (ivp_time of the frames before kClockReset) differs by design and is left
+// out (docs/engine.md 8.4: the only field that differs, on all 37 reference records); every other field is compared.
 void bts_view::check(bts_session* session) {
+    // Another session, or none: the verdict was against another trace (another backend, perhaps).
+    const uint64_t serial = session ? session->serial : 0;
+    if (serial != checked_session_) {
+        checked_session_ = serial;
+        checked_ = 0;
+        mismatch_frame_ = -1;
+        mismatch_field_.clear();
+    }
     bts_trace* tr = session && exact_ ? session->trace(record_) : nullptr;
     covered_ = 0;
     if (!tr || tr->version != version_) return;
@@ -328,9 +347,12 @@ void bts_view::check(bts_session* session) {
         mismatch_field_ = "engine build (" + build_ + " / " + tr->engine_build + ")";
     }
     covered_ = tr->valid;
+    static const int ivp_time = field_index("ivp_time");
+    const bool phys2002 = session->backend_flag() == BTS_ENGINE_PHYS2002;
     const int64_t n = std::min<int64_t>(static_cast<int64_t>(exact_->records.size()), tr->valid);
     for (; checked_ < n && mismatch_frame_ < 0; ++checked_) {
-        std::string field = tr->differs(checked_, exact_->records[static_cast<size_t>(checked_)]);
+        const int skip = phys2002 && checked_ < kClockReset ? ivp_time : -1;
+        std::string field = tr->differs(checked_, exact_->records[static_cast<size_t>(checked_)], skip);
         if (!field.empty()) mismatch_frame_ = checked_, mismatch_field_ = field;
     }
 }
@@ -350,7 +372,7 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
         // engine_frame before the pictures: the engine publishes a frame's picture before it stores the frame.
         const int64_t played = at(exact_->h()->engine_frame).load(std::memory_order_acquire);
         auto pic = std::make_shared<ViewPicture>();
-        if (copy_picture(*exact_, *pic) && pic->kind == BTS_VIEW_PIC_EXACT) {
+        if (copy_picture(*exact_, *pic) && pic->kind == BTS_VIEW_PIC_EXACT && (end_ < 0 || pic->frame <= end_)) {
             if (pic->frame == drawn_target())
                 last_seek_ms_ = std::chrono::duration<double, std::milli>(Clock::now() - target_at_).count();
             cache_[pic->frame] = pic;

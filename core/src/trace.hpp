@@ -75,8 +75,8 @@ struct bts_trace {
     void put(int64_t frame, const bts_trace_record& r);  // frame <= count
     void get(int64_t frame, bts_trace_record* r) const;
     // The name of the first field whose bits differ from the stored frame ("" if none). Invalid fields (flags) and
-    // contact slots past contact_count are not compared.
-    std::string differs(int64_t frame, const bts_trace_record& r) const;
+    // contact slots past contact_count are not compared, nor the field `skip` (a trace_fields() index; -1 = none).
+    std::string differs(int64_t frame, const bts_trace_record& r, int skip = -1) const;
     // Frames from k on become stale (they keep showing until replaced).
     void invalidate(int64_t k);
     void truncate(int64_t n);

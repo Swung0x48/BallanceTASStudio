@@ -196,6 +196,12 @@ fs::path engine_or_fail(const ResolvedEngine& e) {
     return e.path;
 }
 
+std::string not_a_folder(const fs::path& root) {
+    std::error_code ec;
+    if (fs::is_directory(root, ec)) return "";
+    return fs::exists(root, ec) ? "is a file" : "does not exist";
+}
+
 GameCheck check_game(const fs::path& root, int32_t kind, bool required_only) {
     check_kind(kind);
     GameCheck c;

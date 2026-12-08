@@ -203,9 +203,13 @@ BTS_API bts_status bts_game_check(const char* game_root, int32_t kind, const bts
             root = user_settings().get(game_root_setting(kind));
             if (root.empty()) fail(BTS_E_NOT_FOUND, "no game folder: the setting " + game_root_setting(kind) + " is empty");
         }
+        const fs::path folder = root.empty() ? fs::path() : fs::absolute(path_from_utf8(root));
+        if (!folder.empty())
+            if (std::string why = not_a_folder(folder); !why.empty())
+                fail(BTS_E_NOT_FOUND, "the game folder " + why + ": " + path_to_utf8(folder));
         thread_local GameCheck check;
         thread_local std::vector<bts_game_item> view;
-        check = check_game(root.empty() ? fs::path() : fs::absolute(path_from_utf8(root)), kind, false);
+        check = check_game(folder, kind, false);
         view.clear();
         for (const GameItem& it : check.items)
             view.push_back({it.id.c_str(), it.path.c_str(), it.required, it.state, it.detail.c_str()});
@@ -244,6 +248,9 @@ BTS_API bts_status bts_backend_ready(const bts_session_options* o, bts_ready_inf
         if (game.empty()) {
             problems |= BTS_READY_NO_GAME_ROOT;
             message += "no game folder: the setting " + game_root_setting(opt.backend) + " is empty\n";
+        } else if (std::string why = not_a_folder(game); !why.empty()) {
+            problems |= BTS_READY_GAME_ROOT_BAD;
+            message += "the game folder " + path_to_utf8(game) + " " + why + "\n";
         } else {
             GameCheck c = check_game(game, opt.backend, true);
             if (!c.ok) {

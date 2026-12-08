@@ -126,8 +126,12 @@ void row(App& app, const bts_record_info& r) {
     // Run status, SR, headless HS (from the trace's last valid frame)
     bts_trace* t = app.trace(r.id);
     bts_trace_info ti{};
-    bool has = t && bts_trace_info_get(t, &ti) == BTS_OK && ti.frames > 0;
+    // A run that failed before its first frame (the engine did not start or connect) still has a trace to show.
+    bool has = t && bts_trace_info_get(t, &ti) == BTS_OK && (ti.frames > 0 || ti.state == BTS_TRACE_FAILED);
     Status s = status_of(ti, has);
+    // Followed but not run because the project's backend is not set up (App::simulate): failed, and why.
+    const bool blocked = !has && app.blocked(r.id);
+    if (blocked) s = {tr("failed", "失败"), ui::col::error};
     ImGui::TableNextColumn();
     if (has && ti.state == BTS_TRACE_RUNNING && r.frames > 0) {
         char buf[64];
@@ -137,6 +141,9 @@ void row(App& app, const bts_record_info& r) {
         ImGui::TextColored(ui::col::vec(s.colour), "%s", s.text);
     }
     if (has && *ti.error) ui::tip(ti.error);
+    if (blocked)
+        ui::tip((std::string(tr("Not simulated: the project's backend is not set up.\n",
+                                "未模拟：工程的后端尚未设置完成。\n")) + app.run_setup().message).c_str());
     if (has && ti.determinism_errors) {
         ImGui::SameLine();
         ImGui::TextColored(ui::col::vec(ui::col::error), "!");

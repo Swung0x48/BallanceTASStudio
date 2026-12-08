@@ -117,6 +117,29 @@ TEST_CASE("setup: the game folder check finds missing files and a wrong 2002 DLL
     CHECK(ri.ready == 1);
 }
 
+// A path that is not there is one reason, not 13 missing files (the wizard and the CLI show the core's text).
+TEST_CASE("setup: a game folder that does not exist is said so") {
+    std::string r = u8(test_dir() / "no-such-game");
+    const bts_game_item* items = nullptr;
+    int32_t count = 0, ok = 0;
+    CHECK(bts_game_check(r.c_str(), BTS_ENGINE_KIND_X87SOFT, &items, &count, &ok) == BTS_E_NOT_FOUND);
+    CHECK(std::string(bts_last_error()).find("the game folder does not exist: ") != std::string::npos);
+    CHECK(std::string(bts_last_error()).find("no-such-game") != std::string::npos);
+    std::string file = u8(test_dir() / "game-file");
+    touch(file);
+    CHECK(bts_game_check(file.c_str(), BTS_ENGINE_KIND_X87SOFT, &items, &count, &ok) == BTS_E_NOT_FOUND);
+    CHECK(std::string(bts_last_error()).find("the game folder is a file: ") != std::string::npos);
+
+    bts_session_options so{sizeof so};
+    so.engine_path = BTS_FAKE_ENGINE;
+    so.game_root = r.c_str();
+    bts_ready_info ri{sizeof ri};
+    REQUIRE_OK(bts_backend_ready(&so, &ri));
+    CHECK(ri.problems == BTS_READY_GAME_ROOT_BAD);
+    CHECK(std::string(ri.message).find("does not exist") != std::string::npos);
+    CHECK(std::string(ri.message).find("missing") == std::string::npos);
+}
+
 namespace {
 
 bts_probe_result probe(const std::vector<const char*>& args, const char* engine = BTS_FAKE_ENGINE,

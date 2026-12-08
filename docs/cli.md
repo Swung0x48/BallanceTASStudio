@@ -32,13 +32,16 @@ btstudio help
   - `--game-root DIR` sets the game copy;
   - `--backend x87soft|phys2002` picks the backend (default: the project's `backend` setting, else `x87soft`);
   - `--timeout SECONDS` bounds a wait for runs (default: none; the core's own load and stall timeouts still end a hung
-    engine). On a timeout the runs are cancelled and the command fails with `BTS_E_TIMEOUT` and `result` `null`;
+    engine). On a timeout the runs are cancelled and the command fails with `BTS_E_TIMEOUT` and `result` `null`. It
+    also bounds each probe of `check --probe` (below);
   - `--config-dir DIR` sets the directory of the user settings file (command line only, not on a REPL line).
 - **Engine and game root**: `--engine` / `--game-root`, else the environment variables `BTS_ENGINE` /
   `BTS_GAME_ROOT`, else the user settings `engine.<backend>` / `game_root.<backend>` (`btstudio settings`), else, for
   the engine, the one bundled beside the core library (docs/core.md "Engine resolution"). When a command fails and
   the backend is not set up (no engine resolves, no game folder, or one that fails the check), its error message ends
-  with a pointer to `btstudio check` and `btstudio settings`.
+  with a pointer to `btstudio check` and the setting that is missing: `engine.<backend>`, `game_root.<backend>` or
+  both (for example `(phys2002 is not set up: see btstudio check; set it with btstudio settings game_root.phys2002
+  DIR)` when the bundled engine resolves).
 - **Ranges** `A:B` are frames A to B − 1 (B excluded, as in a Python slice). `A:` runs to the end and `:B` starts at 0.
   Frame indices count from 0, and event numbers are n = index + 1 (design §2).
 - **Levels**: `--level N` (1..13) is required by every command that simulates. A record's level comes from the project
@@ -259,16 +262,22 @@ shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` remov
 setup"). For each backend (`x87soft`, `phys2002`) it gives `ready` (the core's `bts_backend_ready`), `problems` (one
 string per reason when not ready), `engine` (`path`, `source`: `option`, `setting`, `bundled` or `none`, `exists`,
 `build_id` of a bundled engine, `setting`, `bundled_path`), `game_root`, and when a game folder is set
-`game_check_ok` and `game_check[]` (`id`, `path`, `required`, `state`: `ok`, `missing` or `wrong_hash`, `detail`).
+`game_check_ok` and `game_check[]` (`id`, `path`, `required`, `state`: `ok`, `missing` or `wrong_hash`, `detail`). A
+game folder that does not exist (or is a file) is one reason, not every file missing: `problems` says
+`the game folder DIR does not exist`, `game_check_error` the core's message, and `game_check[]` is empty.
 `--probe` starts each backend's engine once (`bts_probe_*`: HELLO, LOAD of level `--level`, default 1, LOADED, BYE)
 and adds `probe` (`state`, `level`, `engine_build`, `proto_version`, `physics_sha256` for phys2002, `load_ms`,
-`total_ms`, and on failure `error` and `log_tail`). `render` is the Game View's engine (resolved, and probed with
-`--probe`); it does not count toward the exit status. `usable` is `ready`, and with `--probe` also a probe that
-reached LOADED.
+`total_ms`, and on failure `error` and `log_tail`). A probe still running after `--timeout` seconds is cancelled
+(state `cancelled`, `error` naming the timeout); without `--timeout` only the core's load timeout (120 s) ends it.
+`render` is the Game View's engine (resolved, and probed with `--probe` on the game folder given by `--game-root` or
+`BTS_GAME_ROOT` whatever the backend, as the GUI's Game View does, else `game_root.x87soft`); it does not count toward
+the exit status. `usable` is `ready`, and with `--probe` also a probe that reached LOADED.
 
 `--engine` and `--game-root` (and `BTS_ENGINE`, `BTS_GAME_ROOT`) apply to the backend `--backend` names, else to
 `x87soft`, as on every command. Exit status 0 only when `x87soft` is usable, and with `--backend` also that backend;
-otherwise 1 with the error code `not_ready` and the whole result.
+otherwise 1 with the error code `not_ready` and the whole result. The message names each backend that counts and is
+not usable with only what it lacks, for example `not usable: x87soft (set it with btstudio settings game_root.x87soft
+DIR)` when the bundled engine resolves, or `x87soft (its probe failed: see backends.x87soft.probe)`.
 
 ```
 $ btstudio check --probe
@@ -278,11 +287,11 @@ backends:
     engine:
       path: .../engine/x64soft/BallanceMMOSimTool.exe
       source: bundled
-      build_id: bts-x64soft-ba5ba279-1105411b
+      build_id: bts-x64soft-ba5ba279-d52a3ee4
     ...
     probe:
       state: ok
-      engine_build: bts-engine x87soft bts-x64soft-ba5ba279-1105411b
+      engine_build: bts-engine x87soft bts-x64soft-ba5ba279-d52a3ee4
       proto_version: 3
       load_ms: 348
 ```

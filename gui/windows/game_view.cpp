@@ -62,8 +62,9 @@ void close_view() {
 
 // No Ballance game folder that passes the check: the render engine would start and fail, so the view stays closed
 // until the setup is done (App::setup()).
+// --game-root serves the view whatever backend it belongs to: the render engine needs only a Ballance folder.
 bool no_game_folder(const App& app) {
-    return app.setup().problems & (BTS_READY_NO_GAME_ROOT | BTS_READY_GAME_ROOT_BAD);
+    return app.options().game_root.empty() && (app.setup().problems & (BTS_READY_NO_GAME_ROOT | BTS_READY_GAME_ROOT_BAD));
 }
 
 // Opens the view when it is not open (or reopens it after a change of the engine, the game folder or the size), sets
@@ -313,13 +314,16 @@ void win::game_view(App& app) {
         g.serial = ~0ull;  // the view dropped its picture (another record, or an edit before it)
     }
     header(app);
-    float line = ImGui::GetTextLineHeightWithSpacing();
     float controls_h = ImGui::GetFrameHeightWithSpacing() + ImGui::GetFontSize() * 0.15f;
     ImVec2 avail = ImGui::GetContentRegionAvail();
-    picture_area(app, ImVec2(avail.x, std::max(avail.y - controls_h - line, ImGui::GetFontSize() * 3)));
     uint32_t colour = ui::col::dim;
     std::string status = status_line(app, &colour);
+    // The status line wraps (a long message names a path); the picture gets what its lines leave.
+    float line = ImGui::CalcTextSize(status.c_str(), nullptr, false, avail.x).y + ImGui::GetStyle().ItemSpacing.y;
+    picture_area(app, ImVec2(avail.x, std::max(avail.y - controls_h - line, ImGui::GetFontSize() * 3)));
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(ui::col::vec(colour), "%s", status.c_str());
+    ImGui::PopTextWrapPos();
     if (ImGui::IsItemHovered() && g.view && *g.st.engine_build) ui::tip(g.st.engine_build);
     controls(app);
 }
@@ -335,6 +339,11 @@ bool win::game_view_settled(App& app, bool checked) {
     // A window not drawn in the last UI frame (closed, or a hidden tab) polls nothing: nothing to wait for.
     const bool shown = g.drawn_frame >= ImGui::GetFrameCount() - 1;
     if (!shown || g.source != Source::headless || !g.view || !app.record) return true;
+    // A check needs a trace that can still reach the frame: none without a session (the backend is not set up) or
+    // after a failed run, so the picture is not waited for past its arrival then.
+    bts_trace* t = app.trace(app.record);
+    bts_trace_info ti{};
+    checked = checked && t && bts_trace_info_get(t, &ti) == BTS_OK && ti.state != BTS_TRACE_FAILED;
     switch (g.st.state) {
         case BTS_VIEW_READY:  // with checked: also compared with the session's trace (equal or marked)
             return g.st.target == app.frame && g.serial == g.st.serial &&

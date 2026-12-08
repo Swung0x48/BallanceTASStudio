@@ -43,6 +43,9 @@ struct GameCheck {
 };
 // required_only skips the optional items (no level hashes): the cheap form behind bts_backend_ready.
 GameCheck check_game(const fs::path& root, int32_t kind, bool required_only);
+// Why root cannot be checked at all: "does not exist" or "is a file"; "" when it is a folder. A path that is not
+// there is one problem, not every item missing.
+std::string not_a_folder(const fs::path& root);
 
 }  // namespace bts
 

@@ -320,6 +320,7 @@ int main(int argc, char** argv) {
     // that passes both --engine and --game-root has set up the run itself. The file named here opens after it.
     auto open_file = [&app, file = a.file, level = a.level] {
         if (!file.empty()) app->open(file, level);
+        app->bind_overrides();  // --engine / --game-root are now the started project's backend's
     };
     if (!app->setup().ready && (a.engine.empty() || a.game_root.empty())) {
         const char* lang = nullptr;
@@ -441,6 +442,9 @@ int main(int argc, char** argv) {
         break;
     }
 
+    // Closing the engines may wait: an engine that had loaded is sent BYE and given up to 3 s to exit (a session's,
+    // the Game View's, a setup probe's). The window goes at once, so closing the program does not look stalled.
+    SDL_HideWindow(window);
     win::game_view_close();  // its render engines, and its texture while the GL context lives
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();

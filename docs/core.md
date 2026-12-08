@@ -368,9 +368,22 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   record version, every field, `camera_dir` included (`bts_trace::differs`). The first difference, or render and trace
   engine builds of different BallanceMMO commits, sets `mismatch_frame` / `mismatch_field`, and exact pictures from
   that frame on are flagged `BTS_VIEW_MISMATCH`. A picture past the session's valid frames is `BTS_VIEW_UNCHECKED`.
-- **Past the end.** When the run stops at LevelFinish or GameOver before the target, the run's last frame is known
-  and drawn instead: the target's picture is the last frame's exact one, flagged `BTS_VIEW_EXACT | BTS_VIEW_OLD`
-  (replayed once to that frame when the run that found the end went past it undrawn).
+  The render engine is x87-soft. Against a phys2002 session the one known difference is left out: `ivp_time` of the
+  frames before the physics clock reset (frame 0; the core always sends the default `reset_frame` 1), the clock
+  before the reset, which differs on all 37 reference records while every other field is equal (docs/engine.md 8.4).
+  Every other field of frame 0, and every field of later frames, is still compared. The check belongs to the session
+  passed to `bts_view_poll`: a different session (each has a serial, so one opened at a freed address is still
+  another), or none, starts it over (`mismatch_frame` back to -1, every frame compared again). So the GUI needs no
+  extra call after a restart or a backend switch, as long as each poll passes the session in use.
+- **Past the end.** When the run stops at LevelFinish or GameOver before the target, the run's last frame (its last
+  trace record) is known and drawn instead: the target's picture is the last frame's exact one, flagged
+  `BTS_VIEW_EXACT | BTS_VIEW_OLD` (replayed once to that frame when the run that found the end went past it undrawn).
+  After LevelFinish the engine plays the SR tail, ticks with no trace record while the SR timer still runs (at most
+  32 by default, `studio_host.cpp` `kDefaultSrTail`), and draws a target that falls among them. Those pictures could
+  never be checked against a trace, so they are dropped once the end is known and refused after it: every target
+  after the last record is `PAST_END` the same way. Before, SR01_1_14_457_264 (20 590 frames, last record 20 586)
+  gave targets 20 588 and 20 589 an exact picture that stayed unchecked for good, while an HS01 record, whose input
+  goes on thousands of frames past LevelFinish, was past the tail and came to `PAST_END`.
 - **Status**: `STARTING`, `SEEKING` (per mille of the way to the frame to draw), `READY`, `PAST_END` (the target is
   after the run's end; the picture is the last frame's, or none when that replay gave none), `FAILED` with the reason:
   the engine's own when it gave one in the view block, else the core's error and the engine log's last `render:` line
@@ -442,7 +455,9 @@ the x86 engine needs the x86 ones), installed or beside each exe.
 
 ### The game folder check
 
-`bts_game_check(root, kind, ...)` lists the files the engine opens under `--root`, without starting it. Each item has
+`bts_game_check(root, kind, ...)` lists the files the engine opens under `--root`, without starting it. A root that
+does not exist, or is a file, is `BTS_E_NOT_FOUND` with one message (`the game folder does not exist: DIR`, `the game
+folder is a file: DIR`) rather than every item missing; the GUI shows that text. Each item has
 a stable id, its path relative to the root (the spelling found on disk), whether it is required, and a state: OK,
 missing, or wrong hash. The overall `ok` is 1 when every required item is OK. Required means the backend cannot run as
 the game does without it: the engine refuses to load, or every run differs. The other items are needed by one level
@@ -488,9 +503,15 @@ two 2002 DLLs.
 `bts_backend_ready(options, info)` takes a `bts_session_options` (backend, `engine_path`, `game_root`, read the way
 `bts_session_open` reads them) and says whether that backend can run: the engine resolves and exists, a game folder is
 given or set, and it passes the required items of the check. Otherwise `problems` has a bit per reason and `message` a
-line per problem, naming the setting, the bundled path, and the missing or wrong files. The GUI shows its setup wizard
-when the x87-soft answer (after its command-line options) is "not ready"; `btstudio check` exits by the same answer.
-Other CLI commands add a pointer to `btstudio check` and `btstudio settings` to their error when it is "not ready".
+line per problem, naming the setting, the bundled path, and the missing or wrong files (a folder that is not there is
+`BTS_READY_GAME_ROOT_BAD` with the one line `the game folder DIR does not exist`). It takes any backend, so the GUI
+can ask about the project's backend (phys2002 included), not only x87-soft. A run that failed before its first frame
+(an engine that exited before it connected, tested; an engine refused at HELLO takes the same path in `Engine`, by
+reading) is a trace in state `BTS_TRACE_FAILED` with 0 frames, `end_reason` `BTS_END_ERROR` and the reason in
+`bts_trace_info.error`, so it can be told from a record never simulated. The GUI shows its setup wizard when the
+x87-soft answer (after its command-line options) is "not ready"; `btstudio check` exits by the same answer. Other CLI
+commands add a pointer to `btstudio check` and the missing setting (`engine.<backend>`, `game_root.<backend>` or
+both) to their error when it is "not ready".
 
 ### The probe
 

@@ -366,27 +366,51 @@ void toolbar(App& app) {
     ImGui::End();
 }
 
-// The row of Settings that fixes the setup's first problem.
-std::string setup_row(App& app) {
-    if (!app.setup().ready)
-        return app.setup().problems & (BTS_READY_NO_ENGINE | BTS_READY_ENGINE_MISSING) ? "engine.x87soft" : "game_root.x87soft";
-    return "game_root." + app.backend();
+// The backend the banner is about: the project's when it cannot run, else x87-soft when the Game View has no game
+// folder through it (no --game-root, and game_root.x87soft missing or failing), else "" (all set up).
+std::string setup_backend(App& app) {
+    if (!app.run_setup().ready) return app.backend();
+    bool view = app.options().game_root.empty() &&
+                (app.setup().problems & (BTS_READY_NO_GAME_ROOT | BTS_READY_GAME_ROOT_BAD));
+    return view ? "x87soft" : "";
 }
 
-// Under the toolbar while the x87-soft backend is not set up, or the engines could not start: what is wrong in one
-// line (whole in a tooltip) and the ways to fix it.
+// The row of Settings that fixes the setup's first problem.
+std::string setup_row(App& app) {
+    std::string b = setup_backend(app);
+    if (b.empty()) return "game_root." + app.backend();
+    const App::Setup& su = b == "x87soft" ? app.setup() : app.run_setup();
+    return (su.problems & (BTS_READY_NO_ENGINE | BTS_READY_ENGINE_MISSING) ? "engine." : "game_root.") + b;
+}
+
+// Under the toolbar while the project's backend (or x87-soft, which the Game View needs) is not set up, or the engines
+// could not start: what is wrong in one line (whole in a tooltip) and the ways to fix it.
 void setup_banner(App& app) {
-    const App::Setup& su = app.setup();
-    if (su.ready && app.session_error.empty()) return;
+    const std::string b = setup_backend(app);
+    if (b.empty() && app.session_error.empty()) return;
+    const App::Setup& su = b == "x87soft" ? app.setup() : app.run_setup();
     // The problems in the UI's language; the core's message (paths, setting keys) whole in the tooltip.
     std::string msg;
-    if (!su.ready) {
-        msg = tr("Not set up yet, so nothing can be simulated: ", "尚未设置完成，还不能模拟：");
+    if (b == "x87soft") {
+        // On a 2002 project that runs, x87-soft is still the Game View's.
+        msg = app.backend() == "x87soft" ? tr("Not set up yet, so nothing can be simulated: ", "尚未设置完成，还不能模拟：")
+                                         : tr("x87-soft is not set up, so the Game View has no picture: ",
+                                              "x87-soft 尚未设置完成，所以游戏画面没有图像：");
         if (su.problems & BTS_READY_NO_ENGINE) msg += tr("no x87-soft engine; ", "没有 x87-soft 引擎；");
         if (su.problems & BTS_READY_ENGINE_MISSING) msg += tr("the x87-soft engine file is missing; ", "x87-soft 引擎文件不存在；");
         if (su.problems & BTS_READY_NO_GAME_ROOT) msg += tr("no Ballance game folder; ", "没有 Ballance 游戏目录；");
         if (su.problems & BTS_READY_GAME_ROOT_BAD) msg += tr("the Ballance game folder fails the check; ", "Ballance 游戏目录未通过检查；");
         msg += tr("open the setup wizard.", "请打开设置向导。");
+    } else if (!b.empty()) {
+        msg = tr("The 2002 DLL backend is not set up, so this project cannot be simulated: ",
+                 "2002 DLL 后端尚未设置完成，这个工程还不能模拟：");
+        if (su.problems & BTS_READY_NO_ENGINE) msg += tr("no 2002 engine; ", "没有 2002 引擎；");
+        if (su.problems & BTS_READY_ENGINE_MISSING) msg += tr("the 2002 engine file is missing; ", "2002 引擎文件不存在；");
+        if (su.problems & BTS_READY_NO_GAME_ROOT) msg += tr("no game folder for 2002; ", "没有 2002 的游戏目录；");
+        if (su.problems & BTS_READY_GAME_ROOT_BAD)
+            msg += tr("the 2002 game folder fails the check (physics_RT.dll must be the 2002 file); ",
+                      "2002 游戏目录未通过检查（physics_RT.dll 必须是 2002 版文件）；");
+        msg += tr("set it in Settings or switch the backend to x87-soft.", "请在设置中设置，或把后端切换为 x87-soft。");
     } else {
         msg = tr("The engines could not start: ", "引擎无法启动：") + app.session_error;
     }
@@ -411,7 +435,7 @@ void setup_banner(App& app) {
                               msg.c_str(), nullptr, nullptr);
     ImGui::PopStyleColor();
     ImGui::Dummy(ImVec2(x1 - p.x, fh));
-    std::string whole = !su.ready ? su.message : app.session_error;
+    std::string whole = !b.empty() ? su.message : app.session_error;
     ui::tip(whole.c_str());
     ImGui::SameLine(right);
     setup_buttons(app, setup_row(app));

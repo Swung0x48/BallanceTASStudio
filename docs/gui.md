@@ -24,7 +24,7 @@ SDL needs the X11 and/or Wayland development packages at build time.
 | `FILE`, `--open FILE` | a project (`.btsproj`) or a record (`.tas`) to open; a `.tas` opens in a new in-memory project |
 | `--level N` | the level of a `.tas`, taken without asking. Without it the import dialog always asks (a `.tas` does not hold its level), preset to the level guessed from the file or folder name (`SR01…`, `HS05…`, `Level_3`) when there is one, else to 1. A `--screenshot` run takes a guessed level without asking unless `--ask-level 1` is given |
 | `--config-dir DIR` | the user settings and layout directory (default: the core's per-user config directory) |
-| `--engine EXE`, `--game-root DIR` | override the user settings `engine.<backend>` and `game_root.<backend>` for this run (the project's backend; `--game-root` also feeds the Game View) |
+| `--engine EXE`, `--game-root DIR` | override the user settings `engine.<backend>` and `game_root.<backend>` for this run, for the backend the run started with only: the backend of the project the command line opened (x87-soft without a file). After a switch to the other backend its settings (or its bundled engine) are used, and switching back uses the options again. `--game-root` also feeds the Game View, whatever backend it belongs to |
 | `--render-engine EXE` | the Game View's render engine (overrides the user setting `engine.render`) |
 | `--lang en\|zh` | UI language for this run |
 
@@ -217,10 +217,15 @@ A drag is one undo step: `bts_edit_begin` at the start, edits while dragging, `b
   arguments in both languages.
 - Fonts come from the system at run time (nothing is bundled): Segoe UI, Segoe UI Symbol and Consolas on Windows;
   Helvetica, Apple Symbols and Menlo on macOS; Noto Sans or DejaVu on Linux (the Debian / Ubuntu, Arch and Fedora
-  paths). When Chinese is chosen a CJK font is merged in: Microsoft YaHei on Windows; Hiragino Sans GB or STHeiti on
+  paths). A CJK font is merged in at start in either UI language, so a typed path or a record name with Chinese
+  characters reads in the English UI too: Microsoft YaHei on Windows; Hiragino Sans GB or STHeiti on
   macOS (PingFang is not in /System/Library/Fonts on recent macOS, so it is not tried); Noto Sans CJK (Fedora:
   `google-noto-sans-cjk-fonts`, not the variable `-vf` package) or WenQuanYi on Linux. Without one, Chinese text
-  shows as '?' and the log says so. The macOS and Fedora paths are untested.
+  shows as '?' and, when Chinese is chosen, the log says so. The macOS and Fedora paths are untested. The atlas
+  rasterises glyphs on first use, so the cost is the font file held in memory: on one Windows machine (Microsoft
+  YaHei, 19.7 MB) a `--screenshot` run with no record took 309-369 ms with it and 306-457 ms without (6 and 10 runs,
+  no difference beyond the noise), with a peak working set of 102.3-102.9 MB against 82.9-84.0 MB. So it is loaded at
+  start, not on first need.
 - The display scale is read at start, and again when the window moves to a display with another scale
   (`SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED`): sizes and font scale follow.
 
@@ -247,7 +252,13 @@ playing) and polls; neither call waits, and the main loop does not sleep while t
   Timeline, a frame key, Home / End) starts a new render engine; after "made no progress" (a hung engine) pressing
   play does too. A new record or an edit also starts one. With no render engine it gives the core's reason (the setting and the
   bundled path looked at), also inside the picture area, with the "Setup wizard…" and "Settings…" buttons (Settings
-  opens on the render engine row).
+  opens on the render engine row). The line wraps at the window's width (a reason that names a path is long); the
+  picture gets the height its lines leave.
+- The check against the session's trace starts again whenever the session changes (`bts_view_poll` is given the
+  session in use every frame; a backend switch or a restart opens a new one), so a verdict of one backend never stays
+  on the other's. A script's `picture` line waits for that check only while the record has a trace that can reach the
+  frame: with no session (the project's backend is not set up) or after a failed run it takes the picture as it is,
+  flagged UNCHECKED.
 - While the x87-soft setup has no Ballance game folder that passes the check (`App::setup()`), the view is not
   opened at all: a bundled render engine would start and fail for want of a game folder. The picture area says
   "Not set up" with the same two buttons (Settings on the game folder row).
@@ -418,9 +429,11 @@ English as the fallback.
 - The header names the record it applies to, a DEFAULTS or QUIRKS badge, Reset to defaults, and the last run's SR and
   TraceHash (the engine's, which covers only the ball: a quirk that changes something else leaves it equal).
 - Switches: one checkbox each, with the description below; the tooltip gives the id, the description and the basis.
-  A quirk that does not apply to the project's backend says so ("x87-soft only").
+  A quirk that does not apply to the project's backend says so ("x87-soft only") and is greyed: it cannot be ticked,
+  since a change would re-simulate with no effect. Its current value still shows.
 - Counts (display modes): a checkbox "use the default (18)"; unticked, a number field (committed when it loses focus
-  or on Enter, clamped to the range) and the presets 5, 18 and 28.
+  or on Enter, clamped to the range) and the presets 5, 18 and 28. Greyed like a switch on a backend it does not
+  apply to.
 - The ball-ball contact order (a record property, not a quirk) is shown with a button that opens Settings.
 - Always on: the locked quirks, ticked and disabled, each with its reason.
 - Every change is `bts_record_quirk_set`: one undo step (Ctrl+Z, labelled `quirk <id>`) that re-simulates the record
@@ -437,23 +450,39 @@ and an engine when none is bundled. Every decision comes from the core (docs/cor
 `bts_backend_ready`, `bts_engine_resolve`, `bts_game_check` and the probe; the GUI repeats none of those rules.
 
 **When it opens.** At start, after the command-line options are applied, the App asks `bts_backend_ready` whether
-the x87-soft backend can run (with `--engine` / `--game-root` when the project's backend is x87-soft, which it is at
-start). If not, the wizard opens before anything else, and a file named on the command line is opened when the wizard
+the x87-soft backend can run (with `--engine` / `--game-root`, which belong to no backend yet). If not, the wizard opens before anything else, and a file named on the command line is opened when the wizard
 closes (finished or left). A run that passes both `--engine` and `--game-root` never sees it (the launcher has set
 up the run itself), and neither does a complete configuration. There is no "first run" flag. It opens again from Edit →
 Setup wizard…, Help → Setup wizard…, the button at the top of Settings → User, the banner, and the Game View's
-message. The answer is cached in `App::setup()` and refreshed at start, by every `restart_session()` (which every
-change of an engine or game folder in Settings makes) and when the wizard closes, never per frame.
+message. The answer is cached in `App::setup()` (x87-soft, which the wizard and the Game View need) and
+`App::run_setup()` (the project's backend, the one simulations use; the same answer on x87-soft), refreshed at start,
+when a project opens, when the project's backend changes (toolbar, Settings, undo), by every `restart_session()` (which
+every change of an engine or game folder in Settings makes) and when the wizard closes, never per frame. For the 2002
+backend `bts_backend_ready` covers a missing `game_root.phys2002`, a missing engine, and a folder whose
+`physics_RT.dll` is not the 2002 file.
 
-**Left unfinished.** "Leave unfinished" (Cancel when the setup was already complete) closes it on any page. The
-main window then shows a red line under the toolbar: "Not set up yet, so nothing can be simulated:" and the problems
+**Left unfinished.** "Set up later" (稍后再设置; Cancel when the setup was already complete) closes it on any page.
+The main window then shows a red line under the toolbar: "Not set up yet, so nothing can be simulated:" and the problems
 in words (no x87-soft engine, the engine file missing, no Ballance game folder, the folder fails the check; the core's
 message, with paths and setting names, in its tooltip), with "Setup wizard…" and "Settings…" on the right (Settings
 opens on the row of the first problem, scrolled to it and lit for two seconds). The same line, with the core's error,
 shows when the engines of a session could not start (`App::session_error`). Nothing waits on the setup: the windows
-work, runs fail with that message, and the Game View stays closed.
+work and the Game View stays closed.
 
-**Pages** (the step list at the top names the pages of this opening; Back, Next, and Leave unfinished or Cancel at
+**A backend that is not set up is not run.** `App::simulate` only follows a record while the project's backend is not
+ready: no engine is started only to fail, the log has one warning per record ("not simulated: the backend … is not set
+up"), Records shows "failed" with the reason in its tooltip, and the toolbar says "Not set up". Once the setup is done
+(the wizard's Finish, a Settings change, a switch to a backend that is ready) `restart_session()` simulates the
+followed records, the record named on the command line included. A 2002 project that cannot run gets the same red line
+naming the 2002 problem ("The 2002 DLL backend is not set up, so this project cannot be simulated: no game folder for
+2002; …" or "the 2002 game folder fails the check (physics_RT.dll must be the 2002 file)"), and its Settings… button
+opens on the 2002 row (`game_root.phys2002`, or `engine.phys2002` when the engine is the problem). On a 2002 project
+that runs while the Game View has no game folder (no `--game-root`, and `game_root.x87soft` missing or failing), the
+line says the Game View has no picture. A run that fails after the check
+passed (the engine exits) shows "failed" with the core's error too, also before its first frame. The log line
+"starting engines, backend …" is written when the session opens; the engines come up with the first run.
+
+**Pages** (the step list at the top names the pages of this opening; Back, Next, and Set up later or Cancel at
 the bottom; Enter is Next when Next is enabled):
 
 1. Language: English or Chinese, applied at once. When the settings have no `language` and no `--lang` is given, the
@@ -482,15 +511,18 @@ the bottom; Enter is Next when Next is enabled):
    backend when it is ticked, all at once, polled once per UI frame (`setup::Probe`), so the window never freezes. Each
    shows the engine (bundled with its build id, from the settings, given on the command line, or chosen here), then
    "Loading level 1… N s", then a tick with the time to LOADED and the engine's build string, or a cross with the error,
-   the last lines of the engine's log and what to do. Check again reruns them. Finish is enabled when x87-soft passed;
-   the text says what Finish will save. A failed render probe does not block Finish.
+   the last lines of the engine's log and what to do. Check again reruns them. Finish is enabled when x87-soft passed
+   and the 2002 probe (when there is one) has ended; the text says what Finish will save, and that the 2002 folder is
+   not saved when its probe failed. A failed render or 2002 probe does not block Finish.
 
 Probes are never closed from a UI frame while running: leaving the page or the wizard cancels them, and a later poll
 closes the handle once the engine has ended (`bts_probe_close` would wait up to about 3 s for a loaded engine). A
-probe still running at exit is cancelled and closed by `~Probe`.
+probe still running at exit is cancelled and closed by `~Probe`; the window is hidden before any engine is closed at
+exit (probes, the session, the Game View), so that wait, when an engine is slow to exit after BYE, happens with no
+window on screen.
 
 **What Finish writes** (`bts_settings_set`, then `bts_settings_save`): `language`, `game_root.x87soft` (absolute,
-`/` separators), `game_root.phys2002` when the 2002 backend was ticked, and `engine.x87soft` / `engine.render` only
+`/` separators), `game_root.phys2002` when the 2002 backend was ticked and its probe passed, and `engine.x87soft` / `engine.render` only
 when the user chose an engine on the Engines page. It never writes a bundled engine's path: an empty engine setting
 means the bundled one. The command-line options the written values replace (`--game-root`, and `--engine` /
 `--render-engine` for a chosen engine) stop overriding them for the rest of the run, the engines restart, and the
@@ -506,14 +538,16 @@ folder has been made.
 
 **Settings → User.** The window opens on the User tab the first time in a run (and whenever a message opens it on a
 row); after that on the tab last chosen. The top line says whether x87-soft is set up, with the "Setup wizard…"
-button and, when not, the core's message. Every path row shows the value that is really used:
+button and, when not, the core's message; on a 2002 project a second line says whether its 2002 backend can run. An
+empty game folder or scratch folder row says "not set" once, in its field. Every path row shows the value that is really used:
 
 - The three engine rows: an empty field shows the resolved bundled engine's path greyed, and under it a "bundled" mark
   with the build id (the path in a tooltip); with no bundled engine, "not set, and no bundled engine at <path>". A
   set path shows found or not found.
 - The Ballance game folder rows (x87-soft, 2002): under the field the core's check of that folder (run off the UI
   thread): "a Ballance game folder", or the required items missing or different.
-- A row a command-line option overrides in this run (`--engine` and `--game-root` on the project backend's rows,
+- A row a command-line option overrides in this run (`--engine` and `--game-root` on the rows of the backend they
+  belong to,
   `--render-engine` on the render engine row) first shows the option's value greyed with a "given on the command line"
   mark and its own status, then the line "This run uses the value of --engine. The setting below takes effect in a run
   started without it.", then the setting's field as usual.
@@ -621,6 +655,16 @@ The smoke check is a set of screenshot runs on reference records with the real e
   wizard); `--engine` with `--game-root` (no wizard); leaving it unfinished (the banner and the Game View's message),
   then the banner's Settings… (the engine row lit); Settings with `--engine`, `--render-engine`, `--game-root` and with
   the bundle; 1280 × 800 and `--scale 1.5`;
+- the 2002 backend: a 2002 project with no `game_root.phys2002` and with a changed `physics_RT.dll` (the red line
+  naming the 2002 problem, Records "failed" with the reason in its tooltip, English and Chinese, Settings… opening on
+  the 2002 row, no engine started), and with both set (EXACT, TraceHash 9457cc005e379549 for SR01); the toolbar switch
+  in both orders (x87-soft → 2002 → x87-soft and 2002 → x87-soft → 2002: three EXACT pictures each, no DIFFERS FROM
+  TRACE); `--engine` / `--game-root` for x87-soft with an empty config, then 2002 (its problem, not x87-soft's, on the
+  red line; the Game View stays) and back (runs again), and the same options for 2002 on a 2002 project, then
+  x87-soft; the Accuracy window on 2002 (the x87-soft-only quirks greyed); "Set up later" with SR01 on the command line
+  (one warning, no engine, no ERROR line), then the wizard finished (SR01 simulated, EXACT); a Chinese path typed in
+  the English wizard; a 2002 probe that fails (an x87-soft engine set as `engine.phys2002`) and Finish (no
+  `game_root.phys2002` written); the Game View's long status line at 1000 × 800 (wrapped);
 - the change-rate dialog: the engines stay idle behind it (no STALE badge, no run status); after Cancel the project
   is not modified and there is nothing to undo.
 

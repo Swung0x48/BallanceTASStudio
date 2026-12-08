@@ -64,12 +64,14 @@ std::string colour_hex(uint32_t rgb);  // "#e0a030"
 constexpr int kRates[] = {66, 132, 264, 396, 528};
 
 // Called by the shell only. setup: the UI and mono fonts and the look at a display scale; set_scale: the look again
-// at another scale (sizes and font scale), between frames. set_chinese loads a CJK system font on first use; call it
-// between frames (before ImGui::NewFrame). Returns false when no CJK font was found (the text then shows '?' for
-// Chinese glyphs, and the UI stays usable).
+// at another scale (sizes and font scale), between frames. setup also merges a CJK system font when one exists, in
+// every UI language, so a typed path or a record name with Chinese characters is readable in the English UI too.
+// set_chinese switches the language between frames (before ImGui::NewFrame) and returns false when no CJK font was
+// found (Chinese glyphs then show as '?', and the UI stays usable). cjk(): a CJK font is loaded.
 void setup(float scale);
 void set_scale(float scale);
 bool set_chinese(bool on);
+bool cjk();
 
 // A small coloured label ("EXACT", "POSED", ...).
 void badge(const char* text, uint32_t fg, uint32_t bg);

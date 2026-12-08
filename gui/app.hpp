@@ -32,8 +32,8 @@ struct Selection {
 
 struct AppOptions {
     SDL_Window* window = nullptr;  // parent of the file dialogs
-    std::string engine;            // overrides the user setting engine.<backend> ("" = use the setting)
-    std::string game_root;         // overrides game_root.<backend>
+    std::string engine;            // overrides the user setting engine.<backend> ("" = use the setting), for the
+    std::string game_root;         // backend the run started with only (App::engine_override); game_root.<backend>
     std::string render_engine;     // overrides the user setting engine.render (the Game View)
     bool ask_level = true;         // importing a .tas always asks for its level (false: a --screenshot run takes
                                    // a level guessed from the name without asking)
@@ -125,13 +125,17 @@ struct App {
     void undo();
     void redo();
 
-    // Simulation. simulate() opens the session if needed and follows the record's edits from then on.
+    // Simulation. simulate() opens the session if needed and follows the record's edits from then on. While the
+    // project's backend is not set up (run_setup()) it only follows the record: no engine is started only to fail, and
+    // restart_session() simulates it once the setup is done.
     void simulate(bts_record_id id);
     void simulate_all();
     void cancel(bts_record_id id);
     // Closes the session (its traces and levels go with it) and opens a new one with the current settings, then
     // simulates the followed records again. Call it after changing the backend, an engine, a game root or the pool.
     void restart_session();
+    // The record is followed but not simulated because the project's backend is not set up (Records: "failed").
+    bool blocked(bts_record_id id) const;
     bool busy();                     // a run is running or due
     std::string status();            // the toolbar's run status ("" when idle)
 
@@ -166,15 +170,25 @@ struct App {
     std::vector<std::string> focus;
 
     // ---- Setup (docs/gui.md, "Setup wizard") -------------------------------------------------------------------------
-    // Whether the x87-soft backend can run with the command-line options and the user settings (bts_backend_ready), as
-    // last refreshed: at start, by restart_session() and when the wizard closes. Never per frame.
+    // Whether a backend can run with the command-line options and the user settings (bts_backend_ready), as last
+    // refreshed: at start, when a project opens, when the project's backend changes, by restart_session() and when the
+    // wizard closes. Never per frame. setup(): the x87-soft backend (the wizard and the Game View need it whatever the
+    // project's backend); run_setup(): the project's backend, the one simulate() runs (the same as setup() for x87-soft).
     struct Setup {
         bool ready = false;
         uint32_t problems = 0;  // bts_ready_problem bits
         std::string message;    // one line per problem ("" when ready)
     };
     const Setup& setup() const { return setup_; }
+    const Setup& run_setup() const { return run_setup_; }
     void refresh_setup();
+    // --engine and --game-root belong to the backend the run started with: the project's backend once the file named
+    // on the command line is open (bind_overrides; x87-soft without a file), or at the first simulate() if that comes
+    // first. For the other backend these give "", so its settings (or the bundled engine) are used: an x87-soft engine
+    // given on the command line is never handed to the 2002 backend. The Game View takes --game-root either way.
+    void bind_overrides();
+    std::string engine_override(const std::string& backend) const;
+    std::string game_root_override(const std::string& backend) const;
     setup::Wizard wizard;
     // The wizard wrote these settings: the command-line options that override them stop doing so in this run.
     void drop_overrides(bool engine, bool game_root, bool render_engine);
@@ -188,7 +202,9 @@ struct App {
 
 private:
     AppOptions opt_;
-    Setup setup_;
+    Setup setup_, run_setup_;
+    std::string setup_backend_;      // the backend run_setup_ is for
+    std::string override_backend_;   // the backend --engine / --game-root belong to ("" = not bound yet)
     std::string session_backend_;
     std::set<bts_record_id> followed_;
     std::map<bts_record_id, double> run_start_;
@@ -208,6 +224,7 @@ private:
     std::map<int, PathFn> dialogs_;
     int next_dialog_ = 1;
 
+    Setup ready(const std::string& backend) const;
     bool open_session();
     void close_session();
     void drop_comparisons(bool all);  // all, or those no window asked for in the last few seconds
