@@ -340,7 +340,10 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
 - **Processes.** Each render engine is an `Engine` (the session's client: HELLO, LOAD with the record's level, quirks
   and ball order, a live RUN) plus a view block, started with `--render WxH --view-shm NAME`. They are paced by the
   view, so they have no stall timeout; they are stopped by quit, BYE and their handle. Instead the view fails the
-  exact engine when its frame has not moved for 60 s while it owes frames (a driver or display server that hangs). At most three live at once:
+  exact engine when it owes frames (its input runs past the next frame and no DONE came) and its frame has not moved
+  for 60 s of polling (`hang_timeout_ms`; a driver or display server that hangs). The clock runs only while frames are
+  owed, so an engine waiting at its target for any time is not hung, and each poll adds at most 1 s, so a view that
+  was not polled (a hidden tab, a suspended machine) is not failed for the gap. At most three live at once:
   the exact engine, a booted spare (launched once the exact engine has delivered, used by the next restart) and a
   poser.
 - **A target** (record, frame, `BTS_VIEW_FOLLOW` while playing). Never waits.
@@ -372,7 +375,9 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   after the run's end; the picture is the last frame's, or none when that replay gave none), `FAILED` with the reason:
   the engine's own when it gave one in the view block, else the core's error and the engine log's last `render:` line
   (or its last line: an engine without the picture mode stops at `--view-shm` with "unknown arguments"). A new record
-  or version retries.
+  or version retries, and so does the next seek (a target change without `BTS_VIEW_FOLLOW`); after a hang any target
+  change retries, playback included (a retry can fail again only after another 60 s). The failed engine is retired,
+  not turned into the poser.
   `last_seek_ms` is the wall time from the last target change to its exact picture.
 - `bts_view_records` gives the current render run's trace records (tests and checks).
 

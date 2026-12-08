@@ -642,6 +642,8 @@ typedef struct bts_view_options {
     int32_t preview;             /* 0 = posed previews while an exact picture is on its way (default), -1 = none */
     int32_t cache;               /* exact pictures kept for going back to them; 0 = 16 */
     int32_t load_timeout_ms;     /* launch, HELLO and LOAD; 0 = 120000 */
+    int32_t hang_timeout_ms;     /* the exact engine fails when it owes frames and has not moved for this long of
+                                    polling (each poll counts at most 1 s); 0 = 60000 */
 } bts_view_options;
 
 enum bts_view_target_flags {
@@ -655,7 +657,8 @@ enum bts_view_state {
     BTS_VIEW_READY = 3,          /* the picture is the target's exact one */
     BTS_VIEW_PAST_END = 4,       /* the target lies after the run's end (LevelFinish or GameOver): the picture is the
                                     run's last frame (flagged OLD), or none if that replay gave none */
-    BTS_VIEW_FAILED = 5          /* the render engine failed; message says why. A new record or version retries */
+    BTS_VIEW_FAILED = 5          /* the render engine failed; message says why. A new record or version retries, and
+                                    so does a seek (any move of the target after a hang) */
 };
 
 enum bts_view_picture_flags {

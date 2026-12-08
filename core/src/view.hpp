@@ -20,6 +20,7 @@ struct ViewSpec {
     bool spare = true;    // keep a booted engine for the next restart
     bool preview = true;  // posed previews while the exact picture is on its way
     int cache = 16;       // exact pictures kept by frame
+    int hang_ms = 60000;  // the exact engine owes frames and has not moved for this long of polling: it failed
 };
 
 // One render engine process and its view block (bts_proto.h).
@@ -100,13 +101,15 @@ private:
     uint64_t serial_ = 0;
 
     bool failed_ = false;
+    bool hung_ = false;  // failed_ by the hang check (any move of the target retries)
     std::string message_, build_, mismatch_field_;
     int64_t checked_ = 0, mismatch_frame_ = -1;
     int64_t covered_ = 0;  // frames of the session's trace of this version
     uint64_t checked_version_ = 0;
     Clock::time_point target_at_{};
-    int64_t progress_frame_ = -2;  // the exact engine's frame when it last moved
-    Clock::time_point progress_at_{};
+    int64_t progress_frame_ = -2;     // the exact engine's frame when it last moved
+    Clock::duration stalled_{};       // polling time since then while it owed frames (each poll counts at most 1 s)
+    Clock::time_point last_poll_{};
     double last_seek_ms_ = -1;
     uint64_t beat_ = 0;
 };

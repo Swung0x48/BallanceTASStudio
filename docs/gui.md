@@ -243,7 +243,9 @@ playing) and polls; neither call waits, and the main loop does not sleep while t
   960 x 720). There is no other shape.
 - The status line under the picture: starting, replaying to frame N with the percentage, the frame and the time its
   picture took, playing, past the run's end (with the run's last frame shown, OTHER FRAME, and its number in the
-  line), or the failure with its reason. With no render engine it gives the core's reason (the setting and the
+  line), or the failure with its reason. After a failure the next seek (a click or drag on the scrub bar or the
+  Timeline, a frame key, Home / End) starts a new render engine; after "made no progress" (a hung engine) pressing
+  play does too. A new record or an edit also starts one. With no render engine it gives the core's reason (the setting and the
   bundled path looked at), also inside the picture area, with the "Setup wizard…" and "Settings…" buttons (Settings
   opens on the render engine row).
 - While the x87-soft setup has no Ballance game folder that passes the check (`App::setup()`), the view is not

@@ -814,6 +814,7 @@ BTS_API bts_status bts_view_open(const bts_view_options* o, bts_view** out) {
         spec.spare = opt.spare >= 0;
         spec.preview = opt.preview >= 0;
         if (opt.cache > 0) spec.cache = opt.cache;
+        if (opt.hang_timeout_ms > 0) spec.hang_ms = opt.hang_timeout_ms;
         std::error_code ec;
         fs::create_directories(spec.engine.scratch_dir, ec);
         *out = new bts_view(std::move(spec));

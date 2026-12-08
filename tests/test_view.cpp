@@ -16,7 +16,8 @@ struct ViewHarness {
     std::string scratch = u8(test_dir() / "scratch");
 
     // keys_up_from >= 0: the up key held from that frame, so the ball reaches the fake engine's finish (LevelFinish).
-    explicit ViewHarness(std::vector<std::string> view_args = {}, int64_t keys_up_from = -1) {
+    // hang_ms > 0: the view's hang timeout (bts_view_options.hang_timeout_ms).
+    explicit ViewHarness(std::vector<std::string> view_args = {}, int64_t keys_up_from = -1, int32_t hang_ms = 0) {
         REQUIRE_OK(bts_project_new(&p));
         bts_session_options so{sizeof so};
         so.engine_path = BTS_FAKE_ENGINE;
@@ -36,6 +37,7 @@ struct ViewHarness {
         vo.preview = -1;  // the fake engine does not pose
         vo.engine_args = argv.data();
         vo.engine_arg_count = int32_t(argv.size());
+        vo.hang_timeout_ms = hang_ms;
         REQUIRE_OK(bts_view_open(&vo, &v));
     }
     ~ViewHarness() {
@@ -49,6 +51,11 @@ struct ViewHarness {
         REQUIRE_OK(bts_session_poll(s, n, 64, &count));
         st.struct_size = sizeof st;
         REQUIRE_OK(bts_view_poll(v, s, &st));
+    }
+    // Polls for ms of wall time.
+    void idle(int ms) {
+        auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        for (poll(); std::chrono::steady_clock::now() < end; poll()) bts_session_wait(s, 5);
     }
     void until(const std::function<bool()>& pred) {
         auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
@@ -150,6 +157,44 @@ TEST_CASE("view: a target past the run's end shows the run's last frame") {
     CHECK(h.st.frame == last);
     CHECK(h.st.rgba[0] == uint8_t(last));
     CHECK(h.st.mismatch_frame == -1);  // checked against the session's trace, camera_dir included
+}
+
+// The GUI's fault: an engine that waits at its target owes nothing, so a pause longer than the hang timeout followed
+// by a step, a short seek forward or playback is not a hang (it failed at once: the clock ran from the last frame
+// played, not from the moment frames were owed).
+TEST_CASE("view: a pause longer than the hang timeout is not a hang") {
+    ViewHarness h({}, -1, 1000);
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(100);
+    h.idle(1600);
+    CHECK(h.st.state == BTS_VIEW_READY);
+    h.exact(101);  // a step forward
+    h.idle(1600);
+    h.exact(150);  // a short seek forward
+    h.idle(1600);
+    for (int64_t f = 151; f <= 160; ++f) {  // playback
+        REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, f, BTS_VIEW_FOLLOW));
+        h.poll();
+        REQUIRE(h.st.state != BTS_VIEW_FAILED);
+    }
+    h.exact(160);
+}
+
+TEST_CASE("view: a hung render engine fails, and a seek starts it again") {
+    ViewHarness h({"--hang-at", "500"}, -1, 1000);  // the fake render engine stops answering before frame 500
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, 800, 0));
+    h.until([&] { return h.st.state == BTS_VIEW_FAILED; });
+    CHECK(h.st.engine_frame == 499);
+    CHECK(std::string(h.st.message).find("made no progress for 1 s (at frame 499)") != std::string::npos);
+    h.exact(300);  // a seek: a new engine, which plays to 300
+    // Playback after a hang retries too (once per hang: the retry fails again only after the timeout).
+    REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, 700, 0));
+    h.until([&] { return h.st.state == BTS_VIEW_FAILED; });
+    REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, 301, BTS_VIEW_FOLLOW));
+    // (while following, the newest picture within 64 frames, 300, stands in until 301's comes)
+    h.until([&] { return (h.st.state == BTS_VIEW_READY && h.st.frame == 301) || h.st.state == BTS_VIEW_FAILED; });
+    CHECK(h.st.state == BTS_VIEW_READY);
 }
 
 TEST_CASE("view: the picture is 4:3") {

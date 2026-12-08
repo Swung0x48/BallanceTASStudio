@@ -29,7 +29,8 @@ constexpr int64_t kInputHeadroom = 16384;
 // During playback the picture may lag the playhead by this many frames and still count as the current one (the engine
 // draws the target it was given while the playhead moves on: 2-3 frames at 264 fps).
 constexpr int64_t kFollowLag = 64;
-constexpr int kHangMs = 60000;
+// The most one poll adds to the stall clock (the GUI polls every UI frame, at least every 100 ms).
+constexpr int kHangPollMs = 1000;
 
 // "bts-engine x87soft bts-render-ba5ba279-b4f7dde3" -> "ba5ba279": the BallanceMMO commit of a HELLO build string.
 std::string commit_of(const std::string& build) {
@@ -131,7 +132,8 @@ void bts_view::start(int64_t frame) {
     exact_->run_given = true;
     exact_->version = version_;
     progress_frame_ = -2;
-    progress_at_ = Clock::now();
+    stalled_ = Clock::duration::zero();
+    last_poll_ = Clock::now();
     exact_->released = n;
     checked_ = 0;
     want_preview_ = spec_.preview;
@@ -188,7 +190,7 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
         frames_ = r.frames;
         end_ = -1;
         end_tried_ = false;
-        failed_ = false;
+        failed_ = hung_ = false;
         message_.clear();
         mismatch_frame_ = -1;
         mismatch_field_.clear();
@@ -201,6 +203,15 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
     target_at_ = Clock::now();
     note_end();
     frame = drawn_target();  // past the run's end (LevelFinish or GameOver, once known): its last frame
+    // A failed engine is tried again by the next move of the target: a hung one by any move (a retry fails again only
+    // after another hang_ms), another failure by a seek, not by playback (it would start an engine per UI frame).
+    if (failed_ && (hung_ || !follow_)) {
+        failed_ = hung_ = false;
+        message_.clear();
+        retire(std::move(exact_));  // not the poser: its state is not trusted
+        start(frame);
+        return;
+    }
     if (failed_ || cache_.count(frame)) return;
     if (!exact_ || exact_->done) {
         start(frame);
@@ -355,14 +366,25 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
             failed_ = true;
             message_ = failure_text(*exact_);
         }
-        // A hung exact engine (a driver or a display server that never returns): no new frame for kHangMs while it
-        // owes some. The poser is exempt (it never finishes its frame).
-        if (played != progress_frame_) progress_frame_ = played, progress_at_ = Clock::now();
-        else if (!failed_ && !exact_->done && exact_->released > played + 1 &&
-                 Clock::now() - progress_at_ > std::chrono::milliseconds(kHangMs)) {
+        // A hung exact engine (a driver or a display server that never returns): no new frame for hang_ms of polls
+        // while it owes some. The clock runs only while frames are owed (an engine waiting at its target owes none, so
+        // a pause of any length is not a stall), and a poll counts at most kHangPollMs (a view not polled - a hidden
+        // tab, a suspended machine - gave the engine no chance to be seen moving). The poser is exempt (it never
+        // finishes its frame).
+        const auto now = Clock::now();
+        const bool owed = !exact_->done && exact_->released > played + 1;
+        if (played != progress_frame_ || !owed) {
+            progress_frame_ = played;
+            stalled_ = Clock::duration::zero();
+        } else {
+            stalled_ += std::min<Clock::duration>(now - last_poll_, std::chrono::milliseconds(kHangPollMs));
+        }
+        last_poll_ = now;
+        if (!failed_ && owed && stalled_ > std::chrono::milliseconds(spec_.hang_ms)) {
             failed_ = true;
-            message_ = "the render engine made no progress for " + std::to_string(kHangMs / 1000) + " s (at frame " +
-                       std::to_string(played) + ")";
+            hung_ = true;
+            message_ = "the render engine made no progress for " + std::to_string(spec_.hang_ms / 1000) +
+                       " s (at frame " + std::to_string(played) + ")";
         }
         // The target passed without its picture (it was moved while the engine played it): replay to it.
         note_end();
