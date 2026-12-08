@@ -13,18 +13,18 @@ const QuirkDef kQuirks[] = {
       "",
       "Removes the first Set Position of the three Ball_Explosion scripts before the level loads, so the old ball's "
       "pieces are never physicalized, as TASSupport's legacy mode does.",
-      "SimTool --tas's default (TASSupport::OnLoadScript); the 37 reference records pass with it."},
+      "On is what TASSupport does when a level loads; the 37 reference records pass with it."},
      &Quirks::legacy_edit},
     {{"reset_precision", "Per-level x87 precision reset", "每关重置 x87 精度", BTS_QUIRK_SWITCH, 0, 0, 1, 0,
       kSoft | k2002, "",
       "Resets the x87 model to 24-bit precision at every level load, as BallanceMMO's hosts do.",
-      "Off is the 2002 game: 24 bits until the process's first hull, then 64 (BallanceMMO TASX); a TAS replay needs "
+      "Off is the 2002 game: 24 bits until the process's first hull, then 64; a TAS replay needs "
       "it off."},
      &Quirks::reset_precision},
     {{"orig_random", "Original Random blocks", "原版 Random 块", BTS_QUIRK_SWITCH, 0, 0, 1, 0, kSoft, "",
       "Keeps the engine's own Random blocks in the trafo explosion scripts instead of BallanceMMO's deterministic "
       "one; the 2002 backend always keeps them.",
-      "Off is SimTool --tas's default (BallanceMMO design 9.10); the 37 reference records pass with it."},
+      "Off is the default; the 37 reference records pass with it."},
      &Quirks::orig_random},
     {{"extra_x87", "Score ball x87 arithmetic", "分数小球 x87 运算", BTS_QUIRK_SWITCH, 1, 0, 1, 0, kSoft | k2002, "",
       "TT Extra (the score ball's six small balls) computes as the 2002 TT_Gravity_RT.dll's x87 code, with an Intel "
@@ -60,7 +60,7 @@ const QuirkDef kQuirks[] = {
     {{"crt_seed", "Fixed rand() seed", "固定 rand() 种子", BTS_QUIRK_SWITCH, 1, 0, 1, 1, kSoft | k2002,
       "Retail seeds rand() with the clock, which no run can repeat.",
       "Seeds the C runtime's rand() with 1 after the engine starts.",
-      "The ball does not depend on rand(); decorations do (design 8.1)."},
+      "The ball does not depend on rand(); decorations do."},
      nullptr},
 };
 

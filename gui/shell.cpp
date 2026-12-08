@@ -209,7 +209,7 @@ void menu_bar(App& app) {
     }
     if (ImGui::BeginMenu(tr("Retail", "原版游戏"))) {
         ImGui::BeginDisabled();
-        ImGui::MenuItem(tr("Play in retail (phase 3)", "在原版游戏中播放（第 3 阶段）"));
+        ImGui::MenuItem(tr("Play in the original game (not available yet)", "在原版游戏中播放（尚未提供）"));
         ImGui::EndDisabled();
         ImGui::EndMenu();
     }
@@ -269,7 +269,7 @@ void toolbar(App& app) {
     ImGui::BeginDisabled();
     ui::toggle_button(tr("Retail", "原版"), false, ui::Toggle::segment);
     ImGui::EndDisabled();
-    ui::tip(tr("Retail playback comes in phase 3.", "原版游戏播放在第 3 阶段实现。"));
+    ui::tip(tr("Playback in the original game is not available yet.", "在原版游戏中播放尚未提供。"));
     ImGui::PopStyleVar();
     ImGui::SameLine(0, em);
 

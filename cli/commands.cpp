@@ -972,10 +972,10 @@ yyjson_mut_val* cmd_not_available(const char* what) {
     throw Error{"not_available", std::string(what) + " is not available yet", kExitNotAvailable};
 }
 yyjson_mut_val* cmd_render(Context&, const Args&, Out&) {
-    return cmd_not_available("render (headless frame rendering, phase 2)");
+    return cmd_not_available("render (headless frame rendering)");
 }
 yyjson_mut_val* cmd_retail(Context&, const Args&, Out&) {
-    return cmd_not_available("retail (playback in the retail game, phase 3)");
+    return cmd_not_available("retail (playback in the original game)");
 }
 
 yyjson_mut_val* cmd_channels(Context&, const Args& a, Out& out) {
@@ -1529,8 +1529,8 @@ const char* help_text() {
                 [--rate A:B 264 [--keep-time]] [-o out.tas]      (no -o: the input file is rewritten)
   btstudio compare <ref.tas> <other.tas> --level N [--splits] [--delta-curve OUT.csv]
   btstudio map <file.tas> --level N --png OUT [--colour CHANNEL] [--width PX]
-  btstudio render ...            not available yet (phase 2)
-  btstudio retail ...            not available yet (phase 3)
+  btstudio render ...            not available yet
+  btstudio retail ...            not available yet
   btstudio project new|show|add|remove|record|setting|marker-add|marker-remove FILE.btsproj ...
   btstudio channels              trace channel names
   btstudio quirks                the engine's accuracy switches; set one with --<id> VALUE on any command

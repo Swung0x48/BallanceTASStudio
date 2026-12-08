@@ -257,8 +257,8 @@ void project_tab(App& app) {
         }
         ImGui::SameLine();
         ImGui::TextColored(ui::col::vec(ui::col::dim), tr("for %s", "用于 %s"), cur.name);
-        ui::note(tr("The order of ball-ball contact pairs (design 8.1). Changing it re-simulates the record (undoable).",
-                    "球与球接触对的顺序（设计 8.1）。修改后会重新模拟该记录（可撤销）。"));
+        ui::note(tr("The order of ball-ball contact pairs. Changing it re-simulates the record (undoable).",
+                    "球与球接触对的顺序。修改后会重新模拟该记录（可撤销）。"));
     }
 
     heading(tr("Route colour", "路线着色"));
@@ -360,9 +360,8 @@ void user_tab(App& app) {
         ImGui::EndTable();
     }
     if (restart) app.restart_session();
-    ui::note(tr("A change of an engine, a game folder, the processes or the scratch folder restarts the engines. "
-                "The trace cache is not written yet (docs/core.md).",
-                "修改引擎、游戏目录、进程数或临时目录会重启引擎。轨迹缓存尚未实现（docs/core.md）。"));
+    ui::note(tr("A change of an engine, a game folder, the processes or the scratch folder restarts the engines.",
+                "修改引擎、游戏目录、进程数或临时目录会重启引擎。"));
 
     heading(tr("Key bindings", "快捷键"));
     if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {

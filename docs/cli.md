@@ -13,8 +13,8 @@ btstudio edit <file.tas> [--set-keys A:B up=1,shift=0] [--insert AT:COUNT] [--de
               [--rate A:B 264 [--keep-time]] [-o out.tas]
 btstudio compare <ref.tas> <other.tas> --level N [--splits] [--delta-curve OUT.csv]
 btstudio map <file.tas> --level N --png OUT [--colour CHANNEL] [--width PX]
-btstudio render ...        not available yet (phase 2)
-btstudio retail ...        not available yet (phase 3)
+btstudio render ...        not available yet
+btstudio retail ...        not available yet
 btstudio project <sub> FILE.btsproj ...
 btstudio channels
 btstudio quirks

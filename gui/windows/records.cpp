@@ -163,10 +163,10 @@ void row(App& app, const bts_record_info& r) {
     else ImGui::TextDisabled("-");
     ui::pop_font();
     if (has) ui::tip(tr("Headless HS: points + lives × life bonus + level bonus (100 × level). Small score balls still "
-                        "flying at the finish (20 each) are not counted; only a retail run gives the final HS "
-                        "(design 8.6).",
+                        "flying at the finish (20 each) are not counted; only a run in the original game gives the "
+                        "final HS.",
                         "无头 HS：分数 + 生命 × 生命奖励 + 关卡奖励（关卡号 × 100）。过关时还在飞的分数小球"
-                        "（每个 20 分）没有计入，只有原版游戏运行给出最终 HS（设计 8.6）。"));
+                        "（每个 20 分）没有计入，只有在原版游戏中运行才能得到最终 HS。"));
     ImGui::PopID();
 }
 

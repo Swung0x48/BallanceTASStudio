@@ -119,9 +119,9 @@ void header(App& app) {
     else ui::badge(tr("PREVIEW", "预览"), ui::col::warn, ui::col::warn_bg);
     ui::tip(tr("Exact: the render engine simulated and drew this frame. Preview: the ball and the camera were set from "
                "the trace on another frame's level while the engine replays; moving bodies, the HUD and effects are "
-               "that frame's (design 10.3). Other frame: the last picture, until this frame's arrives.",
+               "that frame's. Other frame: the last picture, until this frame's arrives.",
                "精确：渲染引擎模拟并绘制了这一帧。预览：引擎重放期间，在另一帧的关卡状态上按轨迹放置球和视角；"
-               "移动物体、HUD 和特效属于那一帧（设计 10.3）。其他帧：在这一帧的画面到达之前显示上一张画面。"));
+               "移动物体、HUD 和特效属于那一帧。其他帧：在这一帧的画面到达之前显示上一张画面。"));
     if (have && (g.flags & BTS_VIEW_MISMATCH)) {
         ImGui::SameLine();
         ui::badge(tr("DIFFERS FROM TRACE", "与轨迹不符"), ui::col::error, ui::col::error_bg);
@@ -166,7 +166,7 @@ void header(App& app) {
 std::string status_line(App& app, uint32_t* colour) {
     char t[512];
     *colour = ui::col::dim;
-    if (g.source == Source::retail) return tr("Retail playback comes in phase 3.", "原版游戏播放在第 3 阶段实现。");
+    if (g.source == Source::retail) return tr("Playback in the original game is not available yet.", "在原版游戏中播放尚未提供。");
     if (no_game_folder(app)) {
         *colour = ui::col::error;
         return tr("Not set up: no Ballance game folder that passes the check.", "尚未设置：没有通过检查的 Ballance 游戏目录。");

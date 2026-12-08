@@ -26,11 +26,11 @@ struct ZhText {
 };
 const ZhText kZh[] = {
     {"legacy_edit", "关卡加载前移除三个 Ball_Explosion 脚本的第一个 Set Position，旧球的碎片不再物理化，与 TASSupport 的旧版模式相同。",
-     "SimTool --tas 的默认值（TASSupport::OnLoadScript）；37 个参考记录在此设置下通过。", ""},
+     "打开即 TASSupport 在关卡加载时的做法；37 个参考记录在此设置下通过。", ""},
     {"reset_precision", "每次加载关卡时把 x87 模型重置为 24 位精度，与 BallanceMMO 的主机相同。",
-     "关闭即 2002 原版：进程第一次建立凸包前为 24 位，之后为 64 位（BallanceMMO TASX）；TAS 回放需要关闭。", ""},
+     "关闭即 2002 原版：进程第一次建立凸包前为 24 位，之后为 64 位；TAS 回放需要关闭。", ""},
     {"orig_random", "变球器爆炸脚本保留引擎自己的 Random 块，而不是 BallanceMMO 的确定性版本；2002 后端总是保留。",
-     "关闭是 SimTool --tas 的默认值（BallanceMMO 设计 9.10）；37 个参考记录在此设置下通过。", ""},
+     "关闭是默认值；37 个参考记录在此设置下通过。", ""},
     {"extra_x87", "TT Extra（分数球的六个小球）按 2002 TT_Gravity_RT.dll 的 x87 代码计算，轨道轴用 Intel CPU 的 rsqrtss；关闭则用 Ballanced 的 float 代码。",
      "用 capstone 读过 DLL 的代码；打开时 32/32 个判定记录的 ExtraPoint 事件与原版相同，关闭时 13/32。假设：原版机器是 Intel CPU。", ""},
     {"default_mat", "合成加载时由渲染管理器创建 Default Mat；关闭则在第一次需要它的绘制时才创建（不绘制的引擎永远不创建）。",
@@ -43,7 +43,7 @@ const ZhText kZh[] = {
     {"phys2002_bounded_read", "2002 physics_RT.dll 的 Physicalize（在 RVA 0x28E1 打补丁）只读纸球旧版局部变量 2 的前 4 字节。",
      "有了它，SR09 在全部 18 246 行上与原版相同，包括纸球重生之后。",
      "关闭会让 2002 DLL 在第 9 关第一次纸球重生时崩溃。"},
-    {"crt_seed", "引擎启动后用 1 作为 C 运行库 rand() 的种子。", "球不依赖 rand()；装饰物依赖（设计 8.1）。",
+    {"crt_seed", "引擎启动后用 1 作为 C 运行库 rand() 的种子。", "球不依赖 rand()；装饰物依赖。",
      "原版用时钟作为 rand() 的种子，任何运行都无法重复。"},
 };
 
@@ -312,8 +312,8 @@ void win::accuracy(App& app) {
     ui::pop_font();
     ImGui::SameLine();
     if (ImGui::Button(tr("Change in Settings…", "在设置中修改…"))) shell::open_window(app, "settings");
-    ui::note(tr("A record property (design 8.1): set in Settings; a change is one undo step.",
-                "记录属性（设计 8.1）：在设置中修改；每次修改是一步撤销。"));
+    ui::note(tr("A property of the record: set in Settings; a change is one undo step.",
+                "这是记录的属性：在设置中修改；每次修改是一步撤销。"));
 
     heading(tr("Always on", "始终打开"));
     for (const bts_quirk_info& q : quirks()) {
