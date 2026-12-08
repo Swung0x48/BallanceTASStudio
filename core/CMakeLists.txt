@@ -3,12 +3,14 @@ add_library(btstudio SHARED
         src/common.cpp
         src/compare.cpp
         src/engine.cpp
+        src/hash.cpp
         src/level.cpp
         src/map.cpp
         src/project.cpp
         src/quirks.cpp
         src/session.cpp
         src/settings.cpp
+        src/setup.cpp
         src/tas.cpp
         src/trace.cpp
         src/view.cpp)

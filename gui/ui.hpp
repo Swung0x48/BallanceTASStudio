@@ -79,10 +79,12 @@ void note(const char* text);
 void tip(const char* text);
 
 // Vector icons, drawn with the draw list so they never depend on a font's glyphs.
-enum class Icon { to_start, prev, play, pause, next, to_end, up, down, left, right };
+enum class Icon { to_start, prev, play, pause, next, to_end, up, down, left, right, tick, cross };
 void draw_icon(ImDrawList* dl, Icon icon, ImVec2 centre, float size, ImU32 colour);
 // A square button with an icon. accent = the amber primary style.
 bool icon_button(const char* id, Icon icon, bool accent = false, float width = 0.0f);
+// A green tick or a red cross as wide as a text line, on the text line (checks: the setup wizard, Settings).
+void mark(bool ok);
 
 // A button that shows an on / off state. chip: amber when on, a plain button when off (Settings' rates, key paint).
 // segment: amber when on, no frame when off (the toolbar's Edit / Compare / Retail). quiet: a light fill when on and

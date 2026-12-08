@@ -11,8 +11,10 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <dlfcn.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <mach-o/dyld.h>
 #include <sys/sysctl.h>
 #endif
 
@@ -265,5 +267,26 @@ int default_pool_size() {
 }
 
 void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+fs::path module_dir() {
+    // The shared object that holds this function (libbtstudio.so / .dylib); dladdr names the executable when the core
+    // is linked into it statically, and the executable's own path is the fallback when dladdr gives nothing.
+    Dl_info info{};
+    std::error_code ec;
+    if (dladdr(reinterpret_cast<void*>(&module_dir), &info) && info.dli_fname && *info.dli_fname) {
+        fs::path p = fs::canonical(info.dli_fname, ec);
+        if (!ec) return p.parent_path();
+    }
+#ifdef __APPLE__
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string exe(size, '\0');
+    if (_NSGetExecutablePath(exe.data(), &size) != 0) return {};
+    fs::path p = fs::canonical(exe.c_str(), ec);
+#else
+    fs::path p = fs::canonical("/proc/self/exe", ec);
+#endif
+    return ec ? fs::path() : p.parent_path();
+}
 
 }  // namespace bts::os

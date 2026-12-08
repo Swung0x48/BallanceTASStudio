@@ -77,6 +77,7 @@ App::App(AppOptions options) : opt_(std::move(options)) {
     bts_project_new(&project);
     const char* lang = nullptr;
     chinese = bts_settings_get("language", &lang) == BTS_OK && lang && std::string(lang) == "zh";
+    refresh_setup();
 }
 
 App::~App() {
@@ -420,8 +421,7 @@ bool App::open_session() {
     if (bts_session_open(project, &o, &session) != BTS_OK) {
         session = nullptr;
         session_error = bts_last_error();
-        log_line(3, tr("cannot start the engines: ", "无法启动引擎：") + session_error +
-                        tr(" (Settings, User)", "（设置 → 用户）"));
+        log_line(3, tr("cannot start the engines: ", "无法启动引擎：") + session_error);
         return false;
     }
     session_backend_ = backend;
@@ -465,11 +465,38 @@ void App::cancel(bts_record_id id) {
 void App::restart_session() {
     std::set<bts_record_id> again = followed_;
     close_session();
+    refresh_setup();
     session_error.clear();
     for (bts_record_id id : again) simulate(id);
 }
 
 bool App::busy() { return session && bts_session_busy(session); }
+
+void App::refresh_setup() {
+    // --engine and --game-root are the project backend's; the x87-soft check takes them only when that is x87-soft.
+    bool soft = backend() == "x87soft";
+    bts_session_options o{};
+    o.struct_size = sizeof o;
+    o.backend = BTS_BACKEND_X87SOFT;
+    o.engine_path = soft && !opt_.engine.empty() ? opt_.engine.c_str() : nullptr;
+    o.game_root = soft && !opt_.game_root.empty() ? opt_.game_root.c_str() : nullptr;
+    bts_ready_info r{};
+    r.struct_size = sizeof r;
+    if (bts_backend_ready(&o, &r) != BTS_OK) setup_ = {false, 0, bts_last_error()};
+    else setup_ = {r.ready != 0, r.problems, r.message ? r.message : ""};
+}
+
+bool App::setup_busy() const {
+    bool b = wizard.busy();
+    for (const auto& [key, check] : folder_checks) b = b || check.busy();
+    return b;
+}
+
+void App::drop_overrides(bool engine, bool game_root, bool render_engine) {
+    if (engine) opt_.engine.clear();
+    if (game_root) opt_.game_root.clear();
+    if (render_engine) opt_.render_engine.clear();
+}
 
 std::string App::status() {
     if (!session) return session_error.empty() ? "" : tr("No engine (see Log)", "没有引擎（见日志）");

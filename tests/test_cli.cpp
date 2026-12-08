@@ -225,6 +225,22 @@ TEST_CASE("an engine that cannot start fails the command with the run's summary"
     CHECK(d.str("/result/state") == "failed");
 }
 
+TEST_CASE("check exits 0 only when the x87soft backend can run") {
+    fs::path game = test_dir() / "cli-game";
+    for (const char* f : {"base.cmo", "Database.tdb", "Gameplay.nmo", "Menu.nmo", "Sound.nmo", "Language.nmo", "Balls.nmo",
+                          "Levelinit.nmo", "Camera.nmo", "AnimTrafo.nmo", "MenuLevel.nmo", "Musicfiles.nmo", "PH/P_Box.nmo"}) {
+        fs::path p = std::string(f).find(".nmo") != std::string::npos ? game / "3D Entities" / f : game / f;
+        fs::create_directories(p.parent_path());
+        std::ofstream(p) << "x";
+    }
+    Doc ok = one({"check", "--game-root", u8(game)}, 0);
+    CHECK(yyjson_get_bool(ok["/result/backends/x87soft/usable"]));
+    CHECK(ok.str("/result/backends/x87soft/engine/source") == "option");
+    Doc bad = one({"check", "--game-root", u8(test_dir() / "cli-no-game")}, 1);
+    CHECK(bad.str("/error/code") == "not_ready");
+    CHECK(bad.str("/result/backends/x87soft/problems/0").find("base.cmo missing") != std::string::npos);
+}
+
 TEST_CASE("the REPL keeps the project, the session and the undo history") {
     std::string a = make_tas("cli_repl", 132, BTS_KEY_UP);
     Run r = cli({"repl"}, "open " + shell_quote(a) + " --level 1\n"

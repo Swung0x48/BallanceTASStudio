@@ -395,7 +395,24 @@ void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float size, ImU32 colour) {
         case Icon::down: tri(ImVec2(c.x - h * 0.8f, c.y - h * 0.5f), ImVec2(c.x + h * 0.8f, c.y - h * 0.5f), ImVec2(c.x, c.y + h * 0.7f)); break;
         case Icon::left: tri(ImVec2(c.x - h * 0.7f, c.y), ImVec2(c.x + h * 0.5f, c.y - h * 0.8f), ImVec2(c.x + h * 0.5f, c.y + h * 0.8f)); break;
         case Icon::right: tri(ImVec2(c.x + h * 0.7f, c.y), ImVec2(c.x - h * 0.5f, c.y + h * 0.8f), ImVec2(c.x - h * 0.5f, c.y - h * 0.8f)); break;
+        case Icon::tick:
+            dl->AddLine(ImVec2(c.x - h * 0.8f, c.y), ImVec2(c.x - h * 0.25f, c.y + h * 0.6f), colour, t * 1.4f);
+            dl->AddLine(ImVec2(c.x - h * 0.25f, c.y + h * 0.6f), ImVec2(c.x + h * 0.8f, c.y - h * 0.6f), colour, t * 1.4f);
+            break;
+        case Icon::cross:
+            dl->AddLine(ImVec2(c.x - h * 0.6f, c.y - h * 0.6f), ImVec2(c.x + h * 0.6f, c.y + h * 0.6f), colour, t * 1.4f);
+            dl->AddLine(ImVec2(c.x - h * 0.6f, c.y + h * 0.6f), ImVec2(c.x + h * 0.6f, c.y - h * 0.6f), colour, t * 1.4f);
+            break;
     }
+}
+
+void mark(bool ok) {
+    float em = ImGui::GetFontSize();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float h = ImGui::GetTextLineHeight();
+    draw_icon(ImGui::GetWindowDrawList(), ok ? Icon::tick : Icon::cross, ImVec2(p.x + em * 0.5f, p.y + h * 0.5f), em * 0.7f,
+              col::rgb(ok ? col::ok : col::error));
+    ImGui::Dummy(ImVec2(em, h));
 }
 
 bool icon_button(const char* id, Icon icon, bool accent, float width) {

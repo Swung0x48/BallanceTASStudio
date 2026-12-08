@@ -7,6 +7,7 @@
 #include <imgui_internal.h>
 #include <implot.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -176,7 +177,8 @@ void menu_bar(App& app) {
         if (ImGui::MenuItem(u.c_str(), chord("undo"), false, undo_n > 0)) undo(app);
         if (ImGui::MenuItem(r.c_str(), chord("redo"), false, redo_n > 0)) redo(app);
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("Settings…", "设置…"))) open_window(app, "settings");
+        if (ImGui::MenuItem(tr("Settings…", "设置…"))) open_settings(app);
+        if (ImGui::MenuItem(tr("Setup wizard…", "设置向导…"))) app.wizard.open(app);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("View", "视图"))) {
@@ -212,6 +214,9 @@ void menu_bar(App& app) {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Help", "帮助"))) {
+        if (ImGui::MenuItem(tr("Setup wizard…", "设置向导…"))) app.wizard.open(app);
+        if (ImGui::MenuItem(tr("Settings…", "设置…"))) open_settings(app);
+        ImGui::Separator();
         if (ImGui::MenuItem(tr("About", "关于"))) g_about = true;
 #ifndef NDEBUG
         ImGui::Separator();
@@ -361,6 +366,58 @@ void toolbar(App& app) {
     ImGui::End();
 }
 
+// The row of Settings that fixes the setup's first problem.
+std::string setup_row(App& app) {
+    if (!app.setup().ready)
+        return app.setup().problems & (BTS_READY_NO_ENGINE | BTS_READY_ENGINE_MISSING) ? "engine.x87soft" : "game_root.x87soft";
+    return "game_root." + app.backend();
+}
+
+// Under the toolbar while the x87-soft backend is not set up, or the engines could not start: what is wrong in one
+// line (whole in a tooltip) and the ways to fix it.
+void setup_banner(App& app) {
+    const App::Setup& su = app.setup();
+    if (su.ready && app.session_error.empty()) return;
+    // The problems in the UI's language; the core's message (paths, setting keys) whole in the tooltip.
+    std::string msg;
+    if (!su.ready) {
+        msg = tr("Not set up yet, so nothing can be simulated: ", "尚未设置完成，还不能模拟：");
+        if (su.problems & BTS_READY_NO_ENGINE) msg += tr("no x87-soft engine; ", "没有 x87-soft 引擎；");
+        if (su.problems & BTS_READY_ENGINE_MISSING) msg += tr("the x87-soft engine file is missing; ", "x87-soft 引擎文件不存在；");
+        if (su.problems & BTS_READY_NO_GAME_ROOT) msg += tr("no Ballance game folder; ", "没有 Ballance 游戏目录；");
+        if (su.problems & BTS_READY_GAME_ROOT_BAD) msg += tr("the Ballance game folder fails the check; ", "Ballance 游戏目录未通过检查；");
+        msg += tr("open the setup wizard.", "请打开设置向导。");
+    } else {
+        msg = tr("The engines could not start: ", "引擎无法启动：") + app.session_error;
+    }
+    float em = ImGui::GetFontSize();
+    ImVec2 pad(em * 0.7f, em * 0.35f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, pad);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::col::vec(ui::col::error_bg));
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;
+    bool open = ImGui::BeginViewportSideBar("##setup_banner", ImGui::GetMainViewport(), ImGuiDir_Up,
+                                            ImGui::GetFrameHeight() + pad.y * 2, flags);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    if (!open) return ImGui::End();
+    const ImGuiStyle& st = ImGui::GetStyle();
+    float buttons = ImGui::CalcTextSize(tr("Setup wizard…", "设置向导…")).x + ImGui::CalcTextSize(tr("Settings…", "设置…")).x +
+                    st.FramePadding.x * 4 + st.ItemSpacing.x;
+    float right = ImGui::GetWindowWidth() - pad.x - buttons;
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float x1 = p.x + std::max(em, right - ImGui::GetCursorPosX() - em), fh = ImGui::GetFrameHeight();
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(ui::col::error));
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(p.x, p.y + st.FramePadding.y), ImVec2(x1, p.y + fh), x1,
+                              msg.c_str(), nullptr, nullptr);
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(x1 - p.x, fh));
+    std::string whole = !su.ready ? su.message : app.session_error;
+    ui::tip(whole.c_str());
+    ImGui::SameLine(right);
+    setup_buttons(app, setup_row(app));
+    ImGui::End();
+}
+
 void shortcuts(App& app) {
     bool typing = ImGui::GetIO().WantTextInput;
     auto hit = [&](const char* action, bool repeat = false) {
@@ -473,9 +530,24 @@ std::vector<Window>& windows() {
 }
 
 void open_window(App& app, const char* id) {
+    if (std::strcmp(id, "wizard") == 0) return app.wizard.open(app);
     for (Window& w : windows())
         if (std::strcmp(w.id, id) == 0) w.open = true;
     app.focus.push_back(id);
+}
+
+void open_settings(App& app, const std::string& row) {
+    app.settings_row = row;
+    app.settings_row_shown = 0;
+    open_window(app, "settings");
+}
+
+void setup_buttons(App& app, const std::string& row) {
+    ImGui::PushID(row.c_str());
+    if (ImGui::Button(tr("Setup wizard…", "设置向导…"))) app.wizard.open(app);
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Settings…", "设置…"))) open_settings(app, row);
+    ImGui::PopID();
 }
 
 const std::vector<KeyAction>& key_actions() {
@@ -553,6 +625,7 @@ void draw(App& app) {
     shortcuts(app);
     menu_bar(app);
     toolbar(app);
+    setup_banner(app);
     dock_space(app);
     for (Window& w : windows()) {
         w.visible = false;
@@ -567,12 +640,13 @@ void draw(App& app) {
     for (const Window& w : windows())
         if (w.draw == win::game_view && !w.open) win::game_view_close();
     // After the windows, so that a window opened this frame exists. One a frame: only the last focus of a frame picks
-    // the front tab of its dock node.
-    if (!app.focus.empty()) {
+    // the front tab of its dock node. Not while the wizard is up: a focus would take the keys from its modal.
+    if (!app.focus.empty() && !app.wizard.is_open()) {
         ImGui::SetWindowFocus(("###" + app.focus.front()).c_str());
         app.focus.erase(app.focus.begin());
     }
     dialogs(app);
+    app.wizard.draw(app);
 #ifndef NDEBUG
     if (g_imgui_demo) ImGui::ShowDemoWindow(&g_imgui_demo);
     if (g_implot_demo) ImPlot::ShowDemoWindow(&g_implot_demo);

@@ -7,7 +7,8 @@
 //
 // Test knobs: --frame-sleep-us N (play at most one frame per N us), --crash-at N (exit before frame N), --hang-at N (stop
 // answering before frame N), --jitter-from N (frames from N on depend on the process id, to break determinism),
-// --finish-z Z (LevelFinish when the ball passes z = Z; default 150), --boot-ms N (time LOAD takes), --fail-load.
+// --finish-z Z (LevelFinish when the ball passes z = Z; default 150), --boot-ms N (time LOAD takes), --fail-load,
+// --exit-early N (exit with code N before connecting, after a line on stderr), --no-hello (connect, never send HELLO).
 #include "bts_proto.h"
 
 #include <algorithm>
@@ -41,7 +42,8 @@ struct Options {
     long long crash_at = -1, hang_at = -1, jitter_from = -1;
     int frame_sleep_us = 0, boot_ms = 0;
     double finish_z = 150;
-    bool fail_load = false;
+    bool fail_load = false, no_hello = false;
+    int exit_early = -1;
 } opt;
 
 [[noreturn]] void die(const char* msg) {
@@ -419,12 +421,20 @@ int main(int argc, char** argv) {
         else if (a == "--boot-ms") opt.boot_ms = std::atoi(v), ++i;
         else if (a == "--finish-z") opt.finish_z = std::atof(v), ++i;
         else if (a == "--fail-load") opt.fail_load = true;
+        else if (a == "--exit-early") opt.exit_early = std::atoi(v), ++i;
+        else if (a == "--no-hello") opt.no_hello = true;
         else if (a == "--view-shm") opt.view_shm = v, ++i;
         else if (a == "--render") ++i;
         else die(("unknown argument " + a).c_str());
     }
     if (opt.pipe.empty() || opt.shm.empty()) die("--pipe and --shm are required");
+    if (opt.exit_early >= 0) {
+        std::fprintf(stderr, "fake engine: exiting early as asked\n");
+        return opt.exit_early;
+    }
     connect_pipe();
+    if (opt.no_hello)
+        for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
     g_shm = map_shm();
     if (!opt.view_shm.empty()) {
         g_view = reinterpret_cast<bts_view_header*>(map_shm(opt.view_shm));

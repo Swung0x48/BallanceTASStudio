@@ -37,10 +37,23 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
 - **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux.
   The render engine was tried on Linux only in WSL2 (WSLg, X11, a CPU renderer): the Game View picture works there.
   macOS is untested.
+- **Setup:** a package carries its engines (`engine/` beside the core library, found without any setting;
+  [docs/packaging.md](docs/packaging.md)); a setup wizard in the GUI asks for what is missing, first of all your game
+  folder; `btstudio check` tells the same on the command line.
 - **Binaries** are not released until the license of the IVP physics source in BallanceMMO is settled (see
-  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Build from source.
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Build from source, or build a package for yourself.
 
 Headless HS is not final: only a retail run gives the definitive HS (design §8.6).
+
+## Install and first start
+
+1. Get a package: none is published yet (see Status), so build one ([docs/packaging.md](docs/packaging.md)) or build
+   from source (below). A package is a folder: unpack it anywhere.
+2. Start `btstudio-gui`. While the x87-soft backend cannot run (no engine, no game folder, or a folder that fails the
+   check), the setup wizard opens and asks for your game folder. You can leave it and reopen it later.
+3. Your own *Ballance* copy is needed: the Studio ships no game file and only reads the folder you choose.
+
+`btstudio check --probe` tests the same setup from the command line.
 
 ## Build
 
@@ -68,7 +81,15 @@ variables:
 ```sh
 python engine/build/build_engine.py --flavour x64soft     # x87-soft physics
 python engine/build/build_engine.py --flavour x86p2002    # Windows x86, the 2002 physics_RT.dll
+python engine/build/build_engine.py --flavour render      # x87-soft with pictures, for the Game View
 # -> runtime/engine/<flavour>/build/BallanceMMOServer/BallanceMMOSimTool.exe
+```
+
+A package puts the programs, the engines and the runtime files they need into one folder (details in
+[docs/packaging.md](docs/packaging.md)):
+
+```sh
+python scripts/package.py --build build/x64 --engines runtime/engine --out out/pkg --zip
 ```
 
 Simulating needs a copy of the retail game (the 2004 `Player.exe` with its 2002 physics DLL and the 13 original

@@ -109,6 +109,7 @@ struct Script {
     int wait = 0;
     bool idle = false;
     bool picture = false;    // "picture": wait for the Game View (win::game_view_settled)
+    bool probe = false;      // "probe": wait for the setup wizard's and Settings' folder checks and probes
     uint64_t until_ns = 0;   // "sleep MS"
 };
 
@@ -139,6 +140,8 @@ bool script_step(Script& s, App& app) {
     if (s.picture && !win::game_view_settled(app)) return true;
     if (s.picture) std::fprintf(stderr, "picture: %s\n", win::game_view_report().c_str());
     s.picture = false;
+    if (s.probe && app.setup_busy()) return true;
+    s.probe = false;
     if (s.until_ns && SDL_GetTicksNS() < s.until_ns) return true;
     s.until_ns = 0;
     if (s.next >= s.steps.size()) return false;
@@ -178,6 +181,10 @@ bool script_step(Script& s, App& app) {
         s.idle = true;
     } else if (w == "picture") {
         s.picture = true;
+    } else if (w == "probe") {
+        s.probe = true;
+    } else if (w == "wizard") {
+        app.wizard.open(app);
     } else if (w == "sleep") {
         s.until_ns = SDL_GetTicksNS() + uint64_t(std::max(0, std::atoi(arg))) * 1000000ull;
     } else if (w == "seek") {
@@ -186,6 +193,16 @@ bool script_step(Script& s, App& app) {
         app.log_line(2, "input script: cannot read \"" + line + "\"");
     }
     return true;
+}
+
+// The system's UI language for a first start: Chinese when the first preferred language is "zh" (SDL_GetPreferredLocales:
+// GetUserPreferredUILanguages on Windows, LANG then LANGUAGE elsewhere).
+bool system_chinese() {
+    int count = 0;
+    SDL_Locale** locales = SDL_GetPreferredLocales(&count);
+    bool zh = locales && count > 0 && locales[0]->language && SDL_strcmp(locales[0]->language, "zh") == 0;
+    SDL_free(locales);
+    return zh;
 }
 
 std::string window_title(App& app) {
@@ -295,7 +312,18 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (!a.file.empty()) app->open(a.file, a.level);
+    // The setup wizard (docs/gui.md): when the x87-soft backend cannot run with these options and settings. A launcher
+    // that passes both --engine and --game-root has set up the run itself. The file named here opens after it.
+    auto open_file = [&app, file = a.file, level = a.level] {
+        if (!file.empty()) app->open(file, level);
+    };
+    if (!app->setup().ready && (a.engine.empty() || a.game_root.empty())) {
+        const char* lang = nullptr;
+        if (a.lang.empty() && !(bts_settings_get("language", &lang) == BTS_OK && lang && *lang)) app->chinese = system_chinese();
+        app->wizard.open(*app, open_file);
+    } else {
+        open_file();
+    }
     for (size_t start = 0; start < a.focus.size();) {
         size_t comma = a.focus.find(',', start);
         if (comma == std::string::npos) comma = a.focus.size();
@@ -316,7 +344,8 @@ int main(int argc, char** argv) {
     int rc = 0;
     std::vector<double> frame_ms;  // screenshot: the cost of the UI frames after the runs (CPU and GL submission)
     while (!app->quit) {
-        if (!shot && !app->playing && !app->busy() && !win::game_view_waiting(*app)) SDL_WaitEventTimeout(nullptr, 100);
+        if (!shot && !app->playing && !app->busy() && !win::game_view_waiting(*app) && !app->setup_busy())
+            SDL_WaitEventTimeout(nullptr, 100);
         if (shot && app->busy()) bts_session_wait(app->session, 20);
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -377,7 +406,8 @@ int main(int argc, char** argv) {
             waited = true;
             continue;  // this frame was drawn before the seek; the frames counted start with the next one
         }
-        if (!app->focus.empty()) settle = 0;  // a focus shows from the frame after it
+        // A focus shows from the frame after it (the shell holds focuses back while the wizard is up).
+        if (!app->focus.empty() && !app->wizard.is_open()) settle = 0;
         if (scripted) {
             settle = 0;
             script_ran = true;

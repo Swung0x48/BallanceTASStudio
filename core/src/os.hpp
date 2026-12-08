@@ -54,6 +54,9 @@ std::unique_ptr<SharedMemory> create_shared_memory(const std::string& unique, si
 // "bts-<pid>-<counter>": unique per process and call.
 std::string unique_name();
 int default_pool_size();  // physical cores - 2, at least 1, at most 8
+// The directory of the file that holds the core's code (btstudio.dll, libbtstudio.so / .dylib), found from the loaded
+// module itself; the executable's directory when the core is linked statically into it. Empty if neither is known.
+fs::path module_dir();
 void sleep_ms(int ms);
 
 }  // namespace bts::os

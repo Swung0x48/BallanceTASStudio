@@ -82,7 +82,8 @@ BTS_API bts_status bts_init(const bts_init_options* options);
 /* ---------------------------------------------------------------------------------------------------------------- */
 /*
  * Keys:  game_root.x87soft, game_root.phys2002   game copy per backend (absolute path)
- *        engine.x87soft, engine.phys2002         engine executable per backend
+ *        engine.x87soft, engine.phys2002         engine executable per backend (empty: the bundled engine)
+ *        engine.render, view.size                the Game View's render engine (empty: bundled) and picture size
  *        pool_size                               engines run at once (0 = physical cores - 2, at most 8)
  *        scratch_dir                             engine scratch directory (default: the system temp dir)
  *        language                                "en" or "zh"
@@ -101,6 +102,148 @@ BTS_API bts_status bts_settings_set(const char* key, const char* value);
 BTS_API bts_status bts_settings_save(void);
 /* Enumerate set keys: index 0.. until BTS_E_NOT_FOUND. */
 BTS_API bts_status bts_settings_at(int32_t index, const char** key, const char** value);
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* Engines and setup (docs/core.md "Engines and setup")                                                            */
+/* ---------------------------------------------------------------------------------------------------------------- */
+/*
+ * Every engine the core starts (sessions, the Game View, the probe) is found by one rule:
+ *   the explicit path (an options struct's engine_path)
+ *   > the setting engine.<kind> when it is not empty
+ *   > the bundled engine <directory of the core library>/engine/<x64soft|x86p2002|render>/BallanceMMOSimTool[.exe].
+ * An empty setting means "the bundled one"; the core never writes the bundled path into the settings. The calls of
+ * this section may be made from any thread (they read the settings under the settings lock and touch no project);
+ * strings they return are thread-local and valid until the next call of the same function on that thread.
+ */
+enum bts_engine_kind {
+    BTS_ENGINE_KIND_X87SOFT = 0,   /* the x87-soft backend (same value as BTS_BACKEND_X87SOFT) */
+    BTS_ENGINE_KIND_PHYS2002 = 1,  /* the 2002 physics_RT.dll backend, Windows x86 (BTS_BACKEND_PHYS2002) */
+    BTS_ENGINE_KIND_RENDER = 2     /* the Game View's render engine (x87-soft with pictures) */
+};
+enum bts_engine_source {
+    BTS_ENGINE_SOURCE_NONE = 0,     /* nothing resolves: no option, the setting empty, no bundled engine */
+    BTS_ENGINE_SOURCE_OPTION = 1,   /* the explicit path */
+    BTS_ENGINE_SOURCE_SETTING = 2,  /* the setting engine.<kind> */
+    BTS_ENGINE_SOURCE_BUNDLED = 3   /* the engine beside the core library */
+};
+
+typedef struct bts_engine_info {
+    uint32_t struct_size;
+    int32_t kind;                /* bts_engine_kind */
+    int32_t source;              /* bts_engine_source */
+    int32_t exists;              /* 1 if path is a file */
+    const char* path;            /* the engine the core would start, absolute; "" when source is NONE */
+    const char* setting;         /* the setting's key, e.g. "engine.x87soft" */
+    const char* bundled_path;    /* where the bundled engine is looked for, whether or not it is there ("" if the
+                                    core's directory is unknown) */
+    const char* build_id;        /* the first line of engine/<flavour>/BUILD_ID beside a bundled engine; "" otherwise */
+} bts_engine_info;
+
+/* Resolves the engine of a kind. engine_path is the explicit path (NULL or "" = none; a relative one is made absolute
+ * against the working directory). A setting or option that names a missing file still resolves (exists = 0); only an
+ * empty setting falls through to the bundled engine. Set out->struct_size first. */
+BTS_API bts_status bts_engine_resolve(int32_t kind, const char* engine_path, bts_engine_info* out);
+/* Where the bundled engine of a kind is looked for, whether or not it is there ("" for an unknown kind or when the
+ * core's directory is unknown). For messages. */
+BTS_API const char* bts_engine_bundled_path(int32_t kind);
+
+/* The game folder check: the files the engine opens under its game folder (--root), with no engine started. */
+enum bts_game_item_state {
+    BTS_GAME_ITEM_OK = 0,
+    BTS_GAME_ITEM_MISSING = 1,
+    BTS_GAME_ITEM_WRONG_HASH = 2   /* present, but not the retail file (detail names both digests) */
+};
+typedef struct bts_game_item {
+    const char* id;              /* stable, e.g. "base_cmo", "physics_rt_dll", "level_01" */
+    const char* path;            /* relative to the game folder, '/' separators: the spelling found on disk, else the
+                                    retail one */
+    int32_t required;            /* 1: the backend cannot run as the game does without it; 0: needed by one level only,
+                                    or not needed by a run */
+    int32_t state;               /* bts_game_item_state */
+    const char* detail;          /* WRONG_HASH: "sha256 <found>, want <retail>" (or md5); "" otherwise */
+} bts_game_item;
+/* Checks a game folder for a kind (bts_engine_kind; the render engine needs what x87soft needs). game_root NULL = the
+ * setting game_root.<backend> (render: game_root.x87soft); BTS_E_NOT_FOUND when that is empty. *ok is 1 when every
+ * required item is OK. The items (in a fixed order) are valid until the next bts_game_check on this thread. It reads
+ * and hashes files (about 20 MB with the level files): call it off a thread that must stay responsive if that
+ * matters. */
+BTS_API bts_status bts_game_check(const char* game_root, int32_t kind, const bts_game_item** items, int32_t* count,
+                                  int32_t* ok);
+
+struct bts_session_options;  /* below, with sessions */
+
+/* Why a backend cannot run (bts_ready_info.problems). */
+enum bts_ready_problem {
+    BTS_READY_NO_ENGINE = 1u << 0,        /* no engine resolves */
+    BTS_READY_ENGINE_MISSING = 1u << 1,   /* the resolved engine file is not there */
+    BTS_READY_NO_GAME_ROOT = 1u << 2,     /* no game folder is given or set */
+    BTS_READY_GAME_ROOT_BAD = 1u << 3     /* a required item of the game folder check is not OK */
+};
+typedef struct bts_ready_info {
+    uint32_t struct_size;
+    int32_t ready;               /* 1: the engine resolves and exists, the game folder is set and passes the check */
+    uint32_t problems;           /* bts_ready_problem bits; 0 when ready */
+    int32_t engine_source;       /* bts_engine_source */
+    const char* engine_path;     /* "" if none resolves */
+    const char* game_root;       /* the game folder used, absolute; "" if none */
+    const char* message;         /* why not ready, one problem per line (naming settings, paths and missing files);
+                                    "" when ready */
+} bts_ready_info;
+/* Whether a session with these options could run: options->backend, engine_path and game_root are read the way
+ * bts_session_open reads them (NULL options = the defaults: x87soft, both from the settings); the rest is ignored. The
+ * check covers the required items only, so it reads at most the two 2002 DLLs (phys2002). The GUI's setup wizard and
+ * `btstudio check` use this answer. Set out->struct_size first. */
+BTS_API bts_status bts_backend_ready(const struct bts_session_options* options, bts_ready_info* out);
+
+/* The probe: starts the resolved engine with the game folder, reads HELLO, LOADs one level until LOADED, then ends it
+ * with BYE. It proves that a configuration really runs. The engine runs on a core thread; bts_probe_start returns at
+ * once. A probe is used from one thread at a time (any thread); bts_probe_poll never waits. */
+typedef struct bts_probe bts_probe;
+typedef struct bts_probe_options {
+    uint32_t struct_size;
+    int32_t kind;                /* bts_engine_kind */
+    const char* engine_path;     /* NULL = resolved by the engine rule */
+    const char* game_root;       /* NULL = setting game_root.<backend> (render: game_root.x87soft) */
+    const char* scratch_dir;     /* NULL = setting scratch_dir, else <temp>/btstudio (never the game folder) */
+    int32_t level;               /* 0 = 1 */
+    int32_t load_timeout_ms;     /* launch, HELLO and LOAD; 0 = 120000 */
+    const char* const* engine_args;  /* extra arguments for the engine's command line */
+    int32_t engine_arg_count;
+} bts_probe_options;
+enum bts_probe_state {
+    BTS_PROBE_RUNNING = 0,
+    BTS_PROBE_OK = 1,            /* LOADED came; the engine was sent BYE and has ended */
+    BTS_PROBE_FAILED = 2,        /* error (and log_tail) say why */
+    BTS_PROBE_CANCELLED = 3
+};
+typedef struct bts_probe_result {
+    uint32_t struct_size;
+    int32_t state;               /* bts_probe_state */
+    int32_t kind;
+    int32_t level;
+    int32_t engine_source;       /* bts_engine_source */
+    uint32_t proto_version;      /* HELLO's; 0 before HELLO */
+    double load_ms;              /* from the start to LOADED; -1 if it never loaded */
+    double total_ms;             /* from the start to the engine's end; -1 while running */
+    const char* engine_path;     /* "" if none resolved */
+    const char* engine_build;    /* HELLO's build string; "" before HELLO */
+    const char* physics_sha256;  /* HELLO's physics_sha256 (the 2002 DLL's sha256 for phys2002); "" if none */
+    const char* error;           /* FAILED: why; else "" */
+    const char* log_tail;        /* FAILED: the last lines of the engine's log, if it wrote one; else "" */
+} bts_probe_result;
+/* Starts a probe. Fails only for bad arguments (BTS_E_ARG); a configuration that cannot run (no engine, no game
+ * folder, a missing file) gives a probe that is FAILED at once with the reason. */
+BTS_API bts_status bts_probe_start(const bts_probe_options* options, bts_probe** out);
+/* Fills *out (set out->struct_size first). Strings are valid until the next poll or close of this probe. */
+BTS_API bts_status bts_probe_poll(bts_probe* probe, bts_probe_result* out);
+/* Blocks until the probe has ended, for at most timeout_ms. BTS_E_TIMEOUT if it is still running. */
+BTS_API bts_status bts_probe_wait(bts_probe* probe, int32_t timeout_ms);
+/* Stops the engine (killed at once before LOADED); the probe ends CANCELLED unless it had already loaded. Never
+ * waits: poll until the state is no longer RUNNING. */
+BTS_API void bts_probe_cancel(bts_probe* probe);
+/* Frees the probe. Once its state is no longer RUNNING this does not wait; on a running probe it cancels it first and
+ * may wait up to about 3 s for an engine that had loaded to exit (so cancel, poll until it ends, then close). */
+BTS_API void bts_probe_close(bts_probe* probe);
 
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* Projects and records                                                                                             */
@@ -406,7 +549,7 @@ enum bts_backend { BTS_BACKEND_X87SOFT = 0, BTS_BACKEND_PHYS2002 = 1 };
 typedef struct bts_session_options {
     uint32_t struct_size;
     int32_t backend;             /* bts_backend */
-    const char* engine_path;     /* NULL = settings engine.<backend> */
+    const char* engine_path;     /* NULL = the engine rule: setting engine.<backend>, else the bundled engine */
     const char* game_root;       /* NULL = settings game_root.<backend> */
     const char* scratch_dir;     /* NULL = settings scratch_dir, else <temp>/btstudio */
     const char* const* engine_args;  /* extra arguments appended to every engine command line */
@@ -435,7 +578,9 @@ enum bts_sim_flags {
 };
 
 /* Opens a session on a project. The session follows the project's edits: a record it simulates is re-simulated
- * after every edit (debounced), and edits ahead of a running engine's playhead go to that engine directly. */
+ * after every edit (debounced), and edits ahead of a running engine's playhead go to that engine directly.
+ * BTS_E_NOT_FOUND when no engine resolves (the message names the setting and the bundled path looked at); an engine
+ * path that resolves to a missing file, or a missing game folder, fails the runs instead (BTS_NOTICE_ENGINE_ERROR). */
 BTS_API bts_status bts_session_open(bts_project* project, const bts_session_options* options, bts_session** out);
 /* Cancels every run and stops the engines this session started (BYE, then kill by PID after a timeout). */
 BTS_API void bts_session_close(bts_session* session);
@@ -487,7 +632,7 @@ typedef struct bts_view bts_view;
 
 typedef struct bts_view_options {
     uint32_t struct_size;
-    const char* engine_path;     /* NULL = settings engine.render */
+    const char* engine_path;     /* NULL = the engine rule: setting engine.render, else the bundled engine */
     const char* game_root;       /* NULL = settings game_root.x87soft */
     const char* scratch_dir;     /* NULL = settings scratch_dir, else <temp>/btstudio */
     int32_t width, height;       /* the picture, 4:3 (the game's shape; another is BTS_E_ARG); 0 = 960 x 720 */
@@ -544,7 +689,7 @@ typedef struct bts_view_status {
     uint64_t serial;             /* raised whenever the picture or its flags change */
 } bts_view_status;
 
-/* Checks the render engine (BTS_E_NOT_FOUND with the reason when it is not set or not there). Nothing starts until the
+/* Checks the render engine (BTS_E_NOT_FOUND with the reason when none resolves or it is not there). Nothing starts until the
  * first target. The view is independent of sessions and projects: they are passed to the calls that use them. */
 BTS_API bts_status bts_view_open(const bts_view_options* options, bts_view** out);
 /* Stops the render engines (quit, BYE, then by handle). */

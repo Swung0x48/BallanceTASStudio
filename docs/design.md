@@ -579,7 +579,13 @@ ImGui docking. Every panel is a dockable window, and layouts are saved per user.
   render engine, and the Game View's picture size (4:3 only, 640x480 to 1440x1080, the game's shape).
 
 Game version: the supported game is the 2004 retail Player.exe with its 2002 physics DLL and the original 13 levels.
-The game root is checked by the hashes of `physics_RT.dll` and the level files. Custom maps are out of scope (§15).
+The game root is checked without starting an engine (`core.md` "The game folder check"): the files the engine opens
+under it, required when the engine refuses to load or every run differs without them; for the 2002 backend also
+`physics_RT.dll` and the retail `VxMath.dll` by sha256, which the engine itself refuses otherwise; and the level files
+by md5 against BallanceMMO's table of the original levels, reported but not required, since a changed or missing level
+file affects only that level's runs. A probe loads one level to prove a configuration. The engines ship beside the
+core library and are found without a setting (`core.md` "Engine resolution"); the GUI leads a new user through the
+game folder while the x87-soft backend cannot run. Custom maps are out of scope (§15).
 
 ## 14. CLI and skills
 
@@ -600,6 +606,7 @@ btstudio map <file.tas> --level N --png OUT [--colour speed]
 btstudio render <file.tas> --level N --frame K --png OUT [--exact]
 btstudio retail play <file.tas> --level N --copy DIR [--verify]
 btstudio project <cmd> ...                           project-file operations (markers, records, settings)
+btstudio check [--backend B] [--probe]               engines, game folders and a test load; exit 0 when x87-soft runs
 ```
 
 In the REPL, `open`, `sim`, `seek`, `edit`, `undo`, `compare` and `wait` act on the open project. This is the mode
@@ -747,6 +754,7 @@ undoable edit. This document only points there.
 | Savestates (8.5) | not built; every run replays from frame 0 (phase 2) | core.md "Not done yet" |
 | Posed and exact frames, render-build gate in the product (10) | partial: exact frames and posed previews are built (ball and camera only: moving bodies are not in the trace, so a preview's bodies are another frame's); a seek back replays from the load (no savestates); the product check is the view's comparison of the render run with the session's trace | design 10.4; engine.md 11 |
 | Retail playback and BTStudioIO (11) | phase 3, not started (`btstudio retail` is a stub) | cli.md |
-| CLI `info`, `sim`, `trace`, `events`, `edit`, `compare`, `map`, `project`, `channels`, `quirks`, `settings`, `repl` | built; `render` and `retail` print "not available yet" | cli.md |
+| CLI `info`, `sim`, `trace`, `events`, `edit`, `compare`, `map`, `project`, `channels`, `quirks`, `settings`, `check`, `repl` | built; `render` and `retail` print "not available yet" | cli.md |
 | Skills `sim-and-inspect`, `edit-and-resim`, `compare-records` | built | `skills/` |
-| Game root check by the hashes of `physics_RT.dll` and the level files (13) | partial: the 2002 DLL's sha256 is checked by the engine, reported in HELLO and checked again by the core; the retail `VxMath.dll` is hash-checked before it is loaded; no hash check of the level files was found in the docs | engine.md 8.2 (assumption: not checked elsewhere) |
+| Game root check by the hashes of `physics_RT.dll` and the level files (13) | built: `bts_game_check` lists the files the engine opens (from its code and a file-removal experiment), with the sha256 of the 2002 `physics_RT.dll` and `VxMath.dll` (required for phys2002; the engine and the core's HELLO check still refuse them too) and the md5 of the 13 level files (reported, not required); `bts_backend_ready` and `btstudio check` use it | core.md "The game folder check"; cli.md "check" |
+| Bundled engines (not in the original design) | built: one engine rule (option, setting, `engine/<flavour>/` beside the core library) for sessions, the Game View and the probe; the probe (HELLO, LOAD, LOADED, BYE) proves a configuration | core.md "Engine resolution", "The probe" |

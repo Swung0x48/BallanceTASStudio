@@ -39,46 +39,117 @@ bool set_user_setting(App& app, const std::string& key, const std::string& value
 }
 
 // A text field showing `value` that hands back the text when an edit ends (true, *out set). Each field keeps its own
-// buffer, which follows `value` while the field is not being edited.
-bool text_field(const std::string& id, const std::string& value, float width, std::string* out) {
+// buffer, which follows `value` while the field is not being edited. hint: shown greyed while the field is empty.
+bool text_field(const std::string& id, const std::string& value, float width, std::string* out, const char* hint = "") {
     static std::map<std::string, std::array<char, 1024>> buffers;
     auto [it, fresh] = buffers.try_emplace(id);
     std::array<char, 1024>& buf = it->second;
     if (fresh) std::snprintf(buf.data(), buf.size(), "%s", value.c_str());
     ImGui::SetNextItemWidth(width);
-    ImGui::InputText(("##" + id).c_str(), buf.data(), buf.size());
+    ImGui::InputTextWithHint(("##" + id).c_str(), hint, buf.data(), buf.size());
     bool done = ImGui::IsItemDeactivatedAfterEdit();
     if (done) *out = buf.data();
     if (!ImGui::IsItemActive()) std::snprintf(buf.data(), buf.size(), "%s", value.c_str());
     return done;
 }
 
-// A text field bound to a user setting, written when the edit ends.
-bool text_setting(App& app, const std::string& key, float width) {
-    std::string text;
-    return text_field(key, user_setting(key.c_str()), width, &text) && set_user_setting(app, key, text);
+// The command-line option that overrides a setting in this run ("" if none) and its name: --engine and --game-root
+// are the project backend's (App::open_session), --render-engine the Game View's.
+std::string override_of(App& app, const std::string& key, const char** option) {
+    const AppOptions& o = app.options();
+    std::string backend = app.backend();
+    *option = key == "engine.render" ? "--render-engine" : key.rfind("engine.", 0) == 0 ? "--engine" : "--game-root";
+    if (key == "engine.render") return o.render_engine;
+    if (key == "engine." + backend) return o.engine;
+    if (key == "game_root." + backend) return o.game_root;
+    return "";
 }
 
-// A path setting: the field, a Browse button and whether the path exists.
-bool path_setting(App& app, const std::string& key, bool folder) {
+void dim_text(uint32_t colour, const std::string& text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(colour));
+    ImGui::TextWrapped("%s", text.c_str());
+    ImGui::PopStyleColor();
+}
+
+// What a path really is: an engine (kind >= 0) as the core resolves it, a game folder as the core checks it.
+enum class Path { engine, game_folder, folder };
+
+// overridden: a command-line option is used instead in this run, so a missing engine here is no error now.
+void path_status(App& app, const std::string& id, Path what, int kind, const std::string& value, bool overridden = false) {
+    if (what == Path::engine) {
+        setup::Engine e = setup::resolve(kind, value);
+        if (e.source == BTS_ENGINE_SOURCE_BUNDLED) {
+            ui::badge(tr("bundled", "自带"), ui::col::soft, ui::col::field);
+            ImGui::SameLine();
+            dim_text(ui::col::faint, e.build.empty() ? e.path : e.build);
+            ui::tip(e.path.c_str());
+        } else if (e.source == BTS_ENGINE_SOURCE_NONE) {
+            dim_text(overridden ? ui::col::faint : ui::col::error,
+                     std::string(tr("not set, and no bundled engine at ", "未设置，自带引擎也不在 ")) + e.bundled);
+        } else {
+            ui::mark(e.exists);
+            ImGui::SameLine(0, ImGui::GetFontSize() * 0.3f);
+            dim_text(e.exists ? ui::col::ok : ui::col::error, e.exists ? tr("found", "存在") : tr("not found", "不存在"));
+        }
+        return;
+    }
+    if (value.empty()) return dim_text(ui::col::faint, tr("not set", "未设置"));
+    if (what == Path::folder) {
+        bool found = SDL_GetPathInfo(value.c_str(), nullptr);
+        return dim_text(found ? ui::col::ok : ui::col::error, found ? tr("found", "存在") : tr("not found", "不存在"));
+    }
+    const setup::FolderCheck::Result* r = app.folder_checks[id].get(setup::absolute(value), kind);
+    if (!r) return dim_text(ui::col::faint, tr("checking…", "正在检查…"));
+    std::string bad;
+    for (const setup::FolderCheck::Item& i : r->items)
+        if (i.required && i.state != BTS_GAME_ITEM_OK) bad += (bad.empty() ? "" : ", ") + i.path;
+    ui::mark(r->ok);
+    ImGui::SameLine(0, ImGui::GetFontSize() * 0.3f);
+    if (r->ok) dim_text(ui::col::ok, tr("a Ballance game folder", "是 Ballance 游戏目录"));
+    else dim_text(ui::col::error, r->error.empty() ? std::string(tr("missing or different: ", "缺少或不同：")) + bad : r->error);
+}
+
+// A path setting: the value in use when a command-line option overrides it (greyed, marked), the field with a Browse
+// button, and below it what the path is (bundled engine, found, a game folder that passes the check, ...).
+bool path_setting(App& app, const std::string& key, Path what, int kind = 0) {
     const ImGuiStyle& st = ImGui::GetStyle();
+    // Opened on this row (the shell's open_settings): scroll to it once and light it for two seconds.
+    if (app.settings_row == key) {
+        double now = double(SDL_GetTicksNS()) * 1e-9;
+        if (app.settings_row_shown == 0) ImGui::SetScrollHereY(0.3f), app.settings_row_shown = now;
+        if (now - app.settings_row_shown < 2.0) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, ui::col::rgb(ui::col::warn_bg));
+        else app.settings_row.clear();
+    }
+    const char* option = "";
+    std::string given = what == Path::folder ? "" : override_of(app, key, &option);
+    if (!given.empty()) {
+        ui::badge(tr("given on the command line", "由命令行指定"), ui::col::soft, ui::col::field);
+        ImGui::SameLine();
+        dim_text(ui::col::faint, given);
+        path_status(app, key + "#option", what, kind, given);
+        char line[200];
+        std::snprintf(line, sizeof line, tr("This run uses the value of %s. The setting below takes effect in a run started without it.",
+                                            "本次运行使用 %s 的值。下面的设置在不带该选项启动时生效。"), option);
+        ui::note(line);
+    }
+    std::string value = user_setting(key.c_str()), hint = tr("not set", "未设置");
+    if (what == Path::engine && value.empty()) {
+        setup::Engine e = setup::resolve(kind, "");
+        if (e.source == BTS_ENGINE_SOURCE_BUNDLED) hint = e.path;
+    }
     float browse = ImGui::CalcTextSize(tr("Browse…", "浏览…")).x + st.FramePadding.x * 2;
-    float found = std::max({ImGui::CalcTextSize(tr("not set", "未设置")).x, ImGui::CalcTextSize(tr("found", "存在")).x,
-                            ImGui::CalcTextSize(tr("not found", "不存在")).x});
-    bool changed = text_setting(app, key, ImGui::GetContentRegionAvail().x - browse - found - st.ItemSpacing.x * 2);
+    std::string text;
+    bool changed = text_field(key, value, ImGui::GetContentRegionAvail().x - browse - st.ItemSpacing.x, &text, hint.c_str()) &&
+                   set_user_setting(app, key, text);
     ImGui::SameLine();
     if (ImGui::Button((std::string(tr("Browse…", "浏览…")) + "##" + key).c_str())) {
         auto apply = [&app, key](const std::string& p) {
-            if (set_user_setting(app, key, p)) app.restart_session();
+            if (set_user_setting(app, key, p) && key != "engine.render") app.restart_session();
         };
-        if (folder) app.dialog_folder(apply);
+        if (what != Path::engine) app.dialog_folder(apply);
         else app.dialog_open(App::Files::any, apply);
     }
-    ImGui::SameLine();
-    std::string v = user_setting(key.c_str());
-    if (v.empty()) ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", tr("not set", "未设置"));
-    else if (SDL_GetPathInfo(v.c_str(), nullptr)) ImGui::TextColored(ui::col::vec(ui::col::ok), "%s", tr("found", "存在"));
-    else ImGui::TextColored(ui::col::vec(ui::col::error), "%s", tr("not found", "不存在"));
+    path_status(app, key, what, kind, value, !given.empty());  // an empty engine setting: the bundled engine instead
     return changed;
 }
 
@@ -86,7 +157,9 @@ void row_label(const char* text) {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", text);
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(ui::col::dim));
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
     ImGui::TableNextColumn();
 }
 
@@ -244,21 +317,32 @@ void project_tab(App& app) {
 }
 
 void user_tab(App& app) {
+    // The setup state, and the wizard one click away.
+    const App::Setup& su = app.setup();
+    ui::mark(su.ready);
+    ImGui::SameLine(0, ImGui::GetFontSize() * 0.3f);
+    if (su.ready) ImGui::TextColored(ui::col::vec(ui::col::ok), "%s", tr("Set up: the x87-soft backend can run.", "已设置：x87-soft 后端可以运行。"));
+    else ImGui::TextColored(ui::col::vec(ui::col::error), "%s", tr("Not set up yet:", "尚未设置完成："));
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Setup wizard…", "设置向导…"))) app.wizard.open(app);
+    if (!su.ready) ui::note(su.message.c_str());
+    ImGui::Spacing();
+
     bool restart = false;
     if (ImGui::BeginTable("user", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
-        ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
-        row_label(tr("Game folder (x87-soft)", "游戏目录（x87-soft）"));
-        restart |= path_setting(app, "game_root.x87soft", true);
+        ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        row_label(tr("Ballance game folder (x87-soft)", "Ballance 游戏目录（x87-soft）"));
+        restart |= path_setting(app, "game_root.x87soft", Path::game_folder, BTS_ENGINE_KIND_X87SOFT);
         row_label(tr("Engine (x87-soft)", "引擎（x87-soft）"));
-        restart |= path_setting(app, "engine.x87soft", false);
+        restart |= path_setting(app, "engine.x87soft", Path::engine, BTS_ENGINE_KIND_X87SOFT);
         row_label(tr("Render engine (Game View)", "渲染引擎（游戏画面）"));
-        path_setting(app, "engine.render", false);  // the Game View reopens by itself
+        path_setting(app, "engine.render", Path::engine, BTS_ENGINE_KIND_RENDER);  // the Game View reopens by itself
 #if defined(_WIN32)
-        row_label(tr("Game folder (2002)", "游戏目录（2002）"));
-        restart |= path_setting(app, "game_root.phys2002", true);
+        row_label(tr("Ballance game folder (2002)", "Ballance 游戏目录（2002）"));
+        restart |= path_setting(app, "game_root.phys2002", Path::game_folder, BTS_ENGINE_KIND_PHYS2002);
         row_label(tr("Engine (2002, x86)", "引擎（2002，x86）"));
-        restart |= path_setting(app, "engine.phys2002", false);
+        restart |= path_setting(app, "engine.phys2002", Path::engine, BTS_ENGINE_KIND_PHYS2002);
 #endif
         row_label(tr("Engine processes", "引擎进程数"));
         int pool = std::atoi(user_setting("pool_size").c_str());
@@ -267,7 +351,7 @@ void user_tab(App& app) {
             set_user_setting(app, "pool_size", pool ? std::to_string(pool) : "");
         if (ImGui::IsItemDeactivatedAfterEdit()) restart = true;
         row_label(tr("Scratch folder", "临时目录"));
-        restart |= path_setting(app, "scratch_dir", true);
+        restart |= path_setting(app, "scratch_dir", Path::folder);
         row_label(tr("Language", "语言"));
         if (ImGui::RadioButton("English", !app.chinese)) app.chinese = false, set_user_setting(app, "language", "en");
         ImGui::SameLine();
@@ -282,7 +366,7 @@ void user_tab(App& app) {
     heading(tr("Key bindings", "快捷键"));
     if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
         ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
-        ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("d", ImGuiTableColumnFlags_WidthFixed);
         for (const shell::KeyAction& a : shell::key_actions()) {
             ImGui::PushID(a.id);
@@ -311,13 +395,16 @@ void user_tab(App& app) {
 }  // namespace
 
 void win::settings(App& app) {
+    // The User tab (the paths) on the first opening in a run and when asked for a row; else the tab last chosen.
+    bool to_user = !app.settings_seen || (!app.settings_row.empty() && app.settings_row_shown == 0);
+    app.settings_seen = true;
     if (!ImGui::BeginTabBar("settings_tabs")) return;
     if (ImGui::BeginTabItem(tr("Project", "工程"))) {
         if (ImGui::BeginChild("project")) project_tab(app);
         ImGui::EndChild();
         ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem(tr("User", "用户"))) {
+    if (ImGui::BeginTabItem(tr("User", "用户"), nullptr, to_user ? ImGuiTabItemFlags_SetSelected : 0)) {
         if (ImGui::BeginChild("user")) user_tab(app);
         ImGui::EndChild();
         ImGui::EndTabItem();

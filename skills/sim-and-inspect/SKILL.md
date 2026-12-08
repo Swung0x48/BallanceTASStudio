@@ -11,8 +11,9 @@ frames, or its events. Full reference: `docs/cli.md`.
 ## Setup
 
 - The engine and the game copy come from `--engine EXE` / `--game-root DIR`, else `BTS_ENGINE` / `BTS_GAME_ROOT`, else
-  the user settings (`btstudio settings engine.x87soft EXE`). On this repository's machines the paths are in
-  `runtime/notes/` (not in git); never copy them into committed files.
+  the user settings (`btstudio settings engine.x87soft EXE`), else (the engine only) the one bundled in a package
+  beside the core library. `btstudio check --json` says what resolves and whether the game copy passes. On this
+  repository's machines the paths are in `runtime/notes/` (not in git); never copy them into committed files.
 - Every simulating command needs `--level N` (1..13).
 - Always pass `--json` and read the one JSON object on stdout: `{"ok", "command", "result", "error"}`.
 

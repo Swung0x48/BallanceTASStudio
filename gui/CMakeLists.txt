@@ -27,6 +27,7 @@ target_link_libraries(bts_imgui PUBLIC SDL3::SDL3-static)
 add_executable(btstudio-gui
         main.cpp
         app.cpp
+        setup.cpp
         shell.cpp
         ui.cpp
         reading.cpp

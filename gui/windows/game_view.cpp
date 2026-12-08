@@ -7,6 +7,7 @@
 
 #include "app.hpp"
 #include "gl.hpp"
+#include "shell.hpp"
 #include "ui.hpp"
 
 #include <SDL3/SDL.h>
@@ -59,11 +60,18 @@ void close_view() {
     g.st.frame = -1;
 }
 
+// No Ballance game folder that passes the check: the render engine would start and fail, so the view stays closed
+// until the setup is done (App::setup()).
+bool no_game_folder(const App& app) {
+    return app.setup().problems & (BTS_READY_NO_GAME_ROOT | BTS_READY_GAME_ROOT_BAD);
+}
+
 // Opens the view when it is not open (or reopens it after a change of the engine, the game folder or the size), sets
 // the target to the playhead and polls.
 void update_view(App& app) {
-    if (g.source != Source::headless) {
+    if (g.source != Source::headless || no_game_folder(app)) {
         close_view();
+        g.opened.clear();  // opened again once the setup is done, even with the same settings
         return;
     }
     std::string exe = app.options().render_engine.empty() ? user_setting("engine.render") : app.options().render_engine;
@@ -159,11 +167,13 @@ std::string status_line(App& app, uint32_t* colour) {
     char t[512];
     *colour = ui::col::dim;
     if (g.source == Source::retail) return tr("Retail playback comes in phase 3.", "原版游戏播放在第 3 阶段实现。");
+    if (no_game_folder(app)) {
+        *colour = ui::col::error;
+        return tr("Not set up: no Ballance game folder that passes the check.", "尚未设置：没有通过检查的 Ballance 游戏目录。");
+    }
     if (!g.view) {
         *colour = ui::col::error;
-        std::snprintf(t, sizeof t, tr("No render engine: %s. Set it in Settings → Render engine, or pass --render-engine.",
-                                      "没有渲染引擎：%s。请在 设置 → 渲染引擎 中设置，或使用 --render-engine。"),
-                      g.open_error.c_str());
+        std::snprintf(t, sizeof t, tr("The Game View cannot start: %s", "游戏画面无法启动：%s"), g.open_error.c_str());
         return t;
     }
     if (!app.record) return tr("No record.", "没有记录。");
@@ -241,6 +251,15 @@ void picture_area(App& app, ImVec2 size) {
         dl->AddText(ImVec2(p.x + (size.x - s1.x) * 0.5f, cy - s1.y - gap), ui::col::rgb(ui::col::soft), line1);
         dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x + (size.x - s2.x) * 0.5f, cy + gap),
                     ui::col::rgb(c2), line2.c_str(), nullptr, wrap);
+        // A missing game folder or render engine: the ways to set it, under the message.
+        if (g.source == Source::headless && (no_game_folder(app) || !g.view)) {
+            const ImGuiStyle& st = ImGui::GetStyle();
+            float bw = ImGui::CalcTextSize(tr("Setup wizard…", "设置向导…")).x + ImGui::CalcTextSize(tr("Settings…", "设置…")).x +
+                       st.FramePadding.x * 4 + st.ItemSpacing.x;
+            ImGui::SetCursorScreenPos(ImVec2(p.x + (size.x - bw) * 0.5f, cy + gap + s2.y + ImGui::GetFontSize() * 0.8f));
+            shell::setup_buttons(app, no_game_folder(app) ? "game_root.x87soft" : "engine.render");
+            ImGui::SetCursorScreenPos(p);
+        }
     }
 
     bts_trace* t = app.trace(app.record);

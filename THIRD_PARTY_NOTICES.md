@@ -92,9 +92,41 @@ Notes.
 
 - Fonts are not bundled. The GUI loads fonts from the operating system at run time (`gui/ui.cpp`: Segoe UI / Arial,
   Segoe UI Symbol, Consolas on Windows; the system Helvetica, SF and Menlo files on macOS; Noto Sans or DejaVu on Linux),
-  and falls back to Dear ImGui's built-in font. The system's own font licenses apply; Studio redistributes none.
+  and falls back to Dear ImGui's built-in font. The system's own font licenses apply; Studio redistributes none as
+  font files. The built-in fallback fonts are compiled into the GUI as part of Dear ImGui: ProggyClean ("MIT License /
+  Copyright (c) 2004, 2005 Tristan Grimmer", `third_party/imgui/imgui_draw.cpp:7917`) and ProggyForever ("MIT license /
+  Copyright (c) 2026 Disco Hello, Copyright (c) 2019,2023 Tristan Grimmer", `imgui_draw.cpp:8107`); they are covered by
+  MIT terms like ImGui's own text, under their own copyright notices.
 - No retail *Ballance* game file is distributed (no `Player.exe`, level files, textures, sounds or the original DLLs). The
   user supplies their own game copy; records, levels and the engine read it from where the user points them.
 - The `x86p2002` backend (Windows x86) loads the user's own original `physics_RT.dll` (its sha256 is checked) and
   resolves one function (`VxQuaternion::FromMatrix`) from the user's retail `Bin/VxMath.dll` at run time
   (`docs/engine.md` 8.3). The Studio contains no copy of either DLL.
+
+## 5. Binary packages
+
+`scripts/package.py` (docs/packaging.md) builds a package that holds the programs, the engines and the files below.
+
+- **License texts.** A package has no source trees, so the script copies every license file named in sections 1 and 2
+  (except doctest's, which is only in the tests) into `licenses/` of the package, next to `LICENSE` and this file.
+- **Microsoft Visual C++ runtime (Windows).** The MSVC-built programs and engines import the Visual C++ runtime DLLs;
+  the package carries them beside each program that imports them (decided from the import tables): x64
+  `msvcp140.dll`, `msvcp140_2.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` beside the GUI, the CLI and the core
+  library; x64 `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` in `engine/x64soft/` and `engine/render/`; x86
+  `msvcp140.dll`, `vcruntime140.dll` in `engine/x86p2002/`. They are Microsoft's files, copied unmodified from the
+  Visual Studio installation's `VC\Redist\MSVC\<version>\<x64|x86>\Microsoft.VC<nnn>.CRT\` folder. Terms: the "Visual
+  C++ Runtime Files" section of the Distributable Code list for Visual Studio 2026 (the REDIST.TXT the Visual Studio
+  license terms refer to; the installation's `Licenses\2052\Redist.txt` only points to
+  https://aka.ms/vs/18/redistribution) allows copying and distributing the files of `VC\redist` with a program,
+  unmodified, except the `debug_nonredist` folders; Microsoft's license terms for Visual Studio apply to them. The
+  Universal CRT (`api-ms-win-crt-*`, `ucrtbase.dll`) is part of Windows 10 and 11 and is not shipped.
+- **IVP (note 1).** Every engine in a package (`x64soft`, `render`, `x86p2002`) contains the IVP physics source's
+  code. Note 1 is unchanged: until the maintainers have settled IVP's terms and changed note 1, a package with engines
+  is for local use and must not be published.
+- **LGPL-2.1 (note 2).** Every engine in a package contains the Bochs numerics. A published package must come with the
+  corresponding source and the means to relink, as note 2 says. The package's `MANIFEST.json` records the commit of the
+  tree it was packaged from; how the source is offered with a published package is not settled here.
+- **Linux (not packaged yet).** If `libstdc++.so.6` or `libgcc_s.so.1` were shipped beside the Linux binaries, the
+  GCC Runtime Library Exception (GPL-3.0 with that exception) would apply and its text would have to go with them;
+  linking them statically carries no notice duty under the exception (assumption, from reading the exception; not
+  checked by a lawyer).

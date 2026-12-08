@@ -5,8 +5,11 @@
 #include "project.hpp"
 #include "session.hpp"
 #include "settings.hpp"
+#include "setup.hpp"
 #include "tas.hpp"
 #include "view.hpp"
+
+#include <btstudio/btstudio_internal.h>
 
 #include <algorithm>
 #include <cmath>
@@ -48,6 +51,24 @@ const Project& proj(const bts_project* p) {
 }
 
 std::string str(const char* s) { return s ? s : ""; }
+
+// Copies a filled result struct into the caller's, as far as the caller's struct_size reaches.
+template <class T>
+void give(const T& value, T* out) {
+    need(out, "out");
+    if (out->struct_size < sizeof(uint32_t)) fail(BTS_E_ARG, "out struct_size is not set");
+    uint32_t size = std::min<uint32_t>(out->struct_size, sizeof(T));
+    std::memcpy(out, &value, size);
+    out->struct_size = size;
+}
+
+void engine_info(const ResolvedEngine& e, bts_engine_info* out) {
+    thread_local std::string path, setting, bundled, build_id;
+    path = path_to_utf8(e.path), setting = e.setting, bundled = path_to_utf8(e.bundled), build_id = e.build_id;
+    bts_engine_info i{sizeof i, e.kind, e.source, e.exists, path.c_str(), setting.c_str(), bundled.c_str(),
+                      build_id.c_str()};
+    give(i, out);
+}
 
 }  // namespace
 
@@ -142,6 +163,132 @@ BTS_API bts_status bts_settings_at(int32_t index, const char** key, const char**
         *value = it->second.c_str();
     });
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Engines and setup (setup.hpp)
+
+BTS_API bts_status bts_engine_resolve(int32_t kind, const char* engine_path, bts_engine_info* out) {
+    return guard([&] {
+        need(out, "out");
+        engine_info(resolve_engine(kind, str(engine_path)), out);
+    });
+}
+
+BTS_API bts_status bts_engine_resolve_at(const char* base_dir, int32_t kind, const char* engine_path,
+                                         bts_engine_info* out) {
+    return guard([&] {
+        need(out, "out");
+        engine_info(resolve_engine(kind, str(engine_path), path_from_utf8(str(base_dir))), out);
+    });
+}
+
+BTS_API const char* bts_engine_bundled_path(int32_t kind) {
+    thread_local std::string s;
+    s.clear();
+    if (kind >= BTS_ENGINE_KIND_X87SOFT && kind <= BTS_ENGINE_KIND_RENDER) {
+        // An explicit path skips the settings: this never fails on a malformed settings file.
+        guard([&] { s = path_to_utf8(resolve_engine(kind, ".").bundled); });
+    }
+    return s.c_str();
+}
+
+BTS_API bts_status bts_game_check(const char* game_root, int32_t kind, const bts_game_item** items, int32_t* count,
+                                  int32_t* ok) {
+    return guard([&] {
+        need(items, "items"), need(count, "count"), need(ok, "ok");
+        check_kind(kind);
+        std::string root = str(game_root);
+        if (!game_root) {
+            std::lock_guard lock(settings_mutex());
+            root = user_settings().get(game_root_setting(kind));
+            if (root.empty()) fail(BTS_E_NOT_FOUND, "no game folder: the setting " + game_root_setting(kind) + " is empty");
+        }
+        thread_local GameCheck check;
+        thread_local std::vector<bts_game_item> view;
+        check = check_game(root.empty() ? fs::path() : fs::absolute(path_from_utf8(root)), kind, false);
+        view.clear();
+        for (const GameItem& it : check.items)
+            view.push_back({it.id.c_str(), it.path.c_str(), it.required, it.state, it.detail.c_str()});
+        *items = view.data();
+        *count = static_cast<int32_t>(view.size());
+        *ok = check.ok;
+    });
+}
+
+BTS_API bts_status bts_backend_ready(const bts_session_options* o, bts_ready_info* out) {
+    return guard([&] {
+        need(out, "out");
+        auto opt = options(o);
+        if (opt.backend != BTS_BACKEND_X87SOFT && opt.backend != BTS_BACKEND_PHYS2002) fail(BTS_E_ARG, "unknown backend");
+        ResolvedEngine e = resolve_engine(opt.backend, str(opt.engine_path));
+        std::string root = str(opt.game_root);
+        if (!opt.game_root) {
+            std::lock_guard lock(settings_mutex());
+            root = user_settings().get(game_root_setting(opt.backend));
+        }
+        uint32_t problems = 0;
+        std::string message;
+        if (e.path.empty()) {
+            problems |= BTS_READY_NO_ENGINE;
+            try {
+                engine_or_fail(e);
+            } catch (const Error& x) {
+                message += std::string(x.what()) + "\n";
+            }
+        } else if (!e.exists) {
+            problems |= BTS_READY_ENGINE_MISSING;
+            message += "the engine is missing: " + path_to_utf8(e.path) +
+                       (e.source == BTS_ENGINE_SOURCE_SETTING ? " (setting " + e.setting + ")" : std::string()) + "\n";
+        }
+        fs::path game = root.empty() ? fs::path() : fs::absolute(path_from_utf8(root));
+        if (game.empty()) {
+            problems |= BTS_READY_NO_GAME_ROOT;
+            message += "no game folder: the setting " + game_root_setting(opt.backend) + " is empty\n";
+        } else {
+            GameCheck c = check_game(game, opt.backend, true);
+            if (!c.ok) {
+                problems |= BTS_READY_GAME_ROOT_BAD;
+                message += "the game folder " + path_to_utf8(game) + " fails the check:";
+                for (const GameItem& it : c.items)
+                    if (it.state != BTS_GAME_ITEM_OK)
+                        message += std::string(" ") + it.path + (it.state == BTS_GAME_ITEM_MISSING ? " missing;" : " (" + it.detail + ");");
+                message.back() = '\n';
+            }
+        }
+        if (!message.empty()) message.pop_back();
+        thread_local std::string path, game_text, text;
+        path = path_to_utf8(e.path), game_text = path_to_utf8(game), text = message;
+        bts_ready_info r{sizeof r, problems == 0, problems, e.source, path.c_str(), game_text.c_str(), text.c_str()};
+        give(r, out);
+    });
+}
+
+BTS_API bts_status bts_probe_start(const bts_probe_options* o, bts_probe** out) {
+    return guard([&] {
+        need(out, "out");
+        auto opt = options(o);
+        check_kind(opt.kind);
+        if (opt.level < 0 || opt.level > 13) fail(BTS_E_ARG, "level is 0..13");
+        *out = new bts_probe(opt);
+    });
+}
+BTS_API bts_status bts_probe_poll(bts_probe* p, bts_probe_result* out) {
+    return guard([&] {
+        need(p, "probe"), need(out, "out");
+        if (out->struct_size < sizeof(uint32_t)) fail(BTS_E_ARG, "out struct_size is not set");
+        p->fill(out);
+    });
+}
+BTS_API bts_status bts_probe_wait(bts_probe* p, int32_t timeout_ms) {
+    if (!p) return BTS_E_ARG;
+    bts_status st = p->wait(std::max(timeout_ms, 0));
+    if (st == BTS_E_TIMEOUT) set_last_error("timeout");
+    return st;
+}
+BTS_API void bts_probe_cancel(bts_probe* p) {
+    if (p) p->cancel();
+}
+BTS_API void bts_probe_close(bts_probe* p) { delete p; }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Projects and records
@@ -585,14 +732,13 @@ BTS_API bts_status bts_session_open(bts_project* p, const bts_session_options* o
         const char* backend = opt.backend == BTS_BACKEND_PHYS2002 ? "phys2002" : "x87soft";
         if (opt.backend != BTS_BACKEND_X87SOFT && opt.backend != BTS_BACKEND_PHYS2002) fail(BTS_E_ARG, "unknown backend");
         spec.backend_flag = opt.backend == BTS_BACKEND_PHYS2002 ? BTS_ENGINE_PHYS2002 : BTS_ENGINE_X87_SOFT;
+        // A missing file is left to the runs, which report it as an engine error.
+        spec.exe = engine_or_fail(resolve_engine(opt.backend, str(opt.engine_path)));
         int pool;
         {
             std::lock_guard lock(settings_mutex());
             const UserSettings& us = user_settings();
-            std::string exe = opt.engine_path ? opt.engine_path : us.get(std::string("engine.") + backend);
-            if (exe.empty()) fail(BTS_E_ARG, std::string("no engine configured for ") + backend + " (setting engine." + backend + ")");
             // Absolute: the engine runs in its own scratch directory, where a relative path would point elsewhere.
-            spec.exe = fs::absolute(path_from_utf8(exe));
             std::string root = opt.game_root ? opt.game_root : us.get(std::string("game_root.") + backend);
             spec.game_root = root.empty() ? fs::path() : fs::absolute(path_from_utf8(root));
             std::string scratch = opt.scratch_dir ? opt.scratch_dir : us.get("scratch_dir");
@@ -646,15 +792,12 @@ BTS_API bts_status bts_view_open(const bts_view_options* o, bts_view** out) {
         need(out, "out");
         auto opt = options(o);
         ViewSpec spec;
+        ResolvedEngine engine = resolve_engine(BTS_ENGINE_KIND_RENDER, str(opt.engine_path));
+        spec.engine.exe = engine_or_fail(engine);
+        if (!engine.exists) fail(BTS_E_NOT_FOUND, "the render engine is missing: " + path_to_utf8(spec.engine.exe));
         {
             std::lock_guard lock(settings_mutex());
             const UserSettings& us = user_settings();
-            std::string exe = opt.engine_path ? opt.engine_path : us.get("engine.render");
-            if (exe.empty()) fail(BTS_E_NOT_FOUND, "no render engine is set (setting engine.render)");
-            spec.engine.exe = fs::absolute(path_from_utf8(exe));
-            std::error_code ec;
-            if (!fs::is_regular_file(spec.engine.exe, ec))
-                fail(BTS_E_NOT_FOUND, "the render engine is missing: " + path_to_utf8(spec.engine.exe));
             std::string root = opt.game_root ? opt.game_root : us.get("game_root.x87soft");
             spec.engine.game_root = root.empty() ? fs::path() : fs::absolute(path_from_utf8(root));
             std::string scratch = opt.scratch_dir ? opt.scratch_dir : us.get("scratch_dir");

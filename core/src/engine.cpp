@@ -12,10 +12,6 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr uint64_t kEventCapacity = 8u << 20;
-// The 2002 physics_RT.dll a PHYS2002 engine must report in HELLO (docs/engine.md 8.2; the engine refuses to load any
-// other file, and the core checks the claim).
-constexpr const char* kPhys2002Sha256 = "e72e4afcfa5c33a7d3d27776137f8c997b3c52d89d8a8a4745f1ca21e45893ec";
-
 uint64_t align64(uint64_t v) { return (v + 63) & ~uint64_t{63}; }
 
 template <class T>
@@ -195,6 +191,8 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
             {
                 std::lock_guard lock(mutex_);
                 build_ = hello.build;
+                physics_sha256_ = hello.physics_sha256;
+                proto_version_ = hello.proto_version;
             }
             hello_ = true;
             break;
@@ -368,6 +366,7 @@ void Engine::run_engine() {
     std::snprintf(load.ball_order, sizeof load.ball_order, "%s", key_.ball_order.c_str());
     if (!send(BTS_MSG_LOAD, &load, sizeof load)) exited("while loading");
     if (!wait_for("LOADED", [&] { return loaded_ && !level_pending_; })) return;
+    loaded_seen_ = true;
 
     // Loaded: wait for a run (a spare engine waits here until it gets one).
     for (;;) {

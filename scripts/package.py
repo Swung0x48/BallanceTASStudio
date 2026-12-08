@@ -1,0 +1,535 @@
+#!/usr/bin/env python3
+"""Assembles a binary package of Ballance TAS Studio (docs/packaging.md).
+
+    python scripts/package.py --build BUILD_DIR --engines ENGINES_DIR --out OUT_DIR [--zip] [--allow-dirty]
+    python scripts/package.py --check PACKAGE_DIR        # only the checks, on an existing package folder
+
+BUILD_DIR/bin holds the GUI, the CLI and the core library. ENGINES_DIR holds one folder per engine flavour, either as
+engine/build/build_engine.py leaves it (<flavour>/build/BallanceMMOServer/BallanceMMOSimTool[.exe] with
+<flavour>/BUILD_ID) or flat (<flavour>/BallanceMMOSimTool[.exe] with <flavour>/BUILD_ID).
+
+Only the Python standard library is used. The script never deletes anything: it builds <name>.partial and renames it
+to <name> once every check has passed.
+"""
+import argparse
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+WINDOWS = sys.platform == "win32"
+EXE = ".exe" if WINDOWS else ""
+ENGINE_EXE = "BallanceMMOSimTool" + EXE
+# The core finds an engine at <dir of the core library>/engine/<flavour>/ (docs/core.md "Engine resolution").
+FLAVOURS = ["x64soft", "render"] + (["x86p2002"] if WINDOWS else [])
+PROGRAMS = (["btstudio-gui.exe", "btstudio.exe", "btstudio.dll"] if WINDOWS
+            else ["btstudio-gui", "btstudio", "libbtstudio.so"])
+
+# Licence texts named in THIRD_PARTY_NOTICES.md. A package has no source trees, so the texts are copied:
+# licenses/<name> <- the file inside the component's tree. "engines" entries go only with a package that holds engines.
+BALLANCED = "third_party/BallanceMMO/submodule/Ballanced/"
+LICENSES = [
+    ("SDL.txt", "third_party/SDL/LICENSE.txt"),
+    ("imgui.txt", "third_party/imgui/LICENSE.txt"),
+    ("implot.txt", "third_party/implot/LICENSE"),
+    ("miniz.txt", "third_party/miniz/LICENSE"),
+    ("yyjson.txt", "third_party/yyjson/LICENSE"),
+    ("BallanceMMO.txt", "third_party/BallanceMMO/LICENSE"),
+    ("Ballanced.txt", BALLANCED + "LICENSE"),
+    ("Ballanced-CK2.txt", BALLANCED + "Source/CK2/LICENSE"),
+    ("Ballanced-VxMath.txt", BALLANCED + "Source/VxMath/LICENSE"),
+    ("Ballanced-RenderEngine.txt", BALLANCED + "Source/RenderEngine/LICENSE"),
+    ("Ballanced-BuildingBlocks.txt", BALLANCED + "Source/BuildingBlocks/LICENSE"),
+    ("Ballanced-ParameterOperations.txt", BALLANCED + "Source/Managers/ParameterOperations/LICENSE"),
+    ("Ballanced-Plugins.txt", BALLANCED + "Source/Plugins/LICENSE"),
+    ("SoftFloat-3e.txt", BALLANCED + "Source/BuildingBlocks/physics_RT/ivp/third_party/softfloat/cpu/softfloat3e/COPYING.txt"),
+    ("Bochs-LICENSE.txt", BALLANCED + "Source/BuildingBlocks/physics_RT/ivp/third_party/softfloat/BOCHS-LICENSE"),
+    ("Bochs-COPYING-LGPL-2.1.txt", BALLANCED + "Source/BuildingBlocks/physics_RT/ivp/third_party/softfloat/BOCHS-COPYING"),
+    ("Qhull.txt", BALLANCED + "Source/BuildingBlocks/3DTrans/qhull/COPYING.txt"),
+    ("Ballanced-miniz.txt", BALLANCED + "Source/CK2/deps/miniz/LICENSE"),
+    ("SIMDe.txt", BALLANCED + "Source/VxMath/deps/simde/COPYING"),
+    ("stb.txt", BALLANCED + "Source/VxMath/deps/stb/LICENSE"),
+    ("zstd.txt", "third_party/BallanceMMO/submodule/zstd/LICENSE"),
+    ("bgfx-cmake.txt", BALLANCED + "Source/RenderEngine/deps/bgfx/LICENSE"),
+    ("bgfx.txt", BALLANCED + "Source/RenderEngine/deps/bgfx/bgfx/LICENSE"),
+    ("bx.txt", BALLANCED + "Source/RenderEngine/deps/bgfx/bx/LICENSE"),
+    ("bimg.txt", BALLANCED + "Source/RenderEngine/deps/bgfx/bimg/LICENSE"),
+]
+
+# What never goes into a package: build by-products, test programs, records and every kind of game file (the user
+# points the Studio at their own game copy; THIRD_PARTY_NOTICES.md section 4).
+FORBIDDEN_EXT = {".pdb", ".ilk", ".lib", ".exp", ".obj", ".o", ".a", ".dmp",
+                 ".nmo", ".cmo", ".tdb", ".tas", ".bin"}
+FORBIDDEN_NAMES = ["*_tests*", "bts_fake_engine*", "physics_rt.dll", "vxmath.dll", "player.exe", "ck2*.dll",
+                   "resdll.dll"]
+
+# "System" DLLs for the import check: the API-set names (api-ms-win-*, ext-ms-*: the Universal CRT and the rest of
+# the API sets are part of Windows 10 and 11) and the named DLLs below. The first two lines are what the programs and
+# engines import today (checked present in System32 and SysWOW64 on one Windows 11 machine); the rest are common OS
+# DLLs a later import may need (assumption: every Windows 10/11 has them). A new import must be added here on purpose,
+# and the VC++ runtime never counts as system: it must sit beside the binary that imports it.
+WINDOWS_SYSTEM = {
+    "kernel32.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "shell32.dll", "ole32.dll", "oleaut32.dll",
+    "winmm.dll", "imm32.dll", "setupapi.dll", "version.dll", "dbghelp.dll", "bcrypt.dll",
+    "ntdll.dll", "ws2_32.dll", "shlwapi.dll", "comdlg32.dll", "opengl32.dll", "dwmapi.dll", "uxtheme.dll", "cfgmgr32.dll",
+    "hid.dll", "d3d11.dll", "dxgi.dll", "d3d12.dll", "d3dcompiler_47.dll", "userenv.dll", "crypt32.dll",
+}
+API_SET = re.compile(r"^(api|ext)-ms-", re.I)
+VC_RUNTIME = re.compile(r"^(vcruntime|msvcp|concrt|vccorlib|vcomp|mfc)\d", re.I)
+
+USER_README = """\
+# Ballance TAS Studio {version}
+
+An editor, simulator and analysis tool for *Ballance* TAS records (legacy `.tas`). It simulates a record with the
+original game's logic and physics, shows every frame's state, compares records and draws route maps.
+
+**You need your own copy of Ballance.** This package holds no game file. The Studio only reads the game folder you
+point it at (the folder with `base.cmo`, `Database.tdb` and `3D Entities`).
+
+## Start
+
+- Start `btstudio-gui{exe}`. At the first start, and whenever something it needs is missing, the setup wizard asks
+  for your game folder and checks it. You can leave it and open it again later.
+- The engines come with the package (`engine/`); nothing needs to be set for them.
+- The command line is `btstudio{exe}`: `btstudio help`, and `btstudio check --probe` to test the setup.
+  References: `docs/cli.md`, `docs/gui.md`. Instructions for AI agents: `skills/`.
+- Settings are kept per user, not in this folder.
+
+Licences: `LICENSE` (the Studio), `THIRD_PARTY_NOTICES.md` and `licenses/` (the components inside).
+`MANIFEST.json` lists every file with its sha256 and the source commit.
+
+# Ballance TAS Studio {version}（中文）
+
+*Ballance* TAS 记录（legacy `.tas`）的编辑、模拟和分析工具。它用原版游戏的逻辑和物理模拟记录，显示每一帧的状态，
+比较记录，画路线图。
+
+**需要你自己的 Ballance 游戏。** 这个包里没有任何游戏文件。Studio 只读取你指定的游戏目录（含 `base.cmo`、
+`Database.tdb` 和 `3D Entities` 的那个目录）。
+
+## 开始
+
+- 运行 `btstudio-gui{exe}`。第一次启动时，以及缺少必需的设置时，设置向导会让你选择游戏目录并检查它。
+  向导可以中途关闭，之后再打开。
+- 引擎随包附带（`engine/`），不需要另外设置。
+- 命令行程序是 `btstudio{exe}`：`btstudio help`；`btstudio check --probe` 检查设置是否可用。
+  参考文档：`docs/cli.md`、`docs/gui.md`。给 AI agent 的说明：`skills/`。
+- 设置按用户保存，不写进这个目录。
+
+许可证：`LICENSE`（Studio 本身）、`THIRD_PARTY_NOTICES.md` 和 `licenses/`（包含的第三方组件）。
+`MANIFEST.json` 列出每个文件的 sha256 和源码提交。
+"""
+
+
+class Fail(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Binary formats (stdlib only)
+
+def pe_info(path):
+    """(machine, [imported DLL names]) of a PE file, normal and delay imports; None if it is not a PE file."""
+    d = Path(path).read_bytes()
+    if d[:2] != b"MZ" or len(d) < 0x40:
+        return None
+    pe = struct.unpack_from("<I", d, 0x3C)[0]
+    if d[pe:pe + 4] != b"PE\0\0":
+        return None
+    machine, nsec = struct.unpack_from("<HH", d, pe + 4)
+    opt_size = struct.unpack_from("<H", d, pe + 20)[0]
+    opt = pe + 24
+    magic = struct.unpack_from("<H", d, opt)[0]
+    pe64 = magic == 0x20B
+    image_base = struct.unpack_from("<Q" if pe64 else "<I", d, opt + (24 if pe64 else 28))[0]
+    dirs = opt + (112 if pe64 else 96)
+    sections = [struct.unpack_from("<IIII", d, opt + opt_size + 40 * i + 8) for i in range(nsec)]
+
+    def off(rva):
+        for vsize, va, rawsize, raw in sections:
+            if va <= rva < va + max(vsize, rawsize):
+                return raw + rva - va
+        raise Fail(f"{path}: RVA {rva:#x} outside every section")
+
+    def cstr(rva):
+        o = off(rva)
+        return d[o:d.index(b"\0", o)].decode("ascii", "replace")
+
+    names = []
+    imp_rva = struct.unpack_from("<I", d, dirs + 8 * 1)[0]
+    if imp_rva:
+        o = off(imp_rva)
+        while True:
+            desc = struct.unpack_from("<5I", d, o)
+            if not any(desc):
+                break
+            names.append(cstr(desc[3]))
+            o += 20
+    delay_rva = struct.unpack_from("<I", d, dirs + 8 * 13)[0]
+    if delay_rva:
+        o = off(delay_rva)
+        while True:
+            attrs, name = struct.unpack_from("<II", d, o)
+            if not attrs and not name:
+                break
+            names.append(cstr(name if attrs & 1 else name - image_base))  # bit 0 clear: an old VA-based entry
+            o += 32
+    return {0x14C: "x86", 0x8664: "x64", 0xAA64: "arm64"}.get(machine, hex(machine)), names
+
+
+def elf_info(path):
+    """(NEEDED, RUNPATH/RPATH entries) of a 64-bit little-endian ELF file; None if it is not one."""
+    with open(path, "rb") as f:
+        d = f.read()
+    if d[:4] != b"\x7fELF" or d[4] != 2 or d[5] != 1:
+        return None
+    phoff, = struct.unpack_from("<Q", d, 0x20)
+    phentsize, phnum = struct.unpack_from("<HH", d, 0x36)
+    loads, dyn = [], None
+    for i in range(phnum):
+        p_type, _, p_off, p_vaddr, _, p_filesz, _, _ = struct.unpack_from("<IIQQQQQQ", d, phoff + i * phentsize)
+        if p_type == 1:
+            loads.append((p_vaddr, p_off, p_filesz))
+        elif p_type == 2:
+            dyn = (p_off, p_filesz)
+    if dyn is None:
+        return [], []
+    entries = [struct.unpack_from("<qQ", d, dyn[0] + 16 * i) for i in range(dyn[1] // 16)]
+    strtab = next(v for t, v in entries if t == 5)
+    stroff = next(o + strtab - va for va, o, n in loads if va <= strtab < va + n)
+
+    def s(v):
+        return d[stroff + v:d.index(b"\0", stroff + v)].decode("utf-8", "replace")
+
+    needed = [s(v) for t, v in entries if t == 1]
+    runpath = [p for t, v in entries if t in (15, 29) for p in s(v).split(":") if p]
+    return needed, runpath
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Checks, shared by the build and by --check
+
+USER_PATH = re.compile(r"[\\/](?:Users|home)[\\/]+([A-Za-z0-9._$-]{2,})", re.I)
+GENERIC_USERS = {"public", "default", "default user", "all users", "shared"}
+DRIVE_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/][ -~]{2,}")
+ASCII_RUN = re.compile(rb"[\x20-\x7e]{6,}")
+WIDE_RUN = re.compile(rb"(?:[\x20-\x7e]\x00){6,}")
+
+
+def strings_of(data):
+    for m in ASCII_RUN.finditer(data):
+        yield m.group(0).decode("latin1")
+    for m in WIDE_RUN.finditer(data):
+        yield m.group(0).decode("utf-16le")
+
+
+def scan_paths(path):
+    """(user-path hits, {drive-path prefix: count}) of one file, ASCII and UTF-16 strings."""
+    users, drives = set(), {}
+    for s in strings_of(Path(path).read_bytes()):
+        for m in USER_PATH.finditer(s):
+            if m.group(1).lower() not in GENERIC_USERS:
+                users.add(m.group(0))
+        for m in DRIVE_PATH.finditer(s):
+            key = "\\".join(m.group(0).replace("/", "\\").split("\\")[:3])
+            drives[key] = drives.get(key, 0) + 1
+    return users, drives
+
+
+def forbidden(rel):
+    name = rel.rsplit("/", 1)[-1].lower()
+    return Path(name).suffix in FORBIDDEN_EXT or any(fnmatch.fnmatch(name, p) for p in FORBIDDEN_NAMES)
+
+
+def files_of(root):
+    return sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file())
+
+
+def check_package(root, windows=WINDOWS):
+    """Every check on a finished package folder. Returns the list of errors (empty when it passes)."""
+    root = Path(root)
+    errors = []
+    rels = files_of(root)
+    exe = ".exe" if windows else ""
+    for rel in rels:
+        if forbidden(rel):
+            errors.append(f"{rel}: a file of a forbidden kind (build by-product, test program or game file)")
+    needed = (["btstudio-gui.exe", "btstudio.exe", "btstudio.dll"] if windows
+              else ["btstudio-gui", "btstudio", "libbtstudio.so"])
+    needed += [f"engine/{f}/BallanceMMOSimTool{exe}" for f in FLAVOURS] + [f"engine/{f}/BUILD_ID" for f in FLAVOURS]
+    needed += ["LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "MANIFEST.json"]
+    for rel in needed:
+        if rel not in rels:
+            errors.append(f"{rel}: missing")
+
+    # Every import of every exe and DLL resolves beside it or to a Windows system DLL; an import found beside it must
+    # be of the importer's machine (an x64 vcruntime140.dll beside the x86 engine would not load).
+    system_seen = set()
+    for rel in rels:
+        p = root / rel
+        if windows and p.suffix.lower() in (".exe", ".dll"):
+            info = pe_info(p)
+            if info is None:
+                errors.append(f"{rel}: not a PE file")
+                continue
+            machine, imports = info
+            here = {q.name.lower(): q for q in p.parent.iterdir() if q.is_file()}
+            for dll in imports:
+                low = dll.lower()
+                if low in here:
+                    other = pe_info(here[low])
+                    if other is None or other[0] != machine:
+                        errors.append(f"{rel} ({machine}) imports {dll}, but the one beside it is "
+                                      f"{other[0] if other else 'not a PE file'}")
+                elif API_SET.match(low) or (low in WINDOWS_SYSTEM and not VC_RUNTIME.match(low)):
+                    system_seen.add(low)
+                elif VC_RUNTIME.match(low):
+                    errors.append(f"{rel} imports {dll}, a VC++ runtime DLL that is not beside it")
+                else:
+                    errors.append(f"{rel} imports {dll}, which is neither beside it nor a known Windows system DLL")
+        elif not windows:
+            info = elf_info(p)
+            if info is None:
+                continue
+            libs, runpath = info
+            for r in runpath:
+                if r.startswith("/"):
+                    errors.append(f"{rel}: RUNPATH entry '{r}' is absolute; the program would look for its "
+                                  f"libraries there and not beside itself (build with an $ORIGIN RUNPATH)")
+                elif not r.startswith("$ORIGIN"):
+                    print(f"note: {rel}: RUNPATH entry '{r}' is relative to the working directory, not $ORIGIN")
+            if "libbtstudio.so" in libs and not (p.parent / "libbtstudio.so").is_file():
+                errors.append(f"{rel} needs libbtstudio.so beside it")
+            system_seen.update(l for l in libs if not (p.parent / l).is_file())
+    if system_seen:
+        print("from the system:", ", ".join(sorted(system_seen)))
+
+    # No home directory or user name in any file; other drive-letter paths are shown, not failed.
+    for rel in rels:
+        users, drives = scan_paths(root / rel)
+        for u in sorted(users):
+            errors.append(f"{rel}: holds a home-directory path '{u}'")
+        if drives:
+            shown = ", ".join(f"{k} x{v}" for k, v in sorted(drives.items(), key=lambda kv: -kv[1])[:6])
+            print(f"note: {rel}: drive-letter paths: {shown}")
+
+    # The manifest names exactly the files there are, with their sizes and hashes.
+    mpath = root / "MANIFEST.json"
+    if mpath.is_file():
+        listed = {f["path"]: f for f in json.loads(mpath.read_text(encoding="utf-8"))["files"]}
+        for rel in rels:
+            if rel == "MANIFEST.json":
+                continue
+            f = listed.pop(rel, None)
+            if f is None:
+                errors.append(f"{rel}: not in MANIFEST.json")
+            elif f["size"] != (root / rel).stat().st_size or f["sha256"] != sha256(root / rel):
+                errors.append(f"{rel}: differs from MANIFEST.json")
+        for rel in listed:
+            errors.append(f"{rel}: in MANIFEST.json but missing")
+    return errors
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Assembly
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def project_version():
+    m = re.search(r"project\(BallanceTASStudio\s+VERSION\s+([0-9.]+)", (REPO / "CMakeLists.txt").read_text())
+    if not m:
+        raise Fail("no VERSION in the top-level CMakeLists.txt project()")
+    return m.group(1)
+
+
+def git_state():
+    def git(*args):
+        r = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True)
+        if r.returncode:
+            raise Fail(f"cannot read the git state (git {' '.join(args)}): {r.stderr.strip()}\n"
+                       "If git reports 'dubious ownership', mark the repository safe with git config safe.directory.")
+        return r.stdout
+    return git("rev-parse", "HEAD").strip(), bool(git("status", "--porcelain").strip())
+
+
+def find_engine(engines, flavour):
+    base = Path(engines) / flavour
+    for exe in (base / "build" / "BallanceMMOServer" / ENGINE_EXE, base / ENGINE_EXE):
+        if exe.is_file():
+            build_id = base / "BUILD_ID"
+            if not build_id.is_file():
+                raise Fail(f"engine {flavour}: {exe} has no BUILD_ID file in {base}")
+            return exe, build_id
+    raise Fail(f"engine {flavour}: no {ENGINE_EXE} in {base} or {base / 'build' / 'BallanceMMOServer'}")
+
+
+def find_msvc_redist(arg):
+    """The MSVC redist folder of one toolset version (it holds x64/ and x86/ with Microsoft.VC*.CRT)."""
+    if arg:
+        return Path(arg)
+    if os.environ.get("VCToolsRedistDir"):  # set by vcvarsall
+        return Path(os.environ["VCToolsRedistDir"])
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    if not vswhere.is_file():
+        raise Fail("cannot find the MSVC runtime: run from a VS developer prompt, or pass --msvc-redist DIR")
+    r = subprocess.run([str(vswhere), "-latest", "-products", "*", "-property", "installationPath"],
+                       capture_output=True, text=True)
+    vs = Path(r.stdout.strip().splitlines()[0]) if r.stdout.strip() else None
+    version_file = vs and vs / "VC" / "Auxiliary" / "Build" / "Microsoft.VCRedistVersion.default.txt"
+    if not version_file or not version_file.is_file():
+        raise Fail("vswhere found no Visual Studio with the C++ tools; pass --msvc-redist DIR")
+    return vs / "VC" / "Redist" / "MSVC" / version_file.read_text().strip()
+
+
+def crt_dir(redist, machine):
+    # <redist>/<arch>/Microsoft.VC<nnn>.CRT; never debug_nonredist or onecore, which may not be redistributed.
+    found = sorted((Path(redist) / machine).glob("Microsoft.VC*.CRT"))
+    if not found:
+        raise Fail(f"no {machine} Microsoft.VC*.CRT folder in {redist}")
+    return found[-1]
+
+
+def add_runtime(folder, redist):
+    """Copies into `folder` every VC++ runtime DLL its exes and DLLs import, from the import tables, recursively."""
+    todo = [p for p in folder.iterdir() if p.suffix.lower() in (".exe", ".dll")]
+    while todo:
+        machine, imports = pe_info(todo.pop())
+        crt = {p.name.lower(): p for p in crt_dir(redist, machine).iterdir()}
+        for dll in imports:
+            src = crt.get(dll.lower())
+            if (folder / dll).exists() or src is None:
+                continue  # already there, or not part of the VC++ runtime
+            shutil.copy2(src, folder / src.name)
+            todo.append(folder / src.name)
+
+
+def copy(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+
+
+def assemble(args):
+    version = project_version()
+    commit, dirty = git_state()
+    if dirty and not args.allow_dirty:
+        raise Fail("the working tree has changes; commit them, or pass --allow-dirty for a package that is not "
+                   "to be published")
+    name = args.name or f"BallanceTASStudio-{version}-{'win-x64' if WINDOWS else 'linux-x64'}"
+    out = Path(args.out)
+    final, stage = out / name, out / (name + ".partial")
+    for p in (final, stage):
+        if p.exists():
+            raise Fail(f"{p} exists already; choose another --out or --name (this script deletes nothing)")
+    stage.mkdir(parents=True)
+
+    bindir = Path(args.build) / "bin"
+    for prog in PROGRAMS:
+        if not (bindir / prog).is_file():
+            raise Fail(f"{bindir / prog} is missing; build the core, the CLI and the GUI first")
+        copy(bindir / prog, stage / prog)
+    build_ids = {}
+    for flavour in FLAVOURS:
+        exe, build_id = find_engine(args.engines, flavour)
+        copy(exe, stage / "engine" / flavour / ENGINE_EXE)
+        copy(build_id, stage / "engine" / flavour / "BUILD_ID")
+        build_ids[flavour] = build_id.read_text().splitlines()[0].strip()
+    if WINDOWS:
+        redist = find_msvc_redist(args.msvc_redist)
+        for folder in [stage] + [stage / "engine" / f for f in FLAVOURS]:
+            add_runtime(folder, redist)
+
+    for rel in ("LICENSE", "THIRD_PARTY_NOTICES.md", "docs/cli.md", "docs/gui.md"):
+        copy(REPO / rel, stage / rel)
+    for p in sorted((REPO / "skills").rglob("*")):
+        if p.is_file():
+            copy(p, stage / p.relative_to(REPO))
+    for dest, src in LICENSES:
+        if not (REPO / src).is_file():
+            raise Fail(f"licence text {src} is missing; check out the submodules (git submodule update --init "
+                       f"--recursive third_party/BallanceMMO, except vcpkg and GameNetworkingSockets)")
+        copy(REPO / src, stage / "licenses" / dest)
+    (stage / "README.md").write_text(USER_README.format(version=version, exe=EXE), encoding="utf-8")
+
+    files = [{"path": rel, "size": (stage / rel).stat().st_size, "sha256": sha256(stage / rel)}
+             for rel in files_of(stage)]
+    manifest = {"name": name, "version": version, "platform": "win-x64" if WINDOWS else "linux-x64",
+                "commit": commit, "dirty": dirty, "engines": build_ids, "files": files}
+    (stage / "MANIFEST.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+
+    errors = check_package(stage)
+    if errors:
+        raise Fail("the package fails its checks (left in " + str(stage) + ", do not ship it):\n  " +
+                   "\n  ".join(errors))
+    stage.rename(final)
+    total = sum(f["size"] for f in files)
+    print(f"package {final}: {len(files) + 1} files, {total / 1048576:.1f} MB; commit {commit[:12]}"
+          f"{' (dirty)' if dirty else ''}; engines {', '.join(build_ids.values())}")
+    if args.zip:
+        archive = make_archive(final, name)
+        print(f"archive {archive}: {archive.stat().st_size / 1048576:.1f} MB")
+
+
+def make_archive(folder, name):
+    rels = files_of(folder)
+    if WINDOWS:
+        path = folder.parent / (name + ".zip")
+        with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED) as z:
+            for rel in rels:
+                z.write(folder / rel, f"{name}/{rel}")
+        return path
+    path = folder.parent / (name + ".tar.gz")
+
+    def anonymous(t):  # tar stores the builder's user and group names otherwise
+        t.uid = t.gid = 0
+        t.uname = t.gname = ""
+        return t
+    with tarfile.open(path, "x:gz") as t:
+        for rel in rels:
+            t.add(folder / rel, f"{name}/{rel}", filter=anonymous)
+    return path
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--build", help="build directory (its bin/ holds the GUI, the CLI and the core library)")
+    ap.add_argument("--engines", help="directory with one folder per engine flavour")
+    ap.add_argument("--out", help="directory the package folder (and archive) goes into")
+    ap.add_argument("--name", help="package name (default BallanceTASStudio-<version>-<platform>)")
+    ap.add_argument("--zip", action="store_true", help="also write a .zip (Windows) or .tar.gz (Linux)")
+    ap.add_argument("--msvc-redist", help="MSVC redist folder VC/Redist/MSVC/<version> (default: from vcvarsall's "
+                                          "environment, else vswhere)")
+    ap.add_argument("--allow-dirty", action="store_true", help="package a working tree with changes")
+    ap.add_argument("--check", metavar="DIR", help="only run the checks on an existing package folder")
+    args = ap.parse_args()
+    try:
+        if args.check:
+            errors = check_package(args.check)
+            if errors:
+                raise Fail("the package fails its checks:\n  " + "\n  ".join(errors))
+            print(f"{args.check}: every check passes")
+        else:
+            if not (args.build and args.engines and args.out):
+                ap.error("--build, --engines and --out are needed (or --check DIR)")
+            assemble(args)
+    except Fail as e:
+        print("error:", e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -11,6 +11,7 @@ add_executable(btstudio_tests
         test_session.cpp
         test_view.cpp
         test_cli.cpp
+        test_setup.cpp
         c_header.c)
 target_link_libraries(btstudio_tests PRIVATE btstudio bts_doctest bts_miniz bts_yyjson)
 target_compile_definitions(btstudio_tests PRIVATE BTS_FAKE_ENGINE="$<TARGET_FILE:bts_fake_engine>"

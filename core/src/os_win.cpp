@@ -247,4 +247,22 @@ int default_pool_size() {
 
 void sleep_ms(int ms) { Sleep(static_cast<DWORD>(ms)); }
 
+fs::path module_dir() {
+    // The module that holds this function: btstudio.dll, or the executable in a static build.
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&module_dir), &module))
+        module = nullptr;  // the executable
+    std::wstring name(MAX_PATH, L'\0');
+    for (;;) {
+        DWORD n = GetModuleFileNameW(module, name.data(), static_cast<DWORD>(name.size()));
+        if (n == 0) return {};
+        if (n < name.size()) {
+            name.resize(n);
+            return fs::path(name).parent_path();
+        }
+        name.resize(name.size() * 2);
+    }
+}
+
 }  // namespace bts::os

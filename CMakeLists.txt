@@ -20,6 +20,17 @@ if (MSVC)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 endif ()
 
+# Shipped binaries carry no path of the build machine: source paths in __FILE__ and the debug info are made relative to
+# the source tree, and an executable names its .pdb by file name only. Set before the third-party targets so they get
+# it too.
+if (MSVC)
+    file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}" _bts_source_dir)
+    add_compile_options(/d1trimfile:${_bts_source_dir})
+    add_link_options(/PDBALTPATH:%_PDB%)
+else ()
+    add_compile_options(-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.)
+endif ()
+
 include(cmake/ThirdParty.cmake)
 
 add_subdirectory(core)

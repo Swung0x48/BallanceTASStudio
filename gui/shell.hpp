@@ -21,7 +21,11 @@ struct Window {
     bool visible = false;  // drawn last UI frame (open, and its tab in front)
 };
 std::vector<Window>& windows();
-void open_window(App& app, const char* id);  // opens it and brings it to the front
+void open_window(App& app, const char* id);  // opens it and brings it to the front ("wizard": the setup wizard)
+// Opens Settings on its User tab, scrolled to a row and lit for a moment (a setting key, e.g. "game_root.x87soft").
+void open_settings(App& app, const std::string& row = "");
+// "Setup wizard…" and "Settings…" buttons on one line, for a message about a missing engine or game folder.
+void setup_buttons(App& app, const std::string& row);
 
 // Keyboard shortcuts. A user setting key.<id> overrides the default ("Ctrl+S", "K", "Period", ...).
 struct KeyAction {

@@ -13,8 +13,13 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 namespace bts {
+
+// The 2002 physics_RT.dll a PHYS2002 engine must report in HELLO (docs/engine.md 8.2; the engine refuses to load any
+// other file, and the core checks the claim).
+inline constexpr const char* kPhys2002Sha256 = "e72e4afcfa5c33a7d3d27776137f8c997b3c52d89d8a8a4745f1ca21e45893ec";
 
 // Wakes a session waiting in bts_session_wait when any of its engines has output.
 struct Signal {
@@ -88,6 +93,15 @@ public:
         std::lock_guard lock(mutex_);
         return build_;
     }
+    // HELLO's protocol version (0 before HELLO) and physics_sha256 ("" if none).
+    std::pair<uint32_t, std::string> hello_info() {
+        std::lock_guard lock(mutex_);
+        return {proto_version_, physics_sha256_};
+    }
+    // LOADED has come (and the level blob it announced): the engine waits for a run.
+    bool loaded() const { return loaded_seen_; }
+    // Its scratch directory (kept when the engine failed; engine.log is there).
+    const fs::path& scratch() const { return scratch_; }
 
 private:
     void work();
@@ -119,7 +133,9 @@ private:
     bool run_requested_ = false;
     uint32_t run_id_ = 0, run_flags_ = 0;
     std::atomic<bool> stop_{false}, cancel_{false}, failed_{false}, worker_done_{false}, input_grew_{false};
-    std::string build_;
+    std::string build_, physics_sha256_;
+    uint32_t proto_version_ = 0;
+    std::atomic<bool> loaded_seen_{false};
     bool run_given_ = false;  // API thread only
 
     // Worker state.

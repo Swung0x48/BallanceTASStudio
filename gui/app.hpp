@@ -3,6 +3,7 @@
 #pragma once
 
 #include "reading.hpp"
+#include "setup.hpp"
 
 #include <btstudio/btstudio.h>
 
@@ -157,8 +158,30 @@ struct App {
     // Windows to bring to the front, one per UI frame, in order (by window id, e.g. "compare").
     std::vector<std::string> focus;
 
+    // ---- Setup (docs/gui.md, "Setup wizard") -------------------------------------------------------------------------
+    // Whether the x87-soft backend can run with the command-line options and the user settings (bts_backend_ready), as
+    // last refreshed: at start, by restart_session() and when the wizard closes. Never per frame.
+    struct Setup {
+        bool ready = false;
+        uint32_t problems = 0;  // bts_ready_problem bits
+        std::string message;    // one line per problem ("" when ready)
+    };
+    const Setup& setup() const { return setup_; }
+    void refresh_setup();
+    setup::Wizard wizard;
+    // The wizard wrote these settings: the command-line options that override them stop doing so in this run.
+    void drop_overrides(bool engine, bool game_root, bool render_engine);
+    // Settings' game folder rows check their folder off the UI thread (by setting key).
+    std::map<std::string, setup::FolderCheck> folder_checks;
+    bool setup_busy() const;         // a check or probe of the wizard or Settings is running
+    // Settings opens on this row (a setting key) once; the shell's open_settings sets it.
+    std::string settings_row;
+    double settings_row_shown = 0;   // when Settings scrolled to it (0 = not yet), for its highlight
+    bool settings_seen = false;      // Settings was drawn in this run (its first opening selects the User tab)
+
 private:
     AppOptions opt_;
+    Setup setup_;
     std::string session_backend_;
     std::set<bts_record_id> followed_;
     std::map<bts_record_id, double> run_start_;

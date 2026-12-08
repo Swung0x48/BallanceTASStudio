@@ -153,7 +153,8 @@ const std::map<std::string, int> kArity = {
     {"--timeout", 1},  {"--level", 1},       {"--fields", 1},    {"--from", 1},     {"--to", 1},
     {"--every", 1},    {"--csv", 1},         {"--raw", 1},       {"--png", 1},      {"--colour", 1},   {"--width", 1},
     {"--splits", 0},   {"--delta-curve", 1}, {"-o", 1},          {"--set-keys", 2}, {"--insert", 1},
-    {"--delete", 1},   {"--rate", 2},        {"--keep-time", 0}, {"--name", 1},     {"--unset", 1}};
+    {"--delete", 1},   {"--rate", 2},        {"--keep-time", 0}, {"--name", 1},     {"--unset", 1},
+    {"--probe", 0}};
 const std::vector<std::string> kGlobal = {"--json", "--engine", "--game-root", "--backend", "--config-dir", "--timeout"};
 
 bool contains(const std::vector<std::string>& v, const std::string& s) {
@@ -347,6 +348,21 @@ std::string backend_of(Context& ctx) {
     return "x87soft";
 }
 
+// When the backend in use cannot run (no engine, no game folder, or one that fails the check), a pointer to the commands
+// that say why and fix it; "" when it can.
+std::string setup_hint(Context& ctx, const std::string& backend) {
+    bts_session_options so{};
+    so.struct_size = sizeof so;
+    so.backend = backend == "phys2002" ? BTS_BACKEND_PHYS2002 : BTS_BACKEND_X87SOFT;
+    so.engine_path = ctx.engine.empty() ? nullptr : ctx.engine.c_str();
+    so.game_root = ctx.game_root.empty() ? nullptr : ctx.game_root.c_str();
+    bts_ready_info ri{};
+    ri.struct_size = sizeof ri;
+    if (bts_backend_ready(&so, &ri) != BTS_OK || ri.ready) return "";
+    return " (" + backend + " is not set up: see btstudio check; set it with btstudio settings engine." + backend +
+           " EXE and btstudio settings game_root." + backend + " DIR)";
+}
+
 bts_session* session(Context& ctx) {
     std::string backend = backend_of(ctx);
     std::string key = ctx.engine + "|" + ctx.game_root + "|" + backend;
@@ -358,7 +374,8 @@ bts_session* session(Context& ctx) {
     o.engine_path = ctx.engine.empty() ? nullptr : ctx.engine.c_str();
     o.game_root = ctx.game_root.empty() ? nullptr : ctx.game_root.c_str();
     o.spare = ctx.repl ? 0 : -1;  // a one-shot command runs each record once: a spare engine would only cost memory
-    check(bts_session_open(project(ctx), &o, &ctx.session));
+    if (bts_status st = bts_session_open(project(ctx), &o, &ctx.session); st != BTS_OK)
+        throw Error{bts_status_name(st), bts_last_error() + setup_hint(ctx, backend)};
     ctx.session_key = key;
     return ctx.session;
 }
@@ -511,6 +528,7 @@ void require_complete(Context& ctx, bts_record_id id, yyjson_mut_val* summary_va
     std::string name = record_info(ctx, id).name;
     std::string why = *ti.error ? ti.error : std::string("the run ended in state ") + state_name(ti.state);
     const char* code = bts_status_name(ti.state == BTS_TRACE_CANCELLED ? BTS_E_CANCELLED : BTS_E_ENGINE);
+    if (ti.state != BTS_TRACE_CANCELLED) why += setup_hint(ctx, backend_of(ctx));
     throw Error{code, name + ": " + why, kExitFailed, summary_val};
 }
 
@@ -1007,6 +1025,157 @@ yyjson_mut_val* cmd_quirks(Context&, const Args& a, Out& out) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Setup: engines, game folders, probes
+
+const char* source_name(int32_t source) {
+    switch (source) {
+        case BTS_ENGINE_SOURCE_OPTION: return "option";
+        case BTS_ENGINE_SOURCE_SETTING: return "setting";
+        case BTS_ENGINE_SOURCE_BUNDLED: return "bundled";
+        default: return "none";
+    }
+}
+
+yyjson_mut_val* engine_json(Out& out, int32_t kind, const std::string& explicit_path) {
+    bts_engine_info e{};
+    e.struct_size = sizeof e;
+    check(bts_engine_resolve(kind, explicit_path.empty() ? nullptr : explicit_path.c_str(), &e));
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "path", e.path);
+    out.put(o, "source", source_name(e.source));
+    out.put(o, "exists", e.exists != 0);
+    out.put(o, "build_id", e.build_id);
+    out.put(o, "setting", e.setting);
+    out.put(o, "bundled_path", e.bundled_path);
+    return o;
+}
+
+// Probes one engine kind and returns the result (state "ok" is the only pass).
+yyjson_mut_val* probe_json(Out& out, int32_t kind, const std::string& engine, const std::string& game_root, int level,
+                           bool* ok) {
+    bts_probe_options po{};
+    po.struct_size = sizeof po;
+    po.kind = kind;
+    po.engine_path = engine.empty() ? nullptr : engine.c_str();
+    po.game_root = game_root.empty() ? nullptr : game_root.c_str();
+    po.level = level;
+    bts_probe* probe = nullptr;
+    check(bts_probe_start(&po, &probe));
+    while (bts_probe_wait(probe, 1000) == BTS_E_TIMEOUT) {
+    }
+    bts_probe_result r{};
+    r.struct_size = sizeof r;
+    bts_status st = bts_probe_poll(probe, &r);
+    static const char* const states[] = {"running", "ok", "failed", "cancelled"};
+    yyjson_mut_val* o = out.obj();
+    if (st == BTS_OK) {
+        out.put(o, "state", states[std::clamp(r.state, 0, 3)]);
+        out.put(o, "level", r.level);
+        out.put(o, "engine_build", r.engine_build);
+        out.put(o, "proto_version", r.proto_version);
+        if (kind == BTS_ENGINE_KIND_PHYS2002) out.put(o, "physics_sha256", r.physics_sha256);
+        out.put(o, "load_ms", r.load_ms < 0 ? out.null() : out.num(std::round(r.load_ms)));
+        out.put(o, "total_ms", std::round(r.total_ms));
+        if (r.state != BTS_PROBE_OK) {
+            out.put(o, "error", r.error);
+            out.put(o, "log_tail", r.log_tail);
+        }
+    }
+    *ok = st == BTS_OK && r.state == BTS_PROBE_OK;
+    bts_probe_close(probe);
+    check(st);
+    return o;
+}
+
+yyjson_mut_val* cmd_check(Context& ctx, const Args& a, Out& out) {
+    if (!a.pos.empty()) usage("check [--backend B] [--probe] [--level N]");
+    for (const auto& opt : a.opts) {
+        bts_quirk_info q{};
+        if (quirk_option(opt.first, &q)) usage("check takes no quirk options (" + opt.first + ")");
+    }
+    bool probe = a.has("--probe");
+    int level = int(a.get_int("--level", 1));
+    if (level < 1 || level > 13) usage("--level is 1..13");
+    // --engine, --game-root (and BTS_ENGINE, BTS_GAME_ROOT) apply to the backend asked for, else x87soft, as on every
+    // other command.
+    std::string asked = ctx.backend.empty() ? "x87soft" : ctx.backend;
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "settings", bts_settings_path());
+    yyjson_mut_val* backends = out.obj();
+    bool usable = true;
+    for (const char* name : {"x87soft", "phys2002"}) {
+        int32_t backend = std::string(name) == "phys2002" ? BTS_BACKEND_PHYS2002 : BTS_BACKEND_X87SOFT;
+        bool own = asked == name;
+        std::string engine = own ? ctx.engine : "", root = own ? ctx.game_root : "";
+        bts_session_options so{};
+        so.struct_size = sizeof so;
+        so.backend = backend;
+        so.engine_path = engine.empty() ? nullptr : engine.c_str();
+        so.game_root = root.empty() ? nullptr : root.c_str();
+        bts_ready_info ri{};
+        ri.struct_size = sizeof ri;
+        check(bts_backend_ready(&so, &ri));
+        yyjson_mut_val* b = out.obj();
+        bool ok = ri.ready != 0;
+        out.put(b, "ready", ok);
+        if (!ok) {
+            yyjson_mut_val* problems = out.arr();
+            std::string text = ri.message;
+            for (size_t start = 0; start < text.size();) {
+                size_t end = std::min(text.find('\n', start), text.size());
+                out.push(problems, out.str(text.substr(start, end - start)));
+                start = end + 1;
+            }
+            out.put(b, "problems", problems);
+        }
+        out.put(b, "engine", engine_json(out, backend, engine));
+        out.put(b, "game_root", *ri.game_root ? out.str(ri.game_root) : out.null());
+        if (*ri.game_root) {
+            const bts_game_item* items = nullptr;
+            int32_t count = 0, all_ok = 0;
+            check(bts_game_check(ri.game_root, backend, &items, &count, &all_ok));
+            static const char* const states[] = {"ok", "missing", "wrong_hash"};
+            yyjson_mut_val* list = out.arr();
+            for (int32_t i = 0; i < count; ++i) {
+                yyjson_mut_val* x = out.obj();
+                out.put(x, "id", items[i].id);
+                out.put(x, "path", items[i].path);
+                out.put(x, "required", items[i].required != 0);
+                out.put(x, "state", states[std::clamp(items[i].state, 0, 2)]);
+                out.put(x, "detail", items[i].detail);
+                out.push(list, x);
+            }
+            out.put(b, "game_check_ok", all_ok != 0);
+            out.put(b, "game_check", list);
+        }
+        if (probe) {
+            bool probed = false;
+            out.put(b, "probe", probe_json(out, backend, engine, root, level, &probed));
+            ok = ok && probed;
+        }
+        out.put(b, "usable", ok);
+        if (backend == BTS_BACKEND_X87SOFT || own) usable = usable && ok;
+        out.put(backends, name, b);
+    }
+    out.put(o, "backends", backends);
+    // The Game View's render engine: shown, and probed with --probe, but not part of the exit status.
+    yyjson_mut_val* render = engine_json(out, BTS_ENGINE_KIND_RENDER, "");
+    if (probe) {
+        bool probed = false;
+        out.put(render, "probe", probe_json(out, BTS_ENGINE_KIND_RENDER, "", "", level, &probed));
+    }
+    out.put(o, "render", render);
+    out.put(o, "usable", usable);
+    if (!usable)
+        throw Error{"not_ready",
+                    "not usable: " + (asked == "x87soft" ? std::string("x87soft") : "x87soft or " + asked) +
+                        "; set the engine and the game folder with btstudio settings engine.<backend> EXE and "
+                        "btstudio settings game_root.<backend> DIR",
+                    kExitFailed, o};
+    return o;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Settings and projects
 
 yyjson_mut_val* cmd_settings(Context&, const Args& a, Out& out) {
@@ -1322,6 +1491,7 @@ const std::vector<Command>& commands() {
         {"channels", false, {}, cmd_channels},
         {"quirks", false, {}, cmd_quirks},
         {"settings", false, {"--unset"}, cmd_settings},
+        {"check", false, {"--probe", "--level"}, cmd_check},
         {"help", false, {}, cmd_help},
         {"open", true, {"--level"}, cmd_open},
         {"save", true, {}, cmd_save},
@@ -1366,6 +1536,8 @@ const char* help_text() {
   btstudio quirks                the engine's accuracy switches; set one with --<id> VALUE on any command
                                  that takes --level (--extra-x87 off, --screen-modes 28)
   btstudio settings [KEY [VALUE]] [--unset KEY]
+  btstudio check [--backend B] [--probe] [--level N]
+                                 the engines, game folders and (--probe) a test load; exit 0 when x87soft runs
   btstudio repl                  one command per line; also open, save, seek, undo, redo, wait, quit
 
 Ranges A:B are frames A to B-1. Global options: --json, --engine EXE, --game-root DIR,

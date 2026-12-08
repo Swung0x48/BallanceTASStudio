@@ -15,6 +15,7 @@ threading and ownership rules, the scheduler's behaviour and the file formats. T
 | `src/project.*` | records, edit operations and undo, markers, map marks, colour rules, the project file |
 | `src/quirks.*` | the table of the engine's accuracy switches and their LOAD bits |
 | `src/settings.*` | the per-user settings file |
+| `src/setup.*`, `src/hash.*` | engine resolution, the game folder check, readiness, the probe; SHA-256 and MD5 |
 | `src/os.hpp`, `src/os_win.cpp`, `src/os_posix.cpp` | child processes, the control channel, shared memory |
 | `src/engine.*` | one engine process and its worker thread |
 | `src/session.*` | the scheduler |
@@ -62,6 +63,8 @@ threading and ownership rules, the scheduler's behaviour and the file formats. T
   that the next poll can give an engine: the pool has room, or a live run there has caught up and the poll releases it.
   A due run that must wait for a running engine to finish wakes it through that engine's output.
 - The user settings are process-wide and guarded by a mutex.
+- The setup calls (engine resolution, the game folder check, readiness) may be called from any thread; a probe handle
+  from one thread at a time ("Engines and setup").
 
 ## Engine processes (design 8.2)
 
@@ -328,10 +331,11 @@ TraceHash; the record version and the load key still keep their runs apart.
 `bts_view_open` / `bts_view_set_target` / `bts_view_poll` / `bts_view_close` give pictures of one record from the
 render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI's Game View is the only user.
 
-- **Open.** The render engine is the setting `engine.render` (or `engine_path`), the game folder `game_root.x87soft`;
+- **Open.** The render engine is found by the engine rule ("Engine resolution": `engine_path`, the setting
+  `engine.render`, the bundled `engine/render/`), the game folder is `game_root.x87soft`;
   the picture is 4:3, the game's shape (960 x 720 by default; another shape is `BTS_E_ARG`). A missing engine is
   `BTS_E_NOT_FOUND` with
-  the path in the message. Nothing starts before the first target, and the view does not keep the project or the
+  the path in the message (with the setting and the bundled path when none resolves). Nothing starts before the first target, and the view does not keep the project or the
   session: each call takes the one it needs.
 - **Processes.** Each render engine is an `Engine` (the session's client: HELLO, LOAD with the record's level, quirks
   and ball order, a live RUN) plus a view block, started with `--render WxH --view-shm NAME`. They are paced by the
@@ -381,6 +385,130 @@ second; the preview arrives within a few UI frames. (These numbers are from the 
 otherwise quiet): SR01 from the start to 15 000 1.56-1.58 s, then back to 5 000 0.56 s; HS04 to 30 000 4.4-4.5 s;
 HS04 to 45 000, past its LevelFinish, the last frame 39 792 after 5.4-5.6 s; the UI frame with an exact picture shown
 0.81 ms mean, 0.77 median, 2.15 max (1600 x 1000, 2 211 frames).
+
+## Engines and setup
+
+`src/setup.*` (with `src/hash.*` for SHA-256 and MD5). It answers four questions a front end asks before it can work:
+which engine would start, whether a game folder has what the engine opens, whether a backend can run, and whether a
+configuration really loads a level. The GUI's setup wizard and `btstudio check` (docs/cli.md) use the same calls.
+
+### Engine resolution
+
+One rule finds every engine the core starts (`resolve_engine`; sessions, the Game View, the probe, and through them the
+CLI and the GUI):
+
+1. the explicit path: an options struct's `engine_path` (the CLI's `--engine` or `BTS_ENGINE`, the GUI's `--engine` /
+   `--render-engine`);
+2. the setting `engine.<kind>` (`engine.x87soft`, `engine.phys2002`, `engine.render`) when it is not empty;
+3. the bundled engine `<dir>/engine/<flavour>/BallanceMMOSimTool[.exe]`, flavour `x64soft`, `x86p2002` or `render`
+   for the kinds `x87soft`, `phys2002` and `render`.
+
+`<dir>` is the directory of the file that holds the core's code: on Windows the module that contains
+`os::module_dir` (`GetModuleHandleExW` with `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS`, so `btstudio.dll`), elsewhere
+`dladdr` on the same function (`libbtstudio.so` / `.dylib`). If the module cannot be named, the executable's own
+directory is used (`/proc/self/exe`, `_NSGetExecutablePath`): a static build has the core inside the executable. The
+working directory and `argv[0]` are never used, so the CLI finds its engines from any directory.
+
+An empty setting means "the bundled one". The core never writes the bundled path into the settings. A setting or
+option that names a missing file still wins (the file is reported missing); only an empty setting falls through. A
+bundled engine may have a `BUILD_ID` text file beside it (`engine/<flavour>/BUILD_ID`); its first line is reported.
+Every path is made absolute, because engines run in their scratch directories.
+
+`bts_engine_resolve` reports the path, the source (option, setting, bundled or none), whether the file exists, the
+setting's key, the bundled path looked at (also when nothing is there) and the build id. `bts_engine_bundled_path`
+gives only the bundled path, for messages. When nothing resolves, `bts_session_open` and `bts_view_open` fail with
+`BTS_E_NOT_FOUND` and a message naming the setting and the bundled path. A session whose engine resolves to a missing
+file still opens; its runs fail with the spawn error (as before). The Game View refuses a missing file at open.
+
+### The bundled layout
+
+The same on every platform (the package step assembles it):
+
+```
+btstudio-gui[.exe]  btstudio[.exe]  btstudio.dll | libbtstudio.so | libbtstudio.dylib
+engine/x64soft/BallanceMMOSimTool[.exe]  BUILD_ID     x87-soft
+engine/render/BallanceMMOSimTool[.exe]   BUILD_ID     x87-soft with pictures (the Game View)
+engine/x86p2002/BallanceMMOSimTool.exe   BUILD_ID     Windows only: the 2002 physics_RT.dll backend
+```
+
+No game file is shipped; the user's own game folder is a setting. On Windows the engines need the MSVC runtime
+(`dumpbin /dependents` of the gated builds: `MSVCP140.dll`, `VCRUNTIME140.dll`, and on x64 `VCRUNTIME140_1.dll`;
+the x86 engine needs the x86 ones), installed or beside each exe.
+
+### The game folder check
+
+`bts_game_check(root, kind, ...)` lists the files the engine opens under `--root`, without starting it. Each item has
+a stable id, its path relative to the root (the spelling found on disk), whether it is required, and a state: OK,
+missing, or wrong hash. The overall `ok` is 1 when every required item is OK. Required means the backend cannot run as
+the game does without it: the engine refuses to load, or every run differs. The other items are needed by one level
+only, or by no run. The table is `kItems` in `src/setup.cpp`.
+
+| Items | Required | Source |
+|---|---|---|
+| `base.cmo` | yes | the composition: the engine refuses a root without it, `third_party/BallanceMMO/BallanceMMOServer/sim/headless_engine.cpp:126-131` (`composition = "base.cmo"`, `headless_engine.hpp:29`) |
+| `Database.tdb` | yes | opened with `fopen` by TT_LoadDatabase (`submodule/Ballanced/Source/BuildingBlocks/TT_DatabaseManager_RT/DatabaseManager.cpp:171`) under the name a script gives TT_SetDatabaseProperties (`Behaviors/SetDatabaseProperties.cpp:65-77`); the engine's log shows it as `<root>/Database.tdb`. Without it the load fails (experiment below) |
+| `3D Entities/` `Gameplay.nmo`, `Menu.nmo`, `Sound.nmo`, `Language.nmo` | yes | loaded by the composition's scripts through the data paths `root` and `root/3D Entities` (`headless_engine.cpp:182-183`). Without any one the load fails (experiment) |
+| `3D Entities/` `Balls.nmo`, `Levelinit.nmo`, `Camera.nmo`, `AnimTrafo.nmo`, `MenuLevel.nmo`, `Musicfiles.nmo` | yes | the same paths; without any one the run still goes, but its trace differs from the complete folder's (experiment). `Balls.nmo` and `Levelinit.nmo` are also named by the engine (`physics_world.cpp:1362`, `headless_engine.cpp:507`) |
+| `3D Entities/PH` (the folder) | yes | the level's placeable objects; without the folder the trace differs (experiment). The single files inside were not tested one by one |
+| `BuildingBlocks/physics_RT.dll`, sha256 `e72e4afc…` | phys2002 | the x86 engine loads `GAME/BuildingBlocks/physics_RT.dll` (`engine/host/studio_host.cpp:74`) and refuses any other file (`engine/host/x86p2002/phys2002.cpp:566-569`); the core's own copy of the hash is `kPhys2002Sha256` (`core/src/engine.hpp`), checked against HELLO |
+| `Bin/VxMath.dll`, sha256 `bd17dddb…` | phys2002 | the retail file beside the DLL's folder, hash-checked before it is loaded (`phys2002.cpp:572-579`, hash `engine/host/x86p2002/phys2002.h:35`) |
+| `3D Entities/Level/Level_01.NMO` … `Level_13.NMO`, md5 each | no (one level each) | the level is loaded from the `AllLevel` array's file name under `3D Entities\Level\` (`headless_engine.cpp:457-470`; the names are the retail copy's); the md5s are BallanceMMO's `original_map_hashes` (`third_party/BallanceMMO/BallanceMMOCommon/include/entity/map.hpp:49-63`). A missing level file does not fail the engine: the run goes on with no level (experiment) |
+| `3D Entities/Tutorial.nmo`, `Text/Tutorial1.txt` … `Tutorial4.txt` | no (level 1) | without them level 1's trace differs and level 2's does not (experiment) |
+| `Bin` (folder) | no (x87soft, render) | the engine's working directory, else the root (`headless_engine.cpp:145-146`); no difference without it (experiment) |
+| `Textures`, `Sounds` (folders) | no | bitmap and sound paths (`headless_engine.cpp:184-187`); no trace difference without them (experiment). Assumption: the Game View's pictures need `Textures` (not tested) |
+
+Not listed: everything else in a retail folder (`Player.exe`, the other DLLs, `Plugins`, `Managers`, `RenderEngines`,
+`ModLoader`, `Intro.nmo`): the headless engine links the game's code statically, and a folder of `base.cmo`,
+`Database.tdb`, `3D Entities` and `Text` alone gives a level 1 trace byte-equal to the whole folder's.
+
+The experiment (2026-12-07): batch runs of the gated `x64soft` engine (`bts-x64soft-ba5ba279-1105411b`), level 1 (and
+level 2 for `Text`, `Tutorial.nmo`, `Camera.nmo` and `Musicfiles.nmo`), 300 idle frames at 66 fps, on copies of a
+retail folder with one entry left out, `trace.bin` compared with the whole folder's run (deterministic: the same in
+three runs). The `x86p2002` engine loaded `base.cmo`, `Database.tdb`, `3D Entities`, `Bin/VxMath.dll` and
+`BuildingBlocks/physics_RT.dll` alone, and failed without the last two.
+
+**Case.** `base.cmo` is found by `std::filesystem::is_regular_file` (`headless_engine.cpp:128`) and `Database.tdb` by
+`fopen`: both by their exact names, which matter on case-sensitive file systems (the spelling `Database.tdb` is the
+one in the engine log's "Error when opening file" line of a folder without it). Everything else is found as CK finds it: off
+Windows, `CKPathManager` tries the exact name and then each path component ignoring ASCII case
+(`submodule/Ballanced/Source/CK2/src/CKPathManager.cpp:79-141, 144-171`); the check does the same and reports the
+spelling it found. For `Text/*.txt` this is an assumption (how they are opened was not traced). Windows file names
+ignore case anyway.
+
+The check reads and hashes files: about 20 MB with the level files' MD5s. The required items alone read at most the
+two 2002 DLLs.
+
+### Ready or not
+
+`bts_backend_ready(options, info)` takes a `bts_session_options` (backend, `engine_path`, `game_root`, read the way
+`bts_session_open` reads them) and says whether that backend can run: the engine resolves and exists, a game folder is
+given or set, and it passes the required items of the check. Otherwise `problems` has a bit per reason and `message` a
+line per problem, naming the setting, the bundled path, and the missing or wrong files. The GUI shows its setup wizard
+when the x87-soft answer (after its command-line options) is "not ready"; `btstudio check` exits by the same answer.
+Other CLI commands add a pointer to `btstudio check` and `btstudio settings` to their error when it is "not ready".
+
+### The probe
+
+`bts_probe_start` starts the resolved engine of a kind with the game folder, as a session would (the same `Engine`
+class and messages: HELLO, LOAD of level 1 unless asked otherwise, with the record defaults, LOADED), then sends BYE.
+Its result: the state (running, ok, failed, cancelled), HELLO's build string and protocol version, `physics_sha256`
+(the 2002 DLL's hash for phys2002), the time to LOADED and to the engine's end, and on failure the error and the last
+20 lines of the engine's log. The engine runs in the scratch directory of sessions (setting `scratch_dir`, else
+`<temp>/btstudio`), never in the game folder; a failed probe keeps its directory and log, as a failed session engine
+does. No game folder, no engine or a missing engine file end the probe at once (FAILED with the reason), so the caller
+has one path. The load timeout (`load_timeout_ms`, default 120 s) covers launch to LOADED.
+
+Measured (2026-12-07, Windows, the gated engines, the retail folder): LOADED after 212-348 ms for `x64soft` and
+`x86p2002`, 257-641 ms for `render`; 360-770 ms in all to the engine's exit.
+
+**Threads.** `bts_engine_resolve`, `bts_engine_bundled_path`, `bts_game_check` and `bts_backend_ready` may be called
+from any thread: they read the settings under the settings lock and touch no project; their strings are thread-local
+until the same call on that thread. A probe's engine runs on its own core thread (the `Engine` worker). A probe handle
+is used from one thread at a time, any thread: `bts_probe_poll` never waits, so the GUI polls it once per UI frame;
+`bts_probe_wait` blocks up to a timeout (the CLI). `bts_probe_cancel` never waits: an engine that has not loaded is
+killed at once. `bts_probe_close` does not wait once the probe has ended; on a running probe it cancels it and may
+wait up to about 3 s for an engine that had loaded to take its BYE. So a UI cancels, polls until the state is not
+RUNNING, then closes.
 
 ## Not done yet
 

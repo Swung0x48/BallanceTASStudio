@@ -24,13 +24,14 @@ SDL needs the X11 and/or Wayland development packages at build time.
 | `FILE`, `--open FILE` | a project (`.btsproj`) or a record (`.tas`) to open; a `.tas` opens in a new in-memory project |
 | `--level N` | the level of a `.tas`; otherwise guessed from the file or folder name (`SR01…`, `HS05…`, `Level_3`), otherwise asked |
 | `--config-dir DIR` | the user settings and layout directory (default: the core's per-user config directory) |
-| `--engine EXE`, `--game-root DIR` | override the user settings `engine.<backend>` and `game_root.<backend>` for this run |
+| `--engine EXE`, `--game-root DIR` | override the user settings `engine.<backend>` and `game_root.<backend>` for this run (the project's backend; `--game-root` also feeds the Game View) |
 | `--render-engine EXE` | the Game View's render engine (overrides the user setting `engine.render`) |
 | `--lang en\|zh` | UI language for this run |
 
-The user settings (engine per backend, the render engine `engine.render`, game folder per backend, pool size,
-language, key bindings, the Game View picture size `view.size`) are set in the Settings window and the Game View and
-stored by the core (`bts_settings_*`). The Game View display rate is the project setting `view.display_rate`. The dock
+The user settings (engine per backend, the render engine `engine.render`, Ballance game folder per backend, pool
+size, language, key bindings, the Game View picture size `view.size`) are set in the setup wizard, the Settings window
+and the Game View and stored by the core (`bts_settings_*`). An empty engine setting means the engine bundled beside
+the core library (docs/core.md, "Engines and setup"). The Game View display rate is the project setting `view.display_rate`. The dock
 layout, the open windows and the recent files are kept in `gui-layout.ini` beside the core's settings file.
 
 ### Screenshot mode (the smoke check)
@@ -54,7 +55,9 @@ and largest time each took (CPU and GL submission). With a large `--frames` it m
 the executable is a GUI program with no console of its own: read stderr through a pipe or a redirect (`2>&1 | ...`).
 
 Every automated run must pass `--screenshot` (a run without it shows a window on the desktop), and should use a
-scratch `--config-dir` so it does not touch the user's settings.
+scratch `--config-dir` so it does not touch the user's settings. A run with an empty `--config-dir` and without both
+`--engine` and `--game-root` (or a bundled engine and a game folder that passes) opens the setup wizard first; the
+capture does not wait for it, so such a run shows the wizard unless its script finishes or leaves it.
 
 `--input SCRIPT` drives the mouse and keyboard, so drags, menus and shortcuts can be checked. The script starts after
 the runs have ended and the playhead has moved to `--frame`; it runs one line per UI frame, and the capture follows
@@ -73,6 +76,8 @@ its last line. Coordinates are window pixels (the capture's pixels). Lines:
 | `picture` | wait until the Game View shows the playhead's exact picture, compared with the session's trace (or failed, or, past the run's end, the run's last frame); at once when the Game View is not drawn (closed or a hidden tab). Prints a `picture:` line with the view's state, frame and flags to stderr (`not drawn ...` when the Game View was not drawn) |
 | `seek K` | move the playhead to frame K |
 | `sleep MS` | keep drawing frames for MS milliseconds of wall time (`wait N` counts frames, which in a screenshot run are not a time) |
+| `probe` | wait until no game folder check (the wizard's, Settings') and no engine probe of the wizard is running |
+| `wizard` | open the setup wizard (as Help → Setup wizard…; `--focus wizard` does the same at start) |
 | `# ...` | a comment |
 
 ImGui spreads a press and a release given on one line over two frames, so `click` works. A menu opens only after
@@ -90,7 +95,8 @@ btstudio-gui <reference dir>/SR01_1_14_457_264/record.tas --engine <engine> --ga
 | File | Content |
 |---|---|
 | `gui/main.cpp` | arguments, SDL window, GL context, ImGui and ImPlot set-up, the main loop, `--screenshot` |
-| `gui/app.hpp`, `app.cpp` | `App`: the project, the session, the current record and playhead, the shared view state, the log, actions |
+| `gui/app.hpp`, `app.cpp` | `App`: the project, the session, the current record and playhead, the shared view state, the log, actions, the setup state |
+| `gui/setup.hpp`, `setup.cpp` | the setup wizard, the game folder check off the UI thread (`setup::FolderCheck`) and the engine probe (`setup::Probe`) it shares with Settings |
 | `gui/shell.hpp`, `shell.cpp` | menu bar, toolbar, dock space and default layout, shortcuts, the import / unsaved / about dialogs, the window list |
 | `gui/ui.hpp`, `ui.cpp` | the mockups' colours, fonts, `tr()`, the names of balls, contacts and events, number formats, badges, vector icons, toggle buttons, the transport buttons |
 | `gui/reading.hpp`, `reading.cpp` | the playhead's frame as the Dashboard and the Frame Inspector read it (`App::reading()`), and the GUI's PSI phase rule |
@@ -222,7 +228,7 @@ A drag is one undo step: `bts_edit_begin` at the start, edits while dragging, `b
 
 `gui/windows/game_view.cpp` drives the core's game view (docs/core.md "Game view"). The view is opened when the
 window is first drawn with the headless source chosen (the render engine: `--render-engine`, else the user setting
-`engine.render`, set in Settings → User; the game folder: `--game-root`, else `game_root.x87soft`), and closed when
+`engine.render`, set in Settings → User, else the bundled one; the game folder: `--game-root`, else `game_root.x87soft`), and closed when
 the window is closed (the shell calls `win::game_view_close`) or the GUI exits. A change of the engine, the game folder
 or the picture size reopens it. Each UI frame the window sets the target to the playhead (`BTS_VIEW_FOLLOW` while
 playing) and polls; neither call waits, and the main loop does not sleep while the view still waits for a picture
@@ -237,8 +243,12 @@ playing) and polls; neither call waits, and the main loop does not sleep while t
   960 x 720). There is no other shape.
 - The status line under the picture: starting, replaying to frame N with the percentage, the frame and the time its
   picture took, playing, past the run's end (with the run's last frame shown, OTHER FRAME, and its number in the
-  line), or the failure with its reason. With no render engine it names the missing
-  path and where to set it, also inside the picture area.
+  line), or the failure with its reason. With no render engine it gives the core's reason (the setting and the
+  bundled path looked at), also inside the picture area, with the "Setup wizard…" and "Settings…" buttons (Settings
+  opens on the render engine row).
+- While the x87-soft setup has no Ballance game folder that passes the check (`App::setup()`), the view is not
+  opened at all: a bundled render engine would start and fail for want of a game folder. The picture area says
+  "Not set up" with the same two buttons (Settings on the game folder row).
 
 ### Dashboard and Frame Inspector
 
@@ -418,6 +428,126 @@ English as the fallback.
   window.
 - The window is closed by default and docks as a tab beside Settings (View → Accuracy, or `--focus accuracy`).
 
+## Setup wizard
+
+`gui/setup.cpp`. It leads a new user through what the software cannot run without: their own Ballance game folder,
+and an engine when none is bundled. Every decision comes from the core (docs/core.md, "Engines and setup"):
+`bts_backend_ready`, `bts_engine_resolve`, `bts_game_check` and the probe; the GUI repeats none of those rules.
+
+**When it opens.** At start, after the command-line options are applied, the App asks `bts_backend_ready` whether
+the x87-soft backend can run (with `--engine` / `--game-root` when the project's backend is x87-soft, which it is at
+start). If not, the wizard opens before anything else, and a file named on the command line is opened when the wizard
+closes (finished or left). A run that passes both `--engine` and `--game-root` never sees it (the launcher has set
+up the run itself), and neither does a complete configuration. There is no "first run" flag. It opens again from Edit →
+Setup wizard…, Help → Setup wizard…, the button at the top of Settings → User, the banner, and the Game View's
+message. The answer is cached in `App::setup()` and refreshed at start, by every `restart_session()` (which every
+change of an engine or game folder in Settings makes) and when the wizard closes, never per frame.
+
+**Left unfinished.** "Leave unfinished" (Cancel when the setup was already complete) closes it on any page. The
+main window then shows a red line under the toolbar: "Not set up yet, so nothing can be simulated:" and the problems
+in words (no x87-soft engine, the engine file missing, no Ballance game folder, the folder fails the check; the core's
+message, with paths and setting names, in its tooltip), with "Setup wizard…" and "Settings…" on the right (Settings
+opens on the row of the first problem, scrolled to it and lit for two seconds). The same line, with the core's error,
+shows when the engines of a session could not start (`App::session_error`). Nothing waits on the setup: the windows
+work, runs fail with that message, and the Game View stays closed.
+
+**Pages** (the step list at the top names the pages of this opening; Back, Next, and Leave unfinished or Cancel at
+the bottom; Enter is Next when Next is enabled):
+
+1. Language: English or Chinese, applied at once. When the settings have no `language` and no `--lang` is given, the
+   default follows the system's UI language: Chinese when the first entry of `SDL_GetPreferredLocales` is `zh`
+   (Windows: `GetUserPreferredUILanguages`; elsewhere `LANG`, then `LANGUAGE`). Only an opening of the wizard at start
+   applies this default, so every other run keeps English unless set.
+2. Ballance game folder: a typed path field (focused, so a script types into it) and Browse… (the native folder
+   dialog Settings uses). The text says the software needs the user's own copy, ships no game file, and reads the
+   files without changing them (see the basis below). Under it the check runs on a worker thread
+   (`setup::FolderCheck`, since `bts_game_check` hashes about 20 MB) whenever the path changes, and shows the required
+   items, each with a tick or a cross and its relative path (two columns), then one line on the level files that
+   match the retail ones and one on the optional items that are missing or different. Next is enabled when every
+   required item passes. No registry key is read: none could be verified in code to hold the install folder, so the
+   wizard offers no "Find" suggestion.
+3. Engines: only when the x87-soft or the render engine does not resolve to an existing file when the wizard opens.
+   Per engine: found (and where from), or the reason (where the bundled engine was looked for, or the setting or
+   option naming a missing file), and a path field with Browse…. x87-soft is required for Next; the render engine is
+   optional ("without it the Game View has no picture"). With the bundled engines found there is no such page; the
+   check page names them (bundled, build id).
+4. 2002 physics: Windows only, and only when the x86 2002 engine resolves. A checkbox to also set up the 2002 DLL
+   backend, the same Ballance game folder by default or another folder, and the check of that folder for the 2002
+   backend in words: whether `BuildingBlocks/physics_RT.dll` is the original 2002 file (its sha256) and `Bin/VxMath.dll`
+   the retail one, with the digests when not. The checkbox is ticked by default only when the folder passes; Next waits
+   for the check's answer.
+5. Check: starts a probe (`bts_probe_start`) for x87-soft, for the render engine when it resolves, and for the 2002
+   backend when it is ticked, all at once, polled once per UI frame (`setup::Probe`), so the window never freezes. Each
+   shows the engine (bundled with its build id, from the settings, given on the command line, or chosen here), then
+   "Loading level 1… N s", then a tick with the time to LOADED and the engine's build string, or a cross with the error,
+   the last lines of the engine's log and what to do. Check again reruns them. Finish is enabled when x87-soft passed;
+   the text says what Finish will save. A failed render probe does not block Finish.
+
+Probes are never closed from a UI frame while running: leaving the page or the wizard cancels them, and a later poll
+closes the handle once the engine has ended (`bts_probe_close` would wait up to about 3 s for a loaded engine). A
+probe still running at exit is cancelled and closed by `~Probe`.
+
+**What Finish writes** (`bts_settings_set`, then `bts_settings_save`): `language`, `game_root.x87soft` (absolute,
+`/` separators), `game_root.phys2002` when the 2002 backend was ticked, and `engine.x87soft` / `engine.render` only
+when the user chose an engine on the Engines page. It never writes a bundled engine's path: an empty engine setting
+means the bundled one. The command-line options the written values replace (`--game-root`, and `--engine` /
+`--render-engine` for a chosen engine) stop overriding them for the rest of the run, the engines restart, and the
+command-line file opens.
+
+**Basis of the game folder text.** The engine opens `base.cmo` and the other files under the game folder and changes
+its working directory to `<root>/Bin` (`third_party/BallanceMMO/BallanceMMOServer/sim/headless_engine.cpp:126-147`);
+the engine is started in its own scratch directory with its log there, never in the game folder (docs/core.md,
+"Engine processes"); the 2002 host maps `physics_RT.dll` without changing it (`engine/host/x86p2002/phys2002.h:5`).
+That no run writes into the game folder is an assumption from reading the code (the game's own scripts could save
+`Database.tdb` through "TT Save Database", which a one-level TAS run does not reach); no run against a read-only game
+folder has been made.
+
+**Settings → User.** The window opens on the User tab the first time in a run (and whenever a message opens it on a
+row); after that on the tab last chosen. The top line says whether x87-soft is set up, with the "Setup wizard…"
+button and, when not, the core's message. Every path row shows the value that is really used:
+
+- The three engine rows: an empty field shows the resolved bundled engine's path greyed, and under it a "bundled" mark
+  with the build id (the path in a tooltip); with no bundled engine, "not set, and no bundled engine at <path>". A
+  set path shows found or not found.
+- The Ballance game folder rows (x87-soft, 2002): under the field the core's check of that folder (run off the UI
+  thread): "a Ballance game folder", or the required items missing or different.
+- A row a command-line option overrides in this run (`--engine` and `--game-root` on the project backend's rows,
+  `--render-engine` on the render engine row) first shows the option's value greyed with a "given on the command line"
+  mark and its own status, then the line "This run uses the value of --engine. The setting below takes effect in a run
+  started without it.", then the setting's field as usual.
+
+**Scripts.** The wizard is a modal, centred, with the same size rules at every window size, so coordinates are stable
+for a size. Its path field takes the keyboard when a page opens, so `text PATH`, `probe`, `key Enter` goes on. The
+`probe` line waits for the folder checks and the probes; `wizard` opens the wizard. While it is open the shell holds
+`--focus` requests back (a focus would take the keys from the modal) and the capture does not wait for them. Example,
+the whole setup with the bundled engines, then a record:
+
+```
+# btstudio-gui <reference dir>/SR01_1_14_457_264/record.tas --config-dir <empty dir> --screenshot shot.png --input this
+wait 2
+key Enter
+wait 3
+text <game copy>
+probe
+wait 2
+key Enter
+wait 3
+probe
+wait 2
+key Enter
+wait 3
+probe
+wait 2
+key Enter
+wait 3
+idle
+seek 15000
+wait 2
+picture
+```
+
+(The third Enter leaves the 2002 page, which shows only on Windows with the x86 engine; the fourth is Finish.)
+
 ## Default layout and toolbar
 
 The Main mockup: Game View (with Compare, Settings and Accuracy as tabs), Map and Dashboard on top; Timeline (with Records and
@@ -478,6 +608,13 @@ The smoke check is a set of screenshot runs on reference records with the real e
   LevelFinish (the last frame, 39 792, marked OTHER FRAME, and the status saying so); SR08 with the Accuracy window
   docked beside the Game View (`--layout` with the window in the Map's node), display modes 5 clicked there and the
   playhead at 20 000, which only a rows-5 run reaches (EXACT, checked against the re-simulated trace);
+- the setup wizard: with no engine beside the build and an empty config (the Engines page, English and Chinese,
+  and a non-engine file picked there: the check's failure); with the engines bundled: every page in both languages, a
+  wrong folder (crosses), the finished check, Finish writing `language` and the game folders and no engine path, then
+  a record on the command line opening after Finish with an EXACT picture; a second start with that config (no
+  wizard); `--engine` with `--game-root` (no wizard); leaving it unfinished (the banner and the Game View's message),
+  then the banner's Settings… (the engine row lit); Settings with `--engine`, `--render-engine`, `--game-root` and with
+  the bundle; 1280 × 800 and `--scale 1.5`;
 - the change-rate dialog: the engines stay idle behind it (no STALE badge, no run status); after Cancel the project
   is not modified and there is nothing to undo.
 
@@ -497,6 +634,9 @@ The smoke check is a set of screenshot runs on reference records with the real e
   playing undoes the paint so far, and painting goes on from the playhead.
 - Not saved between runs: the Map's colouring, ticked records and layers; the Timeline's zoom, scroll, snap and key
   paint.
+- Setup wizard: Browse… (the native dialogs) has not been driven; the case-insensitive game folder check, a Linux or
+  macOS wizard and a read-only game folder have not been run. Settings' engine and game folder rows check their path
+  every frame they are drawn (`bts_engine_resolve`, a stat and the BUILD_ID file; the folder check is cached by path).
 - Not driven by a test: the native file dialogs, the import and unsaved-changes dialogs, drag and drop, Settings edits,
   the Accuracy window's typed count field and the tooltip of the Records list's QUIRKS badge (not seen in a shot),
   key rebinding, and the Map's pan, wheel zoom and right-button menu. `--input` goes through ImGui's input queue, so a real mouse (capture outside the window during a
