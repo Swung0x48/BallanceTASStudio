@@ -1,0 +1,11 @@
+# local data: game copies, reference records, engine builds, caches, logs, notes
+/runtime/
+/build/
+/out/
+/.vs/
+/.vscode/
+/.idea/
+CMakeUserPresets.json
+*.user
+.claude/settings.local.json
+__pycache__/

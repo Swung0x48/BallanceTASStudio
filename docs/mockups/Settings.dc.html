@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TAS Studio — settings, retail, dialogs</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#101216}
+a{color:#7cc0ff}a:hover{color:#a8d4ff}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #d6d9df; background: #101216; font-size: 12px; min-height: 900px; padding: 4px; box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start">
+
+<!-- settings -->
+<section style="flex: 1 1 420px; min-width: 0; background: #171a20; border: 1px solid #262a32; border-radius: 4px">
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 26px; background: #1e222a; border-bottom: 1px solid #262a32">
+<span style="font-weight: 600; color: #f0f2f5">Settings</span>
+<span style="padding: 1px 8px; border-radius: 3px; background: #2c313a; color: #f0f2f5">Project</span>
+<span style="padding: 1px 8px; color: #a3abb8">User</span>
+</div>
+<div style="padding: 12px; display: flex; flex-direction: column; gap: 14px">
+<div>
+<div style="color: #f0f2f5; font-weight: 600; margin-bottom: 6px">Physics backend</div>
+<div style="display: flex; flex-direction: column; gap: 4px">
+<label style="display: flex; gap: 6px; align-items: center"><input type="radio" name="be" checked="{{ true }}" readOnly="{{ true }}">x87-soft (every platform)</label>
+<label style="display: flex; gap: 6px; align-items: center; color: #a3abb8"><input type="radio" name="be" checked="{{ false }}" readOnly="{{ true }}">2002 physics_RT.dll (Windows, x86 engine process)</label>
+</div>
+</div>
+<div>
+<div style="color: #f0f2f5; font-weight: 600; margin-bottom: 6px">TAS frame rate for new frames</div>
+<div style="display: flex; gap: 4px; flex-wrap: wrap">
+<sc-for list="{{rates}}" as="r" hint-placeholder-count="6">
+<span style="{{r.style}}"><span class="mono">{{r.fps}}</span> · {{r.mult}}</span>
+</sc-for>
+</div>
+<div style="color: #a3abb8; margin-top: 6px; line-height: 1.5">Written into each frame's delta. Changes the trajectory. 264 fps = 2 frames per PSI; 66 fps = 2 PSIs per frame.</div>
+</div>
+<div>
+<div style="color: #f0f2f5; font-weight: 600; margin-bottom: 6px">Playback speed</div>
+<div style="display: flex; gap: 10px; align-items: center">
+<input type="range" min="0" max="5" value="2" aria-label="Playback speed" style="flex: 1">
+<span class="mono">1.0x</span>
+</div>
+<div style="color: #a3abb8; margin-top: 4px">0.25x – unlimited, in game time. Never changes the result.</div>
+</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px">
+<label style="display: flex; flex-direction: column; gap: 4px; color: #a3abb8">Game View resolution
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 4px 6px"><option>1280 × 720</option></select></label>
+<label style="display: flex; flex-direction: column; gap: 4px; color: #a3abb8">Game View display rate
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 4px 6px"><option>≤ 60 pictures / s</option></select></label>
+<label style="display: flex; flex-direction: column; gap: 4px; color: #a3abb8">Ball-ball contact order
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 4px 6px"><option>ckid (default)</option><option>retail:&lt;seed&gt;</option></select></label>
+<label style="display: flex; flex-direction: column; gap: 4px; color: #a3abb8">Route colour
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 4px 6px"><option>Speed · 0–40 u/s</option></select></label>
+</div>
+<div style="border-top: 1px solid #262a32; padding-top: 12px">
+<div style="color: #f0f2f5; font-weight: 600; margin-bottom: 6px">User (this machine)</div>
+<div style="display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 6px 10px; align-items: center">
+<span style="color: #a3abb8">Game folder</span><span class="mono" style="background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 4px 6px">[game folder]</span>
+<span style="color: #a3abb8">Engine processes</span><span class="mono">6 of 8</span>
+<span style="color: #a3abb8">Cache</span><span class="mono">runtime/cache · 412 MB</span>
+<span style="color: #a3abb8">Language</span><span>English · 中文</span>
+</div>
+</div>
+</div>
+</section>
+
+<!-- retail -->
+<section style="flex: 999 1 520px; min-width: 0; background: #171a20; border: 1px solid #262a32; border-radius: 4px">
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 26px; background: #1e222a; border-bottom: 1px solid #262a32">
+<span style="font-weight: 600; color: #f0f2f5">Retail</span>
+<span style="color: #a3abb8">Windows · Player.exe runs hidden, picture shown in Game View</span>
+</div>
+<div style="padding: 12px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center">
+<label style="display: flex; align-items: center; gap: 6px; color: #a3abb8">Game copy
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 3px 6px"><option>studio-01</option></select></label>
+<span style="padding: 2px 8px; border-radius: 3px; background: #1f3b2a; color: #8fe0a8">BTStudioIO installed</span>
+<span style="padding: 2px 8px; border-radius: 3px; background: #22262e; color: #c3c9d3">BML+ latest</span>
+<span style="padding: 2px 8px; border-radius: 3px; background: #22262e; color: #c3c9d3">physics_RT.dll 2002 ✓</span>
+<button type="button" style="margin-left: auto; font: inherit; color: #101216; background: #e0a030; border: 0; border-radius: 4px; padding: 6px 14px; font-weight: 600">Play in retail</button>
+<button type="button" style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 6px 14px">Verify against headless</button>
+</div>
+<div style="position: relative; height: 300px; background: #0c1a2a; border-radius: 4px; overflow: hidden">
+<svg viewBox="0 0 640 300" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%" role="img" aria-label="Placeholder for the retail game picture">
+<rect y="160" width="640" height="140" fill="#13263a"></rect>
+<path d="M80 300 L290 170 L350 170 L560 300 Z" fill="#3a3f48"></path>
+<circle cx="320" cy="236" r="30" fill="#7d7f86"></circle>
+</svg>
+<span style="position: absolute; left: 10px; top: 8px; padding: 1px 6px; border-radius: 3px; background: #3b2a1a; color: #ffc98a">RETAIL · frame 4 410 · fast-forwarding to 9 650</span>
+<div style="position: absolute; left: 10px; right: 10px; bottom: 10px; height: 6px; background: #22262e; border-radius: 3px"><div style="width: 46%; height: 6px; background: #e0a030; border-radius: 3px"></div></div>
+</div>
+<div style="color: #a3abb8; line-height: 1.5">Edits ahead of the playhead apply live. An edit behind it relaunches the game and fast-forwards with rendering off.</div>
+<table style="width: 100%; border-collapse: collapse">
+<thead><tr style="color: #a3abb8; text-align: right">
+<th style="text-align: left; padding: 6px 8px; font-weight: 500">Last verify · main.tas</th>
+<th style="padding: 6px 8px; font-weight: 500">Headless</th>
+<th style="padding: 6px 8px; font-weight: 500">Retail</th>
+<th style="padding: 6px 8px; font-weight: 500">Result</th>
+</tr></thead>
+<tbody class="mono">
+<sc-for list="{{verify}}" as="v" hint-placeholder-count="4">
+<tr style="border-top: 1px solid #22262e; text-align: right">
+<td style="text-align: left; padding: 6px 8px; font-family: Inter, sans-serif">{{v.k}}</td>
+<td style="padding: 6px 8px">{{v.h}}</td>
+<td style="padding: 6px 8px">{{v.r}}</td>
+<td style="padding: 6px 8px; color: {{v.colour}}">{{v.res}}</td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+</section>
+
+<!-- change-rate dialog -->
+<section style="flex: 1 1 380px; min-width: 0; background: #1b1e25; border: 1px solid #3a404b; border-radius: 6px; box-shadow: 0 8px 24px #0008">
+<div style="display: flex; align-items: center; padding: 0 10px; height: 30px; background: #232831; border-bottom: 1px solid #343a45; border-radius: 6px 6px 0 0">
+<span style="font-weight: 600; color: #f0f2f5">Change rate · frames 9 650 – 12 400</span>
+</div>
+<div style="padding: 12px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; gap: 8px; align-items: center"><span style="color: #a3abb8">From</span><span class="mono">264 fps</span><span style="color: #a3abb8">to</span>
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 3px 6px"><option>132 fps · 1x</option></select></div>
+<label style="display: flex; gap: 8px; align-items: flex-start"><input type="radio" name="keep" checked="{{ false }}" readOnly="{{ true }}" style="margin-top: 2px"><span><span style="color: #f0f2f5">Keep frames</span><br><span style="color: #a3abb8">Key runs keep their frame counts; this range takes 2× the game time.</span></span></label>
+<label style="display: flex; gap: 8px; align-items: flex-start"><input type="radio" name="keep" checked="{{ true }}" readOnly="{{ true }}" style="margin-top: 2px"><span><span style="color: #f0f2f5">Keep game time</span><br><span style="color: #a3abb8">Key edges move to the nearest new frame.</span></span></label>
+<div style="background: #12151a; border-radius: 4px; padding: 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px">
+<span style="color: #a3abb8">Frames</span><span class="mono">2 751 → 1 376</span>
+<span style="color: #a3abb8">Key edges moved</span><span class="mono" style="color: #ffb070">37 of 112</span>
+<span style="color: #a3abb8">Largest move</span><span class="mono">3.79 ms</span>
+<span style="color: #a3abb8">Delta smoothing settles</span><span class="mono">≈ 6 frames</span>
+</div>
+<div style="color: #a3abb8; line-height: 1.5">The trajectory after frame 9 650 will change. The range is re-simulated as soon as you apply.</div>
+<div style="display: flex; gap: 8px; justify-content: flex-end">
+<button type="button" style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 6px 14px">Cancel</button>
+<button type="button" style="font: inherit; color: #101216; background: #e0a030; border: 0; border-radius: 4px; padding: 6px 14px; font-weight: 600">Apply</button>
+</div>
+</div>
+</section>
+
+<!-- log -->
+<section style="flex: 999 1 900px; min-width: 0; background: #171a20; border: 1px solid #262a32; border-radius: 4px">
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 26px; background: #1e222a; border-bottom: 1px solid #262a32">
+<span style="font-weight: 600; color: #f0f2f5">Log</span>
+<span style="color: #a3abb8">core and engines</span>
+</div>
+<div class="mono" style="padding: 8px; display: flex; flex-direction: column; gap: 3px; font-size: 11px">
+<sc-for list="{{log}}" as="l" hint-placeholder-count="6">
+<div><span style="color: #6f7887">{{l.t}}</span> <span style="color: {{l.colour}}">{{l.lvl}}</span> {{l.msg}}</div>
+</sc-for>
+</div>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const on = 'padding:4px 8px;border-radius:4px;background:#e0a030;color:#101216';
+    const off = 'padding:4px 8px;border-radius:4px;background:#22262e;color:#c3c9d3;border:1px solid #343a45';
+    const ok = '#8fe0a8', warn = '#ffb070', info = '#7cc0ff';
+    return {
+      rates: [
+        { fps: '66', mult: '0.5x', style: off }, { fps: '132', mult: '1x', style: off },
+        { fps: '264', mult: '2x', style: on }, { fps: '396', mult: '3x', style: off },
+        { fps: '528', mult: '4x', style: off }, { fps: '…', mult: 'custom', style: off }
+      ],
+      verify: [
+        { k: 'Ball trajectory (PSI pose)', h: '20 587 frames', r: '20 587 frames', res: 'equal', colour: ok },
+        { k: 'LevelFinish frame', h: '20 587', r: '20 587', res: 'equal', colour: ok },
+        { k: 'SR', h: '74.446', r: '74.446', res: 'equal', colour: ok },
+        { k: 'HS', h: '— (headless)', r: '—', res: 'retail is final', colour: warn }
+      ],
+      log: [
+        { t: '12:04:31.112', lvl: 'INFO', colour: info, msg: 'engine x87-soft ready (BallanceMMO ba5ba279 + patches 3f2a…), boot 0.21 s' },
+        { t: '12:04:31.410', lvl: 'INFO', colour: info, msg: 'main.tas: simulated 20 587 frames in 0.94 s, TraceHash 3bf0b490e7cf7acb' },
+        { t: '12:05:02.017', lvl: 'INFO', colour: info, msg: 'edit at 9 650 (Shift run moved +12 frames): re-simulating from frame 0' },
+        { t: '12:05:02.731', lvl: 'INFO', colour: info, msg: 'frames 0–9 649 match the cache; new trace streaming from 9 650' },
+        { t: '12:05:40.502', lvl: 'WARN', colour: warn, msg: 'rate change 264 → 132 at 9 650: delta smoothing settles after 6 frames' },
+        { t: '12:06:12.880', lvl: 'OK', colour: ok, msg: 'retail verify: trajectory, LevelFinish and SR equal to headless' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

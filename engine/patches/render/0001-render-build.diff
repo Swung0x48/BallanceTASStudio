@@ -1,0 +1,201 @@
+diff --git a/BallanceMMOServer/CMakeLists.txt b/BallanceMMOServer/CMakeLists.txt
+index 6aa262f..2e1c39a 100644
+--- a/BallanceMMOServer/CMakeLists.txt
++++ b/BallanceMMOServer/CMakeLists.txt
+@@ -36,6 +36,7 @@ set(CMAKE_BUILD_WITH_INSTALL_RPATH on)
+ # networking); used for physics determinism work on platforms where the
+ # server's dependencies are not set up.
+ option(BMMO_BUILD_SIM_ONLY "Build only the headless simulation library and tool" OFF)
++option(BMMO_SIM_RENDER "Ballance TAS Studio: the sim tool with the bgfx rasterizer (a hidden window)" OFF)
+ if (BMMO_BUILD_SIM_ONLY AND NOT BMMO_BUILD_SIM)
+     message(FATAL_ERROR "BMMO_BUILD_SIM_ONLY needs BMMO_BUILD_SIM=ON")
+ endif ()
+@@ -173,7 +174,13 @@ if (BMMO_BUILD_SIM)
+     # The rasterizer stub answers a reference made by the static render
+     # engine; it must be an object of the executable itself (an archive
+     # member would be skipped by GNU ld, which scans libraries in order).
+-    add_executable(BallanceMMOSimTool sim/sim_tool.cpp sim/rasterizer_stub.cpp sim/crash_report.cpp)
++    if (BMMO_SIM_RENDER)
++        # Ballance TAS Studio render build: the real bgfx rasterizer (no stub) and the Studio's render module.
++        add_executable(BallanceMMOSimTool sim/sim_tool.cpp sim/studio_render.cpp sim/crash_report.cpp)
++        target_compile_definitions(BallanceMMOSimTool PRIVATE BTS_RENDER_HOST=1)
++    else ()
++        add_executable(BallanceMMOSimTool sim/sim_tool.cpp sim/rasterizer_stub.cpp sim/crash_report.cpp)
++    endif ()
+     target_link_libraries(BallanceMMOSimTool PRIVATE BallanceMMOSim)
+     # The savestate check drives the rollback engine (session/rollback.hpp),
+     # whose message types carry GameNetworkingSockets' typedefs: headers only,
+diff --git a/BallanceMMOServer/sim/headless_engine.cpp b/BallanceMMOServer/sim/headless_engine.cpp
+index a9df97d..a5a6370 100644
+--- a/BallanceMMOServer/sim/headless_engine.cpp
++++ b/BallanceMMOServer/sim/headless_engine.cpp
+@@ -26,6 +26,8 @@ bool EditScript(CKLevel* level, const CGameConfig& config, const char* resolvedF
+ #include <string_view>
+ 
+ namespace bmmo::sim {
++    render_hooks g_render_hooks;
++
+     namespace {
+         std::mutex g_startup_mutex;
+         int g_startup_references = 0;
+@@ -155,7 +157,13 @@ namespace bmmo::sim {
+             error = "no static render engine plugin is registered";
+             return nullptr;
+         }
+-        const CKERROR created = CKCreateContext(&engine->context_, nullptr, render_engine, 0);
++        int width = options.width, height = options.height;
++        void* window = g_render_hooks.window ? g_render_hooks.window(width, height) : nullptr;
++        if (g_render_hooks.window && !window) {
++            error = "the render window could not be created";
++            return nullptr;
++        }
++        const CKERROR created = CKCreateContext(&engine->context_, window, render_engine, 0);
+         if (created != CK_OK || !engine->context_) {
+             error = "CKCreateContext failed: " + std::to_string(created);
+             return nullptr;
+@@ -188,8 +196,15 @@ namespace bmmo::sim {
+ 
+         CKRenderManager* render_manager = context->GetRenderManager();
+         if (render_manager->GetRenderDriverCount() > 0) {
+-            CKRECT rect{0, 0, options.width, options.height};
+-            engine->render_ = render_manager->CreateRenderContext(nullptr, 0, &rect, FALSE, 32);
++            CKRECT rect{0, 0, width, height};
++            // Without a window: the NULL rasterizer, which CK2_3D lists after the hardware drivers (the render build
++            // also registers bgfx's); the sim-only build has only the NULL driver.
++            const int driver = window ? 0 : render_manager->GetRenderDriverCount() - 1;
++            engine->render_ = render_manager->CreateRenderContext(window, driver, &rect, FALSE, 32);
++        }
++        if (!engine->render_ && window) {
++            error = "the render context could not be created on the render window";
++            return nullptr;
+         }
+         if (!engine->render_) engine->log("warning: no headless render context; running without one");
+ 
+@@ -371,6 +386,7 @@ namespace bmmo::sim {
+         }
+         ++ticks_;
+         drain_player_commands();
++        if (g_render_hooks.after_tick) g_render_hooks.after_tick(*this);
+         return true;
+     }
+ 
+diff --git a/BallanceMMOServer/sim/headless_engine.hpp b/BallanceMMOServer/sim/headless_engine.hpp
+index 0fadbdd..5343324 100644
+--- a/BallanceMMOServer/sim/headless_engine.hpp
++++ b/BallanceMMOServer/sim/headless_engine.hpp
+@@ -37,6 +37,16 @@ namespace bmmo::sim {
+         std::function<void(const std::string&)> log;  // optional sink
+     };
+ 
++    class headless_engine;
++    // Ballance TAS Studio render build (engine/patches/render): set before create(). window() returns the SDL
++    // window the bgfx rasterizer draws into (width, height: the context's size); after_tick() runs at the end of
++    // every tick, after Process.
++    struct render_hooks {
++        void* (*window)(int& width, int& height) = nullptr;
++        void (*after_tick)(headless_engine& engine) = nullptr;
++    };
++    extern render_hooks g_render_hooks;
++
+     class headless_engine {
+     public:
+         static std::unique_ptr<headless_engine> create(const engine_options& options,
+@@ -83,6 +93,7 @@ namespace bmmo::sim {
+ 
+         uint64_t ticks() const { return ticks_; }
+         CKContext* context() const { return context_; }
++        CKRenderContext* render_context() const { return render_; }
+         CKTimeManager* time_manager() const { return time_; }
+         CKIpionManager* physics() const;
+         CKBeObject* level_object() const;
+diff --git a/BallanceMMOServer/sim/sim_tool.cpp b/BallanceMMOServer/sim/sim_tool.cpp
+index 37c661f..bb584fa 100644
+--- a/BallanceMMOServer/sim/sim_tool.cpp
++++ b/BallanceMMOServer/sim/sim_tool.cpp
+@@ -10232,14 +10232,23 @@ namespace {
+ // Ballance TAS Studio engine host (sim/studio_host.cpp): SimTool's own arguments as parse() reads them (--root,
+ // --level, --boot-ticks, --tas and the --tas-* recipe with its defaults) and SimTool's legacy edit.
+ #include "studio_host.h"
++#ifdef BTS_RENDER_HOST
++#include "studio_render.h"
++#endif
+ static int studio_host_entry(int argc, char** argv) {
+     studio_host_args host;
+     std::vector<char*> rest = studio_host_take_options(argc, argv, host);
++#ifdef BTS_RENDER_HOST
++    if (!studio_render_take_options(rest)) return 2;   // --render ...: the render build's options
++#endif
+     arguments args;
+     if (!parse(static_cast<int>(rest.size()), rest.data(), args)) {
+         std::fprintf(stderr, "--studio-host: unknown arguments\n");
+         return 2;
+     }
++#ifdef BTS_RENDER_HOST
++    studio_render_install(args.boot_ticks + args.tas_offset);
++#endif
+     host.root = args.root;
+     host.level = args.level;
+     host.tas = args.tas;
+diff --git a/cmake/BallancedHeadless.cmake b/cmake/BallancedHeadless.cmake
+index 300f763..1453d60 100644
+--- a/cmake/BallancedHeadless.cmake
++++ b/cmake/BallancedHeadless.cmake
+@@ -43,6 +43,11 @@ function(bmmo_add_ballanced_headless BALLANCED_ROOT OUT_TARGET)
+         foreach (_subsystem IN ITEMS AUDIO VIDEO GPU RENDER CAMERA JOYSTICK HAPTIC SENSOR DIALOG)
+             set("SDL_${_subsystem}" OFF CACHE BOOL "" FORCE)
+         endforeach ()
++        if (BMMO_SIM_RENDER)
++            # Render build: the bgfx rasterizer draws into a hidden SDL window.
++            set(SDL_UNIX_CONSOLE_BUILD OFF CACHE BOOL "" FORCE)
++            set(SDL_VIDEO ON CACHE BOOL "" FORCE)
++        endif ()
+         FetchContent_Declare(
+             bmmo_sdl3
+             GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+@@ -74,7 +79,7 @@ function(bmmo_add_ballanced_headless BALLANCED_ROOT OUT_TARGET)
+     # and falls back to its NULL rasterizer when no rasterizer plugin exists.
+     set(CKRE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+     set(CKRE_BUILD_STATIC ON CACHE BOOL "" FORCE)
+-    set(CKRE_BUILD_BGFX_RASTERIZER OFF CACHE BOOL "" FORCE)
++    set(CKRE_BUILD_BGFX_RASTERIZER ${BMMO_SIM_RENDER} CACHE BOOL "" FORCE)
+     set(CKRE_GENERATE_SHADERS OFF CACHE BOOL "" FORCE)
+     set(CKRE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+     set(CKRE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+@@ -87,7 +92,7 @@ function(bmmo_add_ballanced_headless BALLANCED_ROOT OUT_TARGET)
+     # OpenGL development packages bgfx's CMake insists on.  Same trick as the
+     # pthread placeholder above.  Only valid while the rasterizer, the shader
+     # compiler, the examples and the tests are all off: those do link bgfx.
+-    if (NOT TARGET bgfx)
++    if (NOT TARGET bgfx AND NOT BMMO_SIM_RENDER)
+         add_library(bgfx INTERFACE)
+     endif ()
+     add_subdirectory("${_src}/RenderEngine" "${CMAKE_BINARY_DIR}/Ballanced/RenderEngine")
+@@ -101,7 +106,7 @@ function(bmmo_add_ballanced_headless BALLANCED_ROOT OUT_TARGET)
+     set(CKPLUGINS_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+     set(CKPLUGINS_BUILD_STATIC ON CACHE BOOL "" FORCE)
+     set(CKPLUGINS_BUILD_AVIREADER OFF CACHE BOOL "" FORCE)
+-    set(CKPLUGINS_BUILD_IMAGEREADER OFF CACHE BOOL "" FORCE)
++    set(CKPLUGINS_BUILD_IMAGEREADER ${BMMO_SIM_RENDER} CACHE BOOL "" FORCE)
+     set(CKPLUGINS_BUILD_WAVREADER ON CACHE BOOL "" FORCE)
+     set(CKPLUGINS_BUILD_VIRTOOLSLOADER ON CACHE BOOL "" FORCE)
+     set(CKPLUGINS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+@@ -152,6 +157,9 @@ function(bmmo_add_ballanced_headless BALLANCED_ROOT OUT_TARGET)
+     include("${_src}/Player/cmake/PlayerStaticModules.cmake")
+     set(_skip_modules SdlInputManager SdlSoundManager AVIReader ImageReader
+                       MidiManager CKBgfxRasterizer)
++    if (BMMO_SIM_RENDER)
++        list(REMOVE_ITEM _skip_modules ImageReader)   # the textures
++    endif ()
+     set(_declarations "")
+     set(_entries "")
+     set(_link_targets)
+@@ -209,6 +217,9 @@ function(bmmo_add_ballanced_headless BALLANCED_ROOT OUT_TARGET)
+         "${_src}/BuildingBlocks/physics_RT"
+         "${_src}/BuildingBlocks/TT_InterfaceManager_RT"
+         ${_ivp_include_dirs})
++    if (BMMO_SIM_RENDER)
++        list(APPEND _link_targets CKBgfxRasterizerStatic)
++    endif ()
+     target_link_libraries(BallanceMMO_BallancedHeadless INTERFACE
+         ${_link_targets}
+         CK2_3DStatic

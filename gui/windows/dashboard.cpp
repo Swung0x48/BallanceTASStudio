@@ -1,0 +1,403 @@
+// Dashboard (design 13): VBOX-style gauges of the frame at the playhead, read from the trace: speed and the time
+// delta to the Compare reference, a g-circle, heading and vertical speed, tiles (SR, HS, points, lives, ball, sector,
+// sector time, height, camera, rate, PSI phase), the keys as on a keyboard, and the contact with its pressure.
+#include "windows/windows.hpp"
+
+#include "app.hpp"
+#include "ui.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <string>
+#include <vector>
+
+using ui::tr;
+
+namespace {
+
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr int kTrail = 24;  // frames of the g-circle's trail
+
+// What the dashboard shows of the playhead's frame, worked out each UI frame from App::reading(), which reads the
+// trace again when the frame or the trace moves (its derived channels at most four times a second while it runs).
+struct Gauges {
+    bool have = false;   // the trace holds this frame
+    bool stale = false;  // ... from an older version of the record
+    bool pending = false;  // the derived channels have not been read for this frame yet (a run is streaming in)
+    int64_t frame = -1;
+    bts_trace_record r{};
+    uint32_t keys = 0;   // the trace's keys, or the record's where the trace has no frame
+    double speed = kNaN, vspeed = kNaN, lat = kNaN, lon = kNaN, heading = kNaN, height = kNaN, pressure = kNaN,
+           hs = kNaN;
+    double sector_ms = kNaN;   // SR time since the sector started
+    double psi_n = kNaN, psi_k = kNaN;  // PSI phase n / k (psi_phase in reading.hpp)
+    std::vector<ImVec2> trail;         // (lateral, longitudinal) g of the frames before
+    std::string contact;               // name of the first contact's object
+    double vs_ref_ms = kNaN;           // the Compare reference's time delta at this frame
+    double split_ms = kNaN;            // ... at the last split passed
+};
+
+struct State {
+    double pressure_scale = 0;  // the pressure bar's full scale
+    bts_record_id pressure_record = -1;
+    uint64_t pressure_serial = 0;
+} g;
+
+Gauges gauges(App& app, const Reading& rd, bts_trace* t) {
+    Gauges o;
+    o.have = rd.have, o.stale = rd.stale, o.frame = rd.frame, o.r = rd.r, o.keys = rd.keys;
+    if (!o.have || !t) return o;
+    const int64_t f = rd.frame;
+    o.pending = !rd.derived_ready();
+    o.speed = rd.value("speed");
+    o.vspeed = rd.value("vspeed");
+    o.lat = rd.value("accel_lat_g");
+    o.lon = rd.value("accel_long_g");
+    o.heading = rd.value("heading");
+    o.height = rd.value("height");
+    o.pressure = rd.value("pressure");
+    o.hs = rd.value("hs");
+    static const int32_t lat = channel_index("accel_lat_g"), lon = channel_index("accel_long_g");
+    for (int64_t i = std::max<int64_t>(0, f - kTrail); i < f; ++i) {
+        double x = rd.derived_at(lat, i), y = rd.derived_at(lon, i);
+        if (std::isfinite(x) && std::isfinite(y)) o.trail.push_back(ImVec2(float(x), float(y)));
+    }
+    psi_phase(t, f, 1, &o.psi_n, &o.psi_k);
+
+    // Sector time: SR time since the last checkpoint lit at or before this frame (or since the SR start).
+    if (o.r.sr_ms >= 0) {
+        double start = 0;
+        for (int64_t i = 0, n = bts_trace_event_count(t); i < n; ++i) {
+            bts_event_info e{};
+            if (bts_trace_event(t, i, &e) != BTS_OK || e.frame > f) break;
+            bts_trace_record s{};
+            if (e.kind == BTS_EV_SECTOR && bts_trace_frame(t, e.frame, &s) == BTS_OK && s.sr_ms >= 0) start = s.sr_ms;
+        }
+        o.sector_ms = o.r.sr_ms - start;
+    }
+    if (!rd.contact_names.empty()) o.contact = rd.contact_names[0];
+
+    // The time delta against the Compare reference, when this record is the one compared.
+    if (app.record == app.compare_other)
+        if (const bts_comparison* c = app.comparison()) {
+            bts_compare_curve curve{};
+            if (bts_comparison_curve(c, &curve) == BTS_OK && curve.count > 0) {
+                const int64_t* end = curve.frame + curve.count;
+                const int64_t* at = std::lower_bound(curve.frame, end, f);
+                if (at != end && *at == f) o.vs_ref_ms = curve.dt_ms[at - curve.frame];
+            }
+            const bts_split* splits = nullptr;
+            int32_t n = 0;
+            if (bts_comparison_splits(c, &splits, &n) == BTS_OK)
+                for (int32_t i = 0; i < n; ++i)
+                    if (splits[i].frame_other >= 0 && splits[i].frame_other <= f && std::isfinite(splits[i].delta_ms))
+                        o.split_ms = splits[i].delta_ms;
+        }
+    return o;
+}
+
+// ---- Drawing --------------------------------------------------------------------------------------------------------
+
+bool g_dim = false;      // the frame is stale: draw everything dimmed
+bool g_pending = false;  // the derived channels are not read for this frame yet
+ImU32 colour(uint32_t rgb) { return ui::col::rgb(rgb, g_dim ? 120 : 255); }
+
+std::string fmt(const char* format, double v) {
+    if (!std::isfinite(v)) return "–";
+    char buf[48];
+    std::snprintf(buf, sizeof buf, format, v);
+    return buf;
+}
+// A derived channel's value: "…" while it is being read again.
+std::string dfmt(const char* format, double v) { return g_pending && !std::isfinite(v) ? "…" : fmt(format, v); }
+
+// "-0.214 s" with a real minus sign, "+0.100 s".
+std::string signed_seconds(double ms) {
+    if (!std::isfinite(ms)) return "–";
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%s%.3f s", ms < 0 ? "−" : "+", std::fabs(ms) / 1000.0);
+    return buf;
+}
+
+// Camera quarter (an assumption of the GUI, as the PSI phase): the yaw's nearest quarter turn Q0..Q3 and the
+// offset from it.
+std::string camera(const bts_trace_record& r) {
+    if (!(r.flags & BTS_TF_CAMERA)) return "–";
+    double deg = double(r.camera_yaw) * 180.0 / 3.14159265358979323846;
+    double q = std::round(deg / 90.0);
+    int quarter = ((int(q) % 4) + 4) % 4;
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "Q%d %+ld°", quarter, std::lround(deg - q * 90.0));
+    return buf;
+}
+
+// Text at p in the mono or UI font at a size in font units.
+void text(ImDrawList* dl, bool mono, float size, ImVec2 p, uint32_t rgb, const std::string& s) {
+    dl->AddText(mono ? ui::font_mono() : ui::font_ui(), ImGui::GetFontSize() * size, p, colour(rgb), s.c_str());
+}
+float text_width(bool mono, float size, const std::string& s) {
+    ImFont* f = mono ? ui::font_mono() : ui::font_ui();
+    return f->CalcTextSizeA(ImGui::GetFontSize() * size, FLT_MAX, 0, s.c_str()).x;
+}
+
+void header(App& app, const Gauges& o) {
+    bts_record_info cur = app.current();
+    if (!cur.id) {
+        ui::note(tr("No record. Open a .tas or a project.", "没有记录。请打开 .tas 或工程。"));
+        return;
+    }
+    if (!o.have) ui::badge(tr("NOT SIMULATED", "未模拟"), ui::col::dim, ui::col::field);
+    else if (o.stale) ui::badge(tr("STALE", "过期"), ui::col::warn, ui::col::warn_bg);
+    else ui::badge(tr("FRESH", "最新"), ui::col::ok, ui::col::ok_bg);
+    ui::tip(tr("Stale: the record changed after this frame was simulated; a run is due or under way.",
+               "过期：这一帧模拟之后记录又改了，正在或即将重新模拟。"));
+    std::string right = std::string(tr("frame ", "帧 ")) + ui::frames(o.frame) + " · " +
+                        (o.have ? ui::seconds(o.r.game_time_ms) : "–");
+    ImGui::SameLine();
+    ui::push_mono();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                         std::max(0.0f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(right.c_str()).x));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", right.c_str());
+    ui::pop_font();
+}
+
+// The big speed and, when comparing, the time delta to the reference.
+void speed_row(const Gauges& o) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float fs = ImGui::GetFontSize(), w = ImGui::GetContentRegionAvail().x, big = 3.0f;
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    std::string v = dfmt("%.1f", o.speed);
+    text(dl, true, big, p, ui::col::bright, v);
+    float base = p.y + fs * big * 0.78f;  // baseline of the big number, roughly
+    text(dl, false, 1.0f, ImVec2(p.x + text_width(true, big, v) + fs * 0.4f, base - fs * 0.75f), ui::col::dim, "u/s");
+    if (std::isfinite(o.vs_ref_ms) || std::isfinite(o.split_ms)) {
+        std::string d = signed_seconds(o.vs_ref_ms) + tr(" vs ref", " 对比参考");
+        uint32_t c = !std::isfinite(o.vs_ref_ms) ? ui::col::dim : o.vs_ref_ms <= 0 ? ui::col::ok : ui::col::error;
+        text(dl, true, 1.0f, ImVec2(p.x + w - text_width(true, 1.0f, d), base - fs * 0.75f), c, d);
+        if (std::isfinite(o.split_ms)) {
+            std::string s = std::string(tr("split ", "分段 ")) + signed_seconds(o.split_ms);
+            text(dl, true, 0.9f, ImVec2(p.x + w - text_width(true, 0.9f, s), base - fs * 2.0f), ui::col::dim, s);
+        }
+    }
+    ImGui::Dummy(ImVec2(w, fs * big));
+}
+
+// The g-circle: lateral g to the right, longitudinal g up (braking down); the outer ring is 1 g, the inner 0.5 g.
+void g_circle(const Gauges& o) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float fs = ImGui::GetFontSize(), d = fs * 7.0f, rad = d * 0.5f - 2;
+    ImVec2 p = ImGui::GetCursorScreenPos(), c(p.x + d * 0.5f, p.y + d * 0.5f);
+    dl->AddCircle(c, rad, colour(ui::col::field_border), 48);
+    dl->AddCircle(c, rad * 0.5f, colour(0x2a2f38), 32);
+    dl->AddLine(ImVec2(c.x - rad, c.y), ImVec2(c.x + rad, c.y), colour(0x2a2f38));
+    dl->AddLine(ImVec2(c.x, c.y - rad), ImVec2(c.x, c.y + rad), colour(0x2a2f38));
+    auto at = [&](ImVec2 gv) {
+        ImVec2 v(gv.x, -gv.y);
+        float len = std::sqrt(v.x * v.x + v.y * v.y);
+        if (len > 1.0f) v = ImVec2(v.x / len, v.y / len);
+        return ImVec2(c.x + v.x * rad, c.y + v.y * rad);
+    };
+    for (size_t i = 0; i < o.trail.size(); ++i)
+        dl->AddCircleFilled(at(o.trail[i]), fs * 0.16f,
+                            ui::col::rgb(ui::col::accent, uint32_t(20 + 70 * (i + 1) / o.trail.size())));
+    if (std::isfinite(o.lat) && std::isfinite(o.lon))
+        dl->AddCircleFilled(at(ImVec2(float(o.lat), float(o.lon))), fs * 0.38f, colour(ui::col::accent));
+    ImGui::Dummy(ImVec2(d, d));
+    ImGui::SameLine(0, fs * 0.8f);
+
+    // Lat / Long / Heading / Vert beside it, two columns.
+    ImGui::BeginGroup();
+    struct Item { const char* label; std::string value; } items[] = {
+        {tr("Lat", "横向"), dfmt("%+.2f g", o.lat)},
+        {tr("Long", "纵向"), dfmt("%+.2f g", o.lon)},
+        {tr("Heading", "朝向"), dfmt("%.0f°", o.heading)},
+        {tr("Vert", "垂直"), dfmt("%+.1f u/s", o.vspeed)},
+    };
+    float col_w = std::max(fs * 5.0f, (ImGui::GetContentRegionAvail().x - fs) * 0.5f);
+    ImVec2 q = ImGui::GetCursorScreenPos();
+    q.y += (d - fs * 4.6f) * 0.5f;
+    for (int i = 0; i < 4; ++i) {
+        ImVec2 cell(q.x + float(i % 2) * col_w, q.y + float(i / 2) * fs * 2.5f);
+        text(dl, false, 1.0f, cell, ui::col::dim, items[i].label);
+        text(dl, true, 1.0f, ImVec2(cell.x, cell.y + fs * 1.15f), ui::col::text, items[i].value);
+    }
+    ImGui::Dummy(ImVec2(col_w * 2, d));
+    ImGui::EndGroup();
+}
+
+struct Tile {
+    const char* label;
+    std::string value;
+    const char* tip = nullptr;
+};
+
+void tiles(const std::vector<Tile>& list) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float fs = ImGui::GetFontSize(), gap = fs * 0.45f, w = ImGui::GetContentRegionAvail().x;
+    int cols = w >= fs * 19.0f ? 3 : 2;
+    float tw = (w - gap * float(cols - 1)) / float(cols), th = fs * 2.75f;
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    for (size_t i = 0; i < list.size(); ++i) {
+        ImVec2 a(p.x + float(i % cols) * (tw + gap), p.y + float(i / cols) * (th + gap)), b(a.x + tw, a.y + th);
+        dl->AddRectFilled(a, b, colour(ui::col::title), 4.0f);
+        text(dl, false, 0.85f, ImVec2(a.x + fs * 0.45f, a.y + fs * 0.3f), ui::col::dim, list[i].label);
+        text(dl, true, 1.1f, ImVec2(a.x + fs * 0.45f, a.y + fs * 1.3f), ui::col::bright, list[i].value);
+        if (list[i].tip && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(a, b))
+            ImGui::SetTooltip("%s", list[i].tip);
+    }
+    int rows = int((list.size() + size_t(cols) - 1) / size_t(cols));
+    ImGui::Dummy(ImVec2(w, float(rows) * th + float(rows - 1) * gap));
+}
+
+// One key cap: an arrow drawn as an icon, or a label.
+void cap(ImDrawList* dl, ImVec2 a, ImVec2 b, bool on, const char* label, ui::Icon icon) {
+    dl->AddRectFilled(a, b, colour(on ? ui::col::accent : ui::col::field), 3.0f);
+    uint32_t fg = on ? ui::col::on_accent : 0x8a93a3;
+    ImVec2 c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+    if (!label) {
+        ui::draw_icon(dl, icon, c, (b.y - a.y) * 0.45f, colour(fg));
+        return;
+    }
+    float fs = ImGui::GetFontSize() * 0.9f;
+    ImVec2 s = ui::font_mono()->CalcTextSizeA(fs, FLT_MAX, 0, label);
+    dl->AddText(ui::font_mono(), fs, ImVec2(c.x - s.x * 0.5f, c.y - s.y * 0.5f), colour(fg), label);
+}
+
+// The keys: the arrows as the keyboard's inverted T (up above down, left and right beside down), then Shift and
+// Space, and Q, Esc and Enter below them.
+void keys(uint32_t k) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float fs = ImGui::GetFontSize(), s = fs * 1.9f, gap = fs * 0.25f;
+    text(dl, false, 1.0f, ImGui::GetCursorScreenPos(), ui::col::dim, tr("Keys", "按键"));
+    ImGui::Dummy(ImVec2(0, fs * 1.1f));
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    auto box = [&](float col, float row, float width) {
+        ImVec2 a(p.x + col * (s + gap), p.y + row * (s + gap));
+        return std::pair<ImVec2, ImVec2>(a, ImVec2(a.x + width, a.y + s));
+    };
+    struct Arrow { float col, row; uint32_t bit; ui::Icon icon; } arrows[] = {
+        {1, 0, BTS_KEY_UP, ui::Icon::up}, {0, 1, BTS_KEY_LEFT, ui::Icon::left},
+        {1, 1, BTS_KEY_DOWN, ui::Icon::down}, {2, 1, BTS_KEY_RIGHT, ui::Icon::right}};
+    for (const Arrow& a : arrows) {
+        auto [lo, hi] = box(a.col, a.row, s);
+        cap(dl, lo, hi, (k & a.bit) != 0, nullptr, a.icon);
+    }
+    float x0 = 3.0f + 0.6f;  // columns after the arrows, with a wider gap
+    struct Key { float col, row, width; uint32_t bit; const char* label; } others[] = {
+        {x0, 0, 2.6f, BTS_KEY_SHIFT, "Shift"}, {x0 + 2.6f, 0, 2.6f, BTS_KEY_SPACE, "Space"},
+        {x0, 1, 1.0f, BTS_KEY_Q, "Q"}, {x0 + 1.0f, 1, 1.8f, BTS_KEY_ESC, "Esc"},
+        {x0 + 2.8f, 1, 2.4f, BTS_KEY_ENTER, "Enter"}};
+    for (const Key& o : others) {
+        auto [lo, hi] = box(o.col, o.row, o.width * s + (o.width - 1) * gap);
+        cap(dl, lo, hi, (k & o.bit) != 0, o.label, ui::Icon::up);
+    }
+    ImGui::Dummy(ImVec2((x0 + 5.2f) * (s + gap), s * 2 + gap));
+}
+
+void contact(const Gauges& o) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float fs = ImGui::GetFontSize(), w = ImGui::GetContentRegionAvail().x;
+    std::string line = tr("Contact", "接触");
+    if (!o.have || !(o.r.flags & BTS_TF_IVP)) line += " · –";  // no physics object: no contact and no pressure
+    else if (o.r.contact_count == 0) line += std::string(" · ") + ui::airborne();
+    else {
+        line += std::string(" · ") + ui::contact_name(int(o.r.contacts[0].kind));
+        if (!o.contact.empty()) line += " · " + o.contact;
+        if (o.r.contact_total > 1) {
+            char more[32];
+            std::snprintf(more, sizeof more, tr(" (+%d)", "（另 %d 个）"), o.r.contact_total - 1);
+            line += more;
+        }
+    }
+    if (std::isfinite(o.pressure)) line += std::string(" · ") + tr("pressure ", "压力 ") + fmt("%.1f", o.pressure);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    dl->PushClipRect(p, ImVec2(p.x + w, p.y + fs * 1.3f), true);
+    text(dl, false, 1.0f, p, ui::col::dim, line);
+    dl->PopClipRect();
+    float y = p.y + fs * 1.35f, h = fs * 0.45f;
+    dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + h), colour(ui::col::field), h * 0.5f);
+    if (std::isfinite(o.pressure) && o.pressure > 0 && g.pressure_scale > 0) {
+        float frac = float(std::min(1.0, o.pressure / g.pressure_scale));
+        dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w * frac, y + h), colour(ui::col::blue), h * 0.5f);
+    }
+    ImGui::Dummy(ImVec2(w, fs * 1.35f + h));
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("The bar's full scale is the 99th percentile of this record's contact pressure.",
+                                   "满刻度是这个记录接触压力的第 99 百分位数。"));
+}
+
+}  // namespace
+
+void win::dashboard(App& app) {
+    const Reading& rd = app.reading();
+    bts_trace* t = app.trace(app.record);
+    bts_trace_info ti{};
+    if (t && bts_trace_info_get(t, &ti) != BTS_OK) t = nullptr;
+    if (t && (g.pressure_record != app.record || g.pressure_serial != rd.derived_serial)) {
+        // The pressure bar's full scale: the 99th percentile of the record's contact pressures (rare spikes, several
+        // times the usual reading, would leave the bar nearly empty otherwise). Taken when the reading copies the
+        // derived channels again, so the core has just computed "pressure" and does not compute it again here.
+        g.pressure_scale = 0;
+        std::vector<double> p(size_t(ti.valid_frames));
+        if (!p.empty() && bts_trace_channel(t, "pressure", 0, ti.valid_frames, p.data()) == BTS_OK) {
+            p.erase(std::remove_if(p.begin(), p.end(), [](double v) { return !(v > 0); }), p.end());
+            if (!p.empty()) {
+                auto at = p.begin() + std::ptrdiff_t(double(p.size() - 1) * 0.99);
+                std::nth_element(p.begin(), at, p.end());
+                g.pressure_scale = *at;
+            }
+        }
+        g.pressure_record = app.record;
+        g.pressure_serial = rd.derived_serial;
+    }
+    const Gauges o = gauges(app, rd, t);
+
+    header(app, o);
+    if (!app.record) return;
+    g_dim = o.stale;
+    g_pending = o.pending;
+    ImGui::Spacing();
+    speed_row(o);
+    ImGui::Spacing();
+    g_circle(o);
+    ImGui::Spacing();
+
+    const bts_trace_record& r = o.r;
+    bool ball = o.have && (r.flags & BTS_TF_BALL);
+    double fps = o.have && r.delta_ms > 0 ? 1000.0 / r.delta_ms : kNaN;
+    std::string sector = o.have && r.sector > 0 ? std::to_string(rd.level) + "-" + std::to_string(r.sector) : "–";
+    char psi[32] = "–";
+    if (o.psi_k == 1) std::snprintf(psi, sizeof psi, "%.0f PSI", o.psi_n);
+    else if (o.psi_k > 1) std::snprintf(psi, sizeof psi, "%.0f / %.3g", o.psi_n, o.psi_k);
+    tiles({
+        {"SR", o.have && r.sr_ms >= 0 ? ui::sr(r.sr_ms) : "–"},
+        {"HS", dfmt("%.0f", o.hs), tr("Points + lives × life bonus (headless HS is not final).",
+                                     "分数 + 生命 × 每条生命的奖励分（无头模拟的 HS 不是最终值）。")},
+        {tr("Sector", "小节"), sector},
+        {tr("Points", "分数"), o.have ? std::to_string(r.points) : "–"},
+        {tr("Lives", "生命"), o.have ? std::to_string(r.lives) : "–"},
+        {tr("Sector time", "小节用时"), fmt("%.3f", o.sector_ms / 1000.0),
+         tr("SR time since the last checkpoint was lit.", "自上一个盘点点燃以来的 SR 时间。")},
+        {tr("Ball", "球"), ball ? ui::ball_name(r.ball_type) : "–"},
+        {tr("Height", "高度"), dfmt("%.1f", o.height),
+         tr("Touching: centre to the lowest contact under the ball. In the air: centre above the floor below.",
+            "接触时：球心到下方最低接触点；空中：球心到下方地面的高度。")},
+        {tr("Camera", "视角"), o.have ? camera(r) : "–",
+         tr("The camera yaw's nearest quarter turn and the offset from it.", "视角朝向最近的四分之一圈及其偏差。")},
+        {tr("Rate", "帧率"), fmt("%.0f", fps)},
+        {tr("PSI phase", "PSI 相位"), psi,
+         tr("Above 132 fps, n / k: n frames since the last PSI, with k frames per PSI; the frame that holds the "
+            "PSI reads k / k. At 132 fps and below: the PSIs this frame holds. (The GUI's reading; not a core channel.)",
+            "高于 132 fps 时为 n / k：距上一个 PSI 的帧数 n，每个 PSI 有 k 帧；执行 PSI 的那一帧为 k / k。"
+            "132 fps 及以下：这一帧执行的 PSI 数。（GUI 的算法，不是核心的通道。）")},
+        {tr("Game time", "游戏时间"), o.have ? fmt("%.3f", r.game_time_ms / 1000.0) : "–"},
+    });
+    ImGui::Spacing();
+    keys(o.keys);
+    ImGui::Spacing();
+    contact(o);
+    g_dim = g_pending = false;
+}

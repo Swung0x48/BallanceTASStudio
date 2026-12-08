@@ -1,0 +1,326 @@
+# libbtstudio — the core library
+
+The core holds all of the Studio's logic: `.tas` I/O, the project file, the edit model with undo, the engine client,
+the scheduler, the trace store, level data, analysis, comparison and the map renderer. The CLI and the GUI reach it
+only through the C API in `core/include/btstudio/btstudio.h` (design.md §5). This file describes the API's shape, the
+threading and ownership rules, the scheduler's behaviour and the file formats. The header documents every call.
+
+## Layout
+
+| File | Content |
+|---|---|
+| `include/btstudio/btstudio.h` | the C API (C ABI only; includes `proto/bts_proto.h` for the trace record, event, level and key definitions) |
+| `src/api.cpp` | the C boundary: argument checks, exceptions to status codes, views |
+| `src/tas.*` | legacy `.tas` and raw frames |
+| `src/project.*` | records, edit operations and undo, markers, map marks, colour rules, the project file |
+| `src/quirks.*` | the table of the engine's accuracy switches and their LOAD bits |
+| `src/settings.*` | the per-user settings file |
+| `src/os.hpp`, `src/os_win.cpp`, `src/os_posix.cpp` | child processes, the control channel, shared memory |
+| `src/engine.*` | one engine process and its worker thread |
+| `src/session.*` | the scheduler |
+| `src/trace.*` | the column store, events, channels |
+| `src/level.*` | the level blob and the floor lookup |
+| `src/compare.*` | distance alignment, metrics, splits |
+| `src/map.*` | the top-down map, PNG output |
+
+## API shape
+
+- **Status codes**: every call returns `bts_status` (`BTS_OK` = 0, errors negative). `bts_last_error()` gives the
+  message of the last failure on the calling thread (a thread-local, not a per-handle message as design.md §5.1
+  sketched; one function serves every handle type). `bts_status_name` gives the code's identifier (`"BTS_E_ARG"`),
+  which the CLI prints as its error code. `BTS_E_CANCELLED` is never returned by a call; it names a cancelled run.
+- **Options structs** start with `struct_size`. The core copies `min(struct_size, sizeof)` bytes into a zeroed struct,
+  so an older, shorter struct still works and zero always means "the default".
+- **Handles**: `bts_project`, `bts_session`, `bts_trace`, `bts_level`, `bts_comparison`. Projects, sessions, standalone
+  traces (`bts_trace_create`), parsed levels (`bts_level_parse`) and comparisons are freed by their `_close` / `_free`
+  call. A session's traces and levels belong to the session.
+- **Records** have an integer id (`bts_record_id`, stable for the life of the project object) and a unique name (the
+  `id` string of the project file).
+- **Channels** are named by strings (`"speed"`, `"pos.x"`, `"contact0.pressure"`, `"key.up"`);
+  `bts_channel_count` / `bts_channel_at` list them. Raw channels are the trace fields (vectors split into `.x .y .z
+  (.w)`, the matrix into `.0`…`.11`); fields whose validity flag is clear read as NaN.
+- **Level functions** are `bts_level_object_at` / `bts_level_mesh_at`, because `bts_level_object` and
+  `bts_level_mesh` are type names in `bts_proto.h`.
+
+## Ownership and threading
+
+- The core owns everything it returns. A view (pointer + count) stays valid until the next call that changes the same
+  object: an edit of the record for frames, clips and rate runs; `bts_session_poll`, `bts_session_simulate` and an
+  edit, undo or redo of the record for a session's trace; `bts_session_poll` for notice texts; the next list call for
+  marker, map-mark and colour-rule lists; the next render on the thread for the map's RGBA buffer.
+- A project and its sessions are used from one thread at a time (the "API thread"). The library never calls back.
+- Each engine has a worker thread. It launches the process, speaks the control protocol, polls the shared counters and
+  collects records, events, logs and the level blob into a locked inbox. Only the worker reads and writes the pipe.
+  The API thread writes only the input area of the shared block (start of a run, edits ahead of the playhead) and
+  `cancel_run_id`.
+- `bts_session_poll` (and `bts_session_simulate`) merges the inboxes into the traces on the API thread, so a trace is
+  never written while the caller reads it. `bts_session_wait` sleeps until an engine has output, or until a run is due
+  that the next poll can give an engine: the pool has room, or a live run there has caught up and the poll releases it.
+  A due run that must wait for a running engine to finish wakes it through that engine's output.
+- The user settings are process-wide and guarded by a mutex.
+
+## Engine processes (design 8.2)
+
+The core starts an engine as
+
+```
+<engine> --studio-host --pipe NAME --shm NAME [--root GAME] [extra args from bts_session_options]
+```
+
+This is the host's own command line (`engine/host/studio_host.h`).
+
+- `--pipe` names the control channel the core created; the core is the server and the engine connects. On Windows it
+  is the bare pipe name `bts-<pid>-<n>`, and the engine adds `\\.\pipe\`. Elsewhere it is a Unix socket path in the
+  scratch directory.
+- `--shm` is the shared-memory name: `Local\bts-<pid>-<n>` (`CreateFileMapping`) on Windows, `/bts-<pid>-<n>`
+  (`shm_open`) elsewhere.
+- On POSIX both names are unlinked once the engine has sent HELLO.
+- The engine runs in its own scratch directory, under the session's scratch directory. It is the working directory
+  rather than an argument, because the host passes unknown arguments to SimTool's parser. The engine's stdout and
+  stderr go to `engine.log` there. The directory is removed when the engine ends cleanly and kept when it fails; the
+  error names it. Because of this working directory, the session makes the engine path, the game root and the scratch
+  directory absolute when it opens.
+- Handshake: HELLO (protocol version, now 3 (proto/README.md), and backend flag checked; for a 2002
+  engine also `physics_sha256` against the 2002 DLL's hash), LOAD (the record's quirks as `load_flags` bits and
+  `screen_modes`, plus `BTS_LOAD_EXPORT_LEVEL` while the session has no data for that level; the record's
+  `ball_order`), LOADED. The engine
+  then waits for RUN. The level blob comes as LEVEL: the host sends LOADED with `level_bytes` 0 and LEVEL during the
+  first RUN, before frame 0's record (docs/engine.md 2.3); the fake engine does the same. An engine that has the blob
+  at LOADED may announce it with `level_bytes` and send it next; the core then waits for it before it counts the
+  engine as loaded.
+- The shared block holds `input_capacity` frames rounded up to whole 4096-frame pages: the record plus 16384 frames of
+  headroom (at least 65536), with an equal trace capacity and 8 MB of events.
+- During a run the worker copies new trace records and events as `trace_count` and `event_bytes` advance, and handles
+  LOG and DONE. If the process exits or closes the pipe, the records already written are kept and the run ends with
+  `BTS_END_ERROR` ("engine exited with code N during the run, after K frames"). N is in hex when it is a Windows
+  exception code (0xC0000005 is an access violation). The message adds "no game root was given" when an engine started
+  without `--root` exits before HELLO. If neither `trace_count` nor `event_bytes` moves for `stall_timeout_ms` (default 20 s)
+  while input is outstanding or a cancel is pending, the core kills the process by its own handle or PID, keeps the
+  partial trace and reports the stall. The stall clock starts again whenever the engine owes nothing, so a live run may
+  wait for input for any time. Nothing is ever killed by name.
+- An engine runs one level and is then sent BYE. If it does not exit within 3 s it is killed by its handle or PID. An
+  engine retired before it has loaded (still starting, connecting or loading) is killed at once.
+- Every run given to an engine ends with one DONE, made by the core with `BTS_END_ERROR` when the engine failed first.
+
+### Edits ahead of the playhead
+
+An edit of a running record changes frames `[k, new_count)`. The core writes them into the input area when:
+
+- the input does not shrink (the proto only lets `input_count` rise);
+- it fits `input_capacity`;
+- before the write and again after it, either `k > frames_consumed` or `k >=` the old `input_count`.
+
+The host publishes `frames_consumed` after it has read a frame, so the frame at `frames_consumed` may be in flight.
+That is why the condition is stricter than the proto's `k >= frames_consumed`. Frames at or past the old
+`input_count` could never have been read, so appending to a live run that waits at the end of its input stays ahead.
+
+The write is a seqlock. Every touched page generation is made odd, the frames are written, `input_count` is raised,
+and the generations are made even again (all sequentially consistent). When the write succeeds the run carries on with
+the new version and `BTS_NOTICE_EDIT_AHEAD` is posted. Otherwise the run is cancelled and restarted. The fake engine
+reads in the host's order.
+
+## Scheduler (design 8.3)
+
+- A session follows a record once `bts_session_simulate` has been called for it. `bts_session_cancel` stops the run and
+  the following.
+- **Version**: each record has a version raised by every frame change, including undo and redo, and by a change of its
+  level, ball order or quirks (which restarts its runs from frame 0, see Undo). A trace keeps `valid_frames`: frames
+  `[0, valid_frames)` belong to the record's current version, and frames past it are stale. Stale frames and events keep
+  showing until a new run replaces them.
+- **An edit at frame k**:
+  - if a run is going and the edit is ahead of its playhead, the edit goes into the shared block. `valid_frames` still
+    drops to k (`BTS_NOTICE_INVALIDATED`), and the run takes its frames from k on instead of checking them;
+  - otherwise the run's engine is retired, `valid_frames` drops to k (`BTS_NOTICE_INVALIDATED`), and a new run is due
+    after the debounce (default 30 ms). Edits arriving faster than the debounce restart the run only once;
+  - an edit past the end of a run that stopped at LevelFinish or GameOver changes nothing and starts nothing.
+- **Runs** replay from frame 0 (phase 1). Every frame below the run's start-time `valid_frames` (or below an edit made
+  ahead of it since) is compared with the cache field by field: fields whose validity flag is clear and contact slots
+  past `contact_count` are skipped. A difference raises `BTS_NOTICE_DETERMINISM` with the frame and the first differing
+  field (once per run). It is counted in `determinism_errors` / `first_mismatch`, and the trace takes the new run's
+  data. It is never ignored.
+- **Priority**: the record edited last goes first, then by priority (`EDITING` < `VIEW` < `COMPARE` < `BACKGROUND`),
+  then by record id. Up to `pool_size` runs go at once (default: physical cores − 2, between 1 and 8). There is no
+  preemption, except that a live run which has caught up gives its engine back when queued work needs one (one at a
+  time: none while another run is already ending).
+- **Spare engine**: when a scheduling pass starts runs, the session keeps one more engine launched, handshaken and
+  LOADed with the level, ball order and quirks (the load key) of the first-ranked run it started, with room for that run's input (one launch
+  per pass; each `bts_session_simulate` call is a pass of its own). The next run with that key, usually the same record
+  after an edit, takes it and skips the launch and the boot.
+- **Live runs** (`BTS_SIM_LIVE`, `BTS_RUN_WAIT_FOR_INPUT`) never end at the end of the input. `BTS_NOTICE_CAUGHT_UP`
+  is posted each time they reach it, and they wait for frames appended or edited ahead.
+- **End of a run**: INPUT, FINISH, GAMEOVER or END_FRAME for the current version gives `COMPLETE`, and stale frames
+  past the end are dropped. An ERROR gives `FAILED`; the partial trace is kept and the run is not retried
+  automatically. A CANCELLED run that had played every frame (a released live run) counts as `COMPLETE`.
+
+## Trace store (design 9)
+
+- Each field of `bts_trace_record` (`reserved*` excepted) is a column of its own, stored as packed bytes per frame.
+  `bts_trace_frame` rebuilds a whole record.
+- Events are kept in two lists: current events, and stale ones at frames past `valid_frames`.
+  `bts_trace_event` lists both sorted by frame and flags the stale ones.
+- Derived channels are computed over the whole trace on first use and cached until the trace changes.
+
+## Derived channels (design 12.1)
+
+| Channel | Definition |
+|---|---|
+| `pos.x/y/z` | ball position, row 3 of the CK world matrix; NaN before the level places the ball (frames before the first BALL_CHANGE event, where the engine already reports the level's ball at the origin) |
+| `speed`, `hspeed`, `vspeed` | from the IVP velocity (units per physics second; physics time runs at twice game time, design §2) |
+| `accel_long_g`, `accel_lat_g` | velocity change between consecutive PSI frames divided by the change of `ivp_time`, along the velocity and across the horizontal velocity (+ = to the player's right), held between PSIs, NaN while the ball has no physics object, in units of the game's gravity 20 u/s² (Ballrain's measurement: wood ball weight 38 = mass 1.9 × gravity 20) |
+| `heading` | degrees of horizontal travel, 0 = +z, 90 = +x |
+| `distance` | sum of frame-to-frame ball movement, skipping jumps (below) |
+| `height` | touching something under the ball: the distance from the centre to the lowest contact point under it (about the ball's radius 2.0). A contact is under the ball when its point lies below the centre by at least a quarter of its distance from it (**assumption**: a judgment that keeps ridden rails, 0.35 and more on SR01, and drops side contacts, up to 0.24 on HS04). Otherwise, from the level data (NaN without it): the centre above the highest floor, wood or rail triangle on the vertical line below it, at most 0.5 above the centre. Where that line meets nothing (between two rails, past a floor edge), the ball as a sphere of radius 2.0 dropped straight down: `y - y_t + 2`, with y_t the highest centre height, at most `y + 0.5`, at which it first touches a walkable triangle's face, edge or vertex. NaN when no walkable triangle is under the ball's footprint: over a gap or the death zone, and on SR01's finish platform, which the level data does not export as walkable |
+| `contact` | 0 airborne, else the first contact's `bts_contact_kind`, whose `BTS_CONTACT_UNKNOWN` is 0 too (SR01's finish platform, `PE_Balloon_Platte01/02`, has no known kind); NaN while the ball has no physics object |
+| `pressure` | sum of the stored contacts' friction pressure, as measured (not smoothed); NaN while the ball has no physics object |
+| `hs` | points + lives × life_bonus (headless HS is not final, design 8.6) |
+| `psi_phase` | up to 132 fps: the PSIs the frame ran; above: frames since the last frame that ran a PSI (1 on that frame, up to fps / 132). **Assumption**: the cycle counts from the last PSI frame, not from the physics timer's own phase |
+| `camera_quarter` | `camera_yaw`'s nearest quarter turn, 0..3 (the dashboard's Q0..Q3); NaN without a camera. **Assumption**: the camera turns in quarter turns (SR01's yaw takes three values, each within 2e-6 rad of a quarter turn) |
+| `sector_time_ms` | `sr_ms` minus `sr_ms` at the last SECTOR event at or before the frame (0 before the first one); NaN while the SR timer has not started |
+| `key.<name>` | 1 while the key is held |
+
+**Jumps.** A step of more than one unit into a frame where the ball has no physics object (`BTS_TF_IVP` clear) is a
+jump: the game put the ball somewhere, as at a checkpoint after a death (the teleport comes with the camera's fly-back,
+hundreds of frames before the RESPAWN event). The game's own moves of a ball without physics, such as a trafo drawing
+the ball in, stay part of the route: they are under 0.1 unit per frame (level 2's trafo, measured). Distance, the map
+and the comparison all break the route at jumps (`bts_trace::jumped`).
+
+## The SR clock
+
+`sr_ms` (trace records, `bts_trace_info`) is the SR timer as BML+ counts it: from the frame the level's Counter becomes
+active, the sum in double of the frame deltas the timer counted (`BTS_TF_SR_RUNNING`), plus the tail frames after
+LevelFinish, which consume no input and repeat the last delta. It equals retail's double SR bit for bit on every record
+compared (docs/engine.md 8). The CLI and the GUI show it as `m:ss.mmm` truncated to whole milliseconds, as BML+ 0.3.12
+does: SR01_1_14_457_264 reads 1:14.446.
+
+Record names and older timers (BML+ 0.3.8 and earlier) carry a float32 timer, which drifts from the double sum as the
+float rounds each added delta: `bts_trace_sr_f32` sums the same deltas in float32, the tail frames added one by one
+(their count is the double SR gained after the last record divided by its delta, rounded; the engine does not send it).
+SR01 reads 1:14.457 there, its name. The float32 sum equals retail's float32 sum on all 32 records compared; truncated,
+it gives the record's name on 29 of 33 records (the other four differ by 1 to 79 ms, unexplained).
+
+## Comparison (design 12.3)
+
+- The two traces must be of the same level when both levels are known (else `BTS_E_ARG`).
+- **Clock**: every time of a comparison is the record's SR timer (`sr_ms`) from its SR start (the first SR_START
+  event) on, so a pause or a death (the timer stands still until the respawn) does not count. Before the SR start it is
+  game time shifted to meet the timer, so it is negative there. A trace without an SR start uses game time.
+- The reference line is the reference's ball positions. Frames where the ball stands still (the same position as the
+  frame before) are merged into one vertex, which keeps the time the ball arrived and the time it left. A jump, or a
+  step across frames without a position, adds no arc length, and the segment into it is never a match (the distance
+  channel and the map break there too). A segment spanning more than 64 grid cells (only a line that keeps
+  `BTS_TF_IVP` across a teleport has one) is left out of the rejoin grid to bound its cost.
+- Each frame of the other record is projected onto it by a nearest-segment search that starts at the previous match
+  and looks at most `window` units ahead (default 30). The projection only moves forward, so the windowed search never
+  jumps back across a loop or ahead to a later pass of the same place.
+- If no segment in the window lies within `diverge_distance` (default 4), the frame is flagged `diverged`: its `s` is
+  held, and Δt and the speed difference are NaN. The search then looks for the first reference segment ahead of the
+  window that lies within `diverge_distance` (a 3D grid of reference segments). This is where a shortcut rejoins. The
+  rejoin is not bounded, so a reference that passes the same spot twice (a re-run after a respawn, a route that
+  crosses itself within `diverge_distance`) can capture a diverged record on its later pass.
+- Metrics per frame: arc length `s`, Δt = t_other − t_ref(s), lateral offset (horizontal, + = right of the travel
+  direction), speed difference, and the distance between the balls at the same time (undefined where the reference's
+  timer stands still, as it has no one position then). On a vertex where the reference stood still, t_ref is the
+  moment of its stay closest to t_other, so two balls waiting at the same place (the spawn before BallNav) have
+  Δt = 0, and Δt grows only once the reference has left.
+- Splits: the first sector event of each sector in either trace, markers given as reference frames (located on the
+  other record by `s`), and LevelFinish. They are ordered by the reference's time, and the gain is the change of delta
+  since the previous split. The finish of a run that completed at LevelFinish takes the run's SR, which the timer's
+  tail after LevelFinish (frames with no trace record) completes, so the finish delta is the SR delta. Δt at the last
+  frame can differ from it by that tail.
+
+## Map
+
+`bts_map_render` and `bts_map_render_png` draw from above: x to the right, z upward (row 0 is the largest z; z is
+never flipped).
+
+- Floors and wood keep the highest surface per pixel, shaded by height. Rails are drawn light. Death zones are red
+  outlines and objects are coloured dots.
+- Each route is solid or coloured through a palette (`viridis`, `turbo`, `diverging`, `grey`) over a given or automatic
+  range, by a channel or by values given per frame (`bts_map_route.values`, for example a comparison's Δt put at its
+  frames). No legend is drawn; the GUI shows one.
+- Jumps (see the derived channels) are not drawn as lines.
+- The automatic bounds are the walkable meshes and the routes' positions.
+- PNGs are written with miniz's PNG writer.
+
+## Files
+
+- **Legacy `.tas`** (design 6.1): `u32` length, then a zlib stream of 8-byte frames. Reading checks that the header
+  equals the decompressed length, that the length is a multiple of 8 and that nothing follows the stream. Writing uses
+  miniz at level 9, which gives the `78 DA` header (a test checks it). Unknown key bits are kept and reported in
+  `bts_record_info.unknown_keys`. Raw frame files (8 bytes per frame, no header) can be imported and exported. A
+  `.tas` holds at most 2^25 frames, so record creation, imports and every edit refuse to go past that (`BTS_E_RANGE`)
+  and a project always saves. Every delta is finite and >= 0: a `.tas` or raw file holding a NaN, infinite or negative
+  delta is refused (`BTS_E_FORMAT`), and so are such frames given to `bts_edit_set_frames` / `bts_edit_insert_frames`
+  (`BTS_E_ARG`). A zero delta is kept, and there is no other range, because TASSupport plays whatever the file holds.
+  A new rate must give a positive, finite delta.
+- **Project file** (`.btsproj`, design 6.2): JSON written with yyjson. `settings` holds the five known keys, as nested
+  objects (`view.width` becomes `"view": {"width": …}`) and the numbers as numbers (whole ones as integers); other keys
+  are dropped. Values are checked on open as on `bts_project_set_setting`, and so is each record's level (0..13, the
+  rule `bts_record_create`, the imports and `bts_record_set` apply, so a saved project always opens again); a
+  marker past the end of its record (a `.tas` shortened outside the Studio) moves to the last frame.
+  `records[].tas` is relative to the project file, computed from canonical paths so that a drive letter or folder in
+  another case does not write an absolute path. Saving writes the `.tas` of every changed record first. A record
+  without a path gets `<name>.tas` beside the project, or `<name>-2.tas`, … when that file exists or another record
+  uses it, and keeps the path only once the file is written. Two records never share a `.tas` (paths compared
+  canonically): importing a file another record uses leaves the new record without a path, so it gets one on save;
+  `bts_record_set` `tas` refuses a file another record uses (`BTS_E_ARG`); and a save first gives a record whose file an
+  earlier record also names (a project file written by hand) a path of its own. Record names therefore never contain
+  `, / \ : * ? " < > |` or control characters: imports and `bts_record_create` replace them with `_`, renames refuse
+  them. Markers, map marks, `compare` (exposed as the settings `compare.reference` and `compare.others`, whose names
+  follow renames and drop removed records) and `colour_rules` round-trip. Each record has `quirks`, an object with
+  every settable quirk by id (a switch as `true` / `false`, a count as an integer); a file without it, or without a
+  quirk, gets the defaults (projects written before the quirks open unchanged), and an unknown or locked id, a wrong
+  type or a value out of range is refused (`BTS_E_FORMAT`): a run must not silently differ from the one saved.
+- **User settings**: `settings.json` in `%APPDATA%/BallanceTASStudio`, `~/Library/Application Support/BallanceTASStudio`
+  or `$XDG_CONFIG_HOME` (or `~/.config`)`/BallanceTASStudio`, or the directory given to `bts_init`. It is a flat JSON
+  object of strings. Keys: `game_root.<backend>`, `engine.<backend>`, `pool_size`, `scratch_dir`,
+  `language`, `key.<action>`. A file that does not parse is never written over: every settings call fails with
+  `BTS_E_FORMAT` (naming the file) until it is fixed. `bts_config_dir` names the directory even then, for a front end's own files.
+- **Project settings** (btstudio.h): `playback_speed` 0 means unlimited and `view.display_rate` 0 every picture; the
+  other numbers are positive.
+
+## Undo
+
+Every operation is a command made of primitive changes:
+
+- a **splice**: frames `[at, at + n)` replaced by m frames, trimmed to the part that really differs, so `at` is the
+  first changed frame (the scheduler's k);
+- a **marker set**: a marker before and after;
+- a **quirk set**: a record's quirks before and after;
+- a **property set**: a record's level, colour and ball order before and after (`bts_record_set` of those three);
+- a **map mark set**: a map mark before and after (added or removed).
+
+Undo applies the inverse changes in reverse order. Markers move with insertions and deletions. A marker inside a
+deleted range goes to the cut, and a marker inside a keep-game-time rate change keeps its game time. Colour rules,
+settings and the record's name, notes and .tas path are not in the history. `bts_edit_merge_last` joins the newest
+step to the one before it (one undo step for an edit made of several calls, such as a key paint). `bts_edit_rate_report`
+is `bts_edit_set_rate`'s dry run: the same report and errors, nothing changed. Removing a record drops the history steps that
+touch it; inside an open group it is refused (`BTS_E_BUSY`). `bts_edit_abort` undoes the open group's changes and
+closes it without touching the undo or redo steps (a cancelled drag, a failed CLI `edit`). A marker update that
+changes nothing is not a step.
+
+A record's level, ball order and quirks are not frames, but a run depends on them: changing any of them raises the
+record's version, so a session re-simulates it from frame 0 (a running engine never takes the change ahead of its
+playhead, and an engine is reused only for runs with its own level, ball order and quirks). A change of the level or the
+ball order (`bts_record_set`, labels `level` and `ball order`) and a quirk change (`bts_record_quirk_set`, label
+`quirk <id>`) are edits, so undo restores them and the next run gives the earlier TraceHash again. A colour change is
+an edit too but changes no run.
+
+## Quirks
+
+`bts_quirk_count` / `bts_quirk_at` list the engine's accuracy switches (docs/engine.md 10) from one table in
+`src/quirks.cpp`: id, English and Chinese label, kind (switch or count), default, range, the backends it applies to,
+and for a locked one the reason, with a one-line description and basis each, so a front end builds its panel from the
+data. `bts_record_quirk_get` / `bts_record_quirk_set` read and set a record's value; a locked quirk reads 1 and cannot
+be set. The defaults are the engine's default run (every reference gate result is with them). The CLI's run summary
+and `project show` print a record's quirks. TraceHash is the engine's and covers only the ball's CK matrix, so two
+settings that leave the ball alone (the score-ball arithmetic moves only Points and ExtraPoint events) can give one
+TraceHash; the record version and the load key still keep their runs apart.
+
+## Not done yet
+
+- §6.3 trace cache files (`.btstrace`, zstd): not built; there is no cache directory setting until there is one.
+- Game view (§10): the render engine's view feed (`bts_view_*`) is in progress. Retail playback (§11): phase 3.
+- Savestates (§8.5): runs always replay from frame 0.
+- Reference lines from Ballrain benchmarks or Ballistics route files: `bts_trace_create` can carry a line, but no
+  importer exists.

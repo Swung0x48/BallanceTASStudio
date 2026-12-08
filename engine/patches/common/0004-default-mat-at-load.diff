@@ -1,0 +1,23 @@
+diff --git a/BallanceMMOServer/sim/headless_engine.cpp b/BallanceMMOServer/sim/headless_engine.cpp
+index a9df97d..7fdd0e2 100644
+--- a/BallanceMMOServer/sim/headless_engine.cpp
++++ b/BallanceMMOServer/sim/headless_engine.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "CKAll.h"
+ #include "CKIpionManager.h"
++#include "RCKRenderManager.h"
+ #include "InterfaceManager.h"
+ 
+ #include "bmmo_headless_plugin_registry.h"
+@@ -304,6 +305,10 @@ namespace bmmo::sim {
+             if (!EditScript(level, config, resolved_file.c_str()))
+                 log("warning: boot script hotfixes were not fully applied");
+         }
++        // Ballance TAS Studio (docs/engine.md 9): the render manager's "Default Mat" (the composition load's ClearAll
++        // deleted the start-up one) is made now, not at the first draw that needs it, so that a build that draws and
++        // one that does not give every later object the same CK id.
++        static_cast<RCKRenderManager*>(context_->GetRenderManager())->GetDefaultMaterial();
+         if (render_) {
+             level->AddRenderContext(render_, TRUE);
+             const XObjectPointerArray cameras = context_->GetObjectListByType(CKCID_CAMERA, TRUE);

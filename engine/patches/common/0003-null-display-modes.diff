@@ -1,0 +1,62 @@
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_InterfaceManager_RT/Behaviors/ListScreenModes.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_InterfaceManager_RT/Behaviors/ListScreenModes.cpp
+index 980a147..b43ee2f 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/TT_InterfaceManager_RT/Behaviors/ListScreenModes.cpp
++++ b/submodule/Ballanced/Source/BuildingBlocks/TT_InterfaceManager_RT/Behaviors/ListScreenModes.cpp
+@@ -74,10 +74,23 @@ int ListScreenModes(const CKBehaviorContext &behcontext)
+     screenModes->InsertColumn(1, CKARRAYTYPE_INT, "Width");
+     screenModes->InsertColumn(2, CKARRAYTYPE_INT, "Height");
+ 
+-    VxDriverDesc *drDesc = context->GetRenderManager()->GetRenderDriverDescription(driverId);
+-    if (!drDesc)
++    // Ballance TAS Studio (docs/engine.md 9): the modes of the NULL rasterizer, which every Studio engine has, whatever
++    // driver is asked for. Default Level then gives ScreenModes a parameter column, one CK object per row whose id is
++    // never reused, so the row count moves every later CK id; it must not depend on the rasterizers linked in or on
++    // the monitors.
++    CKRenderManager *renderManager = context->GetRenderManager();
++    VxDriverDesc *drDesc = nullptr;
++    for (int d = 0; d < renderManager->GetRenderDriverCount() && !drDesc; ++d)
+     {
+-        context->OutputToConsoleExBeep("ListScreenModes: No Driver Description for Driver-ID '%d' is found", driverId);
++        VxDriverDesc *desc = renderManager->GetRenderDriverDescription(d);
++        if (desc && !desc->IsHardware)
++            drDesc = desc;
++    }
++    // The rule holds while the NULL rasterizer is the only software driver: any other first software driver is refused.
++    if (!drDesc || strcmp(drDesc->DriverDesc, "NULL Rasterizer") != 0)
++    {
++        context->OutputToConsoleExBeep("ListScreenModes: the first software render driver is '%s', not the NULL Rasterizer",
++                                       drDesc ? drDesc->DriverDesc : "none");
+         beh->ActivateOutput(1);
+         return CKBR_OK;
+     }
+diff --git a/submodule/Ballanced/Source/Player/src/Hotfix.cpp b/submodule/Ballanced/Source/Player/src/Hotfix.cpp
+index 618f065..c8743a6 100644
+--- a/submodule/Ballanced/Source/Player/src/Hotfix.cpp
++++ b/submodule/Ballanced/Source/Player/src/Hotfix.cpp
+@@ -188,10 +188,23 @@ static int ListScreenModes(const CKBehaviorContext &behcontext)
+     screenModes->InsertColumn(1, CKARRAYTYPE_INT, "Width");
+     screenModes->InsertColumn(2, CKARRAYTYPE_INT, "Height");
+ 
+-    VxDriverDesc *drDesc = context->GetRenderManager()->GetRenderDriverDescription(driverId);
+-    if (!drDesc)
++    // Ballance TAS Studio (docs/engine.md 9): the modes of the NULL rasterizer, which every Studio engine has, whatever
++    // driver is asked for. Default Level then gives ScreenModes a parameter column, one CK object per row whose id is
++    // never reused, so the row count moves every later CK id; it must not depend on the rasterizers linked in or on
++    // the monitors.
++    CKRenderManager *renderManager = context->GetRenderManager();
++    VxDriverDesc *drDesc = nullptr;
++    for (int d = 0; d < renderManager->GetRenderDriverCount() && !drDesc; ++d)
+     {
+-        context->OutputToConsoleExBeep("ListScreenModes: No Driver Description for Driver-ID '%d' is found", driverId);
++        VxDriverDesc *desc = renderManager->GetRenderDriverDescription(d);
++        if (desc && !desc->IsHardware)
++            drDesc = desc;
++    }
++    // The rule holds while the NULL rasterizer is the only software driver: any other first software driver is refused.
++    if (!drDesc || strcmp(drDesc->DriverDesc, "NULL Rasterizer") != 0)
++    {
++        context->OutputToConsoleExBeep("ListScreenModes: the first software render driver is '%s', not the NULL Rasterizer",
++                                       drDesc ? drDesc->DriverDesc : "none");
+         beh->ActivateOutput(1);
+         return CKBR_OK;
+     }

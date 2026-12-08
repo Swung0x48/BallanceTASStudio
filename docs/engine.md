@@ -1,0 +1,908 @@
+# The engine host (x64 x87-soft, and x86 with the 2002 physics_RT.dll)
+
+The Studio's engine is BallanceMMO's headless SimTool (pinned at the x87-soft commit `ba5ba279`) plus a host that
+plays one level per process with SimTool `--tas`'s frame scheme and writes one `bts_trace_record` per input frame,
+the events and the level blob of `proto/bts_proto.h` (design sections 8.1, 8.2, 8.6, 9). Sections 1-7 describe the
+host on the x64 x87-soft build; section 8 the Windows x86 build `x86p2002`, which runs the same host on the original
+2002 `physics_RT.dll` (or, with an option, on the source physics).
+
+## 1. Build
+
+```sh
+source runtime/notes/build_env.sh                       # local paths, not in git
+python engine/build/build_engine.py --flavour x64soft    # about 10 minutes from scratch
+python engine/build/build_engine.py --flavour x64soft --reuse-src   # after editing engine/host only (73 s here)
+python engine/build/build_engine.py --flavour x64soft --plain       # SimTool as pinned: the reference
+python engine/build/build_engine.py --flavour x86p2002   # Windows x86 with the 2002 DLL (section 8)
+```
+
+The script exports `third_party/BallanceMMO` and its checked-out nested submodules with `git archive` into
+`runtime/engine/<flavour>/src`, applies `engine/patches/common/*.diff` (then `engine/patches/<flavour>/*.diff`),
+copies `engine/host/*`, `engine/host/<flavour>/*` and `proto/bts_proto.h` into `BallanceMMOServer/sim/`, and builds
+`BallanceMMOSimTool` with the sim-only x87 SOFT recipe. `--reuse-src` copies the host files again but does not
+re-apply the patches; it is refused (exit 5) when the patches differ from those `OUT/src` was made with
+(`OUT/src_patches.txt`), so the build id never names patches the binary does not contain. A failing `vcvarsall`
+ends the script with `VCVARS-FAILED` (exit 4). Output: `runtime/engine/x64soft/build/BallanceMMOServer/BallanceMMOSimTool.exe`. The
+build id `bts-x64soft-<BallanceMMO commit>-<hash of patches and host files>` is compiled in and reported by HELLO.
+
+`git apply` runs with `GIT_CEILING_DIRECTORIES` set: the output directory sits inside this repository, and without
+the ceiling git finds this repository and silently skips every path of the patch.
+
+`engine/patches/common/0001-studio-host-entry.diff`: a `--studio-host`
+entry in `sim_tool.cpp`'s `main` that runs SimTool's own `parse()` on the arguments (so `--root`, `--level`,
+`--boot-ticks`, `--tas` and every `--tas-*` flag keep SimTool's meaning and defaults) and hands them, with SimTool's
+`apply_tas_legacy_edit`, to the host; and the CMake line adding the host sources to `BallanceMMOSim`.
+
+`engine/patches/common/0002-tt-extra-x87.diff` changes the game side, not the host: TT Extra (the score ball and its
+six small balls, `TT_Gravity_RT/Behaviors/Extra.cpp`) computes as the 2002 `TT_Gravity_RT.dll` does, on the IVP x87
+model like the existing `VX_X87_GAME` routines, with the 2002 `Vx3DMatrixFromRotation` added to `VxMathX87Game.cpp`
+and `TT_Gravity_RTStatic` linked to `ivp_x87_arithmetic` (section 7).
+
+`engine/patches/common/0003-null-display-modes.diff` and `0004-default-mat-at-load.diff` keep the game's CK ids
+independent of what is linked into the engine and of whether it draws (section 9): `TT List ScreenModes` lists the
+NULL rasterizer's display modes whatever driver it is asked for, and the render manager's "Default Mat" is made when
+the composition is loaded.
+
+`engine/patches/common/0005-physicalize-legacy-local.diff`: the source physics' Physicalize reads at most an int's
+bytes of its local 2, which the paper ball's block on every level holds as a 12-byte vector (sections 8.5, 9.5).
+
+`engine/patches/common/0006-studio-quirk-switches.diff` makes `0002`, `0003` and `0004` switchable per run (section
+10). `engine_options` gains `screen_mode_rows`, `extra_x87` and `default_mat_at_load`. `create()` puts the first two
+on the context's TT Interface Manager (`TTStudioSwitches`), where both `TT List ScreenModes` copies and TT Extra read
+them, and `finish_load` makes the Default Mat only when the third is on. The compiled code of the three patches stays.
+
+`engine/patches/common/0007-crash-dump-dir.diff`: the crash reporter's minidump goes to a directory the host sets
+(`set_crash_dump_dir`) instead of the working directory, which is `GAME/Bin` once the engine has loaded. The host sets
+the batch output directory, or in IPC mode the working directory the core starts it in (the core's scratch
+directory), before anything else; the game copy is never written.
+
+Host sources (`engine/host/`): `studio_host.h` (arguments, entry, IPC functions), `studio_host.cpp` (the run, the
+readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or Unix socket, shared block mapping).
+
+## 2. Running the host
+
+```sh
+ENGINE=runtime/engine/x64soft/build/BallanceMMOServer/BallanceMMOSimTool.exe
+python engine/tools/tas_raw.py RECORD.tas RECORD.raw
+$ENGINE --studio-host --batch --tas RECORD.raw --level N --root GAME --out DIR [--trace-text FILE] [--stop-at-gameover]
+$ENGINE --studio-host --pipe NAME --shm NAME --root GAME
+```
+
+`--studio-host` must be the first argument. `--physics source|2002` chooses the physics (section 8.2; the x64 build
+has only `source`). Any other argument is SimTool's (`--boot-ticks`, `--tas-offset`, `--tas-reset-frame`, `--tas-movement-check`,
+`--tas-seed`, `--tas-no-legacy`, `--tas-reset-precision`, `--tas-orig-random`). The host's own `--screen-modes N`,
+`--no-extra-x87` and `--no-default-mat` set the other accuracy switches (section 10). The engine changes its working
+directory to `GAME/Bin`; the host makes its own output paths absolute first. It exits with `_Exit` after the run
+(one level per process, no engine teardown). Logs go to stderr.
+
+### 2.1 The frame scheme (run_tas, verbatim)
+
+`set_random_patch`, the boot ticks (400), the legacy edit (`Ball_Explosion_*`'s first `Set Position`), no x87
+precision reset at the load, `load_level`, the hidden offset ticks (34), the keyboard codes from the `Keyboard`
+array, then per frame: before frame `reset_frame` (1) the physics clock reset (IVP time 0, next PSI 1/66 s,
+`next_movement_check` 4, `ivp_srand(3560118427)`, the manager's delta), the frame's delta into the time manager,
+the 9 keys into the keyboard state, one tick; after the tick `All_Gameplay->SetAsWaitingForMessages()` as run_tas
+calls it. The host adds only reads, plus `srand(1)` after the engine is created (CKStartUp seeds `rand()` with
+`time()`; the ball does not depend on it, the decorations do; design 8.1 step 6). It checks that the physics
+environment has the product's CK-id ball-pair key; `ball_order` other than `ckid` is refused (not implemented).
+
+### 2.2 Batch mode
+
+Plays the whole raw file with `BTS_RUN_STOP_AT_FINISH` (plus `BTS_RUN_STOP_AT_GAMEOVER` with `--stop-at-gameover`)
+and writes into `--out DIR`:
+
+| File | Content |
+|---|---|
+| `trace.bin` | a 32-byte header, then `count` records of `sizeof(bts_trace_record)` (392) bytes, record i = frame i |
+| `events.bin` | the event records exactly as in the shared block's event area (`bts_event` + text, 8-byte aligned) |
+| `level.bin` | the level blob (the `BTS_MSG_LEVEL` payload); empty if the level never completed |
+| `done.json` | the `bts_msg_done` fields (`trace_hash` as 16 hex digits), plus `sr_at_finish`, `sr_tail_frames`, `boot_seconds`, `run_seconds`, `frames_per_second`, `physics`, `physics_sha256`, `quirks` (the switches asked for; `screen_modes` -1 is the default) and what the load did: `screen_mode_rows` (the rows `TT List ScreenModes` wrote) and `default_mat_present` |
+| `--trace-text FILE` | SimTool `--tas-trace`'s text, written from the records: `<n> <ball name> <12 x %.9g>` for every record with a ball |
+
+`trace.bin` header (little-endian):
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | char[8] | `BTSTRACE` |
+| 8 | u32 | version, 1 |
+| 12 | u32 | `BTS_TRACE_RECORD_VERSION`, 1 (the record layout's version, not the protocol's) |
+| 16 | u32 | record size, 392 |
+| 20 | u32 | reserved, 0 |
+| 24 | u64 | record count |
+
+`engine/tools/read_trace.py` reads all three files.
+
+### 2.3 IPC mode
+
+The core creates the control stream (Windows: a byte-mode named pipe `\\.\pipe\NAME`; elsewhere a listening Unix
+socket at the path NAME) and the shared block (Windows: a named file mapping; elsewhere `shm_open(NAME)`), then
+launches the engine. The engine connects, maps the block (checking magic, version and record size), sends HELLO
+(`proto_version` 3, `BTS_ENGINE_X87_SOFT`, 64-bit, `build` = `bts-engine x87soft <build id>`; the x86 build with the
+2002 DLL: section 8.2), and serves:
+
+- **LOAD**: boot and load the level (negative fields and `seed` 0 keep SimTool's defaults; the quirk bits of
+  `load_flags` and `screen_modes` set the accuracy switches of section 10). LOADED `ok` 1, or 0 with the error (a
+  second LOAD, a level outside 1..13, a flag outside `BTS_LOAD_KNOWN_FLAGS`, `screen_modes` 0 or above 1024, a ball
+  order other than `ckid`, an engine error, a LOAD shorter than `bts_msg_load`). A refused LOAD changes nothing:
+  the SR tail and the level export are taken only from a LOAD that loads. **LOADED never carries the level**
+  (`level_bytes` 0): the level is not complete until some frames into it (section 4). With `BTS_LOAD_EXPORT_LEVEL`
+  the engine sends `BTS_MSG_LEVEL` during the first RUN, between the end of the frame that completed it (frame 20-23
+  on the 13 levels) and the publication of that frame's trace record, as bts_proto.h (version 3) and the fake
+  engine have it.
+- **RUN**: plays from the engine's current frame (a later RUN continues where the last one stopped) until the input
+  ends, `end_frame`, LevelFinish (+ the SR tail) with `STOP_AT_FINISH`, GameOver with `STOP_AT_GAMEOVER`, or a cancel.
+  Frame i is read when `i < input_count`, under the page seqlock (the generation must be even and unchanged across
+  the copy); `frames_consumed` is raised after each read, so the frame at `frames_consumed` may be in flight: an edit
+  is ahead of the playhead when it starts at or past the old `input_count`, or past `frames_consumed` both before and
+  after the write (`core/src/engine.cpp` `write_ahead`). A page whose generation stays odd for 4096 reads is left
+  for a millisecond and tried again after the cancel and BYE checks, so a core that died in the middle of a write
+  does not hold the engine. A RUN shorter than `bts_msg_run` is answered with DONE (run id 0, ERROR). With `WAIT_FOR_INPUT` the engine polls every millisecond
+  at the end of the written input. Records go to the trace area (`trace_count` raised after each), events to the
+  event area (`event_bytes`). DONE follows. After a FINISH, GAMEOVER or ERROR end, a RUN answers DONE with ERROR.
+- **CANCEL** (on the stream, or `cancel_run_id` = run id + 1 in the block, so run id 0 is valid): checked before
+  every frame and while waiting.
+- **LOG**: the engine's log lines (the random-block patch, the legacy edit's links, the load and level-blob lines)
+  go to the core as `BTS_MSG_LOG` level 1 besides stderr. SimTool's own `fprintf` lines (`tas: legacy: no script`)
+  reach only the engine log.
+- **BYE**, or the stream closing: exit.
+
+During a run only CANCEL and BYE are read from the stream; anything else is dropped. Outside a run a message of
+an unknown type is answered with a LOG warning. The engine blocks while a large
+message (LEVEL, about 0.4-1.7 MB) waits in the stream, so the core must read the stream all the time.
+
+## 3. The trace record
+
+Every field is read after the frame's tick, by read-only calls (no `GetPhysicsObject`, which counts calls: the
+host looks the ball up in `CKIpionManager::m_PhysicsObjects`). Ball and contact readers follow Ballrain's agent
+(`headless/src/ballrain_agent.cpp`, commit `fc40c8e`).
+
+| Field | Meaning and source |
+|---|---|
+| `frame`, `delta_ms`, `keys` | the input frame index and what was played |
+| `game_time_ms` | sum of the played deltas (double) |
+| `sr_ms` | the SR timer after the frame (section 3.1), -1 before it first runs |
+| `ivp_time` | `IVP_Environment::get_current_time()` |
+| `psi_count` | `round(time_of_last_psi x 66)`, 0 before the clock reset |
+| `psis_this_frame` | the increase of that count over the frame (frame 0: in the pre-reset clock) |
+| `flags` | BALL: `CurrentLevel[0][1]` holds a ball; IVP: it has a physics object; AIRBORNE: no friction contact; INGAME: BallNav is on (events); PAUSED: between PauseLevel and UnpauseLevel; FINISHED: from the LevelFinish frame on; SR_RUNNING; CAMERA: `InGameCam` exists |
+| `ball_type` | from the ball's name (`Ball_Wood` 1, `Ball_Stone` 2, `Ball_Paper` 3) |
+| `contact_count`, `contact_total` | stored contacts (at most 4) and all friction contacts of the ball |
+| `sector` | `IngameParameter[0][1]` ("Activate Sector") |
+| `points`, `lives`, `life_bonus` | `Energy[0][0]`, `[0][1]`, `[0][5]` |
+| `ball_name` | the ball's name in the level blob's names, `0xFFFFFFFF` before the blob exists (frames before 20-23) |
+| `ball_matrix` | the ball's CK world matrix, rows 0..3, columns 0..2: exactly what `--tas-trace` prints |
+| `ivp_pos`, `ivp_quat` | the ball core's `pos_world_f_core_last_psi`, `q_world_f_core_last_psi` (x, y, z, w) |
+| `velocity`, `angular_velocity` | the core's `speed`, `rot_speed` |
+| `camera_pos` | `InGameCam`'s world matrix row 3 |
+| `camera_dir` | the unit vector from `InGameCam` to its target (`CKCamera::GetTarget`, the entity the camera scripts move), the direction `Render()`'s `LookAt` turns the camera to (render-spike 3.3); read only, so engines that draw and engines that do not record the same value. With no target, the camera's z axis. Before protocol 3 it was the z axis, which only drawing turns |
+| `camera_yaw` | `atan2(z.x, z.z)` of `Cam_OrientRef`'s world z axis (radians; the quarters are 0, ±pi/2, pi) |
+| `contacts[i].other` | the partner entity's name in the names table (via the friction synapse's partner object) |
+| `contacts[i].kind` | FLOOR / RAIL / STOPPER: member of `Phys_Floors` / `Phys_FloorRails` / `Phys_FloorStopper`; MODULE: name contains `Modul` (`P_Modul_*`, `Modul17_*`); BALL: `Ball_*`, `P_Ball_*`; WOOD: the wooden box `P_Box_*`; else UNKNOWN (for example the airship's `PE_Balloon_*` parts). Wooden floors are FLOOR. |
+| `contacts[i].normal`, `.point` | the contact point's caches `surf_normal_ws`, `last_contact_point_ws` (`IVP_BMMO_State`), the normal flipped where needed so that it points from the ball to the partner |
+| `contacts[i].pressure`, `.gap` | `now_friction_pressure`, `last_gap_len` |
+
+Not filled: `reserved*`. The level blob's `WOOD` mesh class is never used (no group marks wooden floors apart).
+
+**TraceHash** (`done.trace_hash`): FNV-1a 64 over every record's `frame` (int64, 8 bytes) and `ball_matrix`
+(48 bytes, zeros without a ball). It is not Ballrain's HASH (that one hashes `n = i + 1` as u32 and skips the finish
+frame), so the values differ from Ballrain's published ones. Two runs of all 37 records gave the same 37 hashes.
+
+### 3.1 Events and the SR timer
+
+The events are the ones BML+ 0.3.12's hooks report, read from the blocks those hooks sit behind (no block is
+inserted):
+
+- **Wait Message blocks** (Gameplay_Events: Checkpoint reached, Game Over, Level_Finish; Gameplay_Energy: Life_Up,
+  Ball Off, Extrapoint; Gameplay_Ingame's CamNav On/Off and BallNav On/Off: the four nav messages). The message
+  manager activates the block's output at the end of frame k; the hook runs when the script processes that output.
+  The host reports the event in the frame whose tick consumed the output (`IsOutputActive(0)` true before, false
+  after): frame k + 1, or the first frame after an unpause if the script was paused (a checkpoint reached during a
+  pause is reported at UnpauseLevel + 1, as retail does), and a block still re-arming catches nothing (two
+  Extrapoint messages of one frame are one event).
+- **Switch On Message blocks** (Event_handler on Level: Pause Level, Unpause Level, Start Level; Gameplay_Energy:
+  Counter active, Counter inactive). The block reads its owner's last-frame messages while it runs in frame k + 1,
+  so a message delivered at the end of frame k is an event of frame k + 1 if the block and its script are active
+  after frame k.
+
+| Event | From | `a`, `b` |
+|---|---|---|
+| LEVEL_START | Start Level | level |
+| SECTOR | Checkpoint reached (PreCheckpoint) | the sector after the frame |
+| DEATH | Ball Off (BallOff) | the Lives cell at that frame (lives drop 2 s later, at Sub Life) |
+| RESPAWN | the first BallNav on after a death | |
+| BALL_CHANGE | Gameplay_Ingame's `ActiveBall` local changed (ActiveBallChanged) | new type, old type |
+| EXTRA_POINT | Extrapoint | the points added since the last EXTRA_POINT event: the rises of the Points cell, counted from the first Counter active (the Points cell rises in the frame before the event's, and two pickups of one frame give one event); 100 or 20 per ball, 99 or 19 when a countdown tick falls in the same frame |
+| EXTRA_LIFE | Life_Up (PreLifeUp) | lives after the frame |
+| LEVEL_FINISH, GAME_OVER | Level_Finish, Game Over | |
+| PAUSE | Pause Level 1, Unpause Level 0 | |
+| BALLNAV, CAMNAV | the nav Wait Messages | 1 on, 0 off |
+| SR_START | the SR timer's first running frame | |
+
+`event.frame` is the input frame index; tail frames (below) continue the count past the last record.
+
+**SR** (BML+ 0.3.12, Ballrain's `Agent::Event` / `AfterTick`): Counter active and Unpause Level start the timer,
+Counter inactive and Pause Level stop it; after the frame's events, a running timer adds the time manager's last
+delta as a double. `done.sr_ms` is the timer at the end of the run; `sr_at_finish` (batch) is the value of the
+LevelFinish frame's record.
+
+**LevelFinish and the SR tail**: SimTool `--tas` sees the Level_Finish message after frame k and stops there
+(printing k + 1); BML+'s hook runs in frame k + 1, so the host's `finish_frame` is k + 2 (SR06_1_36_163_132:
+SimTool 13204, host and retail 13205) and the host plays that frame. With `STOP_AT_FINISH` it then runs tail
+frames (the last delta, no keys, no records, no input consumed) while the timer runs, at most `sr_tail_max` (32):
+all 32 finished references end after 3, like retail.
+
+## 4. The level blob
+
+The level file is loaded a few frames after frame 0, and Gameplay_Init fills the `PH` array over the next frames;
+its level start and end rows come last (level 1: PH grows at frames 11, 20, 23). The blob is made at the end of the
+first frame whose PH holds both a `PS_Levelstart` and a `PE_Levelende` row (frame 23 on level 1, 20 on levels 2-13).
+A development check that rebuilt it at frame 400 on all 37 records found the same objects and meshes except the
+active player ball's matrix (it is placed at the spawn later), and one more name (a HUD life ball).
+
+- **Names**: every 3D entity's name at that frame (deduplicated by string; the game's Latin-1 bytes converted to
+  UTF-8). The trace refers to these by index.
+- **Objects**: one per PH row (its sector, its placed matrix; the row's template entity names it and gives the
+  bounding box: `PS_Levelstart` SPAWN, `PE_Levelende` AIRSHIP, `P_Extra_Point`, `P_Extra_Life`, `P_Trafo_*`,
+  `P_Ball_*` PROP_BALL, `P_Modul_18` FAN, other `P_Modul_*` MODULE, the rest OTHER: `P_Box`, `P_Dome`); one per
+  `Checkpoints` row (CHECKPOINT, sector = row + 2, the sector it starts); one per `ResetPoints` row (RESET_POINT
+  `ResetPoint_NN`, sector = row + 1); the `DepthTestCubes` members (DEATH_ZONE, world bounding box); `Ball_Wood`,
+  `Ball_Stone`, `Ball_Paper` (PLAYER_BALL, matrix at that frame: not the spawn). Only the arrays know sectors, so
+  death zones, player balls and all meshes have sector 0 (unknown).
+- **Meshes**: the members of `Phys_Floors` (FLOOR), `Phys_FloorRails` (RAIL), `Phys_FloorStopper` (STOPPER) and
+  `DepthTestCubes` (DEATH_ZONE): world-space vertices (`Vx3DMultiplyMatrixVector` of the current mesh by the world
+  matrix) and the mesh's faces.
+
+Level 1 by hand: 4 sectors, so 3 checkpoints (PC_TwoFlames at -18.7/-379.1, 147.4/-710.5, 342.0/-830.6) and 4 reset
+points (the first one at the spawn, 54.1, 17.7, -153.1); 11 extra points, 4 extra lives, 3 wood and 2 stone trafos,
+19 prop balls, 2 P_Modul_01 and 1 P_Modul_34, 6 boxes and 1 dome, no fan; the airship at 731.8, -13.4, -873.7
+(SR01_1_14_457_264 finishes at 730.3, -15.6, -873.8); 3 death zones (Quader01-03); 19 floor and 17 rail meshes,
+no stopper. 64 objects, 39 meshes, 352 names.
+
+| Level | Objects | Meshes (floor / rail / stopper / death zone) | Fans | Modules |
+|---|---|---|---|---|
+| 1 | 64 | 19 / 17 / 0 / 3 | 0 | 3 |
+| 2 | 77 | 29 / 10 / 1 / 3 | 12 | 4 |
+| 3 | 69 | 18 / 17 / 1 / 4 | 3 | 8 |
+| 4 | 91 | 28 / 9 / 1 / 4 | 4 | 2 |
+| 5 | 72 | 21 / 21 / 1 / 5 | 3 | 14 |
+| 6 | 69 | 37 / 14 / 1 / 3 | 13 | 3 |
+| 7 | 80 | 20 / 14 / 1 / 4 | 7 | 25 |
+| 8 | 101 | 23 / 15 / 1 / 3 | 6 | 25 |
+| 9 | 112 | 22 / 10 / 1 / 4 | 14 | 38 |
+| 10 | 124 | 21 / 10 / 1 / 3 | 15 | 37 |
+| 11 | 122 | 26 / 20 / 1 / 3 | 10 | 43 |
+| 12 | 138 | 26 / 32 / 1 / 5 | 26 | 15 |
+| 13 | 125 | 26 / 19 / 1 / 9 | 19 | 16 |
+
+(Level 2's 12 fans are 3 placements in sector 3 and 9 in sector 5, the 9 pooled copies P_Modul_18_MF..MF008.)
+
+## 5. Gates
+
+```sh
+source runtime/notes/build_env.sh
+python engine/tools/gate_simtool.py --exe runtime/engine/x64soft-plain/build/BallanceMMOServer/BallanceMMOSimTool.exe \
+    --root "$BTS_GAME_ROOT" --reference "$BTS_REFERENCE_DIR" --out runtime/gate/plain
+python engine/tools/gate_host.py --exe runtime/engine/x64soft/build/BallanceMMOServer/BallanceMMOSimTool.exe \
+    --root "$BTS_GAME_ROOT" --reference "$BTS_REFERENCE_DIR" --plain runtime/gate/plain --out runtime/gate/x64 -j 6
+python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMOServer/BallanceMMOSimTool.exe \
+    --root "$BTS_GAME_ROOT" --tas runtime/gate/plain/SR06_1_36_163_132.raw --level 6 \
+    --batch runtime/gate/x64/SR06_1_36_163_132
+```
+
+- A gate counts a run only if it exited 0 and `done.json` names the physics asked for (`--physics`, default
+  `source`); the summary line lists the runs that did not exit 0. They fail `gate_host.py`'s exit code through
+  GATE A and X on every record, through GATE R and B on judged records only.
+- **GATE A** (every record, `--plain`): the host's text trace equals plain SimTool's `--tas-trace` line for line
+  through the end of plain's trace (with every field of the record being read); the only extra line allowed is the
+  BML+ finish frame on finished records.
+- **GATE R** (judged records): the host's ball trace equals the retail `trace.txt` on every retail line through
+  meta.json's `levelfinish_frame`, and the host has every one of those lines (a run that stopped early fails).
+- **GATE X** (every record, `--same-as DIR`): the text trace is byte-equal to another `gate_host.py` run's
+  (section 8.4).
+- **GATE B** (judged records): `finish_frame`, `sr_ms` (final, as a double), `sr_at_finish` and the SR tail equal
+  meta.json's `levelfinish_frame`, `sr_double_final`, `sr_double_at_levelfinish` and `sr_tail_frames`; the events are
+  compared with events.txt per kind (StartLevel, PreCheckpoint, BallOff, ActiveBallChanged, ExtraPoint, PreLifeUp,
+  LevelFinish, GameOver, Pause/Unpause, BallNav and CamNav on/off) up to the retail run's end.
+- Not judged against retail (reported only; gate_simtool.py's NOT_JUDGED): HS09_6170_2_04_662 (its playback
+  environment replaces physics modules), HS13_8484_4_17_833 and SR09_1_29_321_264 (playback environment lost),
+  SR03_1_46_066_240 (needs a second playback), SR08_1_59_626_264 (an Env_B record). GATE A covers them too.
+- **drive_host.py**: four IPC sessions against the batch run of the same record: the straight run (records, events
+  and level blob byte-equal), an edit ahead of the playhead (frames from K on written wrong, `input_count` K,
+  `WAIT_FOR_INPUT`; once the engine waits at K they are rewritten under the seqlock and `input_count` raised: equal
+  to the batch run), a CANCEL at frame 3000 (DONE cancelled, the records written equal the batch prefix), and a RUN
+  to `end_frame` 3000 followed by a second RUN to the finish (equal to the batch run), with a LOAD of ball order
+  `reverse` before and a second LOAD after (both refused), and HELLO's physics flag and sha256 against the batch
+  run's `done.json`.
+- `compare_records.py DIR_A DIR_B` compares two runs' `trace.bin` field by field (section 8.4).
+
+### 5.1 Latest results
+
+Protocol 3 builds `bts-x64soft-ba5ba279-535005ae`, `bts-x86p2002-ba5ba279-42fcd085` and
+`bts-render-ba5ba279-855f13f5`, 2026-12-07, fresh builds, default quirks (`gate_host.py` exit 0 on each):
+x64soft **GATE A 37/37, GATE R 32/32; GATE B finish 32/32, SR 32/32, events 32/32**; x86 source and render NULL
+the same plus GATE X 37/37 and byte-equal to x64soft on 37/37 (camera fields included); x86 2002 GATE A 37/37,
+R 32/32, B 32/32/32, equal to x64soft except `ivp_time` of frame 0's record on every record (as before
+protocol 3). Against the protocol 2 builds' outputs every record differs only in `camera_dir`, ExtraPoint's `a`
+and the 9 finish platform meshes appended to `level.bin` (37/37 on each flavour). `events_vs_retail.py`: 32/32
+events and HS equal on each. The render build with a window (`--render-off`, `--lookat-only`, drawing) is
+byte-equal to x64soft on the 6 window records. SR01_1_14_457_264's TraceHash is `9457cc005e379549`.
+
+Builds `bts-x64soft-ba5ba279-fd3222d7` (with `0003` and `0004`, section 9) and `bts-x64soft-ba5ba279-01b880da`
+(also `0005`, 9.5) give outputs byte-equal to those of `b9d470fc` below on all 37 records, so the table holds for
+them.
+
+Build `bts-x64soft-ba5ba279-b9d470fc` (with the TT Extra patch, section 7), 2026-12-07 (`gate_host.py` exit 0):
+**GATE A 37/37, GATE R 32/32; GATE B finish 32/32, SR 32/32, events 32/32**; headless HS equal to retail on all 16
+judged HS records. Against the run of build `8f7bba21` (before the patch) `level.bin` and the text traces are
+byte-equal on all 37 records, and `compare_records.py` finds only `points` different (on the 18 HS records and SR04,
+SR05, SR07); `events.bin` differs in the ExtraPoint events only. drive_host.py on SR06_1_36_163_132 and on
+HS01_4736_1_32_258: PASS. The GATE A and TraceHash statements of the earlier builds hold, since the traces are
+unchanged: TraceHash: the 37 hashes equal those of an earlier build's run. `--stop-at-gameover` on SR03_1_46_066_240,
+SR08_1_59_626_264 and SR09_1_29_321_264 (build `8f7bba21`): end reason GAMEOVER at 18909, 14745 and 18350, retail's
+GameOver frames, with retail's SR.
+
+| Record | Judged | GATE A (plain lines) | Finish host / retail | SR host = retail | Tail | HS host / retail | Events differing from retail (host / retail count, first retail-only / host-only frame) |
+|---|---|---|---|---|---|---|---|
+| HS01_4736_1_32_258 | yes | PASS (23418 + 1) | 23430 / 23430 | yes | 3 / 3 | 4396 / 4396 | none |
+| HS01_4738_1_31_317 | yes | PASS (23238 + 1) | 23250 / 23250 | yes | 3 / 3 | 4398 / 4398 | none |
+| HS01_4740_1_30_344 | yes | PASS (25360 + 1) | 25372 / 25372 | yes | 3 / 3 | 4400 / 4400 | none |
+| HS01_4741_1_29_696 | yes | PASS (25137 + 1) | 25149 / 25149 | yes | 3 / 3 | 4401 / 4401 | none |
+| HS02_5874_2_02_751 | yes | PASS (30831 + 1) | 30840 / 30840 | yes | 3 / 3 | 5194 / 5194 | none |
+| HS02_5885_1_57_481 | yes | PASS (32495 + 1) | 32504 / 32504 | yes | 3 / 3 | 5205 / 5205 | none |
+| HS03_4906_1_56_934 | yes | PASS (29488 + 1) | 29497 / 29497 | yes | 3 / 3 | 4606 / 4606 | none |
+| HS04_6925_2_27_295 | yes | PASS (39784 + 1) | 39793 / 39793 | yes | 3 / 3 | 5205 / 5205 | none |
+| HS04_6925_2_27_295_esc | yes | PASS (40908 + 1) | 40917 / 40917 | yes | 3 / 3 | 6525 / 6525 | none |
+| HS05_5046_2_26_749 | yes | PASS (36186 + 1) | 36195 / 36195 | yes | 3 / 3 | 4546 / 4546 | none |
+| HS06_5156_2_31_949 | yes | PASS (41483 + 1) | 41492 / 41492 | yes | 3 / 3 | 4196 / 4196 | none |
+| HS07_5008_2_35_802 | yes | PASS (42685 + 1) | 42694 / 42694 | yes | 3 / 3 | 4308 / 4308 | none |
+| HS08_5721_3_09_448 | yes | PASS (52557 + 1) | 52566 / 52566 | yes | 3 / 3 | 4681 / 4681 | none |
+| HS09_6170_2_04_662 | no | PASS (31762) | -1 / - | 38962.499 / 39149.999 | 0 / 0 | 2322 / - | BALLNAV 14/14 (8784 / 8779); CAMNAV 8/8 (8784 / 8779); DEATH 4/4 (8784 / 8779); GAME_OVER 1/1 (13736 / 13691) |
+| HS10_5523_2_48_443 | yes | PASS (46487 + 1) | 46496 / 46496 | yes | 3 / 3 | 4403 / 4403 | none |
+| HS11_6040_2_59_745 | yes | PASS (49480 + 1) | 49489 / 49489 | yes | 3 / 3 | 4820 / 4820 | none |
+| HS12_9670_4_24_849 | yes | PASS (65234 + 1) | 65243 / 65243 | yes | 3 / 3 | 7930 / 7930 | none |
+| HS13_8484_4_17_833 | no | PASS (63269 + 1) | 63278 / - | 257708.324 / 201158.326 | 3 / 0 | 6984 / - | BALLNAV 21/30 (44804 / 51260); BALL_CHANGE 7/6 (- / 51859); CAMNAV 1/12 (44804 / -); DEATH 0/6 (44804 / -); EXTRA_LIFE 3/2 (- / 45578); EXTRA_POINT 90/65 (- / 43942); GAME_OVER 0/1 (54551 / -); SECTOR 4/3 (- / 52448) |
+| SR01_1_14_457_264 | yes | PASS (20575 + 1) | 20587 / 20587 | yes | 3 / 3 | 1452 / 1452 | none |
+| SR01_1_15_797_240 | yes | PASS (19036 + 1) | 19048 / 19048 | yes | 3 / 3 | 1749 / 1749 | none |
+| SR01_1_16_726_240 | yes | PASS (19429 + 1) | 19441 / 19441 | yes | 3 / 3 | 1747 / 1747 | none |
+| SR02_1_28_992_264 | yes | PASS (24385 + 1) | 24394 / 24394 | yes | 3 / 3 | 1422 / 1422 | none |
+| SR02_1_33_070_240 | yes | PASS (23161 + 1) | 23170 / 23170 | yes | 3 / 3 | 1613 / 1613 | none |
+| SR03_1_36_884_264 | yes | PASS (26472 + 1) | 26481 / 26481 | yes | 3 / 3 | 1806 / 1806 | none |
+| SR03_1_46_066_240 | no | PASS (28230) | -1 / - | 63187.498 / 63187.498 | 0 / 0 | 873 / - | none |
+| SR03_1_50_730_264 | yes | PASS (30126 + 1) | 30135 / 30135 | yes | 3 / 3 | 1678 / 1678 | none |
+| SR04_2_04_431_264 | yes | PASS (33741 + 1) | 33750 / 33750 | yes | 3 / 3 | 2391 / 2391 | none |
+| SR05_2_10_850_264 | yes | PASS (35442 + 1) | 35451 / 35451 | yes | 3 / 3 | 2518 / 2518 | none |
+| SR06_1_29_838_264 | yes | PASS (24613 + 1) | 24622 / 24622 | yes | 3 / 3 | 1820 / 1820 | none |
+| SR06_1_36_163_132 | yes | PASS (13196 + 1) | 13205 / 13205 | yes | 3 / 3 | 2047 / 2047 | none |
+| SR06_1_36_602_132 | yes | PASS (13254 + 1) | 13263 / 13263 | yes | 3 / 3 | 1946 / 1946 | none |
+| SR07_2_05_840_264 | yes | PASS (34110 + 1) | 34119 / 34119 | yes | 3 / 3 | 2088 / 2088 | none |
+| SR08_1_59_626_264 | no | PASS (43573) | -1 / - | 40287.878 / 40287.878 | 0 / 0 | 919 / - | none |
+| SR09_1_29_321_264 | no | PASS (30324) | -1 / - | 53962.121 / 53962.121 | 0 / 0 | 992 / - | none |
+| SR10_2_24_432_264 | yes | PASS (39139 + 1) | 39148 / 39148 | yes | 3 / 3 | 1311 / 1311 | none |
+| SR11_2_00_382_132 | yes | PASS (16766 + 1) | 16775 / 16775 | yes | 3 / 3 | 1879 / 1879 | none |
+| SR12_2_12_823_240 | yes | PASS (32744 + 1) | 32753 / 32753 | yes | 3 / 3 | 1434 / 1434 | none |
+
+Not judged records: the SR column gives host / retail. Events are compared up to the retail run's end. "+ 1": the host's extra BML+ finish-frame line. HS13_8484_4_17_833 finishes in the host (63278) where the retail run ended in GameOver; HS09_6170_2_04_662's deaths and GameOver come 5-45 frames earlier than retail's (its retail environment replaced physics modules).
+
+## 6. Speed
+
+Measured on the development PC (Windows 11, MSVC RelWithDebInfo, build `6186fff6`, whose per-frame code is the final
+one's; other projects' processes running), one process at
+a time, three runs each (frames per second of the run loop: the host's with every trace field, events and the SR
+tail; plain SimTool's `--tas` line):
+
+| Record | Frames | Host (all fields) | Plain SimTool `--tas` |
+|---|---|---|---|
+| SR01_1_14_457_264 (264 fps) | 20 587 | 10 400-10 640 | 9 940-10 240 |
+| SR06_1_36_163_132 (132 fps) | 13 205 | 5 170-5 380 | 4 890-5 290 |
+| HS12_9670_4_24_849 (264 fps) | 65 243 | 4 680-5 000 | 4 700-4 890 |
+
+The host is as fast as plain SimTool: the readers cost less than the run-to-run noise. A 264 fps level takes 2 s
+(level 1) to 13.5 s (level 12) here, so the design's one-second estimate (8.4) does not hold on this machine.
+Boot to LOADED (engine start, base.cmo, 400 boot ticks, level load, 34 hidden ticks): 0.20-0.26 s in batch
+(`boot_seconds`), 0.22-0.24 s from process launch to LOADED over IPC (drive_host.py).
+
+The x86 build (section 8), measured the same way later the same day, with the x64 host again as the baseline of that
+session (builds `bts-x86p2002-ba5ba279-27540137` and `bts-x64soft-ba5ba279-8f7bba21`, host frames per second, all
+fields):
+
+| Record | x86, 2002 DLL | x86, source physics | x64, source physics |
+|---|---|---|---|
+| SR01_1_14_457_264 | 23 260-23 890 | 7 500-7 690 | 11 580-11 740 |
+| SR06_1_36_163_132 | 15 870-16 980 | 3 420-3 440 | 5 900-5 930 |
+| HS12_9670_4_24_849 | 12 410-15 970 (one run 7 770, its boot 0.81 s: disturbed) | 3 070-3 200 | 5 380-5 470 |
+
+The 2002 DLL (hardware x87 arithmetic) runs 2-3 times as fast as the x64 x87-soft build; the x87-soft source physics
+on x86 runs at about 0.6 times the x64 speed. Boot to LOADED in batch: 0.175-0.185 s with the 2002 DLL (the sha256
+check included), 0.23-0.25 s with the source physics on x86.
+
+The TT Extra patch (section 7) runs the score balls' arithmetic on the x87 model every frame. Measured the same way
+(two runs each, alternating, other agents' processes running), x64 host frames per second before / after the patch
+(builds `8f7bba21` / `b9d470fc`): SR01_1_14_457_264 10 040-10 220 / 9 110-9 270, HS12_9670_4_24_849 4 480-4 670 /
+3 740-4 290, so about 8-15 % slower.
+
+## 7. Known limits
+
+- **ExtraPoint and Points (fixed, 2026-12-07).** Before the TT Extra patch the ExtraPoint events differed from retail
+  on all 16 judged HS records and on SR04, SR05, SR07, and the headless HS on 6 of the 16 (by 20-40). The host's
+  event reporting was not the cause: compared with Ballrain's retail per-frame observations of the same records
+  (`runtime/datasets/tas-v1/<record>/raw.npz`, SCOR points and WTCH positions of the watched `P_Extra_Point*`
+  objects), the Points cell itself changed on other frames, and the small balls were elsewhere.
+  - Mechanism (level scripts, SimTool `--dump-script`): `P_Extra_Point_MF Script` drives one TT Extra block
+    (TT_Gravity_RT.dll). While the player is within 80 units (TT Scaleable Proximity) its six small balls orbit the
+    score ball, each frame rotated by Rotationspeed x time about a fixed axis and put back at radius 2. Within the
+    activation distance the block outputs Activated (+100 through Send Message Extrapoint), the balls fly away for
+    1 s, then each is pulled towards `Ball_Pos_Frame` with Force, Damping 0.95 and is collected (Hit, +20) once its
+    squared distance is at most `Extra_Points CollDistance` (4).
+  - First departure (HS01_4736_1_32_258): every small ball of instance 001 is equal to retail until frame 5778
+    (observation n = 5779), its first orbit step, where retail and host move it the same distance in opposite
+    directions (Ball1001 x: retail -177.6951, host -177.6118, from -177.6535). The other instances depart at their
+    own first orbit step (6090, 7192, 7257).
+  - Cause: the 2002 `VxMath.dll` `Vx3DMatrixFromRotation` (RVA 0x1AF90) is the transpose of the inline one in the
+    Ballanced VxMath (its m[0][1] is xy(1-c) - z s), so the reimplementation turned the balls the other way; the
+    phase at activation, and so the whole follow path and the collection frames, differed. Below that, the rest of
+    the 2002 arithmetic: the axis normalised by `VxVector::Normalize` (RVA 0x2C00), which on an SSE CPU scales by
+    `rsqrtss` of the squared length; fsin / fcos and the products as in the DLL; and in TT_Gravity_RT.dll the idle
+    step (0x10002400: length on the stack, x and y times 1/length stored before doubling), the fly-away step
+    (0x10002870), the follow step and the collection test (0x10002A50, 0x10002360: the squared distance compared on
+    the stack) and the force spread at initialisation (0x10001AC0), each read from the DLL with capstone.
+  - Fix: `engine/patches/common/0002-tt-extra-x87.diff` (section 1) runs those steps as the DLL does on the IVP x87
+    model under `VX_X87_GAME`, so only the headless engine changes; the generic `Vx3DMatrixFromRotation` is left as
+    it is for its other callers (below).
+  - Assumption: `rsqrtss` gives different bits on different CPU vendors, so retail's own orbits depend on the CPU.
+    The patch uses an Intel CPU's values for TT Extra's six fixed axes (0x3F7FF000 for squared length 1, 0x3F800800
+    for the other two lengths). Basis: with them the first orbit step of HS01_4736_1_32_258 equals retail's WTCH
+    bits; with an exact normalisation (scale 1) it differs by about one float step at that frame.
+  - Result (build `b9d470fc`): the small balls' positions equal retail's WTCH bit for bit on every observation of
+    HS01_4736_1_32_258 through n = 23429 (a diagnostic build; the last observation, n = 23430, differs for the two
+    instances still following the ball, not examined: Ballrain may take it after the SR tail frames); ExtraPoint
+    events equal retail on 32 of 32 judged records (13 before); headless HS equal on 16 of 16 judged HS records (10
+    before); the Points cell equal to retail's on every frame on
+    17 of 32 judged records (11 before; the rest is the next item). Not judged: HS09_6170_2_04_662's 22 ExtraPoint
+    events now equal retail's; HS13_8484_4_17_833's are equal up to its ball divergence at 42749. Traces, level blob
+    and the other events are unchanged (5.1). Cost: one host run is about 8-15 % slower (section 6).
+- **Points one frame late in retail at exact multiples of 500 ms** (not fixed). On 15 of the 32 judged records Points
+  differ from retail's on 1 or 2 frames, never in events or HS: the host takes a time point off one frame before
+  retail. `Gameplay_Energy`'s Timer subtracts the next threshold from TT_Timer's elapsed time and tests the result
+  `>=` against the Test block's B operand, which is not connected. Replaying the host's float sum of the frame
+  deltas, every one of these frames (18 over the 15 records) is a frame where elapsed minus threshold is exactly 0
+  (for example 102000.0 - 102000.0), and no other decrement differs. The 2002 `Logics.dll` Test (RVA 0x3A80) reads
+  an operand only when it has a source and never initialises its two float slots, so retail compares against
+  whatever is on the stack there; Ballanced's Test starts both at 0 and fires. Inference, not measured: retail's
+  slot holds a small positive value (as a float) on these frames. A fix would have to reproduce stack contents (the value is unknown and may depend on the
+  calling path), and the same change would reach every Test with an unconnected operand, so none is made. Effect:
+  one frame of Points, one point lower than retail's, after which both agree again. A fix would first need the
+  value: a read of that Test's B slot in the retail game at those frames.
+- The other 19 call sites of the Ballanced `Vx3DMatrixFromRotation` (CK3dEntity::Rotate, CKCamera, Rotate Around
+  Object, the mesh modifiers, ParameterOperations, PMS Meshdeform...) were not compared with the 2002 binaries. If
+  their 2002 counterparts use the transposed 2002 function too, they may turn the other way here; no ball trace
+  shows it (GATE R), and Ballrain's camera and decoration residuals (`docs/headless.md` 7.1) were not re-checked.
+- `ball_order` other than `ckid` is refused at LOAD.
+- LEVEL is sent during the first RUN, not after LOADED (section 2.3).
+- The level blob's player-ball matrices are taken before the ball is placed; `ball_name` is `0xFFFFFFFF` in the
+  records before the blob exists.
+- Contact pressure reads 0 on part of the contacts while the ball clearly touches (Ballrain's FRCP finding; 2 130 of
+  13 506 stored contacts on SR01_1_14_457_264); it is reported as read.
+- The Unix socket and POSIX shared memory paths compile into the host and the driver but have not been run (only
+  Windows was tested). The block's `cancel_run_id` path is implemented but only the CANCEL message was tested.
+- Savestates are not part of this host yet.
+- The x86 build's limits are in section 8.6.
+
+## 8. The x86 build with the 2002 physics_RT.dll (`x86p2002`)
+
+Design 8.1's last paragraph: a Windows x86 build of the same host that runs the retail 2002 `physics_RT.dll`
+(sha256 `e72e4afc…`) in place of the source physics. The CK side (scripts, matrices, cameras, BuildingBlocks) stays
+the Ballanced sources, as in the x64 build. Ported from Ballrain at commit `fc40c8e`: `headless/patches/0003-hlwin-phys2002.diff`,
+`headless/src/phys2002.cpp` / `.hpp`, `BallrainIO/src/Ivp2002.h` and the 2002 readers of `headless/src/ballrain_agent.cpp`
+(Ballrain `headless/README.md` "Windows x86", `docs/headless.md` 13).
+
+### 8.1 Build and files
+
+`python engine/build/build_engine.py --flavour x86p2002` (needs `BTS_VCPKG_INSTALLED_X86`; vcvars `amd64_x86`), the
+same sim-only x87 SOFT recipe for x86. Output: `runtime/engine/x86p2002/build/BallanceMMOServer/BallanceMMOSimTool.exe`,
+build id `bts-x86p2002-<BallanceMMO commit>-<hash>`.
+
+- `engine/patches/x86p2002/0001-phys2002-dll.diff` (after the common patch): CMake adds `sim/phys2002.cpp` and
+  `BTS_PHYS2002_HOST` to `BallanceMMOSim`; `headless_engine.cpp` registers the 2002 DLL as the `physics_RT` static
+  plugin instead of the source one when the host selected it, sets the x87 to 24-bit precision at context creation
+  (the state Player.exe's D3D8 device leaves; the DLL raises it to 64 bits at its first hull) and accepts the DLL's
+  manager; `headless_engine::physics()` and `CKIpionManager::GetManager` return null while the DLL is loaded (the
+  manager under that GUID is the DLL's, another class); `CK3dEntity::GetOrientation` normalises with the x87
+  Normalize of the 2002 CK2_3D (the DLL's Set Physics Hinge calls it; the source physics does not, and the source
+  mode's traces are byte-equal to x64's, 8.4). Ballrain's `sim_tool.cpp` hunks (SimTool `--tas` on the DLL) are not
+  ported: plain SimTool in this build runs the source physics.
+- `engine/host/x86p2002/` (copied for this flavour only): `phys2002.h` / `.cpp` (loader, image patches, readers),
+  `ivp2002.h` (the DLL's memory layout).
+
+### 8.2 Choosing the physics, HELLO
+
+- `--physics 2002`, the default of this build: `GAME/BuildingBlocks/physics_RT.dll` (made absolute). Its sha256 must
+  be the 2002 file's; any other file, or none, fails the load (batch: exit 1, `phys2002: <path> has sha256 <x>, want
+  e72e4afc…` or `<unreadable>`; IPC: LOADED `ok` 0 with that error). There is no fallback to the source physics.
+- `--physics source`: the source x87-soft physics in the same binary. The x64 build has only that (`--physics 2002`
+  there: exit 2).
+- HELLO: `BTS_ENGINE_PHYS2002` (else `BTS_ENGINE_X87_SOFT`), `pointer_bits` 32, `build` `bts-engine phys2002 <build
+  id>`, `physics_sha256` the sha256 of the file at that path, computed before HELLO, so a core sees a wrong file
+  before it sends LOAD; the core refuses a PHYS2002 engine whose `physics_sha256` is not the 2002 file's. `--root` is
+  made absolute at the start, so a relative root gives the same path (and `done.json` the same hash) after the
+  engine has changed into `GAME/Bin`.
+- The retail `GAME/Bin/VxMath.dll`, whose `VxQuaternion::FromMatrix` the DLL is given, is hash-checked like the DLL
+  before it is loaded (sha256 `bd17dddb…`, the retail file; assumption: every retail copy has this one). A contact
+  partner read from the DLL's memory is used only if it is one of the context's live 3D entities. Batch `done.json` gains `physics` (`2002` / `source`) and `physics_sha256`, also on x64.
+
+### 8.3 What the 2002 mode does differently
+
+- **Loader** (Ballrain's): sha256 check, `LoadLibraryEx(DONT_RESOLVE_DLL_REFERENCES)`, the import table filled by
+  hand (CK2 / VxMath names to thiscall shims over the static Ballanced CK2 and VxMath, `VxQuaternion::FromMatrix` to
+  the retail `Bin/VxMath.dll`, MSVCRT and KERNEL32 to the system DLLs), DllMain, registration. The mapped image is
+  patched after its original bytes are checked (the file is never changed): the ball-pair compare at RVA 0x164C1
+  calls a CK-id key (as the source build's `bmmo_ball_order_key`; other ball orders are refused as on x64), and
+  three read-only observers at the contact point's `recalc_friction_s_vals` exit, constructor exit and destructor
+  entry copy the contact normal and point, which the 2002 contact point does not keep; and Physicalize's read of its
+  local 2 (RVA 0x28E1) calls a shim that copies at most 4 bytes (8.5, not in Ballrain's loader). Left out of Ballrain's
+  loader: the selection by environment variables, the switchable key, and the rollback of a failed load (the
+  process ends instead).
+- **Frame scheme**: run_tas's, with Ballrain's hl-win differences: no BMMO script patch (`set_random_patch` off: its
+  blocks would reach the source manager), and the clock reset written into the DLL's memory (TASSupport's OnStart:
+  base time, current time, last and next PSI, plus `next_movement_check` 4, `IVP_RAND_SEED` and the manager's delta).
+- **Trace fields from the DLL's memory** (SEH-guarded reads, nothing called inside the DLL): `ivp_time` and the PSI
+  count from the environment; the ball core's `pos_world_f_core_last_psi`, `q_world_f_core_last_psi`, `speed` and
+  `rot_speed`; the friction contacts (partner via the other synapse's object's `client_data`, `now_friction_pressure`
+  at +0x54, `last_gap_len` at +0x58, normal and point from the observers' copy, zero if there is none).
+- **The ball's IVP object**: among the manager's movable objects (Ballrain's `FindBallReal2002`), else by walking
+  the root cluster (Ballrain's `WalkCluster2002`) from `IVP_Environment::static_object`. The movable vector holds
+  awake objects only, so with the vector alone (the first version) the IVP fields were missing on frames where the
+  source physics has them: a few frames while the ball is placed at the level start (HS10_5523_2_48_443: 6 records, the first
+  frame 909), the frame a trafo's new ball is physicalized (HS03_4906_1_56_934: 3 frames, the first at the ball
+  change at 10338), and 2 529 frames of SR03_1_46_066_240 where the ball sleeps. `static_object` (+0x30) is not in Ballrain's tables: it is the 13th pointer of `IVP_Environment`
+  in the IVP source, and the record comparison in 8.4 confirms it. Ballrain's agent instead caches the object and
+  drops the cache from its Physicalize hook; the host has no hook, and a freed object can keep `client_data` ==
+  ball for some frames, so it keeps no cache.
+
+### 8.4 Gates
+
+Build `bts-x86p2002-ba5ba279-db43527f` (with the level 9 fix, 8.5), 2026-12-07; `gate_host.py --plain` with
+`--physics source --same-as` an x64 run of build `8f7bba21` (5.1; its outputs byte-equal to the 5.1 run's on all 37
+records) and with `--physics 2002`; `compare_records.py` per record.
+
+- **Source mode against x64**: GATE A 37/37, GATE X 37/37 (text traces byte-equal), and `trace.bin` (records),
+  `events.bin` and `level.bin` byte-equal to the x64 run on all 37 records; GATE R 32/32, GATE B finish 32/32, SR
+  32/32, events 13/32 (`gate_host.py` exit 0).
+- **2002 mode against retail**: GATE A 37/37, GATE R 32/32 (every judged record's ball trace equals the retail trace
+  through LevelFinish, every line present), GATE B finish 32/32, SR 32/32 (final, at LevelFinish, the tail), events
+  13/32 with the same ExtraPoint differences as x64 (section 7); `gate_host.py` exit 0, every run exited 0. Not
+  judged: SR03_1_46_066_240, SR08_1_59_626_264 and SR09_1_29_321_264 equal retail to its end (SR09: all 18 246
+  retail lines, past the paper respawn at n = 14436, and retail's SR); HS13_8484_4_17_833 differs from 42749 and
+  HS09_6170_2_04_662 from 7565, as on x64. The 35 records other than level 9 give `trace.bin`, `events.bin` and
+  `level.bin` byte-equal to the earlier build `27540137`'s.
+- **2002 records against source mode** (all 37): every field of every record is equal except `ivp_time` of frame 0
+  (the clock before the reset, for example 6.5427082208916545 against 6.5427082083188); `events.bin`, `level.bin`
+  and TraceHash are equal. So the 2002 DLL and the x87-soft physics give the same records on this data set,
+  contacts and the level 9 paper respawns included.
+- **CLI** (`scripts/gate_reference.py --backend phys2002`, docs/cli.md) on the two level 9 records: CLI = batch 2/2,
+  both ending with GameOver (SR09 at n 18350, HS09 at 13691) as on x64.
+- **drive_host.py** on SR06_1_36_163_132, both modes and x64: PASS (16 checks; HELLO flags 2 with sha256
+  `e72e4afc…` / flags 1 with none, 32-bit). It needs a record that
+  finishes: on SR09 its edit run (`STOP_AT_FINISH | WAIT_FOR_INPUT`) waits for input after the last frame, as
+  section 2.3 says, and the driver times out.
+- **Refusals**: a root whose `physics_RT.dll` is another file: batch exit 1 with the sha256 error; over IPC, HELLO
+  carries `BTS_ENGINE_PHYS2002` and that file's sha256 and LOADED is `ok` 0 with the error. No file: the same with
+  `<unreadable>`.
+- **With the TT Extra patch** (section 7; build `bts-x86p2002-ba5ba279-5fcad645`, against the x64 build `b9d470fc`):
+  source mode GATE A 37/37, GATE X 37/37, `trace.bin` and `events.bin` byte-equal to x64 on all 37, GATE R 32/32,
+  GATE B finish, SR and events 32/32; 2002 mode GATE A 37/37, GATE R 32/32, GATE B finish, SR and events 32/32,
+  `events.bin` and `level.bin` byte-equal to x64 on all 37 and every record equal to x64's except frame 0's
+  `ivp_time` (all 37); drive_host.py PASS in both modes. Both gates exited 0 with every run exiting 0 (the level 9 fix, 8.5,
+  is in this build).
+
+### 8.5 Level 9: Physicalize's legacy local
+
+Before the fix both level 9 records crashed with the 2002 DLL, as in Ballrain (`docs/headless.md` 13.3):
+SR09_1_29_321_264 in frame index 14435, HS09_6170_2_04_662 in 9744, each at the first paper-ball respawn ("physicalize
+new Ball", Ball_Paper branch), with an access violation reading 0x10 in `CKBehavior::Execute` (CKBehavior.cpp:389,
+`m_Context` of a null `this`). The cause, read from the DLL's code with capstone and from the crash minidumps:
+
+- `Gameplay_Ingame`'s New Ball / "physicalize new Ball" holds the one Physicalize instance with the old three-local
+  layout: Convex Count, Ball Count, Shift Mass Center (a 12-byte vector, 0,0,0). The 2002 prototype declares four
+  (Convex Count, Ball Count, Concave Count, Shift Mass Center). CK2 loads the instance's locals as saved and only
+  renames local 2 to "Concave Count"; nothing converts it (Ballanced `CKBehavior::HierarchyPostLoad`).
+- The 2002 Physicalize (RVA 0x26B0) reads local 2 into an int kept in its own argument slot (`lea eax, [esp+78h]`,
+  `call GetLocalParameterValue` at RVA 0x28E1; the slot is the `CKBehaviorContext &` above the return address).
+  `CKParameter::GetValue` copies the parameter's size, 12 bytes, so 8 bytes land in the caller's frame.
+- In this engine the caller is Ballanced's `CKBehavior::ExecuteFunction`; those 8 bytes are its pushed cookie and
+  its saved `edi`, and `CKBehavior::Execute` keeps `this` in `edi` (MSVC x86 build). `Execute` resumes with
+  `edi` = 0 and faults at `mov eax, [edi+10h]`, Execute+0x108. The minidump of the gate's SR09 crash shows `edi` = 0 with `esi` intact.
+- Retail: the measured basis is SR09's retail trace, which the fixed 2002 run equals on all 18 246 lines,
+  including those after the paper respawn (8.4). Assumption: retail `CK2.dll` also keeps the 12-byte local (only
+  Ballanced's load code was read); if it converted the local, the DLL would read Concave Count 0 all the same. In
+  the reference runs (Player.exe with BML+, BallrainIO 0.3.1) BML+'s Physicalize hook calls the DLL: in the game
+  copy's `BMLPlus.dll` the 8 extra bytes are the hook's pushed cookie (popped into `ecx`) and its saved `edi`,
+  which the retail `CK2.dll` `ExecuteFunction` does not read before restoring its own, so there the overflow has no
+  visible effect. Assumption: the reference copies had the same BML+ build as this game copy. Not checked: retail
+  without BML+, where by the same arithmetic the 8 bytes would land on retail `ExecuteFunction`'s saved `edi` and
+  `esi`.
+
+The fix (`engine/host/x86p2002/phys2002.cpp`, image patch at RVA 0x28E1 after its 5 original bytes are checked): the
+call goes to a shim that copies at most 4 bytes, the first ones of the value, so the DLL reads what the full copy
+gives it (Concave Count 0; Shift Mass Center read from the missing local 3 fails and stays 0,0,0; Convex Count stays
+1) and nothing outside its frame is written. Ballrain instead migrates the block to four locals in its Physicalize hook
+(`docs/headless.md` 13.4); that creates a CK object at run time, which retail does not, and is not used here.
+After the fix both records run to their end (30 332 and 31 770 records) and equal the source mode run field for
+field (8.4). The source physics' Physicalize (Ballanced, every build) made the same 12-byte copy into its int
+without crashing; `0005-physicalize-legacy-local.diff` bounds it the same way (9.5).
+
+### 8.6 Limits of the x86 build
+
+- Only Physicalize's local 2 read is bounded (8.5). Other reads of a legacy local by the 2002 DLL's blocks were not
+  surveyed; none shows on the 37 records.
+- `static_object`'s offset comes from the IVP source layout, not from a probe of the retail game; only the agreement
+  of the records (8.4) supports it.
+- Contact partners are taken from `client_data` without checking that the entity is alive, as the x64 host does.
+- With the 2002 DLL the first frame's `ivp_time` (before the clock reset) differs from the source physics' (8.4).
+
+## 9. Determinism: CK ids
+
+A run's outcome depends on the input, the engine's sources and the game files, and on nothing in the process around
+the game. The render spike found an exception: the render build with the NULL rasterizer and nothing drawn differed
+from the x64soft build, so the outcome depended on what was linked into the binary (docs/render-spike.md 3). The cause
+is the number of display modes the game sees, through the CK ids; it is fixed by
+`engine/patches/common/0003-null-display-modes.diff`. Drawing moved the ids too, through the render manager's
+"Default Mat"; `0004-default-mat-at-load.diff` fixes that. A sanitizer pass on Linux confirmed that the difference
+does not depend on memory layout and found one latent memory error in the game logic, fixed by
+`0005-physicalize-legacy-local.diff` without changing any output (9.5).
+
+### 9.1 The display-mode count moves every later CK id
+
+- At the first tick, base.cmo's `Default Level` script lists the display modes of render driver 0 into the
+  `ScreenModes` array (`TT List ScreenModes`) and then adds a parameter column, `Not 4:3?` (`Array Insert Column`).
+  `CKDataArray::InsertColumn` creates one `CKParameterOut` per row. They are destroyed later without
+  `CK_DESTROY_FREEID`, and `CKObjectManager::UnRegisterObject` puts an id back on the free stack only with that flag:
+  every row uses up one CK id for good.
+- Driver 0 is the first hardware driver. The x64soft and x86p2002 builds have only the NULL rasterizer: 9 resolutions
+  x 16 and 32 bits, 18 rows. The render build lists the bgfx driver first: without a window (SDL video not started)
+  its 5 fallback resolutions, 5 rows; with a window the monitors' modes plus those, 28 rows on the development PC.
+  Retail lists the modes of the player's D3D8 driver, so there is no single retail value.
+- Every id taken fresh after that point moves by the difference; ids taken from the free stack do not. So the ids'
+  values and their order change: on SR08_1_59_626_264, of 50 055 object registrations paired between the x64soft and
+  the render build (5 rows), 42 266 had moved by 13, 7 768 kept their id and 21 moved otherwise; at engine tick 448
+  (frame 13, the level load) the two runs already create objects in another order.
+- How the ids reach the physics was observed, not proven by taking it away. `CKBehaviorManager` adds the objects
+  activated in a frame from `m_BeObjectNextFrame` (an `XSHashTable` keyed by CK id, whose hash is the id) in that
+  table's order, and sorts its list by priority with `XDeterministicQSort`, Ballanced's copy of the MSVC `qsort`,
+  which is not stable. So objects of equal priority can run in an order that follows their ids. On SR08 (one dump)
+  after frame 2513 the scripts of `P_Modul_30_MF`, `P_Modul_18_MF`, `P_Extra_Point_MF`, `P_Extra_Point_MF001`,
+  `P_Modul_29_MF` and `P_Modul_01_MF` stood in another order in that list; at frame 2514 `P_Modul_41001`'s world
+  matrix differed by one float step, and the ball parted at frame 7170. (The CK-id ball-pair key, section 2.1,
+  and the level blob's entity order also follow the ids.)
+
+How it was found: per-tick fingerprints of every CK object (id, name, class), every 3D entity's matrix and the CRT
+`rand()` state, written by an instrumented copy of the exported tree, part first in the id-to-name map during the boot
+ticks, with the same object count and the same `rand()` calls; a log of every object registration then shows the
+x64soft build creating 18 unnamed parameters at the first tick where the render build creates 5, from
+`ArrayInsertColumn.cpp`. The `rand()` calls only part after the ball has (frame 7197), and every target the two builds
+share is compiled with the same flags and defines, so neither the CRT `rand()` state nor a different math path is the
+cause.
+
+Proof (all byte comparisons cover `trace.bin`, `events.bin` and `level.bin` of the 37 reference records):
+
+| Run | Compared with | Byte-equal |
+|---|---|---|
+| render build, no window (5 rows), current tree before the fix | x64soft (18 rows) | 33/37: the ball on SR08 (from frame 7170) and HS09 (from 7564), one contact normal on HS07 (2 records) and SR09 (1 record) |
+| the same, the bgfx driver's list replaced by the NULL rasterizer's 18 modes | x64soft | **37/37** |
+| the same with a window (`--render 1280x720 --render-off`) | x64soft | **37/37** |
+| x64soft with the NULL rasterizer's list cut to 5 modes, SR08 | render build, no window | equal |
+| x64soft before `0002-tt-extra-x87.diff` (build `8f7bba21`), list cut to 5 modes | the same build with 18 | 33/37 |
+
+So the mode count alone decides the difference, in either binary. The render spike's and its verify's larger count
+(23 of 37 records differing, ExtraPoint events on 20) compared the render build, which had `0002-tt-extra-x87.diff`,
+with a run of the x64soft build before that patch (`8f7bba21`): 21 of those records are the patch's own change of the
+Points and ExtraPoint events (5.1), and SR08 and SR09 the mode count's.
+
+### 9.2 Fix
+
+- `0003-null-display-modes.diff`: `TT List ScreenModes` (the BuildingBlocks block and the copy the boot hotfix
+  installs, `Player/src/Hotfix.cpp`) lists the modes of the NULL rasterizer, the software driver every Studio engine
+  has, whatever driver it is asked for. The x64soft and x86p2002 builds see what they saw before (their only driver is
+  that one), so their outputs do not change; the render build now sees the same 18 rows with or without a window and
+  on any machine. Assumption: the retail runs of the reference records had an id layout that gives the same outcome
+  as 18 rows. 18 is an assumed, consistent choice, not a measured one: GATE R passes 32/32 with 5, 18 and 28 rows
+  (and 28 with the Default Mat), so the judged records do not choose. Only not-judged records separate the counts,
+  and they disagree: the not-judged SR03, SR08 and SR09 equal retail to their last retail line with 18 rows; with
+  5 rows SR08 leaves the retail trace at frame 7171. Against it: the not-judged HS09 (its
+  retail environment replaced physics modules) equals retail to its end with 28 rows and the Default Mat, and leaves
+  it at 7565 with 18; HS13 leaves it at 42749 with 18 and at 35831 with 28 and the Default Mat.
+- `0004-default-mat-at-load.diff`: the render manager's "Default Mat" is made in `finish_load`, before the
+  composition's first `Render()`. The composition load's `ClearAll` deletes the one made at start-up, and
+  `GetDefaultMaterial()` makes a new one at the first draw of a mesh without a material, so a build that draws had one
+  CK object more, from a moment that depends on what is drawn. Retail does the same as that lazy path in Ballanced's
+  reading of `CK2_3D` (`RCKRenderManager`: made in the constructor, forgotten in `PreClearAll`, made again in
+  `GetDefaultMaterial()`); since retail draws every frame, its Default Mat comes at its first such draw, which was not
+  measured. Assumption: neither its moment nor its presence matters for the outcome of the reference records. Basis:
+  with 18 rows the x64soft outputs with it made at load are byte-equal to those without it on the 37 records (9.3).
+  The basis is narrow: in the render build before the fix (28 rows, a window) the same object moved HS09, HS13 and
+  SR09, though made during the boot ticks or at load gave the same result.
+- `ListDriver` still lists two drivers in the render build (bgfx and NULL) against one; it creates no CK object per
+  row and changes no output on the 37 records.
+
+### 9.3 Results
+
+Builds `bts-x64soft-ba5ba279-fd3222d7`, `bts-x86p2002-ba5ba279-4cd1c5e3` and `bts-render-ba5ba279-83a61016` (both new
+patches), fresh exports, 2026-12-07. "Byte-equal" covers `trace.bin`, `events.bin` and `level.bin` of all 37 records.
+
+| Run | Compared with | Result |
+|---|---|---|
+| x64soft | x64soft before the fix (`b9d470fc`) | byte-equal 37/37; `gate_host.py`: GATE A 37/37, R 32/32, B 32/32 (finish, SR, events) |
+| x86p2002, `--physics source` | x64soft | byte-equal 37/37; GATE A 37/37, X 37/37, R 32/32, B 32/32 |
+| x86p2002, `--physics 2002` | x64soft | every record equal except frame 0's `ivp_time` (37/37, as in 8.4); events and level blob byte-equal; GATE A 37/37, R 32/32, B 32/32 |
+| render, no window (NULL rasterizer) | x64soft | byte-equal 37/37 (before the fix: 33/37) |
+| render, window, nothing drawn (`--render-off`) | x64soft | byte-equal 37/37 |
+| render, window, only the target-camera turn (`--lookat-only`) | x64soft | `camera_dir` differs on 37/37, nothing else |
+| render, drawing every tick at 1280x720 | x64soft | `camera_dir` differs on 37/37, nothing else |
+| render, drawing every tick | `--lookat-only` | byte-equal 37/37 |
+| `scripts/gate_reference.py`, x64soft | | PASS 37/37: CLI = batch 37/37, retail 32/32 (LevelFinish, SR, ball trace); the same with `b9d470fc` before the fix |
+| `scripts/gate_reference.py --backend phys2002`, x86p2002 | | PASS 37/37: CLI = batch 37/37, retail 32/32 (no x86p2002 build of this tree without the fix was run) |
+
+Against retail (`engine/spike/events_vs_retail.py`): events and headless HS equal on 32/32 judged records in every
+run above, as before the fix. No reference outcome of the x64soft or x86p2002 builds changed. Repeatability: a second
+drawing run of SR08_1_59_626_264, HS09_6170_2_04_662, HS13_8484_4_17_833 and HS04_6925_2_27_295_esc was byte-equal
+to the first, and SR06_1_36_163_132 drawn three times gave byte-equal traces and pictures (docs/render-spike.md
+3.5). `camera_dir` was the only difference drawing made: `Render()` turns target cameras (render-spike 3.3), which a
+build that does not draw never does. Since protocol 3 `camera_dir` is the direction to the camera's target, read
+without turning anything, and drawing changes no field (section 3).
+
+### 9.4 Limits
+
+- The behaviour manager's order still follows the CK ids, as in retail (where the 2002 `CK2.dll` keeps the same
+  table and sort, assumed from Ballanced). Anything that creates or skips one CK object before or during a level
+  (another block, a host or engine change, a different composition) can change the outcome of some records; run the
+  gates after any such change.
+- Retail's own outcomes then depend on the player's display-mode count, which may differ from 18. Not measured: the
+  reference records' retail machines are unknown, and SR08 agrees with retail with 18 rows but not with 5.
+- The sensitivity is record-specific: on the pre-fix render build, 5 rows moved 4 records (SR08, HS09, HS07, SR09),
+  28 rows (a window on the development PC) moved one contact normal on HS11 only, and 28 rows with the Default Mat
+  moved HS09, HS13, SR09 and HS11 (docs/render-spike.md 3.2).
+- `TT Change Screen Mode` still takes driver 0's mode by the index the list gives; in the render build that is the
+  bgfx driver's list, so a run that changes the screen mode may differ there; no output of the 37 records does.
+
+### 9.5 Sanitizer findings
+
+An AddressSanitizer and UndefinedBehaviorSanitizer build of the x64soft and render flavours ran on Linux (gcc, the
+tree before `0003` and `0004`, all 37 records). It reproduced the difference between the two flavours exactly: the
+same 4 records, frames and values as on Windows. Each flavour's outputs were byte-equal with and without the
+sanitizers and to the Windows MSVC build's on all 37 records, and with glibc's heap perturbation on the three records
+it was tried on (SR08, HS09, HS07). By tick 17 the render build's CK ids were 13 lower, which is 18 - 5
+display-mode rows (9.1). So the difference is a function of what the code does, not of memory layout, the heap or
+the compiler. None of the sanitizer reports is its cause.
+
+| Report | Verdict | Basis |
+|---|---|---|
+| UBSan: invalid `ExtraState` value 7 in TT Extra's `ExecuteExtra`, on the frame its ON input activates it | Retail does the same; not changed | See below |
+| ASan: 12-byte write into an `int` in Physicalize (`GetLocalParameterValue(2, &concaveCount)`), level 9 paper ball | Real and latent; fixed by `0005-physicalize-legacy-local.diff`; no output changes | See below |
+| UBSan: signed overflow in `IVP_MM_CMP::calc_hash_index` (a hash of two pointers) | Benign; not changed | See below |
+| UBSan: misaligned loads and stores in `VxTimeProfiler`, `CKStateChunk::ConvertFromBuffer` and `DatabaseManager::Load` | Benign; not changed | x86 and x64 allow them, and ARM64 allows them for plain loads. The profiler only measures time. |
+
+**TT Extra.** CK has one `CKBehaviorContext`, inside the `CKContext` (offset 0x1C0 in the retail `CK2.dll`).
+- The retail `CKBehavior::ExecuteFunction` (0x240048C4) passes that struct to the building block's function.
+- The retail `CKBehavior::CallCallbackFunction` (0x240049AE) writes `Behavior`, `CallbackMessage` and `CallbackArg`
+  into the same struct and does not restore them. Ballanced's two functions do the same.
+- The retail `TT_Gravity_RT.dll` Extra (0x10001640) passes the context pointer to ActivateExtra (0x10002030), then to
+  ExecuteExtra (0x10002310). ExecuteExtra reloads `Behavior` from it, reads that behaviour's local 4 and runs the
+  idle, activated or hit step for 0, 1 or 2, else nothing.
+- ActivateExtra's `scene->Activate(script, TRUE)` runs the reset callbacks of the small balls' scripts. So on that
+  frame ExecuteExtra reads the local 4 of the last behaviour called back (on SR08 a TT particle system's, value 7;
+  by the prototype's declaration order its `Particle Rendering` setting) and runs no step. Assumption: retail's
+  `CKScene::Activate` and the particle block's callback mask, which were not read, call back as Ballanced's do.
+
+Passing the Extra's own behaviour down, as the report suggested, would run the state machine one frame earlier than
+retail does. Retail agreement supports the assumption: ExtraPoint events equal retail on 32/32 judged records, and
+the small balls equal retail's watched positions bit for bit (7).
+
+**Physicalize.** This is the legacy local of 8.5. Local 2 of `Gameplay_Ingame`'s paper-ball Physicalize is a 12-byte
+vector, and the full copy into the `int` wrote 8 more bytes into the block's frame.
+- The bytes are 4-11 of the stored vector: zeros on level 9 (read in a debugger), and on every level by
+  BallanceMMO's census of the block; not measured here on the other levels. Where they land depends on the
+  compiler's frame layout. In the builds tested they changed nothing: the level 9 records equal retail's trace past the paper respawn
+  (8.4), and equal the 2002 DLL's run field for field. A layout that put them on `convexCount` or `fixed` would
+  change the paper ball.
+- The report's second point is wrong. The mass-centre shift is not uninitialised: `VxVector()` sets (0,0,0), and the
+  read of the missing local 3 fails and leaves it there.
+- `0005` reads only the first `sizeof(int)` bytes of a larger local 2 (`GetConcaveCount`, used by the block and by
+  its settings callback). This is the rule the x86 build's shim gives the 2002 DLL (8.5), whose runs equal retail on
+  SR09 through all 18 246 retail lines.
+
+**IVP hash.** `IVP_Diff_Hash` uses the hash only as the start of a linear probe.
+- `check_element` compares keys exactly.
+- The found elements are moved to the front of the vector in lookup order.
+- So no result depends on which bucket a key lands in.
+- The overflow is undefined behaviour in the language; MSVC and gcc wrap it.
+- The outputs were byte-equal across MSVC, glibc and ASan heaps, whose addresses all differ.
+
+Results, builds `bts-x64soft-ba5ba279-01b880da`, `bts-render-ba5ba279-d81e0ea1` and `bts-x86p2002-ba5ba279-1c15127b`
+(`0001`-`0005`, fresh exports), 2026-12-07. "Byte-equal" covers `trace.bin`, `events.bin` and `level.bin` of all 37
+records.
+
+| Run | Compared with | Result |
+|---|---|---|
+| x64soft | x64soft `fd3222d7` and `b9d470fc` | byte-equal 37/37; `gate_host.py` GATE A 37/37, X 37/37, R 32/32, B 32/32 (finish, SR, events) |
+| render, no window (NULL rasterizer) | x64soft `01b880da` | byte-equal 37/37; GATE A 37/37, X 37/37, R 32/32, B 32/32 |
+| x86p2002, `--physics source` | x64soft `01b880da` | byte-equal 37/37; GATE A 37/37, X 37/37, R 32/32, B 32/32 |
+| x86p2002, `--physics 2002` | x86p2002 `4cd1c5e3`, `--physics 2002` | byte-equal 37/37; against x64soft, every record is equal except frame 0's `ivp_time` (8.4); GATE A 37/37, R 32/32, B 32/32 |
+| `scripts/gate_reference.py`, x64soft | | PASS 37/37: CLI = batch 37/37, retail 32/32 |
+| `scripts/gate_reference.py --backend phys2002`, x86p2002 | | PASS 37/37: CLI = batch 37/37, retail 32/32 |
+
+`events_vs_retail.py` gives 32/32 for events and 32/32 for headless HS on all four batch runs. No reference outcome
+moved. An ASan and UBSan build of x64soft with `0001`-`0005` (Linux, gcc) ran HS09_6170_2_04_662 and
+SR09_1_29_321_264, the two records that reach the paper ball's Physicalize. The stack-buffer-overflow is gone (the
+build without `0005` reported it on SR09), the UBSan reports are those of the table above, and the outputs are
+byte-equal to the Windows x64soft run's.
+
+Not covered:
+- The sanitizer runs had UBSan's `vptr` check off: it needs type information that `CKInterfaceManager` does not have.
+- No MemorySanitizer run was made, so uninitialised stack reads are not covered.
+- x86p2002 had no sanitizer run.
+- The render flavour with `0003`-`0005` was not rebuilt on Linux. With `0005`, only x64soft on the two level 9
+  records ran under the sanitizers.
+
+## 10. Accuracy switches (quirks)
+
+Every behaviour of the engine that changes a run's outcome against plain pinned SimTool or against retail, and is a
+choice rather than the game itself, is listed here. The ones with a meaningful alternative are switches a record
+sets (a "quirk"); the others are locked on with the reason, or are not quirks. The core's table
+(`core/src/quirks.cpp`, `bts_quirk_at`) carries the same list with a one-line description and basis each, for the
+GUI and `btstudio quirks`. The defaults are the default run: every gate result in this document before this section
+is with them.
+
+### 10.1 Switches
+
+| Id | Default | What it does | Basis of the default; what is assumption | Set by |
+|---|---|---|---|---|
+| `legacy_edit` | on | Before the level loads, the first `Set Position` of `Ball_Explosion_Wood`, `_Paper` and `_Stone` is deactivated and its links go to one Nop, so the old ball's pieces are never physicalized (TASSupport legacy mode's `OnLoadScript`, SimTool's `apply_tas_legacy_edit`). | SimTool `--tas`'s default; the reference records pass with it (5.1). Off is the game without TASSupport's legacy mode. | `BTS_LOAD_LEGACY_EDIT`; `--tas-no-legacy` |
+| `reset_precision` | off | The x87 model is reset to 24-bit precision at every level load, as BallanceMMO's hosts do. | Off is the 2002 game: 24 bits until the process's first hull, then 64 (BallanceMMO's TASX notes, `set_reset_precision_on_load`). | `BTS_LOAD_RESET_PRECISION`; `--tas-reset-precision` |
+| `orig_random` | off | Keeps the engine's own `Random` blocks in the trafo explosion scripts instead of BallanceMMO's deterministic one (BallanceMMO design 9.10). The 2002 backend never patches them, so the switch applies to the source physics only. | Off is SimTool `--tas`'s default; the reference records pass with it. | `BTS_LOAD_ORIG_RANDOM`; `--tas-orig-random` |
+| `extra_x87` | on | TT Extra (the score ball's six small balls) computes as the 2002 `TT_Gravity_RT.dll`'s x87 code on the IVP x87 model (`0002`, section 7); off runs the Ballanced float code, the engine before `0002`. | The DLL read with capstone; ExtraPoint events equal retail on 32/32 judged records on, 13/32 off (section 7). Assumption: the retail machines had Intel CPUs, whose `rsqrtss` the orbit axes use. | `BTS_LOAD_EXTRA_X87`; `--no-extra-x87` |
+| `default_mat` | on | The render manager's Default Mat is made when the composition loads (`0004`); off makes it only at the first draw of a mesh without a material, so never in an engine that does not draw. | Assumption: retail makes it at its first draw, which was not measured (9.2). On and off are byte-equal at 18 rows on the 37 records (the quirk switches' gate runs, 37 records, 2026-12-07). | `BTS_LOAD_DEFAULT_MAT`; `--no-default-mat` |
+| `screen_modes` | 18 | Rows of the `ScreenModes` list that `TT List ScreenModes` writes (`0003`, 9.1). Each row uses up one CK id, so the count moves every later id and the order of equal-priority scripts. | Retail lists the player's own D3D8 driver modes, so the count is per machine and unknown for the reference records (9.4). 18, the NULL rasterizer's list, keeps SR08 on retail to its last line; 5 loses it at 7171; 28 with the Default Mat follows HS09 to its end, which 18 leaves at 7565 (9.2). 1..1024. | `screen_modes` in LOAD; `--screen-modes N` |
+
+How the rows are made: the qualifying modes of the NULL rasterizer (9 resolutions x 16 and 32 bits, 18 rows) are
+listed as before, and the block writes the count asked for, taking row r from mode `r mod 18`: fewer rows are the
+first ones, more rows repeat the list from its start, so every row names a real mode (`TT Change Screen Mode` takes a
+row's mode index). Assumption: only the count matters, not the rows' resolutions. Basis: rows 5 here equal the render
+build's 5 bgfx fallback modes and rows 28 the development PC's 28 monitor modes on all 37 records (the quirk switches' gate runs, 37 records, 2026-12-07). After the
+boot the `ScreenModes` array holds fewer rows (4 at 18; the boot scripts' later steps, not examined), but the ids
+are used up when the column is added.
+
+The switches reach the game per context, not through process globals: the host sets `engine_options`
+(`screen_mode_rows`, `extra_x87`, `default_mat_at_load`, `0006`), `headless_engine::create` copies the first two to
+the context's TT Interface Manager (`TTStudioSwitches`), where both copies of `TT List ScreenModes` and TT Extra read
+them through `InterfaceManager::GetManager(context)`, and `finish_load` reads the third. The block also writes the
+rows it listed back (`listedRows`), and batch `done.json` reports it as `screen_mode_rows`, with
+`default_mat_present` (whether the Default Mat exists after the load), so a run shows that its switches took effect.
+
+### 10.2 Locked on
+
+| Id | What it does | Why it cannot be off |
+|---|---|---|
+| `physicalize_bounded_read` (source physics) | `0005`: Physicalize reads only the first 4 bytes of the paper ball's legacy 12-byte local 2 (9.5). | Off writes 8 bytes past an int on Physicalize's stack frame: undefined behaviour whose effect depends on the compiler's frame layout. The 2002 DLL with the same bound equals retail on SR09's 18 246 lines; no output moved (9.5). |
+| `phys2002_bounded_read` (2002 DLL) | The image patch at RVA 0x28E1: the 2002 Physicalize's read of local 2 copies at most 4 bytes (8.5). | Off crashes the 2002 DLL at the first paper ball respawn on level 9 (8.5). |
+| `crt_seed` | `srand(1)` after the engine starts (2.1). | Retail seeds `rand()` with the clock, which no run can repeat. The ball does not depend on it; decorations do. |
+
+### 10.3 Not quirks
+
+- **Ball order** (`ball_order`, a record property, design 8.1): the ball pairs are ordered by CK id, in the source
+  physics by `bmmo_ball_order_key`, in the 2002 DLL by the compare hooked at RVA 0x164C1. Other orders are refused at
+  LOAD (not implemented).
+- **The frame scheme** (2.1: 400 boot ticks, 34 offset ticks, the clock reset before frame 1 with
+  `next_movement_check` 4 and seed 3560118427, `All_Gameplay->SetAsWaitingForMessages()` after each tick): SimTool
+  `--tas`'s replay of TASSupport. LOAD has fields for them, but a record does not set them; changing them replays
+  another game, not the same one more or less accurately.
+- **The SR tail** (`sr_tail_max`, 32 frames): a measurement rule (BML+'s SR timer), which changes `sr_ms` and no
+  frame of the trace.
+- **The 2002 backend's reproduction of Player.exe** (8.1, 8.3): the x87 at 24-bit precision at context creation,
+  `CK3dEntity::GetOrientation` normalising with the 2002 CK2_3D's x87 code, the read-only contact observers. They
+  define that backend; no alternative has a basis.
+- **The game side of plain SimTool** (`VX_X87_GAME` in VxMath, CK2_3D and TT_Toolbox, the boot hotfixes, the null
+  managers): the pinned SimTool itself, the reference the host is gated against (GATE A).
+- **Drawing** (the render build, render-spike): `Render()` turns target cameras; since protocol 3 no trace field reads
+  the turned orientation (9.3). It is a property of the render mode, not of a record.
+- **Not implemented**: the 2002 `Logics.dll` Test with an unconnected operand (section 7: retail's value is unknown) and
+  the 19 other callers of `Vx3DMatrixFromRotation` (section 7: not compared with the 2002 binaries). Neither has a
+  measured retail value to switch to.

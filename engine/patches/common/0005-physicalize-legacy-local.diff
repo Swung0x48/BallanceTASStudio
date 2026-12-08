@@ -1,0 +1,41 @@
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/Physicalize.cpp b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/Physicalize.cpp
+index ecd2f3c..0091662 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/Physicalize.cpp
++++ b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/Behaviors/Physicalize.cpp
+@@ -84,6 +84,18 @@ CKERROR CreatePhysicalizeProto(CKBehaviorPrototype **pproto)
+ #define COLLISION_SURFACE 10
+ #define CONVEX 11
+ 
++// Ballance TAS Studio (docs/engine.md 8.5, 9.5): the paper ball's Physicalize in Gameplay_Ingame keeps the old layout,
++// whose local 2 is a 12-byte vector (Shift Mass Center); a full copy into the int writes 8 bytes past it. Take the
++// value's first bytes only, as the x86 build makes the 2002 physics_RT.dll do.
++static void GetConcaveCount(CKBehavior *beh, int *count)
++{
++    CKParameterLocal *local = beh->GetLocalParameter(2);
++    if (local && local->GetDataSize() > (int)sizeof(int))
++        memcpy(count, local->GetReadDataPtr(FALSE), sizeof(int));
++    else
++        beh->GetLocalParameterValue(2, count);
++}
++
+ int Physicalize(const CKBehaviorContext &behcontext)
+ {
+     CKBehavior *beh = behcontext.Behavior;
+@@ -158,7 +170,7 @@ int Physicalize(const CKBehaviorContext &behcontext)
+             ballCount = 0;
+ 
+         int concaveCount = 0;
+-        beh->GetLocalParameterValue(2, &concaveCount);
++        GetConcaveCount(beh, &concaveCount);
+         if (concaveCount < 0)
+             concaveCount = 0;
+ 
+@@ -321,7 +333,7 @@ CKERROR PhysicalizeCallBack(const CKBehaviorContext &behcontext)
+         }
+ 
+         int concaveCount = 0;
+-        beh->GetLocalParameterValue(2, &concaveCount);
++        GetConcaveCount(beh, &concaveCount);
+         for (int k = 0; k < concaveCount; ++k)
+         {
+             snprintf(buffer, sizeof(buffer), "concave %d", k + 1);

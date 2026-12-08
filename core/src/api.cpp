@@ -1,0 +1,861 @@
+// The C boundary: argument checks, exceptions to status codes, views into core-owned memory.
+#include "common.hpp"
+#include "compare.hpp"
+#include "map.hpp"
+#include "project.hpp"
+#include "session.hpp"
+#include "settings.hpp"
+#include "tas.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+using namespace bts;
+
+struct bts_project {
+    std::unique_ptr<Project> p;
+    mutable std::string path_text;  // bts_project_path (replaced only when the path changes)
+};
+
+namespace {
+
+// Copies an options struct of any size the caller knows (struct_size) into a zeroed struct of ours.
+template <class T>
+T options(const T* in) {
+    T out{};
+    if (in) {
+        if (in->struct_size < sizeof(uint32_t)) fail(BTS_E_ARG, "options struct_size is not set");
+        std::memcpy(&out, in, std::min<size_t>(in->struct_size, sizeof(T)));
+    }
+    out.struct_size = sizeof(T);
+    return out;
+}
+
+void need(const void* p, const char* what) {
+    if (!p) fail(BTS_E_ARG, std::string(what) + " is null");
+}
+
+Project& proj(bts_project* p) {
+    need(p, "project");
+    return *p->p;
+}
+const Project& proj(const bts_project* p) {
+    need(p, "project");
+    return *p->p;
+}
+
+std::string str(const char* s) { return s ? s : ""; }
+
+}  // namespace
+
+extern "C" {
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Library and settings
+
+BTS_API uint32_t bts_api_version(void) { return BTS_API_VERSION; }
+BTS_API const char* bts_last_error(void) { return last_error_text(); }
+
+BTS_API const char* bts_status_name(bts_status s) {
+    switch (s) {
+        case BTS_OK: return "BTS_OK";
+        case BTS_E_ARG: return "BTS_E_ARG";
+        case BTS_E_IO: return "BTS_E_IO";
+        case BTS_E_FORMAT: return "BTS_E_FORMAT";
+        case BTS_E_ENGINE: return "BTS_E_ENGINE";
+        case BTS_E_CANCELLED: return "BTS_E_CANCELLED";
+        case BTS_E_BUSY: return "BTS_E_BUSY";
+        case BTS_E_NOT_FOUND: return "BTS_E_NOT_FOUND";
+        case BTS_E_NOT_READY: return "BTS_E_NOT_READY";
+        case BTS_E_RANGE: return "BTS_E_RANGE";
+        case BTS_E_RATE_MISMATCH: return "BTS_E_RATE_MISMATCH";
+        case BTS_E_NOTHING: return "BTS_E_NOTHING";
+        case BTS_E_TIMEOUT: return "BTS_E_TIMEOUT";
+        default: return "BTS_E_UNKNOWN";
+    }
+}
+
+BTS_API bts_status bts_init(const bts_init_options* o) {
+    return guard([&] {
+        auto opt = options(o);
+        std::lock_guard lock(settings_mutex());
+        load_user_settings(opt.config_dir ? path_from_utf8(opt.config_dir) : platform_config_dir());
+    });
+}
+
+BTS_API const char* bts_config_dir(void) {
+    std::lock_guard lock(settings_mutex());
+    thread_local std::string s;
+    s.clear();
+    guard([&] { s = path_to_utf8(user_config_dir()); });
+    return s.c_str();
+}
+
+BTS_API const char* bts_settings_path(void) {
+    std::lock_guard lock(settings_mutex());
+    thread_local std::string s;
+    s.clear();
+    guard([&] { s = path_to_utf8(user_settings().file); });  // "" when the file does not parse
+    return s.c_str();
+}
+
+BTS_API bts_status bts_settings_get(const char* key, const char** value) {
+    return guard([&] {
+        need(key, "key"), need(value, "value");
+        std::lock_guard lock(settings_mutex());
+        auto& v = user_settings().values;
+        auto it = v.find(key);
+        *value = it == v.end() ? nullptr : it->second.c_str();
+    });
+}
+
+BTS_API bts_status bts_settings_set(const char* key, const char* value) {
+    return guard([&] {
+        need(key, "key");
+        if (!UserSettings::known(key)) fail(BTS_E_ARG, std::string("unknown setting ") + key);
+        std::lock_guard lock(settings_mutex());
+        if (value)
+            user_settings().values[key] = value;
+        else
+            user_settings().values.erase(key);
+    });
+}
+
+BTS_API bts_status bts_settings_save(void) {
+    return guard([&] {
+        std::lock_guard lock(settings_mutex());
+        user_settings().save();
+    });
+}
+
+BTS_API bts_status bts_settings_at(int32_t index, const char** key, const char** value) {
+    return guard([&] {
+        need(key, "key"), need(value, "value");
+        std::lock_guard lock(settings_mutex());
+        auto& v = user_settings().values;
+        if (index < 0 || index >= static_cast<int32_t>(v.size())) fail(BTS_E_NOT_FOUND, "no such setting index");
+        auto it = std::next(v.begin(), index);
+        *key = it->first.c_str();
+        *value = it->second.c_str();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Projects and records
+
+BTS_API bts_status bts_project_new(bts_project** out) {
+    return guard([&] {
+        need(out, "out");
+        *out = new bts_project{std::make_unique<Project>(), {}};
+    });
+}
+
+BTS_API bts_status bts_project_open(const char* path, bts_project** out) {
+    return guard([&] {
+        need(path, "path"), need(out, "out");
+        *out = new bts_project{Project::open(path_from_utf8(path)), {}};
+    });
+}
+
+BTS_API bts_status bts_project_save(bts_project* p, const char* path) {
+    return guard([&] {
+        fs::path target = path ? path_from_utf8(path) : fs::path();
+        proj(p).save(path ? &target : nullptr);
+    });
+}
+
+BTS_API void bts_project_close(bts_project* p) { delete p; }
+
+BTS_API const char* bts_project_path(const bts_project* p) {
+    if (!p) return "";
+    if (std::string s = path_to_utf8(p->p->path); s != p->path_text) p->path_text = s;
+    return p->path_text.c_str();
+}
+
+BTS_API int32_t bts_project_dirty(const bts_project* p) {
+    if (!p) return 0;
+    bool any = p->p->dirty;
+    for (const auto& r : p->p->records) any = any || r->modified;
+    return any;
+}
+
+BTS_API bts_status bts_project_get_setting(const bts_project* p, const char* key, const char** value) {
+    return guard([&] {
+        need(key, "key"), need(value, "value");
+        const auto& s = proj(p).settings;
+        auto it = s.find(key);
+        *value = it == s.end() ? nullptr : it->second.c_str();
+    });
+}
+
+BTS_API bts_status bts_project_set_setting(bts_project* p, const char* key, const char* value) {
+    return guard([&] {
+        need(key, "key");
+        proj(p).set_setting(key, value);
+    });
+}
+
+BTS_API bts_status bts_record_import_tas(bts_project* p, const char* tas_path, int32_t level, bts_record_id* out) {
+    return guard([&] {
+        need(tas_path, "tas_path");
+        fs::path path = fs::absolute(path_from_utf8(tas_path));
+        auto bytes = read_file(path);
+        auto frames = tas_decode(bytes.data(), bytes.size());
+        Project& pr = proj(p);
+        bool shared = pr.tas_user(path) != nullptr;
+        Record& r = pr.add_record(path_to_utf8(path.stem()), level, std::move(frames));
+        // Two records never share a .tas: a file another record uses is not this one's; it gets a path on save.
+        if (shared)
+            r.modified = true;
+        else
+            r.tas_path = path;
+        if (out) *out = r.id;
+    });
+}
+
+BTS_API bts_status bts_record_import_raw(bts_project* p, const char* raw_path, int32_t level, bts_record_id* out) {
+    return guard([&] {
+        need(raw_path, "raw_path");
+        fs::path path = fs::absolute(path_from_utf8(raw_path));
+        auto bytes = read_file(path);
+        Record& r = proj(p).add_record(path_to_utf8(path.stem()), level, raw_decode(bytes.data(), bytes.size()));
+        // The frames are saved as a .tas beside the project, never back into the raw file.
+        r.modified = true;
+        if (out) *out = r.id;
+    });
+}
+
+BTS_API bts_status bts_record_create(bts_project* p, const char* name, int32_t level, int64_t frame_count, double rate,
+                                     bts_record_id* out) {
+    return guard([&] {
+        if (frame_count < 0) fail(BTS_E_ARG, "frame_count must be >= 0");
+        if (frame_count > kMaxFrames) fail(BTS_E_RANGE, "a .tas holds at most " + std::to_string(kMaxFrames) + " frames");
+        float delta = rate_delta(rate);
+        Record& r = proj(p).add_record(str(name), level, std::vector<bts_frame>(size_t(frame_count), bts_frame{delta, 0}));
+        r.modified = true;
+        if (out) *out = r.id;
+    });
+}
+
+BTS_API bts_status bts_record_remove(bts_project* p, bts_record_id record) {
+    return guard([&] { proj(p).remove_record(record); });
+}
+
+BTS_API bts_status bts_record_export_tas(bts_project* p, bts_record_id record, const char* tas_path) {
+    return guard([&] {
+        need(tas_path, "tas_path");
+        const Project& pr = proj(p);
+        // Another record's file would be overwritten here and lose that record's frames on its next save.
+        if (const Record* o = pr.tas_user(fs::absolute(path_from_utf8(tas_path)), &pr.record(record)))
+            fail(BTS_E_ARG, "record " + o->name + " uses " + std::string(tas_path));
+        auto bytes = tas_encode(pr.record(record).frames);
+        write_file(path_from_utf8(tas_path), bytes.data(), bytes.size());
+    });
+}
+
+BTS_API bts_status bts_record_export_raw(bts_project* p, bts_record_id record, const char* raw_path) {
+    return guard([&] {
+        need(raw_path, "raw_path");
+        const auto& f = proj(p).record(record).frames;
+        write_file(path_from_utf8(raw_path), f.data(), f.size() * sizeof(bts_frame));
+    });
+}
+
+BTS_API int32_t bts_project_record_count(const bts_project* p) {
+    return p ? static_cast<int32_t>(p->p->records.size()) : 0;
+}
+
+BTS_API bts_record_id bts_project_record_at(const bts_project* p, int32_t index) {
+    if (!p || index < 0 || index >= static_cast<int32_t>(p->p->records.size())) return 0;
+    return p->p->records[size_t(index)]->id;
+}
+
+BTS_API bts_status bts_record_find(const bts_project* p, const char* name, bts_record_id* out) {
+    return guard([&] {
+        need(name, "name"), need(out, "out");
+        Record* r = const_cast<Project&>(proj(p)).find(name);
+        if (!r) fail(BTS_E_NOT_FOUND, std::string("no record named ") + name);
+        *out = r->id;
+    });
+}
+
+BTS_API bts_status bts_record_info_get(const bts_project* p, bts_record_id record, bts_record_info* out) {
+    return guard([&] {
+        need(out, "out");
+        const Record& r = proj(p).record(record);
+        if (std::string s = path_to_utf8(r.tas_path); s != r.tas_text) r.tas_text = s;
+        out->id = r.id;
+        out->name = r.name.c_str();
+        out->level = r.level;
+        out->tas_path = r.tas_text.c_str();
+        out->colour = r.colour;
+        out->ball_order = r.ball_order.empty() ? "ckid" : r.ball_order.c_str();
+        out->notes = r.notes.c_str();
+        out->frames = static_cast<int64_t>(r.frames.size());
+        out->version = r.version;
+        out->game_time_ms = r.game_time_ms();
+        uint32_t unknown = 0;
+        for (const auto& f : r.frames) unknown |= f.keys & ~uint32_t{BTS_KEYS_EDITABLE};
+        out->unknown_keys = unknown;
+        out->modified = r.modified;
+    });
+}
+
+BTS_API bts_status bts_record_set(bts_project* p, bts_record_id record, const char* key, const char* value) {
+    return guard([&] {
+        need(key, "key"), need(value, "value");
+        Project& pr = proj(p);
+        Record& r = pr.record(record);
+        std::string k = key, v = value;
+        if (k == "name") {
+            pr.rename_record(r, v);
+        } else if (k == "level") {
+            bool digits = !v.empty() && v.size() <= 2 &&
+                          std::all_of(v.begin(), v.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
+            long level = digits ? std::strtol(v.c_str(), nullptr, 10) : -1;
+            if (level < 0 || level > 13)
+                fail(BTS_E_ARG, "level must be a number 1..13 (0 = unknown), not \"" + v + "\"");
+            pr.set_props(r, static_cast<int32_t>(level), r.colour, r.ball_order, "level");
+        } else if (k == "colour") {
+            uint32_t colour = 0;
+            if (!colour_from_string(v, &colour)) fail(BTS_E_ARG, "colour must be #rrggbb");
+            pr.set_props(r, r.level, colour, r.ball_order, "colour");
+        } else if (k == "ball_order") {
+            pr.set_props(r, r.level, r.colour, v, "ball order");
+        } else if (k == "notes") {
+            r.notes = v;
+        } else if (k == "tas") {
+            fs::path tas = v.empty() ? fs::path() : fs::absolute(path_from_utf8(v));
+            if (const Record* o = tas.empty() ? nullptr : pr.tas_user(tas, &r))
+                fail(BTS_E_ARG, "record " + o->name + " already uses " + v);
+            r.tas_path = tas;
+            r.modified = true;
+        } else {
+            fail(BTS_E_ARG, "unknown record property " + k);
+        }
+        pr.dirty = true;
+    });
+}
+
+BTS_API int32_t bts_quirk_count(void) { return static_cast<int32_t>(bts::quirk_table().size()); }
+
+BTS_API bts_status bts_quirk_at(int32_t index, bts_quirk_info* out) {
+    return guard([&] {
+        need(out, "out");
+        if (index < 0 || index >= bts_quirk_count()) fail(BTS_E_NOT_FOUND, "no such quirk index");
+        *out = bts::quirk_table()[size_t(index)].info;
+    });
+}
+
+BTS_API bts_status bts_record_quirk_get(const bts_project* p, bts_record_id record, const char* id, int32_t* value) {
+    return guard([&] {
+        need(id, "id"), need(value, "value");
+        const Record& r = proj(p).record(record);
+        const bts::QuirkDef* q = bts::find_quirk(id);
+        if (!q) fail(BTS_E_ARG, std::string("unknown quirk ") + id);
+        *value = q->field ? r.quirks.*q->field : 1;
+    });
+}
+
+BTS_API bts_status bts_record_quirk_set(bts_project* p, bts_record_id record, const char* id, int32_t value) {
+    return guard([&] {
+        need(id, "id");
+        proj(p).set_quirk(record, id, value);
+    });
+}
+
+BTS_API bts_status bts_record_frames(const bts_project* p, bts_record_id record, const bts_frame** frames,
+                                     int64_t* count) {
+    return guard([&] {
+        need(frames, "frames"), need(count, "count");
+        const Record& r = proj(p).record(record);
+        *frames = r.frames.data();
+        *count = static_cast<int64_t>(r.frames.size());
+    });
+}
+
+BTS_API bts_status bts_record_clips(const bts_project* p, bts_record_id record, int32_t key, const bts_clip** clips,
+                                    int64_t* count) {
+    return guard([&] {
+        need(clips, "clips"), need(count, "count");
+        if (key < 0 || key > 31) fail(BTS_E_ARG, "key must be a bit index 0..31");
+        const Record& r = proj(p).record(record);
+        r.build_tracks();
+        *clips = r.clips[size_t(key)].data();
+        *count = static_cast<int64_t>(r.clips[size_t(key)].size());
+    });
+}
+
+BTS_API bts_status bts_record_rate_runs(const bts_project* p, bts_record_id record, const bts_rate_run** runs,
+                                        int64_t* count) {
+    return guard([&] {
+        need(runs, "runs"), need(count, "count");
+        const Record& r = proj(p).record(record);
+        r.build_tracks();
+        *runs = r.rate_runs.data();
+        *count = static_cast<int64_t>(r.rate_runs.size());
+    });
+}
+
+BTS_API float bts_rate_delta(double rate) { return static_cast<float>(1000.0 / rate); }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Editing
+
+BTS_API bts_status bts_edit_begin(bts_project* p, const char* label) {
+    return guard([&] { proj(p).begin(str(label)); });
+}
+BTS_API bts_status bts_edit_end(bts_project* p) {
+    return guard([&] { proj(p).end(); });
+}
+BTS_API bts_status bts_edit_abort(bts_project* p) {
+    return guard([&] { proj(p).abort(); });
+}
+BTS_API bts_status bts_edit_set_keys(bts_project* p, bts_record_id r, int64_t first, int64_t count, uint32_t mask,
+                                     uint32_t value) {
+    return guard([&] { proj(p).set_keys(r, first, count, mask, value); });
+}
+BTS_API bts_status bts_edit_set_frames(bts_project* p, bts_record_id r, int64_t first, int64_t count,
+                                       const bts_frame* src) {
+    return guard([&] { proj(p).set_frames(r, first, count, src); });
+}
+BTS_API bts_status bts_edit_insert_frames(bts_project* p, bts_record_id r, int64_t at, int64_t count,
+                                          const bts_frame* src) {
+    return guard([&] { proj(p).insert_frames(r, at, count, src); });
+}
+BTS_API bts_status bts_edit_delete_frames(bts_project* p, bts_record_id r, int64_t first, int64_t count) {
+    return guard([&] { proj(p).delete_frames(r, first, count); });
+}
+BTS_API bts_status bts_edit_move_run(bts_project* p, bts_record_id r, int32_t key, int64_t run_start, int64_t delta,
+                                     int32_t mode) {
+    return guard([&] { proj(p).move_run(r, key, run_start, delta, mode); });
+}
+BTS_API bts_status bts_edit_move_edge(bts_project* p, bts_record_id r, int32_t key, int64_t edge, int64_t delta,
+                                      int32_t mode) {
+    return guard([&] { proj(p).move_edge(r, key, edge, delta, mode); });
+}
+BTS_API bts_status bts_edit_set_rate(bts_project* p, bts_record_id r, int64_t first, int64_t count, double rate,
+                                     int32_t mode, bts_rate_report* report) {
+    return guard([&] { proj(p).set_rate(r, first, count, rate, mode, report); });
+}
+BTS_API bts_status bts_edit_rate_report(const bts_project* p, bts_record_id r, int64_t first, int64_t count, double rate,
+                                        int32_t mode, bts_rate_report* report) {
+    return guard([&] {
+        need(report, "report");
+        proj(p).rate_report(r, first, count, rate, mode, report);
+    });
+}
+BTS_API bts_status bts_edit_copy(bts_project* p, bts_record_id r, int64_t first, int64_t count, uint32_t tracks) {
+    return guard([&] { proj(p).copy(r, first, count, tracks); });
+}
+BTS_API bts_status bts_edit_cut(bts_project* p, bts_record_id r, int64_t first, int64_t count, uint32_t tracks) {
+    return guard([&] { proj(p).cut(r, first, count, tracks); });
+}
+BTS_API bts_status bts_edit_paste(bts_project* p, bts_record_id r, int64_t at, int32_t mode, int32_t rate_mode,
+                                  bts_rate_report* report) {
+    return guard([&] { proj(p).paste(r, at, mode, rate_mode, report); });
+}
+BTS_API bts_status bts_clipboard_info(const bts_project* p, int64_t* frames, uint32_t* tracks, float* delta_ms) {
+    return guard([&] {
+        const Project& pr = proj(p);
+        if (frames) *frames = static_cast<int64_t>(pr.clipboard.size());
+        if (tracks) *tracks = pr.clipboard_tracks;
+        if (delta_ms) *delta_ms = pr.clipboard.empty() ? 0.f : pr.clipboard[0].delta_ms;
+    });
+}
+BTS_API bts_status bts_edit_merge_last(bts_project* p, const char* label) {
+    return guard([&] { proj(p).merge_last(str(label)); });
+}
+BTS_API bts_status bts_edit_undo(bts_project* p) {
+    return guard([&] { proj(p).undo(); });
+}
+BTS_API bts_status bts_edit_redo(bts_project* p) {
+    return guard([&] { proj(p).redo(); });
+}
+BTS_API bts_status bts_edit_history(const bts_project* p, int32_t* undo_steps, int32_t* redo_steps,
+                                    const char** undo_label, const char** redo_label) {
+    return guard([&] {
+        const Project& pr = proj(p);
+        if (undo_steps) *undo_steps = static_cast<int32_t>(pr.undo_stack.size());
+        if (redo_steps) *redo_steps = static_cast<int32_t>(pr.redo_stack.size());
+        if (undo_label) *undo_label = pr.undo_stack.empty() ? "" : pr.undo_stack.back().label.c_str();
+        if (redo_label) *redo_label = pr.redo_stack.empty() ? "" : pr.redo_stack.back().label.c_str();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Markers, map marks, colour rules
+
+BTS_API bts_status bts_marker_add(bts_project* p, bts_record_id r, int64_t frame, const char* name, uint32_t colour,
+                                  int32_t* id_out) {
+    return guard([&] {
+        int32_t id = proj(p).marker_add(r, frame, str(name), colour);
+        if (id_out) *id_out = id;
+    });
+}
+BTS_API bts_status bts_marker_remove(bts_project* p, int32_t id) {
+    return guard([&] { proj(p).marker_remove(id); });
+}
+BTS_API bts_status bts_marker_update(bts_project* p, int32_t id, int64_t frame, const char* name, uint32_t colour) {
+    return guard([&] { proj(p).marker_update(id, frame, name, colour); });
+}
+BTS_API bts_status bts_marker_list(const bts_project* p, bts_record_id record, const bts_marker** markers,
+                                   int32_t* count) {
+    return guard([&] {
+        need(markers, "markers"), need(count, "count");
+        const Project& pr = proj(p);
+        auto& view = pr.marker_view;
+        view.clear();
+        for (const auto& m : pr.markers)
+            if (!record || m.record == record) view.push_back({m.id, m.record, m.frame, m.name.c_str(), m.colour, 0});
+        std::stable_sort(view.begin(), view.end(), [](const bts_marker& a, const bts_marker& b) { return a.frame < b.frame; });
+        *markers = view.data();
+        *count = static_cast<int32_t>(view.size());
+    });
+}
+
+BTS_API bts_status bts_map_mark_add(bts_project* p, int32_t level, const float pos[3], const char* name,
+                                    const char* kind, int32_t* id_out) {
+    return guard([&] {
+        need(pos, "pos");
+        int32_t id = proj(p).map_mark_add(level, pos, str(name), str(kind));
+        if (id_out) *id_out = id;
+    });
+}
+BTS_API bts_status bts_map_mark_remove(bts_project* p, int32_t id) {
+    return guard([&] { proj(p).map_mark_remove(id); });
+}
+BTS_API bts_status bts_map_mark_list(const bts_project* p, int32_t level, const bts_map_mark** marks, int32_t* count) {
+    return guard([&] {
+        need(marks, "marks"), need(count, "count");
+        const Project& pr = proj(p);
+        auto& view = pr.map_mark_view;
+        view.clear();
+        for (const auto& m : pr.map_marks)
+            if (!level || m.level == level)
+                view.push_back({m.id, m.level, {m.pos[0], m.pos[1], m.pos[2]}, 0, m.name.c_str(), m.kind.c_str()});
+        *marks = view.data();
+        *count = static_cast<int32_t>(view.size());
+    });
+}
+
+BTS_API bts_status bts_colour_rule_set(bts_project* p, const char* channel, const char* palette, double lo, double hi) {
+    return guard([&] {
+        need(channel, "channel");
+        if (!find_channel(channel)) fail(BTS_E_NOT_FOUND, std::string("no channel ") + channel);
+        Project& pr = proj(p);
+        std::erase_if(pr.colour_rules, [&](const ColourRule& c) { return c.channel == channel; });
+        pr.colour_rules.push_back({channel, palette ? palette : "viridis", lo, hi});
+        pr.dirty = true;
+    });
+}
+BTS_API bts_status bts_colour_rule_remove(bts_project* p, const char* channel) {
+    return guard([&] {
+        need(channel, "channel");
+        Project& pr = proj(p);
+        if (!std::erase_if(pr.colour_rules, [&](const ColourRule& c) { return c.channel == channel; }))
+            fail(BTS_E_NOT_FOUND, std::string("no colour rule for ") + channel);
+        pr.dirty = true;
+    });
+}
+BTS_API bts_status bts_colour_rule_list(const bts_project* p, const bts_colour_rule** rules, int32_t* count) {
+    return guard([&] {
+        need(rules, "rules"), need(count, "count");
+        const Project& pr = proj(p);
+        auto& view = pr.colour_rule_view;
+        view.clear();
+        for (const auto& c : pr.colour_rules) view.push_back({c.channel.c_str(), c.palette.c_str(), c.lo, c.hi});
+        *rules = view.data();
+        *count = static_cast<int32_t>(view.size());
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Sessions
+
+BTS_API bts_status bts_session_open(bts_project* p, const bts_session_options* o, bts_session** out) {
+    return guard([&] {
+        need(out, "out");
+        Project& pr = proj(p);
+        auto opt = options(o);
+        EngineSpec spec;
+        const char* backend = opt.backend == BTS_BACKEND_PHYS2002 ? "phys2002" : "x87soft";
+        if (opt.backend != BTS_BACKEND_X87SOFT && opt.backend != BTS_BACKEND_PHYS2002) fail(BTS_E_ARG, "unknown backend");
+        spec.backend_flag = opt.backend == BTS_BACKEND_PHYS2002 ? BTS_ENGINE_PHYS2002 : BTS_ENGINE_X87_SOFT;
+        int pool;
+        {
+            std::lock_guard lock(settings_mutex());
+            const UserSettings& us = user_settings();
+            std::string exe = opt.engine_path ? opt.engine_path : us.get(std::string("engine.") + backend);
+            if (exe.empty()) fail(BTS_E_ARG, std::string("no engine configured for ") + backend + " (setting engine." + backend + ")");
+            // Absolute: the engine runs in its own scratch directory, where a relative path would point elsewhere.
+            spec.exe = fs::absolute(path_from_utf8(exe));
+            std::string root = opt.game_root ? opt.game_root : us.get(std::string("game_root.") + backend);
+            spec.game_root = root.empty() ? fs::path() : fs::absolute(path_from_utf8(root));
+            std::string scratch = opt.scratch_dir ? opt.scratch_dir : us.get("scratch_dir");
+            spec.scratch_dir = fs::absolute(scratch.empty() ? fs::temp_directory_path() / "btstudio" : path_from_utf8(scratch));
+            pool = opt.pool_size > 0 ? opt.pool_size : std::atoi(us.get("pool_size", "0").c_str());
+        }
+        if (pool <= 0) pool = os::default_pool_size();
+        for (int32_t i = 0; i < opt.engine_arg_count; ++i) spec.extra_args.push_back(str(opt.engine_args[i]));
+        if (opt.load_timeout_ms > 0) spec.load_timeout_ms = opt.load_timeout_ms;
+        if (opt.stall_timeout_ms > 0) spec.stall_timeout_ms = opt.stall_timeout_ms;
+        std::error_code ec;
+        fs::create_directories(spec.scratch_dir, ec);
+        *out = new bts_session(&pr, spec, pool, opt.spare >= 0, opt.debounce_ms > 0 ? opt.debounce_ms : 30);
+    });
+}
+
+BTS_API void bts_session_close(bts_session* s) { delete s; }
+
+BTS_API bts_status bts_session_simulate(bts_session* s, bts_record_id record, int32_t priority, uint32_t flags) {
+    return guard([&] {
+        need(s, "session");
+        s->simulate(record, priority, flags);
+    });
+}
+BTS_API bts_status bts_session_cancel(bts_session* s, bts_record_id record) {
+    return guard([&] {
+        need(s, "session");
+        s->cancel(record);
+    });
+}
+BTS_API bts_status bts_session_poll(bts_session* s, bts_notice* out, int32_t max, int32_t* count) {
+    return guard([&] {
+        need(s, "session"), need(count, "count");
+        if (max > 0) need(out, "out");
+        s->poll(out, std::max(max, 0), count);
+    });
+}
+BTS_API bts_status bts_session_wait(bts_session* s, int32_t timeout_ms) {
+    if (!s) return BTS_E_ARG;
+    bts_status st = s->wait(std::max(timeout_ms, 0));
+    if (st == BTS_E_TIMEOUT) set_last_error("timeout");
+    return st;
+}
+BTS_API int32_t bts_session_busy(bts_session* s) { return s && s->busy(); }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Traces
+
+BTS_API bts_status bts_trace_get(bts_session* s, bts_record_id record, bts_trace** out) {
+    return guard([&] {
+        need(s, "session"), need(out, "out");
+        *out = s->trace(record);
+    });
+}
+
+BTS_API bts_status bts_trace_create(int32_t level, const bts_trace_record* records, int64_t count,
+                                    const bts_level* level_data, bts_trace** out) {
+    return guard([&] {
+        need(out, "out");
+        if (count < 0 || (count && !records)) fail(BTS_E_ARG, "no records");
+        auto t = std::make_unique<bts_trace>();
+        t->standalone = true;
+        t->level = level;
+        t->level_data = level_data;
+        for (int64_t i = 0; i < count; ++i) t->put(i, records[i]);
+        t->valid = count;
+        t->state = BTS_TRACE_COMPLETE;
+        *out = t.release();
+    });
+}
+
+BTS_API bts_status bts_trace_add_event(bts_trace* t, int32_t kind, int64_t frame, int32_t a, int32_t b, const char* text) {
+    return guard([&] {
+        need(t, "trace");
+        if (!t->standalone) fail(BTS_E_ARG, "only standalone traces take events");
+        bts_event ev{};
+        ev.kind = static_cast<uint32_t>(kind);
+        ev.frame = frame;
+        ev.a = a;
+        ev.b = b;
+        std::string s = str(text);
+        ev.text_length = static_cast<uint32_t>(s.size());
+        ev.size = static_cast<uint32_t>((sizeof ev + s.size() + 7) / 8 * 8);
+        t->add_event(ev, s);
+        std::stable_sort(t->events.begin(), t->events.end(),
+                         [](const auto& x, const auto& y) { return x.ev.frame < y.ev.frame; });
+    });
+}
+
+BTS_API void bts_trace_free(bts_trace* t) {
+    if (t && t->standalone) delete t;
+}
+
+BTS_API bts_status bts_trace_info_get(const bts_trace* t, bts_trace_info* out) {
+    return guard([&] {
+        need(t, "trace"), need(out, "out");
+        out->state = t->state;
+        out->level = t->level;
+        out->frames = t->count;
+        out->valid_frames = t->valid;
+        out->version = t->version;
+        out->end_reason = t->end_reason;
+        out->determinism_errors = t->determinism_errors;
+        out->first_mismatch = t->first_mismatch;
+        out->finish_frame = t->finish_frame;
+        out->sr_ms = t->sr_ms;
+        out->trace_hash = t->trace_hash;
+        out->error = t->error.c_str();
+        out->engine_build = t->engine_build.c_str();
+    });
+}
+
+BTS_API bts_status bts_trace_sr_f32(const bts_trace* t, double* ms) {
+    return guard([&] {
+        need(t, "trace"), need(ms, "ms");
+        *ms = t->sr_f32();
+        if (*ms < 0) fail(BTS_E_NOT_READY, "no finished run of the record's current version");
+    });
+}
+
+BTS_API int64_t bts_trace_frames_ready(const bts_trace* t) { return t ? t->valid : 0; }
+
+BTS_API bts_status bts_trace_frame(const bts_trace* t, int64_t index, bts_trace_record* out) {
+    return guard([&] {
+        need(t, "trace"), need(out, "out");
+        if (index < 0 || index >= t->count) fail(BTS_E_RANGE, "frame outside the trace");
+        t->get(index, out);
+    });
+}
+
+BTS_API int32_t bts_channel_count(void) { return static_cast<int32_t>(channels().size()); }
+
+BTS_API bts_status bts_channel_at(int32_t index, bts_channel_info* out) {
+    return guard([&] {
+        need(out, "out");
+        if (index < 0 || index >= bts_channel_count()) fail(BTS_E_NOT_FOUND, "no such channel index");
+        const ChannelDesc& c = channels()[size_t(index)];
+        *out = {c.name.c_str(), c.unit.c_str(), c.description.c_str(), c.derived, 0};
+    });
+}
+
+BTS_API bts_status bts_trace_channel(const bts_trace* t, const char* channel, int64_t first, int64_t count, double* out) {
+    return guard([&] {
+        need(t, "trace"), need(channel, "channel");
+        if (count) need(out, "out");
+        t->channel(channel, first, count, out);
+    });
+}
+
+BTS_API int64_t bts_trace_event_count(const bts_trace* t) { return t ? t->event_count() : 0; }
+
+BTS_API bts_status bts_trace_event(const bts_trace* t, int64_t index, bts_event_info* out) {
+    return guard([&] {
+        need(t, "trace"), need(out, "out");
+        if (index < 0 || index >= t->event_count()) fail(BTS_E_RANGE, "no such event");
+        bool stale = false;
+        const auto& e = t->event_at(index, &stale);
+        *out = {static_cast<int32_t>(e.ev.kind), stale, e.ev.frame, e.ev.a, e.ev.b, e.text.c_str()};
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Levels
+
+BTS_API bts_status bts_level_get(bts_session* s, int32_t level, const bts_level** out) {
+    return guard([&] {
+        need(s, "session"), need(out, "out");
+        *out = s->level(level);
+        if (!*out) fail(BTS_E_NOT_READY, "level " + std::to_string(level) + " has not been exported yet");
+    });
+}
+BTS_API bts_status bts_level_parse(const void* data, size_t size, bts_level** out) {
+    return guard([&] {
+        need(data, "data"), need(out, "out");
+        *out = parse_level(static_cast<const uint8_t*>(data), size).release();
+    });
+}
+BTS_API void bts_level_free(bts_level* l) { delete l; }
+
+BTS_API bts_status bts_level_info_get(const bts_level* l, bts_level_info* out) {
+    return guard([&] {
+        need(l, "level"), need(out, "out");
+        out->level = l->level;
+        out->name_count = static_cast<uint32_t>(l->names.size());
+        out->object_count = static_cast<uint32_t>(l->objects.size());
+        out->mesh_count = static_cast<uint32_t>(l->meshes.size());
+        std::memcpy(out->bbox_min, l->bbox_min, sizeof out->bbox_min);
+        std::memcpy(out->bbox_max, l->bbox_max, sizeof out->bbox_max);
+    });
+}
+BTS_API const char* bts_level_name(const bts_level* l, uint32_t index) {
+    return l && index < l->names.size() ? l->names[index].c_str() : nullptr;
+}
+BTS_API bts_status bts_level_object_at(const bts_level* l, uint32_t index, bts_level_object* out) {
+    return guard([&] {
+        need(l, "level"), need(out, "out");
+        if (index >= l->objects.size()) fail(BTS_E_RANGE, "no such object");
+        *out = l->objects[index];
+    });
+}
+BTS_API bts_status bts_level_mesh_at(const bts_level* l, uint32_t index, bts_mesh_view* out) {
+    return guard([&] {
+        need(l, "level"), need(out, "out");
+        if (index >= l->meshes.size()) fail(BTS_E_RANGE, "no such mesh");
+        const auto& m = l->meshes[index];
+        *out = {m.header, m.vertices.data(), m.triangles.data()};
+    });
+}
+BTS_API bts_status bts_level_floor_y(const bts_level* l, double x, double y, double z, double* out) {
+    return guard([&] {
+        need(l, "level"), need(out, "out");
+        *out = l->floor_y(x, y, z);
+        if (std::isnan(*out)) fail(BTS_E_NOT_FOUND, "no floor below the point");
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Comparison and map
+
+BTS_API bts_status bts_compare(const bts_trace* reference, const bts_trace* other, const bts_compare_options* o,
+                               bts_comparison** out) {
+    return guard([&] {
+        need(reference, "reference"), need(other, "other"), need(out, "out");
+        auto opt = options(o);
+        if (opt.marker_count && !opt.marker_frames) fail(BTS_E_ARG, "marker_frames is null");
+        *out = compare_traces(*reference, *other, opt).release();
+    });
+}
+BTS_API void bts_comparison_free(bts_comparison* c) { delete c; }
+
+BTS_API bts_status bts_comparison_curve(const bts_comparison* c, bts_compare_curve* out) {
+    return guard([&] {
+        need(c, "comparison"), need(out, "out");
+        *out = {static_cast<int64_t>(c->frame.size()), c->frame.data(), c->s.data(), c->time.data(), c->dt.data(),
+                c->lateral.data(), c->speed_diff.data(), c->gap.data(), c->diverged.data()};
+    });
+}
+BTS_API bts_status bts_comparison_splits(const bts_comparison* c, const bts_split** splits, int32_t* count) {
+    return guard([&] {
+        need(c, "comparison"), need(splits, "splits"), need(count, "count");
+        *splits = c->splits.data();
+        *count = static_cast<int32_t>(c->splits.size());
+    });
+}
+
+BTS_API bts_status bts_map_render(const bts_level* level, const bts_map_route* routes, int32_t route_count,
+                                  const bts_map_options* o, const uint8_t** rgba, int32_t* width, int32_t* height,
+                                  double* pixel_size) {
+    return guard([&] {
+        need(rgba, "rgba"), need(width, "width"), need(height, "height");
+        if (route_count < 0 || (route_count && !routes)) fail(BTS_E_ARG, "no routes");
+        *rgba = render_map(level, routes, route_count, options(o), width, height, pixel_size).data();
+    });
+}
+
+BTS_API bts_status bts_map_render_png(const bts_level* level, const bts_map_route* routes, int32_t route_count,
+                                      const bts_map_options* o, const char* png_path) {
+    return guard([&] {
+        need(png_path, "png_path");
+        if (route_count < 0 || (route_count && !routes)) fail(BTS_E_ARG, "no routes");
+        int32_t w = 0, h = 0;
+        auto& rgba = render_map(level, routes, route_count, options(o), &w, &h, nullptr);
+        write_png(path_from_utf8(png_path), rgba.data(), w, h);
+    });
+}
+
+}  // extern "C"

@@ -1,0 +1,106 @@
+# Ballance TAS Studio
+
+An editor, simulator and analysis tool for *Ballance* TAS records (legacy `.tas`, as TASSupport plays them). The core
+library simulates a record headlessly with the original game's logic and physics in a few seconds per level, keeps
+every frame's game state, and turns it into traces, events, comparisons and a top-down route map. A command line and
+a GUI sit on the same C API.
+
+## Design
+
+- **One core, two front ends.** `libbtstudio` (C API, `core/`) owns records, projects, the edit model with undo, the
+  engine pool and scheduler, traces, events, level data, comparison and map rendering. The CLI `btstudio` and the GUI
+  `btstudio-gui` only call that API.
+- **Headless engines from the real game code.** An engine is BallanceMMO's SimTool, built from the pinned submodule
+  with the patches in `engine/patches/` and the Studio's host (`engine/host/`). It runs the retail game's scripts and
+  levels from your game copy. Two physics backends: x87-soft (x64, any platform) and the original 2002
+  `physics_RT.dll` (Windows x86). The core talks to engines over a small wire format (`proto/bts_proto.h`): a control
+  pipe and a shared memory block for inputs, trace records and events.
+- **Edits re-simulate.** Every edit is an undoable change; the scheduler re-runs the record from frame 0 and keeps
+  edits ahead of the playhead live. TraceHash identifies a run's ball trajectory.
+- **Accuracy quirks.** The engine's accuracy fixes (display-mode count, score-ball arithmetic, the render manager's
+  default material) are switches per record, so a record can be simulated as a given retail setup plays it.
+
+The full design is [docs/design.md](docs/design.md); section 19 lists what is built against it.
+
+## Status
+
+- **Works:** `.tas` I/O, projects, editing with undo, both engine backends, traces, events, level data, comparison,
+  maps, the CLI with a REPL, and the GUI (Timeline, Frame Inspector, Dashboard, Map, Compare, Records, Settings,
+  Accuracy, Log; English or Chinese). The x64 x87-soft and the x86 2002 engines reproduce retail's finish frame, SR
+  and ball trajectory on all 32 judged reference records and match plain SimTool on all 37
+  ([docs/engine.md](docs/engine.md) 5).
+- **In progress:** the game picture in the GUI's Game View (from the render engine flavour,
+  [docs/render-spike.md](docs/render-spike.md)).
+- **Phase 2:** savestates (today every run replays from frame 0). **Phase 3:** retail playback.
+- **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux. macOS
+  is untested.
+- **Binaries** are not released until the license of the IVP physics source in BallanceMMO is settled (see
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Build from source.
+
+Headless HS is not final: only a retail run gives the definitive HS (design §8.6).
+
+## Build
+
+The core, the CLI and the tests (CMake ≥ 3.24, a C++20 compiler, Ninja):
+
+```sh
+git submodule update --init third_party/miniz third_party/yyjson third_party/doctest
+cmake -S . -B build/x64 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo   # on Windows, from a VS x64 developer prompt
+cmake --build build/x64                                             # -> build/x64/bin/btstudio
+ctest --test-dir build/x64                                          # offline: fake engine, no game
+```
+
+The GUI is off by default (it also needs `third_party/SDL`, `third_party/imgui` and `third_party/implot`):
+
+```sh
+cmake -S . -B build/x64 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBTS_BUILD_GUI=ON
+cmake --build build/x64 --target btstudio-gui                      # -> build/x64/bin/btstudio-gui
+```
+
+The engine is built separately from the pinned BallanceMMO tree (`third_party/BallanceMMO` and its nested
+submodules, except vcpkg and GameNetworkingSockets, which it does not need). The script works on an exported copy
+and never touches the submodule; see [docs/engine.md](docs/engine.md) 1 for the toolchain and the environment
+variables:
+
+```sh
+python engine/build/build_engine.py --flavour x64soft     # x87-soft physics
+python engine/build/build_engine.py --flavour x86p2002    # Windows x86, the 2002 physics_RT.dll
+# -> runtime/engine/<flavour>/build/BallanceMMOServer/BallanceMMOSimTool.exe
+```
+
+Simulating needs a copy of the retail game (the 2004 `Player.exe` with its 2002 physics DLL and the 13 original
+levels), prepared by you; the Studio only reads it.
+
+## Run
+
+```sh
+export BTS_ENGINE=runtime/engine/x64soft/build/BallanceMMOServer/BallanceMMOSimTool.exe
+export BTS_GAME_ROOT=/path/to/your/game/copy        # or --engine / --game-root, or `btstudio settings`
+
+btstudio info run.tas
+btstudio sim run.tas --level 1                      # finish frame, SR, headless HS, TraceHash
+btstudio trace run.tas --level 1 --fields pos,speed --every 66 --csv run.csv
+btstudio edit run.tas --set-keys 1000:1100 left=1 -o run2.tas
+btstudio compare run.tas run2.tas --level 1 --splits
+btstudio map run.tas --level 1 --png run.png --colour speed
+btstudio repl --json                                # one command per line; keeps engines, traces and undo
+```
+
+The GUI opens a project or a record the same way: `btstudio-gui run.tas` (or `--engine` / `--game-root`, or the
+Settings window). View → Accuracy sets the record's accuracy quirks (the CLI's `--<quirk>` options), each change an
+undoable edit; a record with non-default quirks shows a QUIRKS badge in the toolbar and in Records.
+
+Every command takes `--json` (one object per command: `ok`, `result`, `error`). Exit codes: 0 ok, 1 failed,
+2 usage error, 3 not available yet. References: [docs/cli.md](docs/cli.md), [docs/gui.md](docs/gui.md),
+[docs/core.md](docs/core.md), [docs/engine.md](docs/engine.md), [proto/README.md](proto/README.md). Agent
+instructions for common tasks are in [skills/](skills/).
+
+## Layout
+
+`core/` the library and its C API · `cli/` btstudio · `gui/` btstudio-gui · `engine/` the engine host, patches and build script ·
+`proto/` the core–engine wire format · `tests/` offline tests and the fake engine · `skills/` agent instructions ·
+`docs/` design and reference · `third_party/` submodules · `runtime/` local data (not in git).
+
+## License
+
+BSD 3-Clause ([LICENSE](LICENSE)). Third-party components and their licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,256 @@
+// The btstudio CLI as a child process against the fake engine: every command's JSON object, the exit codes, and a
+// REPL session whose edits re-simulate and whose undo gives the first trace back.
+#include "common.hpp"
+
+#include <yyjson.h>
+
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
+
+namespace {
+
+struct Doc {
+    std::shared_ptr<yyjson_doc> doc;
+    yyjson_val* root() const { return yyjson_doc_get_root(doc.get()); }
+    yyjson_val* operator[](const char* path) const { return yyjson_ptr_get(root(), path); }
+    std::string str(const char* path) const {
+        const char* s = yyjson_get_str((*this)[path]);
+        return s ? s : "";
+    }
+    double num(const char* path) const { return yyjson_get_num((*this)[path]); }
+    bool ok() const { return yyjson_get_bool((*this)["/ok"]); }
+};
+
+struct Run {
+    int exit = -1;
+    std::vector<Doc> out;  // one JSON object per stdout line
+};
+
+std::string shell_quote(const std::string& s) {
+#ifdef _WIN32
+    return "\"" + s + "\"";
+#else
+    return "'" + s + "'";
+#endif
+}
+
+// Runs btstudio --json with the fake engine and a settings directory of its own; input (if any) goes to stdin.
+Run cli(const std::vector<std::string>& args, const std::string& input = {}) {
+    std::string cmd = shell_quote(BTS_CLI) + " --json --config-dir " + shell_quote(u8(test_dir() / "cli-config")) + " --engine " +
+                      shell_quote(BTS_FAKE_ENGINE);
+    for (const auto& a : args) cmd += " " + shell_quote(a);
+    if (!input.empty()) {
+        std::string in = u8(test_dir() / "cli-input.txt");
+        std::ofstream(in, std::ios::binary) << input;
+        cmd += " < " + shell_quote(in);
+    }
+#ifdef _WIN32
+    FILE* p = _popen(("\"" + cmd + "\"").c_str(), "rb");  // cmd /c strips the outer quotes
+#else
+    FILE* p = popen(cmd.c_str(), "r");
+#endif
+    REQUIRE(p);
+    std::string text;
+    char buf[4096];
+    for (size_t n; (n = std::fread(buf, 1, sizeof buf, p)) > 0;) text.append(buf, n);
+    Run r;
+#ifdef _WIN32
+    r.exit = _pclose(p);
+#else
+    int st = pclose(p);
+    r.exit = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#endif
+    for (size_t start = 0, end; (end = text.find('\n', start)) != std::string::npos; start = end + 1) {
+        yyjson_doc* d = yyjson_read(text.data() + start, end - start, 0);
+        REQUIRE_MESSAGE(d, text.substr(start, end - start));
+        r.out.push_back({std::shared_ptr<yyjson_doc>(d, yyjson_doc_free)});
+    }
+    return r;
+}
+
+// One JSON object and its exit code.
+Doc one(const std::vector<std::string>& args, int exit) {
+    Run r = cli(args);
+    REQUIRE(r.out.size() == 1);
+    CHECK_MESSAGE(r.exit == exit, args[0]);
+    return r.out[0];
+}
+
+// A record held from frame 10 on; LevelFinish comes when the fake ball passes z = 150.
+std::string make_tas(const char* name, double rate, uint32_t keys) {
+    bts_project* p = nullptr;
+    REQUIRE_OK(bts_project_new(&p));
+    bts_record_id r = 0;
+    REQUIRE_OK(bts_record_create(p, name, 1, 3000, rate, &r));
+    REQUIRE_OK(bts_edit_set_keys(p, r, 10, 2990, keys, keys));
+    std::string path = u8(test_dir() / (std::string(name) + ".tas"));
+    REQUIRE_OK(bts_record_export_tas(p, r, path.c_str()));
+    bts_project_close(p);
+    return path;
+}
+
+std::string hash_in_process(const std::string& tas) {
+    bts_project* p = nullptr;
+    REQUIRE_OK(bts_project_new(&p));
+    bts_record_id r = 0;
+    REQUIRE_OK(bts_record_import_tas(p, tas.c_str(), 1, &r));
+    bts_session_options o{sizeof o};
+    o.engine_path = BTS_FAKE_ENGINE;
+    o.spare = -1;
+    bts_session* s = nullptr;
+    REQUIRE_OK(bts_session_open(p, &o, &s));
+    REQUIRE_OK(bts_session_simulate(s, r, BTS_PRIORITY_EDITING, 0));
+    bts_notice n[16];
+    int32_t c = 0;
+    do {
+        bts_session_wait(s, 50);
+        REQUIRE_OK(bts_session_poll(s, n, 16, &c));
+    } while (bts_session_busy(s));
+    bts_trace* t = nullptr;
+    REQUIRE_OK(bts_trace_get(s, r, &t));
+    bts_trace_info i{};
+    REQUIRE_OK(bts_trace_info_get(t, &i));
+    char buf[20];
+    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(i.trace_hash));
+    bts_session_close(s);
+    bts_project_close(p);
+    return buf;
+}
+
+}  // namespace
+
+TEST_SUITE("cli") {
+
+TEST_CASE("one-shot commands print one JSON object and exit with the documented codes") {
+    std::string a = make_tas("cli_a", 132, BTS_KEY_UP);
+    std::string b = make_tas("cli_b", 264, BTS_KEY_UP | BTS_KEY_RIGHT);
+
+    Doc info = one({"info", a}, 0);
+    CHECK(info.ok());
+    CHECK(info.num("/result/frames") == 3000);
+    CHECK(info.num("/result/rates/0/rate") == 132);
+    CHECK(info.str("/result/keys/0/key") == "up");
+    CHECK(info.num("/result/keys/0/frames") == 2990);
+    CHECK(info.num("/result/keys/0/first") == 10);
+
+    Doc sim = one({"sim", a, "--level", "1"}, 0);
+    CHECK(sim.str("/result/state") == "complete");
+    CHECK(sim.str("/result/end_reason") == "finish");
+    CHECK(sim.num("/result/finish_frame") == sim.num("/result/frames"));
+    CHECK(sim.str("/result/trace_hash") == hash_in_process(a));
+    CHECK(sim.num("/result/hs_headless") ==
+          sim.num("/result/points") + sim.num("/result/lives") * sim.num("/result/life_bonus"));
+
+    Doc trace = one({"trace", a, "--level", "1", "--fields", "pos,speed", "--from", "10", "--to", "20", "--every", "5"}, 0);
+    CHECK(trace.num("/result/row_count") == 2);
+    CHECK(yyjson_arr_size(trace["/result/fields"]) == 5);  // frame, pos.x, pos.y, pos.z, speed
+    CHECK(trace.num("/result/rows/1/0") == 15);
+
+    std::string raw = u8(test_dir() / "cli_a.raw");
+    Doc raw_trace = one({"trace", a, "--level", "1", "--raw", raw, "--from", "10", "--to", "20", "--every", "5"}, 0);
+    CHECK(raw_trace.num("/result/row_count") == 2);
+    std::ifstream rf(raw, std::ios::binary);
+    std::vector<char> bytes((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
+    REQUIRE(bytes.size() == 2 * sizeof(bts_trace_record));
+    bts_trace_record rec;
+    std::memcpy(&rec, bytes.data() + sizeof rec, sizeof rec);
+    CHECK(rec.frame == 15);
+
+    Doc events = one({"events", a, "--level", "1"}, 0);
+    yyjson_val* list = events["/result/events"];
+    CHECK(std::string(yyjson_get_str(yyjson_obj_get(yyjson_arr_get_last(list), "kind"))) == "level_finish");
+
+    // -o leaves the input alone; without it the input is rewritten.
+    std::string out = u8(test_dir() / "cli_edited.tas");
+    Doc edit = one({"edit", a, "--set-keys", "0:10", "right=1", "--delete", "2900:", "-o", out}, 0);
+    CHECK(edit.num("/result/frames_after") == 2900);
+    CHECK(one({"info", a}, 0).num("/result/frames") == 3000);
+    CHECK(one({"info", out}, 0).num("/result/keys/3/frames") == 10);
+    one({"edit", out, "--insert", "0:100"}, 0);
+    CHECK(one({"info", out}, 0).num("/result/frames") == 3000);
+
+    std::string curve = u8(test_dir() / "cli_curve.csv");
+    Doc cmp = one({"compare", a, b, "--level", "1", "--splits", "--delta-curve", curve}, 0);
+    CHECK(cmp.str("/result/reference/record") == "cli_a");
+    CHECK(cmp.str("/result/other/record") == "cli_b");
+    CHECK(cmp.str("/result/splits/0/kind") == "sector");
+    std::string header;
+    std::getline(std::ifstream(curve), header);
+    CHECK(header == "frame,s,time_ms,dt_ms,lateral,speed_diff,gap,diverged");
+
+    std::string png = u8(test_dir() / "cli_map.png");
+    one({"map", a, "--level", "1", "--png", png, "--colour", "speed"}, 0);
+    char sig[4] = {};
+    std::ifstream(png, std::ios::binary).read(sig, 4);
+    CHECK(std::string(sig + 1, 3) == "PNG");
+
+    CHECK(one({"render", a}, 3).str("/error/code") == "not_available");
+    CHECK(one({"retail", "play", a}, 3).str("/error/code") == "not_available");
+    CHECK(one({"sim", a}, 2).str("/error/code") == "usage");  // no --level
+    CHECK(one({"sim", a, "--level", "1", "--bogus"}, 2).str("/error/code") == "usage");
+    CHECK(one({"sim", u8(test_dir() / "missing.tas"), "--level", "1"}, 1).str("/error/code") == "BTS_E_NOT_FOUND");
+    CHECK(one({"trace", a, "--level", "1", "--fields", "speed", "--from", "5", "--to", "3"}, 2).str("/error/code") == "usage");
+    Run none = cli({});  // --json and no command: still one object
+    REQUIRE(none.out.size() == 1);
+    CHECK(none.exit == 2);
+}
+
+TEST_CASE("quirk options set the record's quirks; the summary names them") {
+    std::string a = make_tas("cli_quirks", 132, BTS_KEY_UP);
+    Doc list = one({"quirks"}, 0);
+    CHECK(list.str("/result/quirks/0/id") == "legacy_edit");
+    Doc plain = one({"sim", a, "--level", "1"}, 0);
+    CHECK(yyjson_get_bool(plain["/result/quirks/extra_x87"]));
+    CHECK(plain.num("/result/quirks/screen_modes") == 18);
+    Doc rows = one({"sim", a, "--level", "1", "--screen-modes", "5", "--extra-x87", "off"}, 0);
+    CHECK(rows.num("/result/quirks/screen_modes") == 5);
+    CHECK_FALSE(yyjson_get_bool(rows["/result/quirks/extra_x87"]));
+    CHECK(rows.str("/result/trace_hash") != plain.str("/result/trace_hash"));
+    CHECK(one({"sim", a, "--level", "1", "--extra-x87", "maybe"}, 2).str("/error/code") == "usage");
+    CHECK(one({"sim", a, "--level", "1", "--crt-seed", "off"}, 2).str("/error/code") == "usage");  // locked
+    CHECK(one({"sim", a, "--level", "1", "--screen-modes", "0"}, 1).str("/error/code") == "BTS_E_ARG");
+}
+
+TEST_CASE("an engine that cannot start fails the command with the run's summary") {
+    std::string a = make_tas("cli_fail", 132, BTS_KEY_UP);
+    Doc d = one({"sim", a, "--level", "1", "--engine", u8(test_dir() / "no-such-engine.exe")}, 1);
+    CHECK_FALSE(d.ok());
+    CHECK(d.str("/error/code") == "BTS_E_ENGINE");
+    CHECK(d.str("/result/state") == "failed");
+}
+
+TEST_CASE("the REPL keeps the project, the session and the undo history") {
+    std::string a = make_tas("cli_repl", 132, BTS_KEY_UP);
+    Run r = cli({"repl"}, "open " + shell_quote(a) + " --level 1\n"
+                          "sim\n"
+                          "edit --set-keys 50:80 right=1\n"
+                          "wait\n"
+                          "seek 60\n"
+                          "undo\n"
+                          "wait cli_repl\n"
+                          "nonsense\n"
+                          "quit\n"
+                          "sim\n");
+    CHECK(r.exit == 0);
+    REQUIRE(r.out.size() == 9);  // the ready object, then one per command up to quit
+    const char* names[] = {"repl", "open", "sim", "edit", "wait", "seek", "undo", "wait", "nonsense"};
+    for (size_t i = 0; i < 9; ++i) CHECK(r.out[i].str("/command") == names[i]);
+    for (size_t i = 0; i < 8; ++i) CHECK_MESSAGE(r.out[i].ok(), names[i]);
+    CHECK(r.out[8].str("/error/code") == "usage");
+
+    std::string first = r.out[2].str("/result/trace_hash");
+    std::string edited = r.out[4].str("/result/records/0/trace_hash");
+    CHECK(edited != first);  // the edit behind the finish re-simulated the record
+    CHECK(r.out[5].num("/result/values/key.right") == 1);
+    CHECK(r.out[6].str("/result/undone") == "edit");
+    CHECK(r.out[7].str("/result/records/0/trace_hash") == first);
+    CHECK(r.out[7].num("/result/records/0/determinism_errors") == 0);
+}
+
+}  // TEST_SUITE

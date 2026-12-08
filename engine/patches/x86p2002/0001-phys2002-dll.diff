@@ -1,0 +1,169 @@
+diff --git a/BallanceMMOServer/CMakeLists.txt b/BallanceMMOServer/CMakeLists.txt
+index 984db95..5f31209 100644
+--- a/BallanceMMOServer/CMakeLists.txt
++++ b/BallanceMMOServer/CMakeLists.txt
+@@ -158,6 +158,9 @@ if (BMMO_BUILD_SIM)
+     if (BMMO_PHYSICS_PORTABLE_MATH)
+         target_compile_definitions(BallanceMMOSim PRIVATE IVP_PORTABLE_BMMO)
+     endif ()
++    # Ballance TAS Studio x86p2002: the loader of the original 2002 physics_RT.dll (sim/phys2002.cpp)
++    target_sources(BallanceMMOSim PRIVATE sim/phys2002.cpp sim/phys2002.h sim/ivp2002.h)
++    target_compile_definitions(BallanceMMOSim PRIVATE BTS_PHYS2002_HOST)
+     target_compile_features(BallanceMMOSim PUBLIC cxx_std_20)
+     # The world's resync state (step A3) uses the session core's rules and
+     # host support, whose message headers carry GameNetworkingSockets'
+diff --git a/BallanceMMOServer/sim/headless_engine.cpp b/BallanceMMOServer/sim/headless_engine.cpp
+index a9df97d..18f830b 100644
+--- a/BallanceMMOServer/sim/headless_engine.cpp
++++ b/BallanceMMOServer/sim/headless_engine.cpp
+@@ -6,6 +6,8 @@
+ #include "InterfaceManager.h"
+ 
+ #include "bmmo_headless_plugin_registry.h"
++#include "phys2002.h"   // Ballance TAS Studio x86p2002: the original 2002 physics_RT.dll
++#include <float.h>
+ 
+ // Ballanced Player (unmodified sources compiled into the sim library).
+ #include "GameConfig.h"
+@@ -50,10 +52,18 @@ namespace bmmo::sim {
+             if (!add("BallanceMMO.NullInput", nullptr, null_input_manager_plugin_info, nullptr, nullptr)
+                     || !add("BallanceMMO.NullSound", nullptr, null_sound_manager_plugin_info, nullptr, nullptr))
+                 return false;
+-            for (const auto& plugin: kHeadlessStaticPlugins)
++            const bool phys2002 = bts::phys2002::requested();
++            for (const auto& plugin: kHeadlessStaticPlugins) {
++                if (phys2002 && std::string_view(plugin.name) == "physics_RT") continue;   // replaced by the 2002 DLL
+                 if (!add(plugin.name, plugin.get_info_count, plugin.get_info,
+                          plugin.get_reader, plugin.register_declarations))
+                     return false;
++            }
++            if (phys2002) {
++                bts::phys2002::plugin p;
++                if (!bts::phys2002::load(p, error)) return false;
++                if (!add("physics_RT", p.count, p.info, nullptr, p.declarations)) return false;
++            }
+             return true;
+         }
+ 
+@@ -162,13 +172,20 @@ namespace bmmo::sim {
+         }
+         CKContext* context = engine->context_;
+         context->SetVirtoolsVersion(CK_VIRTOOLS_DEV, 0x2000043);
++        if (bts::phys2002::requested()) {
++            // Player.exe's D3D8 device (created right after the context, without FPU_PRESERVE) leaves the x87 at
++            // 24-bit precision; the 2002 DLL raises it to 64 bits at the process's first hull and keeps it there.
++            unsigned int ignored = 0;
++            _controlfp_s(&ignored, _PC_24 | _RC_NEAR, _MCW_PC | _MCW_RC);
++        }
+         context->SetInterfaceMode(FALSE, log_redirect, engine.get());
+ 
+         engine->time_ = context->GetTimeManager();
+         if (!engine->time_ || !context->GetRenderManager() || !context->GetMessageManager()
+                 || !context->GetManagerByGuid(INPUT_MANAGER_GUID)
+                 || !context->GetManagerByGuid(SOUND_MANAGER_GUID)
+-                || !CKIpionManager::GetManager(context)) {
++                || !(bts::phys2002::requested() ? bts::phys2002::manager(context) != nullptr
++                                                : CKIpionManager::GetManager(context) != nullptr)) {
+             error = "headless CKContext is missing a required manager";
+             return nullptr;
+         }
+@@ -570,6 +587,7 @@ namespace bmmo::sim {
+     }
+ 
+     CKIpionManager* headless_engine::physics() const {
++        if (bts::phys2002::requested()) return nullptr;   // the 2002 DLL's manager is not this class
+         return CKIpionManager::GetManager(context_);
+     }
+ }
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/CKIpionManager.h b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/CKIpionManager.h
+index b0608ef..d0de7e3 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/CKIpionManager.h
++++ b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/CKIpionManager.h
+@@ -92,6 +92,8 @@ public:
+ 
+ typedef XNHashTable<PhysicsObject, CK_ID> PhysicsObjectTable;
+ 
++extern "C" int g_bts_phys2002_active;   // Ballance TAS Studio x86p2002 (BallanceMMOServer/sim/phys2002.cpp)
++
+ class CKIpionManager : public CKBaseManager
+ {
+ public:
+@@ -285,6 +287,10 @@ public:
+ 
+     static CKIpionManager *GetManager(CKContext *context)
+     {
++        // Ballance TAS Studio x86p2002: with the 2002 physics_RT.dll loaded the manager under this GUID is the DLL's,
++        // another class, which nobody may use as this one.
++        if (g_bts_phys2002_active)
++            return NULL;
+         return (CKIpionManager *)context->GetManagerByGuid(TT_PHYSICS_MANAGER_GUID);
+     }
+ 
+diff --git a/submodule/Ballanced/Source/RenderEngine/src/CK3dEntity.cpp b/submodule/Ballanced/Source/RenderEngine/src/CK3dEntity.cpp
+index 56641f0..db98847 100644
+--- a/submodule/Ballanced/Source/RenderEngine/src/CK3dEntity.cpp
++++ b/submodule/Ballanced/Source/RenderEngine/src/CK3dEntity.cpp
+@@ -25,9 +25,11 @@
+ #include "CK2_3DX87.h"
+ #define X87_CROSS(a, b) ck2_3d_x87_cross((a), (b))
+ #define X87_NORMALIZED_SCALED(v, s) ck2_3d_x87_scaled(ck2_3d_x87_normalized(v), (s))
++#define X87_NORMALIZE(v) ((v) = ck2_3d_x87_normalized(v))
+ #else
+ #define X87_CROSS(a, b) CrossProduct((a), (b))
+ #define X87_NORMALIZED_SCALED(v, s) (((v) * static_cast<float>(1.0 / static_cast<double>((v).Magnitude()))) * (s))
++#define X87_NORMALIZE(v) ((v).Normalize())
+ #endif
+ 
+ extern int (*g_RayIntersection)(RCKMesh *, VxVector &, VxVector &, VxIntersectionDesc *, CK_RAYINTERSECTION, VxMatrix const &);
+@@ -1599,6 +1601,9 @@ void RCK3dEntity::SetOrientation(const VxVector *Dir, const VxVector *Up, const
+ 
+ void RCK3dEntity::GetOrientation(VxVector *Dir, VxVector *Up, VxVector *Right, CK3dEntity *Ref) {
+     // IDA @ 0x1000758C
++    // Ballance TAS Studio x86p2002 (VX_X87_GAME): the 2002 GetOrientation normalises each row with its x87 Normalize
++    // (0xBEC0, ck2_3d_x87_normalized); VxVector::Normalize's float formula is 1-2 ulps off. The source physics_RT
++    // does not call it (BallanceMMO engine change #10); the 2002 physics_RT.dll's Set Physics Hinge does.
+     // - If Ref: computes (Ref^-1 * thisWorld), then returns normalized axes
+     // - Else: returns normalized axes from GetWorldMatrix()
+     if (Ref) {
+@@ -1609,19 +1614,19 @@ void RCK3dEntity::GetOrientation(VxVector *Dir, VxVector *Up, VxVector *Right, C
+             Right->x = tmp[0][0];
+             Right->y = tmp[0][1];
+             Right->z = tmp[0][2];
+-            Right->Normalize();
++            X87_NORMALIZE(*Right);
+         }
+         if (Up) {
+             Up->x = tmp[1][0];
+             Up->y = tmp[1][1];
+             Up->z = tmp[1][2];
+-            Up->Normalize();
++            X87_NORMALIZE(*Up);
+         }
+         if (Dir) {
+             Dir->x = tmp[2][0];
+             Dir->y = tmp[2][1];
+             Dir->z = tmp[2][2];
+-            Dir->Normalize();
++            X87_NORMALIZE(*Dir);
+         }
+         return;
+     }
+@@ -1629,15 +1634,15 @@ void RCK3dEntity::GetOrientation(VxVector *Dir, VxVector *Up, VxVector *Right, C
+     const VxMatrix &world = GetWorldMatrix();
+     if (Right) {
+         *Right = VxVector(world[0][0], world[0][1], world[0][2]);
+-        Right->Normalize();
++        X87_NORMALIZE(*Right);
+     }
+     if (Up) {
+         *Up = VxVector(world[1][0], world[1][1], world[1][2]);
+-        Up->Normalize();
++        X87_NORMALIZE(*Up);
+     }
+     if (Dir) {
+         *Dir = VxVector(world[2][0], world[2][1], world[2][2]);
+-        Dir->Normalize();
++        X87_NORMALIZE(*Dir);
+     }
+ }
+ 

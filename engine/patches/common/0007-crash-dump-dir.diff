@@ -1,0 +1,43 @@
+--- a/BallanceMMOServer/sim/crash_report.cpp
++++ b/BallanceMMOServer/sim/crash_report.cpp
+@@ -28,6 +28,8 @@
+     namespace {
+         // Step SIO: the host's drain of its session writers (set_crash_drain).
+         void (*g_crash_drain)() = nullptr;
++        // Ballance TAS Studio: the directory of the minidump (set_crash_dump_dir); empty: the working directory.
++        char g_dump_dir[1024] = "";
+         void run_crash_drain() {
+             if (auto drain = g_crash_drain) {
+                 g_crash_drain = nullptr;   // once, even if the drain itself faults
+@@ -143,8 +145,9 @@
+             char enabled[8] = "";
+             const bool full = GetEnvironmentVariableA("BMMO_CRASH_DUMP", enabled, sizeof enabled) != 0;
+             if (full && enabled[0] == '0' && enabled[1] == '\0') return;
+-            char path[64];
+-            std::snprintf(path, sizeof path, "crash-%lu.dmp", GetCurrentProcessId());
++            char path[1100];
++            std::snprintf(path, sizeof path, "%s%scrash-%lu.dmp", g_dump_dir, g_dump_dir[0] ? "\\" : "",
++                          GetCurrentProcessId());
+             HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+             if (file == INVALID_HANDLE_VALUE) {
+                 std::fprintf(stderr, "[crash] could not create %s\n", path);
+@@ -245,6 +248,7 @@
+ 
+     void set_crash_drain(void (*drain)()) { g_crash_drain = drain; }
+     void set_crash_log(void (*log)(const char*)) { g_crash_log = log; }
++    void set_crash_dump_dir(const char* dir) { std::snprintf(g_dump_dir, sizeof g_dump_dir, "%s", dir ? dir : ""); }
+ 
+     void install_thread_crash_reporter() {
+ #if defined(_WIN32) || defined(BMMO_HAVE_EXECINFO)
+--- a/BallanceMMOServer/sim/crash_report.hpp
++++ b/BallanceMMOServer/sim/crash_report.hpp
+@@ -26,4 +26,9 @@
+     // host's log (bmmo::crash_log_line, the --log file), which stderr alone
+     // does not reach.  Null: stderr only.
+     void set_crash_log(void (*log)(const char*));
++
++    // Ballance TAS Studio: the directory the minidump goes to (an absolute
++    // path, set before anything changes the working directory); empty or
++    // never set: the working directory.
++    void set_crash_dump_dir(const char* dir);
+ }

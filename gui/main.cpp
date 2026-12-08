@@ -1,0 +1,402 @@
+// btstudio-gui: SDL3 window, OpenGL 3.2 core context, Dear ImGui with docking, and the main loop. The --screenshot
+// mode runs hidden, renders into an off-screen target and writes a PNG (docs/gui.md).
+#include "app.hpp"
+#include "gl.hpp"
+#include "shell.hpp"
+#include "ui.hpp"
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <imgui.h>
+#include <imgui_impl_opengl3.h>
+#include <imgui_impl_sdl3.h>
+#include <implot.h>
+#include <miniz.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+const char* kUsage =
+    "usage: btstudio-gui [FILE] [options]\n"
+    "  FILE, --open FILE    a project (.btsproj) or a record (.tas) to open\n"
+    "  --level N            the level of a .tas (else guessed from its name, or asked)\n"
+    "  --config-dir DIR     user settings and layout directory (default: the platform's config directory)\n"
+    "  --engine EXE         engine executable (overrides the setting engine.<backend>)\n"
+    "  --game-root DIR      game copy (overrides the setting game_root.<backend>)\n"
+    "  --lang en|zh         UI language for this run\n"
+    "debug:\n"
+    "  --screenshot OUT.png run hidden, wait for the runs to end, render and write the window to a PNG, exit\n"
+    "  --frames N           frames rendered before the capture (default 3)\n"
+    "  --size WxH           window size in pixels (default 1600x1000)\n"
+    "  --scale S            display scale of the capture (default 1)\n"
+    "  --layout default|FILE  the default layout (default) or a layout ini to load\n"
+    "  --focus ID[,ID...]   open these windows and bring them to the front (timeline, map, records, ...)\n"
+    "  --frame K            move the playhead to frame K before the capture\n"
+    "  --save-layout FILE   also write the layout ini there (load it again with --layout FILE)\n"
+    "  --timeout S          give up waiting for runs after S seconds (default 300)\n"
+    "  --input FILE         after the runs, play this input script, one step per frame (docs/gui.md)\n";
+
+struct Args {
+    std::string file, screenshot, layout = "default", save_layout, config_dir, engine, game_root, focus, lang, input;
+    int level = 0, frames = 3, width = 1600, height = 1000;
+    int64_t frame = -1;
+    double timeout = 300;
+    float scale = 1;
+};
+
+bool parse(int argc, char** argv, Args& a) {
+    for (int i = 1; i < argc; ++i) {
+        std::string k = argv[i];
+        auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
+        const char* v = nullptr;
+        if (k.empty() || k[0] != '-') {
+            a.file = k;
+            continue;
+        }
+        if (k == "--help" || k == "-h") return false;
+        if (!(v = next())) return false;
+        if (k == "--level") a.level = std::atoi(v);
+        else if (k == "--open") a.file = v;
+        else if (k == "--config-dir") a.config_dir = v;
+        else if (k == "--engine") a.engine = v;
+        else if (k == "--game-root") a.game_root = v;
+        else if (k == "--lang") a.lang = v;
+        else if (k == "--screenshot") a.screenshot = v;
+        else if (k == "--frames") a.frames = std::max(1, std::atoi(v));
+        else if (k == "--size") {
+            if (std::sscanf(v, "%dx%d", &a.width, &a.height) != 2 || a.width < 200 || a.height < 200) return false;
+        } else if (k == "--layout") a.layout = v;
+        else if (k == "--focus") a.focus = v;
+        else if (k == "--frame") a.frame = std::atoll(v);
+        else if (k == "--save-layout") a.save_layout = v;
+        else if (k == "--timeout") a.timeout = std::atof(v);
+        else if (k == "--scale") {
+            a.scale = float(std::atof(v));
+            if (!(a.scale >= 0.5f && a.scale <= 4.0f)) return false;
+        }
+        else if (k == "--input") a.input = v;
+        else return false;
+    }
+    return true;
+}
+
+bool write_png(const std::string& path, const std::vector<uint8_t>& rgba, int w, int h) {
+    size_t size = 0;
+    void* png = tdefl_write_image_to_png_file_in_memory_ex(rgba.data(), w, h, 4, &size, 6, MZ_FALSE);
+    if (!png) return false;
+    size_t slash = path.find_last_of("/\\");
+    if (slash != std::string::npos) SDL_CreateDirectory(path.substr(0, slash).c_str());
+    bool ok = SDL_SaveFile(path.c_str(), png, size);
+    mz_free(png);
+    return ok;
+}
+
+// --input: a screenshot run's mouse and keys, one step per UI frame (docs/gui.md, "Screenshot mode").
+struct Script {
+    std::vector<std::string> steps;
+    size_t next = 0;
+    int wait = 0;
+    bool idle = false;
+};
+
+bool load_script(const std::string& path, Script& s) {
+    size_t size = 0;
+    char* text = static_cast<char*>(SDL_LoadFile(path.c_str(), &size));
+    if (!text) return false;
+    std::string all(text, size), line;
+    SDL_free(text);
+    for (size_t i = 0; i <= all.size(); ++i) {
+        if (i < all.size() && all[i] != '\n') {
+            if (all[i] != '\r') line += all[i];
+            continue;
+        }
+        if (!line.empty() && line[0] != '#') s.steps.push_back(line);
+        line.clear();
+    }
+    return true;
+}
+
+// Runs the next step; false once the script has ended. Keys and buttons go through ImGui's input queue, which spreads
+// a press and a release given in one step over two frames.
+bool script_step(Script& s, App& app) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (s.wait > 0) return --s.wait, true;
+    if (s.idle && app.busy()) return true;
+    s.idle = false;
+    if (s.next >= s.steps.size()) return false;
+    const std::string& line = s.steps[s.next++];
+    char word[32] = {}, arg[64] = {};
+    float x = 0, y = 0;
+    std::sscanf(line.c_str(), "%31s %63s", word, arg);
+    std::string w = word;
+    int button = std::strcmp(arg, "right") == 0 ? 1 : std::strcmp(arg, "middle") == 0 ? 2 : 0;
+    ImGuiKeyChord chord = 0;
+    auto mods = [&](bool down) {
+        for (ImGuiKey mod : {ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiMod_Alt, ImGuiMod_Super})
+            if (chord & mod) io.AddKeyEvent(mod, down);
+    };
+    if (w == "move" && std::sscanf(line.c_str(), "%*s %f %f", &x, &y) == 2) {
+        io.AddMousePosEvent(x, y);
+    } else if (w == "down" || w == "up") {
+        io.AddMouseButtonEvent(button, w == "down");
+    } else if (w == "click") {
+        io.AddMouseButtonEvent(button, true);
+        io.AddMouseButtonEvent(button, false);
+    } else if (w == "wheel" && std::sscanf(line.c_str(), "%*s %f %f", &y, &x) >= 1) {
+        io.AddMouseWheelEvent(x, y);
+    } else if ((w == "hold" || w == "release") && (SDL_strcasecmp(arg, "Ctrl") == 0 || SDL_strcasecmp(arg, "Shift") == 0 ||
+                                                   SDL_strcasecmp(arg, "Alt") == 0)) {
+        ImGuiKey mod = SDL_strcasecmp(arg, "Ctrl") == 0 ? ImGuiMod_Ctrl : SDL_strcasecmp(arg, "Shift") == 0 ? ImGuiMod_Shift : ImGuiMod_Alt;
+        io.AddKeyEvent(mod, w == "hold");
+    } else if ((w == "key" || w == "hold" || w == "release") && shell::parse_chord(arg, &chord)) {
+        ImGuiKey key = ImGuiKey(chord & ~ImGuiMod_Mask_);
+        if (w != "release") mods(true), io.AddKeyEvent(key, true);
+        if (w != "hold") io.AddKeyEvent(key, false), mods(false);
+    } else if (w == "text" && line.size() > 5) {
+        io.AddInputCharactersUTF8(line.c_str() + 5);
+    } else if (w == "wait") {
+        s.wait = std::max(0, std::atoi(arg) - 1);
+    } else if (w == "idle") {
+        s.idle = true;
+    } else {
+        app.log_line(2, "input script: cannot read \"" + line + "\"");
+    }
+    return true;
+}
+
+std::string window_title(App& app) {
+    std::string path = bts_project_path(app.project);
+    std::string name = path.empty() ? ui::tr("unsaved project", "未保存的工程") : path.substr(path.find_last_of("/\\") + 1);
+    return name + (bts_project_dirty(app.project) ? " *" : "") + " — Ballance TAS Studio";
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Args a;
+    if (!parse(argc, argv, a)) {
+        std::fputs(kUsage, stderr);
+        return 2;
+    }
+    const bool shot = !a.screenshot.empty();
+
+    bts_init_options init{sizeof init, a.config_dir.empty() ? nullptr : a.config_dir.c_str()};
+    std::string init_error = bts_init(&init) == BTS_OK ? "" : bts_last_error();
+    if (bts_api_version() != BTS_API_VERSION) {
+        std::fprintf(stderr, "btstudio-gui: library API version %u, expected %u\n", bts_api_version(), BTS_API_VERSION);
+        return 1;
+    }
+
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        std::fprintf(stderr, "btstudio-gui: SDL_Init: %s\n", SDL_GetError());
+        return 1;
+    }
+    // OpenGL 3.2 core, forward compatible: the same context on Windows, Linux and macOS.
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+
+    float scale = shot ? a.scale : 1.0f;
+    int width = a.width, height = a.height;
+    SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN;
+    if (!shot) {
+        SDL_DisplayID display = SDL_GetPrimaryDisplay();
+        scale = SDL_GetDisplayContentScale(display);
+        if (scale <= 0) scale = 1.0f;
+        SDL_Rect usable{};
+        width = int(float(width) * scale);
+        height = int(float(height) * scale);
+        if (SDL_GetDisplayUsableBounds(display, &usable)) {
+            width = std::min(width, usable.w * 9 / 10);
+            height = std::min(height, usable.h * 9 / 10);
+        }
+        flags |= SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    }
+    SDL_Window* window = SDL_CreateWindow("Ballance TAS Studio", width, height, flags);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : nullptr;
+    if (!context) {
+        std::fprintf(stderr, "btstudio-gui: no OpenGL 3.2 context: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_GL_MakeCurrent(window, context);
+    SDL_GL_SetSwapInterval(shot ? 0 : 1);
+    if (!gl::load()) {
+        std::fprintf(stderr, "btstudio-gui: OpenGL functions missing\n");
+        return 1;
+    }
+    if (!shot) {
+        SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        SDL_ShowWindow(window);
+    }
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImPlot::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;  // no multi-viewports: nothing leaves the main window
+    // The layout is per user, beside the core's settings file; never written by a --screenshot run.
+    std::string ini;
+    io.IniFilename = nullptr;
+    if (!shot && *bts_config_dir()) {
+        std::string dir = bts_config_dir();
+        SDL_CreateDirectory(dir.c_str());
+        ini = dir + "/gui-layout.ini";
+        io.IniFilename = ini.c_str();
+    }
+
+    auto app = std::make_unique<App>(AppOptions{window, a.engine, a.game_root});
+    if (!init_error.empty()) app->log_line(3, init_error);
+    if (!a.lang.empty()) app->chinese = a.lang == "zh";
+    shell::install(*app);
+    if (a.layout != "default") ImGui::LoadIniSettingsFromDisk(a.layout.c_str());
+    ui::setup(scale);
+    // The language can change from the menu or Settings; fonts change only between frames.
+    auto apply_language = [&] {
+        if (ui::chinese() != app->chinese && !ui::set_chinese(app->chinese))
+            app->log_line(2, "no Chinese font found on this system; Chinese text shows as '?'");
+    };
+    apply_language();
+    ImGui_ImplSDL3_InitForOpenGL(window, context);
+    ImGui_ImplOpenGL3_Init("#version 150");
+
+    gl::Target target;
+    if (shot) {
+        int fw = 0, fh = 0;
+        SDL_GetWindowSizeInPixels(window, &fw, &fh);
+        if (!target.create(fw, fh)) {
+            std::fprintf(stderr, "btstudio-gui: no off-screen target\n");
+            return 1;
+        }
+    }
+
+    if (!a.file.empty()) app->open(a.file, a.level);
+    for (size_t start = 0; start < a.focus.size();) {
+        size_t comma = a.focus.find(',', start);
+        if (comma == std::string::npos) comma = a.focus.size();
+        shell::open_window(*app, a.focus.substr(start, comma - start).c_str());
+        start = comma + 1;
+    }
+
+    Script script;
+    if (!a.input.empty() && !load_script(a.input, script)) app->log_line(3, "cannot read the input script " + a.input);
+
+    // Screenshot: wait for the runs, play the input script (if any), then render a.frames more frames and capture the
+    // last one.
+    int settle = 0;
+    bool waited = false, script_ran = false;
+    double started = double(SDL_GetTicksNS()) * 1e-9;
+    uint64_t last = SDL_GetTicksNS();
+    std::string title;
+    int rc = 0;
+    std::vector<double> frame_ms;  // screenshot: the cost of the UI frames after the runs (CPU and GL submission)
+    while (!app->quit) {
+        if (!shot && !app->playing && !app->busy()) SDL_WaitEventTimeout(nullptr, 100);
+        if (shot && app->busy()) bts_session_wait(app->session, 20);
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            ImGui_ImplSDL3_ProcessEvent(&e);
+            if (shot) continue;
+            // Moved to a display with another scale: sizes and fonts follow (between frames).
+            if (e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) {
+                float s = SDL_GetDisplayContentScale(SDL_GetDisplayForWindow(window));
+                if (s > 0 && s != scale) ui::set_scale(scale = s);
+            }
+            if (e.type == SDL_EVENT_QUIT ||
+                (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window)))
+                app->after_saving([&] { app->quit = true; });
+            if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
+                std::string path = e.drop.data;
+                if (path.size() > 4 && path.substr(path.size() - 4) == ".tas") app->request_import(path);
+                else app->after_saving([&app, path] { app->open(path); });
+            }
+        }
+        if (!shot && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) {
+            SDL_Delay(20);
+            app->poll();
+            continue;
+        }
+
+        uint64_t now = SDL_GetTicksNS();
+        app->poll();
+        app->advance(double(now - last) * 1e-9);
+        last = now;
+        apply_language();
+        if (std::string t = window_title(*app); t != title) SDL_SetWindowTitle(window, (title = t).c_str());
+
+        bool scripted = shot && waited && script_step(script, *app);
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+        shell::draw(*app);
+        ImGui::Render();
+        int fw = int(io.DisplaySize.x * io.DisplayFramebufferScale.x);
+        int fh = int(io.DisplaySize.y * io.DisplayFramebufferScale.y);
+        if (shot) target.bind();
+        gl::clear(fw, fh, ui::col::vec(ui::col::app_bg));
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        if (shot && waited) {
+            double ms = double(SDL_GetTicksNS() - now) * 1e-6;
+            frame_ms.push_back(ms);
+        }
+        if (!shot) {
+            SDL_GL_SwapWindow(window);
+            continue;
+        }
+
+        double spent = double(SDL_GetTicksNS()) * 1e-9 - started;
+        if (!waited) {
+            if (app->busy() && spent < a.timeout) continue;
+            if (app->busy()) app->log_line(2, "screenshot: runs still going after --timeout; capturing anyway");
+            if (a.frame >= 0) app->seek(a.frame);
+            waited = true;
+            continue;  // this frame was drawn before the seek; the frames counted start with the next one
+        }
+        if (!app->focus.empty()) settle = 0;  // a focus shows from the frame after it
+        if (scripted) {
+            settle = 0;
+            script_ran = true;
+            continue;
+        }
+        // A script's last line may be a click, whose release reaches the windows a frame later: two frames after it.
+        if (++settle < std::max(a.frames, script_ran ? 2 : 1)) continue;
+        if (!a.save_layout.empty()) ImGui::SaveIniSettingsToDisk(a.save_layout.c_str());
+        std::vector<uint8_t> rgba;
+        if (target.read(rgba) && write_png(a.screenshot, rgba, target.width(), target.height())) {
+            std::fprintf(stderr, "wrote %s (%dx%d)\n", a.screenshot.c_str(), target.width(), target.height());
+            if (!frame_ms.empty()) {
+                double sum = 0;
+                for (double ms : frame_ms) sum += ms;
+                std::sort(frame_ms.begin(), frame_ms.end());
+                std::fprintf(stderr, "UI frames after the runs: %zu, %.2f ms mean, %.2f ms median, %.2f ms max\n",
+                             frame_ms.size(), sum / double(frame_ms.size()), frame_ms[frame_ms.size() / 2],
+                             frame_ms.back());
+            }
+        } else {
+            std::fprintf(stderr, "btstudio-gui: cannot write %s: %s\n", a.screenshot.c_str(), SDL_GetError());
+            rc = 1;
+        }
+        static const char* const kLevel[] = {"DEBUG", "INFO", "WARN", "ERROR"};
+        for (const LogLine& l : app->log)
+            std::fprintf(stderr, "%s %-5s %s\n", l.time.c_str(), kLevel[std::clamp(l.level, 0, 3)], l.text.c_str());
+        break;
+    }
+
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
+    ImPlot::DestroyContext();
+    ImGui::DestroyContext();  // writes the layout ini, which reads the App
+    app.reset();
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return rc;
+}

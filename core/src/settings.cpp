@@ -1,0 +1,111 @@
+#include "settings.hpp"
+
+#include <yyjson.h>
+
+#include <cstdlib>
+
+namespace bts {
+
+namespace {
+// (A key a file holds but this list lacks, such as an older build's cache_dir, is kept as it is and never read.)
+const char* const kKeys[] = {"game_root.x87soft", "game_root.phys2002", "engine.x87soft", "engine.phys2002", "pool_size",
+                             "scratch_dir",       "language"};
+
+[[maybe_unused]] fs::path env_path(const char* name) {
+    const char* v = std::getenv(name);
+    return v && *v ? path_from_utf8(v) : fs::path();
+}
+}  // namespace
+
+fs::path platform_config_dir() {
+#if defined(_WIN32)
+    // _wgetenv: %APPDATA% may hold characters outside the ANSI code page.
+    const wchar_t* appdata = _wgetenv(L"APPDATA");
+    fs::path base = appdata ? fs::path(appdata) : fs::temp_directory_path();
+#elif defined(__APPLE__)
+    fs::path base = env_path("HOME") / "Library" / "Application Support";
+#else
+    fs::path base = env_path("XDG_CONFIG_HOME");
+    if (base.empty()) base = env_path("HOME") / ".config";
+#endif
+    return base / "BallanceTASStudio";
+}
+
+bool UserSettings::known(const std::string& key) {
+    if (key.rfind("key.", 0) == 0 && key.size() > 4) return true;
+    for (const char* k : kKeys)
+        if (key == k) return true;
+    return false;
+}
+
+void UserSettings::load(const fs::path& config_dir) {
+    // Unloaded until the file reads: a malformed file is retried (and fails) on every later call and never saved over.
+    file = config_dir / "settings.json";
+    loaded = false;
+    std::map<std::string, std::string> read;
+    std::error_code ec;
+    if (fs::exists(file, ec)) {
+        auto data = read_file(file);
+        yyjson_read_err err{};
+        yyjson_doc* doc = yyjson_read_opts(reinterpret_cast<char*>(data.data()), data.size(), 0, nullptr, &err);
+        if (!doc) fail(BTS_E_FORMAT, path_to_utf8(file) + ": " + err.msg);
+        size_t i, max;
+        yyjson_val *k, *v;
+        yyjson_obj_foreach(yyjson_doc_get_root(doc), i, max, k, v) {
+            if (yyjson_is_str(v)) read[yyjson_get_str(k)] = yyjson_get_str(v);
+        }
+        yyjson_doc_free(doc);
+    }
+    values = std::move(read);
+    loaded = true;
+}
+
+void UserSettings::save() const {
+    yyjson_mut_doc* doc = yyjson_mut_doc_new(nullptr);
+    yyjson_mut_val* root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    for (const auto& [key, value] : values)
+        yyjson_mut_obj_add(root, yyjson_mut_strcpy(doc, key.c_str()), yyjson_mut_strcpy(doc, value.c_str()));
+    size_t len = 0;
+    char* text = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY_TWO_SPACES, &len);
+    yyjson_mut_doc_free(doc);
+    if (!text) fail(BTS_E_IO, "JSON write failed");
+    std::string out(text, len);
+    std::free(text);
+    out += "\n";
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    write_file(file, out.data(), out.size());
+}
+
+std::string UserSettings::get(const std::string& key, const std::string& def) const {
+    auto it = values.find(key);
+    return it == values.end() ? def : it->second;
+}
+
+std::mutex& settings_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+namespace {
+UserSettings& instance() {
+    static UserSettings s;
+    return s;
+}
+}  // namespace
+
+UserSettings& user_settings() {
+    UserSettings& s = instance();
+    if (!s.loaded) s.load(s.file.empty() ? platform_config_dir() : s.file.parent_path());
+    return s;
+}
+
+void load_user_settings(const fs::path& config_dir) { instance().load(config_dir); }
+
+fs::path user_config_dir() {
+    const UserSettings& s = instance();
+    return s.file.empty() ? platform_config_dir() : s.file.parent_path();
+}
+
+}  // namespace bts

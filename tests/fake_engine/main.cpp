@@ -1,0 +1,446 @@
+// A fake engine for the core's tests: the engine side of bts_proto.h with a cheap deterministic "physics" (a point
+// pushed by the keys), so the client and the scheduler can be tested without the game.
+//
+//   bts_fake_engine --studio-host --pipe NAME --shm NAME [--root DIR] [test knobs]   (the host's command line)
+//
+// Test knobs: --frame-sleep-us N (play at most one frame per N us), --crash-at N (exit before frame N), --hang-at N (stop
+// answering before frame N), --jitter-from N (frames from N on depend on the process id, to break determinism),
+// --finish-z Z (LevelFinish when the ball passes z = Z; default 150), --boot-ms N (time LOAD takes), --fail-load.
+#include "bts_proto.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+struct Options {
+    std::string pipe, shm;
+    long long crash_at = -1, hang_at = -1, jitter_from = -1;
+    int frame_sleep_us = 0, boot_ms = 0;
+    double finish_z = 150;
+    bool fail_load = false;
+} opt;
+
+[[noreturn]] void die(const char* msg) {
+    std::fprintf(stderr, "fake engine: %s\n", msg);
+    std::exit(2);
+}
+
+// ---- control channel -------------------------------------------------------------------------------------------
+
+#ifdef _WIN32
+HANDLE g_pipe = INVALID_HANDLE_VALUE;
+
+void connect_pipe() {
+    std::string path = "\\\\.\\pipe\\" + opt.pipe;
+    std::wstring w(path.begin(), path.end());
+    for (int i = 0; i < 500; ++i) {
+        g_pipe = CreateFileW(w.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (g_pipe != INVALID_HANDLE_VALUE) return;
+        WaitNamedPipeW(w.c_str(), 20);
+    }
+    die("cannot connect to the pipe");
+}
+bool read_all(void* p, size_t n) {
+    auto* b = static_cast<char*>(p);
+    while (n) {
+        DWORD got = 0;
+        if (!ReadFile(g_pipe, b, static_cast<DWORD>(n), &got, nullptr) || !got) return false;
+        b += got, n -= got;
+    }
+    return true;
+}
+bool write_all(const void* p, size_t n) {
+    DWORD put = 0;
+    return !n || (WriteFile(g_pipe, p, static_cast<DWORD>(n), &put, nullptr) && put == n);
+}
+bool readable() {
+    DWORD avail = 0;
+    if (!PeekNamedPipe(g_pipe, nullptr, 0, nullptr, &avail, nullptr)) std::exit(0);  // the core went away
+    return avail > 0;
+}
+uint8_t* map_shm() {
+    std::wstring w(opt.shm.begin(), opt.shm.end());
+    HANDLE m = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, w.c_str());
+    if (!m) die("cannot open the shared memory");
+    auto* p = static_cast<uint8_t*>(MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0));
+    if (!p) die("cannot map the shared memory");
+    return p;
+}
+unsigned long pid() { return GetCurrentProcessId(); }
+#else
+int g_sock = -1;
+
+void connect_pipe() {
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    std::snprintf(a.sun_path, sizeof a.sun_path, "%s", opt.pipe.c_str());
+    g_sock = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (connect(g_sock, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) die("cannot connect to the socket");
+}
+bool read_all(void* p, size_t n) {
+    auto* b = static_cast<char*>(p);
+    while (n) {
+        ssize_t r = recv(g_sock, b, n, 0);
+        if (r <= 0) return false;
+        b += r, n -= size_t(r);
+    }
+    return true;
+}
+bool write_all(const void* p, size_t n) { return !n || send(g_sock, p, n, 0) == ssize_t(n); }
+bool readable() {
+    pollfd p{g_sock, POLLIN, 0};
+    if (poll(&p, 1, 0) <= 0) return false;
+    int n = 0;
+    ioctl(g_sock, FIONREAD, &n);
+    if (n == 0) std::exit(0);
+    return true;
+}
+uint8_t* map_shm() {
+    int fd = shm_open(opt.shm.c_str(), O_RDWR, 0);
+    if (fd < 0) die("cannot open the shared memory");
+    struct stat st{};
+    fstat(fd, &st);
+    void* p = mmap(nullptr, size_t(st.st_size), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) die("cannot map the shared memory");
+    return static_cast<uint8_t*>(p);
+}
+unsigned long pid() { return static_cast<unsigned long>(getpid()); }
+#endif
+
+void send_msg(uint32_t type, const void* payload, uint32_t size) {
+    bts_msg_header h{type, size};
+    if (!write_all(&h, sizeof h) || !write_all(payload, size)) std::exit(0);
+}
+
+bool recv_msg(uint32_t* type, std::vector<uint8_t>& payload) {
+    bts_msg_header h{};
+    if (!read_all(&h, sizeof h)) return false;
+    payload.resize(h.length);
+    if (h.length && !read_all(payload.data(), h.length)) return false;
+    *type = h.type;
+    return true;
+}
+
+// ---- shared memory -----------------------------------------------------------------------------------------------
+
+uint8_t* g_shm = nullptr;
+bts_shm_header* hdr() { return reinterpret_cast<bts_shm_header*>(g_shm); }
+template <class T>
+std::atomic_ref<T> at(T& v) {
+    return std::atomic_ref<T>(v);
+}
+
+// The seqlock read of design 8.2, in the host's order (engine/host/studio_host.cpp): frames_consumed is published
+// after the read, so the core must treat the frame at frames_consumed as possibly in flight.
+bts_input_frame read_input(uint64_t i) {
+    auto* gens = reinterpret_cast<uint32_t*>(g_shm + hdr()->pagegen_offset);
+    auto* input = reinterpret_cast<bts_input_frame*>(g_shm + hdr()->input_offset);
+    for (;;) {
+        uint32_t g1 = at(gens[i / BTS_INPUT_PAGE_FRAMES]).load();
+        if (g1 & 1) continue;
+        bts_input_frame f;
+        std::memcpy(&f, &input[i], sizeof f);
+        if (at(gens[i / BTS_INPUT_PAGE_FRAMES]).load() != g1) continue;
+        at(hdr()->frames_consumed).store(i + 1, std::memory_order_release);
+        return f;
+    }
+}
+
+bool write_event(uint32_t kind, int64_t frame, int32_t a, int32_t b = 0) {
+    uint64_t used = at(hdr()->event_bytes).load(std::memory_order_relaxed);
+    if (used + sizeof(bts_event) > hdr()->event_capacity) return false;
+    bts_event e{};
+    e.size = sizeof e;
+    e.kind = kind;
+    e.frame = frame;
+    e.a = a;
+    e.b = b;
+    std::memcpy(g_shm + hdr()->event_offset + used, &e, sizeof e);
+    at(hdr()->event_bytes).store(used + sizeof e, std::memory_order_release);
+    return true;
+}
+
+// ---- the level blob --------------------------------------------------------------------------------------------
+
+std::vector<uint8_t> level_blob(int32_t level) {
+    const char* names[] = {"Floor_01", "Rail_01", "PS_Levelstart", "PC_TwoFlames_01", "PC_TwoFlames_02",
+                           "P_Extra_Point_01", "Ball_Wood", "DepthTestCubes"};
+    std::vector<uint8_t> out;
+    auto put = [&](const void* p, size_t n) { out.insert(out.end(), (const uint8_t*)p, (const uint8_t*)p + n); };
+    bts_level_header h{BTS_LEVEL_MAGIC, 1, level, 8, 0, 6, 2, 0};
+    for (const char* n : names) h.names_bytes += 4 + uint32_t(std::strlen(n));
+    put(&h, sizeof h);
+    for (const char* n : names) {
+        uint32_t len = uint32_t(std::strlen(n));
+        put(&len, 4);
+        put(n, len);
+    }
+    auto object = [&](uint32_t name, uint32_t kind, float x, float y, float z) {
+        bts_level_object o{};
+        o.name = name, o.kind = kind, o.sector = 1;
+        o.matrix[0] = o.matrix[4] = o.matrix[8] = 1;
+        o.matrix[9] = x, o.matrix[10] = y, o.matrix[11] = z;
+        o.bbox_min[0] = x - 1, o.bbox_min[1] = y - 1, o.bbox_min[2] = z - 1;
+        o.bbox_max[0] = x + 1, o.bbox_max[1] = y + 1, o.bbox_max[2] = z + 1;
+        return o;
+    };
+    bts_level_object objs[] = {object(2, BTS_OBJ_SPAWN, 0, 2, 0),        object(3, BTS_OBJ_CHECKPOINT, 0, 0, 50),
+                               object(4, BTS_OBJ_CHECKPOINT, 0, 0, 100), object(5, BTS_OBJ_EXTRA_POINT, 5, 2, 30),
+                               object(6, BTS_OBJ_PLAYER_BALL, 0, 2, 0),  object(7, BTS_OBJ_DEATH_ZONE, 0, -25, 100)};
+    objs[5].bbox_min[0] = -100, objs[5].bbox_max[0] = 100, objs[5].bbox_min[2] = -50, objs[5].bbox_max[2] = 250;
+    put(objs, sizeof objs);
+    auto quad = [&](uint32_t name, uint32_t cls, float x0, float x1, float z0, float z1, float y) {
+        bts_level_mesh m{name, cls, 1, 4, 2, 0};
+        put(&m, sizeof m);
+        float v[12] = {x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1};
+        uint32_t t[6] = {0, 1, 2, 0, 2, 3};
+        put(v, sizeof v);
+        put(t, sizeof t);
+    };
+    quad(0, BTS_MESH_FLOOR, -20, 20, -10, 160, 0);
+    quad(1, BTS_MESH_RAIL, 25, 26, 0, 150, 1);
+    return out;
+}
+
+// ---- the run ---------------------------------------------------------------------------------------------------
+
+uint64_t fnv(uint64_t h, const void* p, size_t n) {
+    for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 1099511628211ull;
+    return h;
+}
+
+void sleep_us(int us) { std::this_thread::sleep_for(std::chrono::microseconds(us)); }
+
+// The quirks of the LOAD move the ball's height, so a test can see that a run used them (TraceHash changes).
+double quirk_height(const bts_msg_load& load) {
+    const uint32_t quirk_bits = BTS_LOAD_LEGACY_EDIT | BTS_LOAD_RESET_PRECISION | BTS_LOAD_ORIG_RANDOM |
+                                BTS_LOAD_EXTRA_X87 | BTS_LOAD_DEFAULT_MAT;
+    return 2 + 1e-4 * double(load.load_flags & quirk_bits) + 1e-6 * double(load.screen_modes);
+}
+
+// The level blob still to send: as the host, LEVEL goes out during the first RUN, at the end of the frame that
+// completed the level and before that frame's record is published (the host's frame is about 23, the fake's 0).
+std::vector<uint8_t> g_level_pending;
+
+bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
+    bts_msg_done done{};
+    done.run_id = r.run_id;
+    done.finish_frame = -1;
+    done.sr_ms = -1;
+    uint64_t hash = 1469598103934665603ull;
+    double x = 0, y = height, z = 0, vx = 0, vz = 0, ivp = 0, next_psi = 1.0 / 66, game = 0, sr = 0;
+    uint32_t psi = 0;
+    int32_t sector = 1;
+    bool finished = false;
+    bool wait = r.run_flags & BTS_RUN_WAIT_FOR_INPUT;
+    // --frame-sleep-us paces against a deadline rather than sleeping once per frame, which Windows rounds up to its
+    // timer tick (about 15.6 ms).
+    auto next_frame = std::chrono::steady_clock::now();
+    write_event(BTS_EV_LEVEL_START, 0, level);
+    write_event(BTS_EV_SR_START, 0, 0);
+    for (uint64_t i = 0;; ++i) {
+        for (;;) {
+            if (at(hdr()->cancel_run_id).load() == uint64_t{r.run_id} + 1) {   // run id + 1 (protocol 3)
+                done.end_reason = BTS_END_CANCELLED;
+                goto out;
+            }
+            while (readable()) {
+                uint32_t type;
+                std::vector<uint8_t> p;
+                if (!recv_msg(&type, p) || type == BTS_MSG_BYE) std::exit(0);
+                if (type == BTS_MSG_CANCEL) {
+                    done.end_reason = BTS_END_CANCELLED;
+                    goto out;
+                }
+            }
+            if (r.end_frame >= 0 && int64_t(i) >= r.end_frame) {
+                done.end_reason = BTS_END_END_FRAME;
+                goto out;
+            }
+            if (i < at(hdr()->input_count).load()) break;
+            if (!wait) {
+                done.end_reason = BTS_END_INPUT;
+                goto out;
+            }
+            sleep_us(500);
+            next_frame = std::chrono::steady_clock::now();  // no burst after waiting for input
+        }
+        if (int64_t(i) == opt.crash_at) std::_Exit(3);
+        if (int64_t(i) == opt.hang_at)
+            for (;;) sleep_us(1000000);
+        if (i >= hdr()->trace_capacity) {
+            done.end_reason = BTS_END_ERROR;
+            std::snprintf(done.error, sizeof done.error, "trace area full");
+            goto out;
+        }
+        bts_input_frame f = read_input(i);
+        game += f.delta_ms;
+        ivp += f.delta_ms * 0.002;
+        uint16_t psis = 0;
+        while (ivp >= next_psi) {
+            double dt = 1.0 / 66;
+            double ax = ((f.keys & BTS_KEY_RIGHT) ? 30 : 0) - ((f.keys & BTS_KEY_LEFT) ? 30 : 0);
+            double az = ((f.keys & BTS_KEY_UP) ? 30 : 0) - ((f.keys & BTS_KEY_DOWN) ? 30 : 0);
+            vx = (vx + ax * dt) * 0.99;
+            vz = (vz + az * dt) * 0.99;
+            x += vx * dt;
+            z += vz * dt;
+            ++psi, ++psis;
+            next_psi += 1.0 / 66;
+        }
+        if (opt.jitter_from >= 0 && int64_t(i) >= opt.jitter_from) x += 1e-6 * double(pid());
+        if (!finished) sr += f.delta_ms;
+        int32_t s = std::clamp(1 + int32_t(std::floor(z / 50)), 1, 3);
+        if (s != sector) {
+            sector = s;
+            write_event(BTS_EV_SECTOR, int64_t(i), s);
+        }
+        bool finishing = !finished && z >= opt.finish_z;
+        if (finishing) {
+            finished = true;
+            done.finish_frame = int64_t(i) + 1;
+            write_event(BTS_EV_LEVEL_FINISH, int64_t(i), 0);
+        }
+
+        bts_trace_record rec{};
+        rec.frame = int64_t(i);
+        rec.delta_ms = f.delta_ms;
+        rec.keys = f.keys;
+        rec.game_time_ms = game;
+        rec.sr_ms = sr;
+        rec.ivp_time = ivp;
+        rec.psi_count = psi;
+        rec.psis_this_frame = psis;
+        rec.flags = BTS_TF_BALL | BTS_TF_IVP | BTS_TF_INGAME | BTS_TF_CAMERA | (finished ? BTS_TF_FINISHED : BTS_TF_SR_RUNNING);
+        rec.ball_type = BTS_BALL_WOOD;
+        rec.contact_count = rec.contact_total = 1;
+        rec.sector = sector;
+        rec.points = 1000 - int32_t(psi / 33);
+        rec.lives = 3;
+        rec.life_bonus = 200;
+        rec.ball_name = 6;
+        rec.ball_matrix[0] = rec.ball_matrix[4] = rec.ball_matrix[8] = 1;
+        rec.ball_matrix[9] = float(x), rec.ball_matrix[10] = float(y), rec.ball_matrix[11] = float(z);
+        rec.ivp_pos[0] = x, rec.ivp_pos[1] = y, rec.ivp_pos[2] = z;
+        rec.ivp_quat[3] = 1;
+        rec.velocity[0] = float(vx), rec.velocity[2] = float(vz);
+        rec.camera_pos[0] = float(x), rec.camera_pos[1] = float(y + 30), rec.camera_pos[2] = float(z - 40);
+        rec.camera_dir[1] = -0.6f, rec.camera_dir[2] = 0.8f;
+        rec.contacts[0].other = 0;
+        rec.contacts[0].kind = BTS_CONTACT_FLOOR;
+        rec.contacts[0].normal[1] = -1;
+        rec.contacts[0].point[0] = float(x), rec.contacts[0].point[2] = float(z);
+        rec.contacts[0].pressure = 38;
+        if (!g_level_pending.empty()) {
+            send_msg(BTS_MSG_LEVEL, g_level_pending.data(), uint32_t(g_level_pending.size()));
+            g_level_pending.clear();
+        }
+        std::memcpy(g_shm + hdr()->trace_offset + i * sizeof rec, &rec, sizeof rec);
+        at(hdr()->trace_count).store(i + 1, std::memory_order_release);
+        int64_t fi = int64_t(i);
+        hash = fnv(fnv(hash, &fi, 8), rec.ball_matrix, sizeof rec.ball_matrix);
+        done.frames_played = int64_t(i) + 1;
+        if (finishing && (r.run_flags & BTS_RUN_STOP_AT_FINISH)) {
+            done.end_reason = BTS_END_FINISH;
+            goto out;
+        }
+        if (opt.frame_sleep_us) {
+            next_frame += std::chrono::microseconds(opt.frame_sleep_us);
+            std::this_thread::sleep_until(next_frame);
+        }
+    }
+out:
+    done.trace_hash = hash;
+    done.sr_ms = sr;
+    return done;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        const char* v = i + 1 < argc ? argv[i + 1] : "";
+        if (a == "--pipe") opt.pipe = v, ++i;
+        else if (a == "--shm") opt.shm = v, ++i;
+        else if (a == "--studio-host") continue;
+        else if (a == "--root") ++i;
+        else if (a == "--crash-at") opt.crash_at = std::atoll(v), ++i;
+        else if (a == "--hang-at") opt.hang_at = std::atoll(v), ++i;
+        else if (a == "--jitter-from") opt.jitter_from = std::atoll(v), ++i;
+        else if (a == "--frame-sleep-us") opt.frame_sleep_us = std::atoi(v), ++i;
+        else if (a == "--boot-ms") opt.boot_ms = std::atoi(v), ++i;
+        else if (a == "--finish-z") opt.finish_z = std::atof(v), ++i;
+        else if (a == "--fail-load") opt.fail_load = true;
+        else die(("unknown argument " + a).c_str());
+    }
+    if (opt.pipe.empty() || opt.shm.empty()) die("--pipe and --shm are required");
+    connect_pipe();
+    g_shm = map_shm();
+    if (hdr()->magic != BTS_SHM_MAGIC || hdr()->proto_version != BTS_PROTO_VERSION ||
+        hdr()->trace_record_size != sizeof(bts_trace_record))
+        die("shared memory layout mismatch");
+
+    bts_msg_hello hello{};
+    hello.proto_version = BTS_PROTO_VERSION;
+    hello.engine_flags = BTS_ENGINE_X87_SOFT;
+    hello.pointer_bits = sizeof(void*) * 8;
+    std::snprintf(hello.build, sizeof hello.build, "bts-fake-engine 1");
+    send_msg(BTS_MSG_HELLO, &hello, sizeof hello);
+
+    int32_t level = 0;
+    double height = 2;
+    uint32_t type;
+    std::vector<uint8_t> p;
+    while (recv_msg(&type, p)) {
+        if (type == BTS_MSG_LOAD && p.size() >= sizeof(bts_msg_load)) {
+            bts_msg_load load;
+            std::memcpy(&load, p.data(), sizeof load);
+            level = load.level;
+            height = quirk_height(load);
+            if (opt.boot_ms) std::this_thread::sleep_for(std::chrono::milliseconds(opt.boot_ms));
+            bts_msg_loaded loaded{};
+            loaded.ok = !opt.fail_load;
+            if (opt.fail_load) std::snprintf(loaded.error, sizeof loaded.error, "asked to fail");
+            // As the host: unknown flags and a display-mode count outside 1..1024 are refused.
+            if ((load.load_flags & ~BTS_LOAD_KNOWN_FLAGS) || load.screen_modes == 0 || load.screen_modes > 1024) {
+                loaded.ok = 0;
+                std::snprintf(loaded.error, sizeof loaded.error, "bad load flags or screen_modes");
+            }
+            g_level_pending = (load.load_flags & BTS_LOAD_EXPORT_LEVEL) && loaded.ok ? level_blob(level)
+                                                                                     : std::vector<uint8_t>{};
+            loaded.level_bytes = 0;   // LEVEL comes during the first RUN
+            send_msg(BTS_MSG_LOADED, &loaded, sizeof loaded);
+        } else if (type == BTS_MSG_RUN && p.size() >= sizeof(bts_msg_run)) {
+            bts_msg_run r;
+            std::memcpy(&r, p.data(), sizeof r);
+            bts_msg_done d = run(r, level, height);
+            send_msg(BTS_MSG_DONE, &d, sizeof d);
+        } else if (type == BTS_MSG_BYE) {
+            break;
+        }
+    }
+    return 0;
+}

@@ -1,0 +1,43 @@
+// The frame around the windows: menu bar, toolbar, dock space and default layout, shortcuts, dialogs, and the window
+// list. It owns no data; everything is in App.
+#pragma once
+
+#include <imgui.h>
+
+#include <string>
+#include <vector>
+
+struct App;
+
+namespace shell {
+
+struct Window {
+    const char* id;        // stable: the ImGui id ("Title###id"), the layout ini and --focus use it
+    const char* en;
+    const char* zh;
+    void (*draw)(App&);
+    ImGuiWindowFlags flags;
+    bool open;
+    bool visible = false;  // drawn last UI frame (open, and its tab in front)
+};
+std::vector<Window>& windows();
+void open_window(App& app, const char* id);  // opens it and brings it to the front
+
+// Keyboard shortcuts. A user setting key.<id> overrides the default ("Ctrl+S", "K", "Period", ...).
+struct KeyAction {
+    const char* id;
+    const char* en;
+    const char* zh;
+    const char* chord;     // default
+};
+const std::vector<KeyAction>& key_actions();
+ImGuiKeyChord key_chord(const char* action);
+bool parse_chord(const std::string& text, ImGuiKeyChord* out);
+
+// Registers the layout ini's GUI preferences (window visibility, display rate, recent files). Before the first frame.
+void install(App& app);
+void reset_layout();
+// One UI frame: everything between ImGui::NewFrame and ImGui::Render.
+void draw(App& app);
+
+}  // namespace shell

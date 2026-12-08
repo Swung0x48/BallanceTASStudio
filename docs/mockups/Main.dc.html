@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TAS Studio — edit workspace</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#101216}
+a{color:#7cc0ff}a:hover{color:#a8d4ff}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #d6d9df; background: #101216; font-size: 12px; min-height: 1000px; display: flex; flex-direction: column">
+
+<!-- menu bar -->
+<div style="display: flex; align-items: center; gap: 16px; padding: 0 12px; height: 28px; background: #0b0c0f; border-bottom: 1px solid #262a32; flex-wrap: wrap">
+<span style="font-weight: 600; color: #f0f2f5">Ballance TAS Studio</span>
+<span style="color: #a3abb8">File</span><span style="color: #a3abb8">Edit</span><span style="color: #a3abb8">View</span><span style="color: #a3abb8">Simulate</span><span style="color: #a3abb8">Retail</span><span style="color: #a3abb8">Window</span><span style="color: #a3abb8">Help</span>
+<span style="margin-left: auto; color: #a3abb8">l01_sr.btsproj</span>
+</div>
+
+<!-- toolbar -->
+<div style="display: flex; align-items: center; gap: 10px; padding: 6px 12px; background: #171a20; border-bottom: 1px solid #262a32; flex-wrap: wrap">
+<div style="display: flex; gap: 4px; padding: 2px; background: #0f1115; border-radius: 6px">
+<button type="button" style="font: inherit; color: #101216; background: #e0a030; border: 0; border-radius: 4px; padding: 4px 10px; font-weight: 600">Edit</button>
+<button type="button" style="font: inherit; color: #c3c9d3; background: transparent; border: 0; border-radius: 4px; padding: 4px 10px">Compare</button>
+<button type="button" style="font: inherit; color: #c3c9d3; background: transparent; border: 0; border-radius: 4px; padding: 4px 10px">Retail</button>
+</div>
+<label style="display: flex; align-items: center; gap: 6px; color: #a3abb8">Record
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 3px 6px"><option>main.tas · Level 1</option></select></label>
+<label style="display: flex; align-items: center; gap: 6px; color: #a3abb8">Backend
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 3px 6px"><option>x87-soft</option><option>2002 DLL (x86)</option></select></label>
+<label style="display: flex; align-items: center; gap: 6px; color: #a3abb8">New frames
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 3px 6px"><option>264 fps · 2x · 2 frames/PSI</option></select></label>
+<div style="width: 1px; height: 22px; background: #343a45"></div>
+<div style="display: flex; gap: 2px">
+<button type="button" aria-label="To start" style="background: #22262e; border: 1px solid #343a45; border-radius: 4px; width: 30px; height: 26px; color: #d6d9df"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2v8M10 2 4 6l6 4z" fill="none" stroke="currentColor" stroke-width="1.5"></path></svg></button>
+<button type="button" aria-label="Previous frame" style="background: #22262e; border: 1px solid #343a45; border-radius: 4px; width: 30px; height: 26px; color: #d6d9df"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M9 2 3 6l6 4z" fill="none" stroke="currentColor" stroke-width="1.5"></path></svg></button>
+<button type="button" aria-label="Play" style="background: #e0a030; border: 0; border-radius: 4px; width: 38px; height: 26px; color: #101216"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.5v9L10.5 6z" fill="currentColor"></path></svg></button>
+<button type="button" aria-label="Next frame" style="background: #22262e; border: 1px solid #343a45; border-radius: 4px; width: 30px; height: 26px; color: #d6d9df"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 2l6 4-6 4z" fill="none" stroke="currentColor" stroke-width="1.5"></path></svg></button>
+<button type="button" aria-label="To end" style="background: #22262e; border: 1px solid #343a45; border-radius: 4px; width: 30px; height: 26px; color: #d6d9df"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M10 2v8M2 2l6 4-6 4z" fill="none" stroke="currentColor" stroke-width="1.5"></path></svg></button>
+</div>
+<label style="display: flex; align-items: center; gap: 6px; color: #a3abb8">Speed
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 3px 6px"><option>1.0x game time</option></select></label>
+<span class="mono" style="color: #f0f2f5">Frame 9 216 / 20 587 · 34.913 s</span>
+<span style="margin-left: auto; display: flex; align-items: center; gap: 8px; color: #a3abb8">
+<span style="width: 8px; height: 8px; border-radius: 50%; background: #e0a030"></span>
+<span class="mono">Re-simulating from 9 650 · 76% · 0.71 s</span></span>
+</div>
+
+<!-- top row of docked windows -->
+<div style="display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; flex: 1 1 auto">
+
+<!-- game view -->
+<section style="flex: 999 1 560px; min-width: 0; background: #171a20; border: 1px solid #262a32; border-radius: 4px; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 26px; background: #1e222a; border-bottom: 1px solid #262a32">
+<span style="font-weight: 600; color: #f0f2f5">Game View</span>
+<span style="padding: 1px 6px; border-radius: 3px; background: #1f3b2a; color: #8fe0a8">EXACT</span>
+<span style="color: #a3abb8">Source: headless render · 1280 × 720 · bgfx OpenGL</span>
+<span style="margin-left: auto; color: #a3abb8">Display ≤ 60 fps</span>
+</div>
+<div style="position: relative; flex: 1 1 auto; min-height: 380px; background: #0c1a2a; overflow: hidden">
+<svg viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%" role="img" aria-label="Placeholder for the game picture: a rail track in perspective with the ball on it">
+<rect width="640" height="360" fill="#0c1a2a"></rect>
+<rect y="190" width="640" height="170" fill="#13263a"></rect>
+<path d="M120 360 L300 200 L340 200 L520 360 Z" fill="#3a3f48"></path>
+<path d="M300 200 L310 120 L330 120 L340 200 Z" fill="#2f343c"></path>
+<path d="M180 360 L305 200 M460 360 L335 200" stroke="#9aa3b0" stroke-width="3"></path>
+<path d="M305 200 L314 120 M335 200 L326 120" stroke="#9aa3b0" stroke-width="2"></path>
+<path d="M560 360 L600 250 L640 250 L640 360 Z" fill="#2b3038"></path>
+<circle cx="320" cy="268" r="34" fill="#8a5a2b"></circle>
+<path d="M292 258 Q320 240 348 262 M296 286 Q322 300 346 280" stroke="#5c3a1a" stroke-width="3" fill="none"></path>
+<circle cx="470" cy="150" r="9" fill="#e8c34a"></circle>
+<circle cx="470" cy="150" r="14" fill="none" stroke="#e8c34a" stroke-opacity="0.4" stroke-width="2"></circle>
+</svg>
+<div class="mono" style="position: absolute; left: 12px; top: 10px; color: #f0f2f5; font-size: 14px">0 · ♥ 3</div>
+<div class="mono" style="position: absolute; right: 12px; top: 10px; color: #f0f2f5; font-size: 14px">SR 34.871</div>
+<div style="position: absolute; left: 12px; bottom: 10px; color: #c3c9d3">Game picture placeholder — the real view is the engine's back buffer</div>
+</div>
+</section>
+
+<!-- map -->
+<section style="flex: 1 1 380px; min-width: 0; background: #171a20; border: 1px solid #262a32; border-radius: 4px; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 26px; background: #1e222a; border-bottom: 1px solid #262a32">
+<span style="font-weight: 600; color: #f0f2f5">Map</span>
+<span style="color: #a3abb8">Level 1 · top-down, x right, z up</span>
+<label style="margin-left: auto; display: flex; align-items: center; gap: 4px; color: #a3abb8">Colour
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 1px 4px"><option>Speed</option></select></label>
+</div>
+<div style="position: relative; flex: 1 1 auto; min-height: 380px; background: #12151a">
+<svg viewBox="0 0 400 380" style="position: absolute; inset: 0; width: 100%; height: 100%" role="img" aria-label="Top-down map of level 1 with the route coloured by speed">
+<g fill="#2a2f38" stroke="#3a404b">
+<rect x="30" y="300" width="90" height="50" rx="4"></rect>
+<rect x="150" y="250" width="120" height="40" rx="4"></rect>
+<rect x="280" y="150" width="70" height="120" rx="4"></rect>
+<rect x="120" y="60" width="160" height="50" rx="4"></rect>
+<rect x="30" y="40" width="70" height="90" rx="4"></rect>
+</g>
+<path d="M120 325 C140 320 140 270 150 270 M270 270 C300 270 300 260 300 270 M315 150 C315 120 300 85 280 85 M120 85 C110 85 100 90 100 90" stroke="#9aa3b0" stroke-width="1.5" fill="none" stroke-dasharray="4 2"></path>
+<path d="M60 325 L120 325" stroke="#31688e" stroke-width="3" fill="none"></path>
+<path d="M120 325 C140 320 140 270 150 270 L210 270" stroke="#21918c" stroke-width="3" fill="none"></path>
+<path d="M210 270 L270 270 C300 270 300 260 315 240" stroke="#5ec962" stroke-width="3" fill="none"></path>
+<path d="M315 240 L315 150 C315 120 300 85 280 85" stroke="#fde725" stroke-width="3" fill="none"></path>
+<path d="M280 85 L200 85" stroke="#5ec962" stroke-width="3" fill="none" stroke-dasharray="3 3" stroke-opacity="0.5"></path>
+<g fill="#e8c34a"><circle cx="180" cy="262" r="4"></circle><circle cx="330" cy="200" r="4"></circle><circle cx="240" cy="75" r="4"></circle></g>
+<g fill="#e05050"><circle cx="60" cy="80" r="4"></circle></g>
+<g fill="none" stroke="#ff9a3c" stroke-width="2"><path d="M44 312 l6 -10 l6 10 z"></path><path d="M300 262 l6 -10 l6 10 z"></path></g>
+<rect x="135" y="68" width="14" height="14" fill="none" stroke="#b083ff" stroke-width="2"></rect>
+<circle cx="315" cy="185" r="7" fill="#ffffff" stroke="#101216" stroke-width="2"></circle>
+<path d="M315 185 L300 165" stroke="#ffffff" stroke-width="2"></path>
+<path d="M330 120 l6 -6 l6 6 l-6 6 z" fill="#4aa8ff"></path>
+<text x="344" y="124" fill="#c3c9d3" font-size="10" font-family="Inter, sans-serif">spiral entry</text>
+</svg>
+<div style="position: absolute; left: 8px; bottom: 8px; right: 8px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; color: #c3c9d3; font-size: 11px; background: #12151acc; padding: 4px 6px; border-radius: 4px">
+<span style="display: flex; align-items: center; gap: 4px">0<span style="display: inline-block; width: 80px; height: 6px; background: linear-gradient(90deg, #31688e, #21918c, #5ec962, #fde725)"></span>40 u/s</span>
+<span style="color: #e8c34a">● score ball</span><span style="color: #e05050">● extra life</span><span style="color: #ff9a3c">▲ checkpoint</span><span style="color: #b083ff">■ trafo</span><span style="color: #4aa8ff">◆ marker</span>
+<span style="color: #a3abb8">dashed = stale, re-simulating</span>
+</div>
+</div>
+</section>
+
+<!-- dashboard -->
+<section style="flex: 1 1 280px; min-width: 0; background: #171a20; border: 1px solid #262a32; border-radius: 4px; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 26px; background: #1e222a; border-bottom: 1px solid #262a32">
+<span style="font-weight: 600; color: #f0f2f5">Dashboard</span>
+<span style="margin-left: auto; color: #a3abb8">frame 9 216</span>
+</div>
+<div style="padding: 10px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: flex-end; gap: 8px">
+<span class="mono" style="font-size: 44px; line-height: 1; color: #f0f2f5">31.8</span>
+<span style="color: #a3abb8; padding-bottom: 6px">u/s</span>
+<span class="mono" style="margin-left: auto; color: #8fe0a8; padding-bottom: 6px">−0.214 s vs ref</span>
+</div>
+<div style="display: flex; gap: 10px; align-items: center">
+<svg width="96" height="96" viewBox="0 0 96 96" role="img" aria-label="g-circle: 0.31 g lateral, 0.12 g braking">
+<circle cx="48" cy="48" r="44" fill="none" stroke="#343a45"></circle>
+<circle cx="48" cy="48" r="22" fill="none" stroke="#2a2f38"></circle>
+<path d="M4 48h88M48 4v88" stroke="#2a2f38"></path>
+<circle cx="62" cy="54" r="5" fill="#e0a030"></circle>
+</svg>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; flex: 1">
+<div><div style="color: #a3abb8">Lat</div><div class="mono">0.31 g</div></div>
+<div><div style="color: #a3abb8">Long</div><div class="mono">−0.12 g</div></div>
+<div><div style="color: #a3abb8">Heading</div><div class="mono">214°</div></div>
+<div><div style="color: #a3abb8">Vert</div><div class="mono">−3.1 u/s</div></div>
+</div>
+</div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px">
+<sc-for list="{{tiles}}" as="t" hint-placeholder-count="9">
+<div style="background: #1e222a; border-radius: 4px; padding: 6px">
+<div style="color: #a3abb8; font-size: 11px">{{t.label}}</div>
+<div class="mono" style="color: #f0f2f5; font-size: 14px">{{t.value}}</div>
+</div>
+</sc-for>
+</div>
+<div>
+<div style="color: #a3abb8; margin-bottom: 4px">Keys</div>
+<div style="display: flex; gap: 4px; flex-wrap: wrap">
+<sc-for list="{{keys}}" as="k" hint-placeholder-count="6">
+<span class="mono" style="{{k.style}}">{{k.name}}</span>
+</sc-for>
+</div>
+</div>
+<div>
+<div style="color: #a3abb8; margin-bottom: 4px">Contact · rail · pressure 37.9</div>
+<div style="height: 6px; background: #22262e; border-radius: 3px"><div style="width: 62%; height: 6px; background: #4aa8ff; border-radius: 3px"></div></div>
+</div>
+</div>
+</section>
+</div>
+
+<!-- timeline + inspector -->
+<div style="display: flex; flex-wrap: wrap; gap: 4px; padding: 0 4px 4px">
+<section style="flex: 999 1 700px; min-width: 0; background: #171a20; border: 1px solid #262a32; border-radius: 4px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 0 8px; height: 26px; background: #1e222a; border-bottom: 1px solid #262a32; flex-wrap: wrap">
+<span style="font-weight: 600; color: #f0f2f5">Timeline</span>
+<span style="color: #a3abb8">Drag mode</span>
+<span style="padding: 1px 6px; border-radius: 3px; background: #2c313a; color: #f0f2f5">Overwrite</span>
+<span style="padding: 1px 6px; border-radius: 3px; color: #a3abb8">Ripple</span>
+<span style="color: #a3abb8">Snap: frame · PSI · markers · events</span>
+<span class="mono" style="margin-left: auto; color: #a3abb8">frames 8 000 – 10 400 · zoom 12 px/frame</span>
+</div>
+<div style="padding: 6px 8px 8px; position: relative">
+<div style="display: flex">
+<div style="width: 110px; flex: none"></div>
+<div class="mono" style="flex: 1; display: flex; justify-content: space-between; color: #a3abb8; font-size: 11px; border-bottom: 1px solid #2c313a; padding-bottom: 2px">
+<span>8 000</span><span>8 400</span><span>8 800</span><span>9 200</span><span>9 600</span><span>10 000</span><span>10 400</span>
+</div>
+</div>
+<sc-for list="{{lanes}}" as="lane" hint-placeholder-count="9">
+<div style="display: flex; align-items: center; height: 24px; border-bottom: 1px solid #1f232a">
+<div style="width: 110px; flex: none; color: #c3c9d3; display: flex; gap: 6px; align-items: center"><span class="mono" style="width: 18px; color: #f0f2f5">{{lane.icon}}</span>{{lane.name}}</div>
+<div style="flex: 1; position: relative; height: 18px">
+<sc-for list="{{lane.items}}" as="c" hint-placeholder-count="2">
+<div style="{{c.style}}">{{c.label}}</div>
+</sc-for>
+</div>
+</div>
+</sc-for>
+<div style="position: absolute; top: 4px; bottom: 6px; left: calc(118px + (100% - 126px) * 0.507); width: 2px; background: #ffffff"></div>
+<div style="position: absolute; top: 20px; bottom: 6px; left: calc(118px + (100% - 126px) * 0.687); right: 8px; background: repeating-linear-gradient(135deg, #e0a03014 0 6px, transparent 6px 12px); border-left: 1px dashed #e0a030"></div>
+</div>
+</section>
+
+<!-- inspector -->
+<section style="flex: 1 1 280px; min-width: 0; background: #171a20; border: 1px solid #262a32; border-radius: 4px">
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 26px; background: #1e222a; border-bottom: 1px solid #262a32">
+<span style="font-weight: 600; color: #f0f2f5">Frame Inspector</span>
+<span class="mono" style="margin-left: auto; color: #a3abb8">#9 216</span>
+</div>
+<div style="padding: 8px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px">
+<sc-for list="{{fields}}" as="f" hint-placeholder-count="12">
+<div style="color: #a3abb8">{{f.k}}</div><div class="mono" style="color: #e6e8ec; text-align: right">{{f.v}}</div>
+</sc-for>
+</div>
+<div style="padding: 0 8px 8px; display: flex; flex-wrap: wrap; gap: 6px">
+<label style="display: flex; gap: 4px; align-items: center"><input type="checkbox" checked="{{ true }}" readOnly="{{ true }}">↑</label>
+<label style="display: flex; gap: 4px; align-items: center"><input type="checkbox" checked="{{ false }}" readOnly="{{ true }}">↓</label>
+<label style="display: flex; gap: 4px; align-items: center"><input type="checkbox" checked="{{ true }}" readOnly="{{ true }}">←</label>
+<label style="display: flex; gap: 4px; align-items: center"><input type="checkbox" checked="{{ false }}" readOnly="{{ true }}">→</label>
+<label style="display: flex; gap: 4px; align-items: center"><input type="checkbox" checked="{{ true }}" readOnly="{{ true }}">Shift</label>
+<label style="display: flex; gap: 4px; align-items: center"><input type="checkbox" checked="{{ false }}" readOnly="{{ true }}">Space</label>
+</div>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const clip = (l, w, bg, fg) => ({ label: '', style: 'position:absolute;top:2px;height:14px;border-radius:3px;left:' + l + '%;width:' + w + '%;background:' + bg + ';border:1px solid ' + (fg || bg) });
+    const tag = (l, text, bg) => ({ label: text, style: 'position:absolute;top:1px;left:' + l + '%;padding:0 5px;height:16px;line-height:16px;border-radius:3px;font-size:11px;white-space:nowrap;color:#101216;background:' + bg });
+    const keyOn = 'padding:2px 8px;border-radius:3px;background:#e0a030;color:#101216';
+    const keyOff = 'padding:2px 8px;border-radius:3px;background:#22262e;color:#8a93a3';
+    return {
+      tiles: [
+        { label: 'SR', value: '34.871' }, { label: 'Sector', value: '1-2' }, { label: 'Ball', value: 'Wood' },
+        { label: 'Points', value: '0' }, { label: 'Lives', value: '3' }, { label: 'Height', value: '12.4' },
+        { label: 'Rate', value: '264' }, { label: 'PSI phase', value: '1 / 2' }, { label: 'Camera', value: 'Q2 +0°' }
+      ],
+      keys: [
+        { name: '↑', style: keyOn }, { name: '↓', style: keyOff }, { name: '←', style: keyOn },
+        { name: '→', style: keyOff }, { name: 'Shift', style: keyOn }, { name: 'Space', style: keyOff }
+      ],
+      lanes: [
+        { icon: '◆', name: 'Markers', items: [tag(46, 'spiral entry', '#4aa8ff'), tag(80, 'jump', '#4aa8ff')] },
+        { icon: '!', name: 'Events', items: [tag(14, 'Checkpoint 1-2', '#ff9a3c'), tag(62, 'ExtraPoint', '#e8c34a')] },
+        { icon: '⏱', name: 'Rate', items: [Object.assign(clip(0, 55, '#2c313a', '#4a5160'), { label: '' }), tag(1, '264 fps · 2 frames/PSI', '#c3c9d3'), tag(56, '132 fps · 1 frame/PSI', '#c3c9d3'), Object.assign(clip(55, 45, '#262b33', '#4a5160'), { label: '' })] },
+        { icon: '↑', name: 'Up', items: [clip(0, 31, '#e0a030'), clip(36, 40, '#e0a030'), clip(82, 18, '#e0a030')] },
+        { icon: '↓', name: 'Down', items: [clip(31, 5, '#d27a5a')] },
+        { icon: '←', name: 'Left', items: [clip(8, 12, '#4aa8ff'), clip(44, 20, '#4aa8ff', '#ffffff')] },
+        { icon: '→', name: 'Right', items: [clip(24, 9, '#4aa8ff'), clip(70, 6, '#4aa8ff')] },
+        { icon: '⇧', name: 'Shift', items: [clip(40, 30, '#9a7cff')] },
+        { icon: '␣', name: 'Space', items: [clip(88, 3, '#5ec962')] }
+      ],
+      fields: [
+        { k: 'Delta', v: '3.788 ms' }, { k: 'Game time', v: '34.913 s' },
+        { k: 'Pos x', v: '412.06' }, { k: 'Pos y', v: '12.41' },
+        { k: 'Pos z', v: '-188.30' }, { k: 'Speed', v: '31.8 u/s' },
+        { k: 'Ang. vel', v: '15.9 rad/s' }, { k: 'PSI', v: '4 608' },
+        { k: 'Contact', v: 'A03_Rail_01' }, { k: 'Pressure', v: '37.9' },
+        { k: 'Events', v: '—' }, { k: 'Cache', v: 'fresh' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

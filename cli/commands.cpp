@@ -1,0 +1,1377 @@
+// The commands of btstudio (docs/cli.md). Each one builds its result as JSON; main.cpp prints it.
+#include "cli.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+
+namespace fs = std::filesystem;
+
+namespace cli {
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Basics
+
+void usage(const std::string& message) { throw Error{"usage", message, kExitUsage}; }
+
+void check(bts_status status) {
+    if (status != BTS_OK) throw Error{bts_status_name(status), bts_last_error()};
+}
+
+namespace {
+
+[[noreturn]] void fail(const char* code, const std::string& message) { throw Error{code, message}; }
+
+fs::path to_path(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+std::string from_path(const fs::path& p) {
+    auto u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
+std::string absolute(const std::string& p) {
+    std::error_code ec;
+    return from_path(fs::absolute(to_path(p), ec).lexically_normal());
+}
+// The core's rule for .tas files: one file is one record, however its path is spelled (case on Windows, links).
+bool same_file(const std::string& a, const std::string& b) {
+    std::error_code ec;
+    bool eq = fs::equivalent(to_path(a), to_path(b), ec);
+    return ec ? absolute(a) == absolute(b) : eq;
+}
+std::string extension(const std::string& p) {
+    std::string e = from_path(to_path(p).extension());
+    std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return e;
+}
+
+// Shortest text that reads back to the same double; "" for NaN (an empty CSV cell).
+std::string number(double v) {
+    if (std::isnan(v)) return "";
+    char buf[32];
+    auto r = std::to_chars(buf, buf + sizeof buf, v);
+    return std::string(buf, r.ptr);
+}
+
+std::string hex64(uint64_t v) {
+    char buf[20];
+    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(v));
+    return buf;
+}
+std::string colour_text(uint32_t c) {
+    char buf[8];
+    std::snprintf(buf, sizeof buf, "#%06x", c & 0xFFFFFFu);
+    return buf;
+}
+uint32_t parse_colour(const std::string& s) {
+    if (s.size() != 7 || s[0] != '#') usage("a colour is #rrggbb, not " + s);
+    uint32_t v = 0;
+    auto r = std::from_chars(s.data() + 1, s.data() + 7, v, 16);
+    if (r.ec != std::errc() || r.ptr != s.data() + 7) usage("a colour is #rrggbb, not " + s);
+    return v;
+}
+
+std::vector<std::string> split(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    for (;;) {
+        size_t at = s.find(sep, start);
+        out.push_back(s.substr(start, at - start));
+        if (at == std::string::npos) return out;
+        start = at + 1;
+    }
+}
+
+const char* const kKeyNames[] = {"up", "down", "left", "right", "shift", "space", "q", "esc", "enter"};
+
+const char* state_name(int32_t s) {
+    switch (s) {
+        case BTS_TRACE_EMPTY: return "empty";
+        case BTS_TRACE_RUNNING: return "running";
+        case BTS_TRACE_COMPLETE: return "complete";
+        case BTS_TRACE_FAILED: return "failed";
+        case BTS_TRACE_CANCELLED: return "cancelled";
+        case BTS_TRACE_STALE: return "stale";
+    }
+    return "unknown";
+}
+const char* end_name(int32_t e) {
+    switch (e) {
+        case BTS_END_INPUT: return "input";
+        case BTS_END_FINISH: return "finish";
+        case BTS_END_GAMEOVER: return "gameover";
+        case BTS_END_END_FRAME: return "end_frame";
+        case BTS_END_CANCELLED: return "cancelled";
+        case BTS_END_ERROR: return "error";
+    }
+    return nullptr;
+}
+const char* event_name(int32_t k) {
+    switch (k) {
+        case BTS_EV_LEVEL_START: return "level_start";
+        case BTS_EV_SECTOR: return "sector";
+        case BTS_EV_DEATH: return "death";
+        case BTS_EV_RESPAWN: return "respawn";
+        case BTS_EV_BALL_CHANGE: return "ball_change";
+        case BTS_EV_EXTRA_POINT: return "extra_point";
+        case BTS_EV_EXTRA_LIFE: return "extra_life";
+        case BTS_EV_LEVEL_FINISH: return "level_finish";
+        case BTS_EV_GAME_OVER: return "game_over";
+        case BTS_EV_PAUSE: return "pause";
+        case BTS_EV_BALLNAV: return "ballnav";
+        case BTS_EV_CAMNAV: return "camnav";
+        case BTS_EV_SR_START: return "sr_start";
+        case BTS_EV_WARNING: return "warning";
+    }
+    return "unknown";
+}
+
+// m:ss.mmm of sr_ms, truncated to whole milliseconds.
+std::string sr_text(double ms) {
+    if (!(ms >= 0)) return "";
+    auto t = static_cast<long long>(std::floor(ms));
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%lld:%02lld.%03lld", t / 60000, t / 1000 % 60, t % 1000);
+    return buf;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Arguments
+
+namespace {
+
+const std::map<std::string, int> kArity = {
+    {"--json", 0},     {"--engine", 1},      {"--game-root", 1}, {"--backend", 1},  {"--config-dir", 1},
+    {"--timeout", 1},  {"--level", 1},       {"--fields", 1},    {"--from", 1},     {"--to", 1},
+    {"--every", 1},    {"--csv", 1},         {"--raw", 1},       {"--png", 1},      {"--colour", 1},   {"--width", 1},
+    {"--splits", 0},   {"--delta-curve", 1}, {"-o", 1},          {"--set-keys", 2}, {"--insert", 1},
+    {"--delete", 1},   {"--rate", 2},        {"--keep-time", 0}, {"--name", 1},     {"--unset", 1}};
+const std::vector<std::string> kGlobal = {"--json", "--engine", "--game-root", "--backend", "--config-dir", "--timeout"};
+
+bool contains(const std::vector<std::string>& v, const std::string& s) {
+    return std::find(v.begin(), v.end(), s) != v.end();
+}
+
+}  // namespace
+
+// The settable quirk an option names (--extra-x87 is extra_x87), or false.
+static bool quirk_option(const std::string& option, bts_quirk_info* out) {
+    if (option.rfind("--", 0) != 0) return false;
+    std::string id = option.substr(2);
+    std::replace(id.begin(), id.end(), '-', '_');
+    for (int32_t i = 0; i < bts_quirk_count(); ++i) {
+        bts_quirk_info q{};
+        if (bts_quirk_at(i, &q) == BTS_OK && id == q.id && !q.locked) {
+            *out = q;
+            return true;
+        }
+    }
+    return false;
+}
+
+// A quirk's value from the command line: on, off, true, false, 1, 0 for a switch; a whole number for a count.
+static int32_t quirk_value(const bts_quirk_info& q, const std::string& text) {
+    std::string what = std::string("--") + q.id;
+    std::replace(what.begin(), what.end(), '_', '-');
+    if (q.kind == BTS_QUIRK_SWITCH) {
+        if (text == "on" || text == "true" || text == "1") return 1;
+        if (text == "off" || text == "false" || text == "0") return 0;
+        usage(what + " is on or off, not " + text);
+    }
+    return int32_t(parse_int(text, what.c_str()));
+}
+
+bool Args::has(const std::string& name) const {
+    return std::any_of(opts.begin(), opts.end(), [&](const auto& o) { return o.first == name; });
+}
+const std::string* Args::get(const std::string& name) const {
+    for (auto it = opts.rbegin(); it != opts.rend(); ++it)
+        if (it->first == name && !it->second.empty()) return &it->second[0];
+    return nullptr;
+}
+int64_t Args::get_int(const std::string& name, int64_t fallback) const {
+    const std::string* v = get(name);
+    return v ? parse_int(*v, name.c_str()) : fallback;
+}
+
+int64_t parse_int(const std::string& text, const char* what) {
+    int64_t v = 0;
+    auto r = std::from_chars(text.data(), text.data() + text.size(), v);
+    if (text.empty() || r.ec != std::errc() || r.ptr != text.data() + text.size())
+        usage(std::string(what) + ": not an integer: " + text);
+    return v;
+}
+double parse_double(const std::string& text, const char* what) {
+    char* end = nullptr;
+    double v = std::strtod(text.c_str(), &end);
+    if (text.empty() || end != text.c_str() + text.size() || !std::isfinite(v))
+        usage(std::string(what) + ": not a number: " + text);
+    return v;
+}
+
+Args parse_args(const std::vector<std::string>& argv, const std::vector<std::string>& allowed) {
+    Args a;
+    for (size_t i = 0; i < argv.size(); ++i) {
+        const std::string& w = argv[i];
+        bool option = w.size() > 1 && w[0] == '-' && !std::isdigit(static_cast<unsigned char>(w[1]));
+        if (!option) {
+            a.pos.push_back(w);
+            continue;
+        }
+        bts_quirk_info q{};
+        if (contains(allowed, "--level") && quirk_option(w, &q)) {
+            if (i + 1 >= argv.size()) usage(w + " needs 1 value(s)");
+            a.opts.push_back({w, {argv[i + 1]}});
+            ++i;
+            continue;
+        }
+        auto it = kArity.find(w);
+        if (it == kArity.end() || !(contains(allowed, w) || contains(kGlobal, w))) usage("unknown option " + w);
+        if (i + it->second >= argv.size()) usage(w + " needs " + std::to_string(it->second) + " value(s)");
+        a.opts.push_back({w, std::vector<std::string>(argv.begin() + i + 1, argv.begin() + i + 1 + it->second)});
+        i += it->second;
+    }
+    return a;
+}
+
+void apply_globals(Context& ctx, const Args& a) {
+    if (a.has("--json")) ctx.json = true;
+    if (auto v = a.get("--engine")) ctx.engine = *v;
+    if (auto v = a.get("--game-root")) ctx.game_root = *v;
+    if (auto v = a.get("--backend")) {
+        if (*v != "x87soft" && *v != "phys2002") usage("--backend is x87soft or phys2002");
+        ctx.backend = *v;
+    }
+    if (auto v = a.get("--timeout")) ctx.timeout_s = parse_double(*v, "--timeout");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Context, project and records
+
+Context::~Context() { close_project(); }
+
+void Context::close_project() {
+    if (session) bts_session_close(session);
+    if (project) bts_project_close(project);
+    session = nullptr;
+    project = nullptr;
+    session_key.clear();
+    current = 0;
+}
+
+std::string env_utf8(const char* name) {
+#ifdef _WIN32
+    std::wstring w(name, name + std::strlen(name));
+    const wchar_t* v = _wgetenv(w.c_str());
+    return v ? from_path(fs::path(v)) : std::string();
+#else
+    const char* v = std::getenv(name);
+    return v ? v : "";
+#endif
+}
+
+bool file_exists(const std::string& path) {
+    std::error_code ec;
+    return fs::is_regular_file(to_path(path), ec);
+}
+
+namespace {
+
+bts_project* project(Context& ctx) {
+    if (!ctx.project) check(bts_project_new(&ctx.project));
+    return ctx.project;
+}
+
+bts_record_info record_info(Context& ctx, bts_record_id id) {
+    bts_record_info i{};
+    check(bts_record_info_get(ctx.project, id, &i));
+    return i;
+}
+
+bts_record_id find_record(Context& ctx, const std::string& name) {
+    bts_record_id id = 0;
+    check(bts_record_find(project(ctx), name.c_str(), &id));
+    return id;
+}
+
+int32_t level_arg(const Args& a) {
+    int64_t level = a.get_int("--level", 0);
+    if (level < 1 || level > 13) usage("--level is 1..13");
+    return int32_t(level);
+}
+
+// A record argument: in the REPL a record name of the open project; otherwise (and as a fallback) a .tas file,
+// imported once (the same file again is the same record). No argument: the REPL's current record.
+bts_record_id resolve(Context& ctx, const Args& a, const std::string* token) {
+    bts_project* p = project(ctx);
+    bts_record_id id = 0;
+    if (!token) {
+        if (!ctx.current) usage(ctx.repl ? "no record: name one or open a file" : "name a .tas file");
+        id = ctx.current;
+    } else if (!(ctx.repl && bts_record_find(p, token->c_str(), &id) == BTS_OK)) {
+        if (!file_exists(*token)) fail("BTS_E_NOT_FOUND", (ctx.repl ? "no record or file " : "no file ") + *token);
+        for (int32_t i = 0; i < bts_project_record_count(p) && !id; ++i) {
+            bts_record_id r = bts_project_record_at(p, i);
+            std::string tas = record_info(ctx, r).tas_path;
+            if (!tas.empty() && same_file(tas, *token)) id = r;
+        }
+        if (!id) check(bts_record_import_tas(p, token->c_str(), a.has("--level") ? level_arg(a) : 0, &id));
+    }
+    if (a.has("--level") && record_info(ctx, id).level != level_arg(a))
+        check(bts_record_set(p, id, "level", std::to_string(level_arg(a)).c_str()));
+    for (const auto& [option, values] : a.opts) {
+        bts_quirk_info q{};
+        if (quirk_option(option, &q)) check(bts_record_quirk_set(p, id, q.id, quirk_value(q, values.at(0))));
+    }
+    ctx.current = id;
+    return id;
+}
+
+const std::string* pos_or_null(const Args& a, size_t i) { return i < a.pos.size() ? &a.pos[i] : nullptr; }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Sessions and runs
+
+std::string backend_of(Context& ctx) {
+    if (!ctx.backend.empty()) return ctx.backend;
+    const char* v = nullptr;
+    if (bts_project_get_setting(project(ctx), "backend", &v) == BTS_OK && v && *v) return v;
+    return "x87soft";
+}
+
+bts_session* session(Context& ctx) {
+    std::string backend = backend_of(ctx);
+    std::string key = ctx.engine + "|" + ctx.game_root + "|" + backend;
+    if (ctx.session && key == ctx.session_key) return ctx.session;
+    if (ctx.session) bts_session_close(ctx.session), ctx.session = nullptr;
+    bts_session_options o{};
+    o.struct_size = sizeof o;
+    o.backend = backend == "phys2002" ? BTS_BACKEND_PHYS2002 : BTS_BACKEND_X87SOFT;
+    o.engine_path = ctx.engine.empty() ? nullptr : ctx.engine.c_str();
+    o.game_root = ctx.game_root.empty() ? nullptr : ctx.game_root.c_str();
+    o.spare = ctx.repl ? 0 : -1;  // a one-shot command runs each record once: a spare engine would only cost memory
+    check(bts_session_open(project(ctx), &o, &ctx.session));
+    ctx.session_key = key;
+    return ctx.session;
+}
+
+// The notices a command reports: engine errors, determinism mismatches, engine warnings and errors.
+struct Note {
+    bts_record_id record;
+    std::string kind;
+    int64_t frame;
+    std::string text;
+};
+
+void drain(Context& ctx, std::vector<Note>& notes) {
+    bts_notice n[64];
+    int32_t count = 0;
+    do {
+        check(bts_session_poll(ctx.session, n, 64, &count));
+        for (int32_t i = 0; i < count; ++i) {
+            const bts_notice& x = n[i];
+            if (x.kind == BTS_NOTICE_ENGINE_ERROR) notes.push_back({x.record, "engine_error", -1, x.text});
+            else if (x.kind == BTS_NOTICE_DETERMINISM) notes.push_back({x.record, "determinism", x.first, x.text});
+            else if (x.kind == BTS_NOTICE_LOG && x.code >= 2)
+                notes.push_back({x.record, x.code == 2 ? "warning" : "error", -1, x.text});
+        }
+    } while (count == 64);
+}
+
+// Waits until the session has nothing running or due. ids are cancelled on --timeout.
+void wait_idle(Context& ctx, const std::vector<bts_record_id>& ids, std::vector<Note>& notes) {
+    auto start = std::chrono::steady_clock::now();
+    for (;;) {
+        drain(ctx, notes);
+        if (!bts_session_busy(ctx.session)) return;
+        std::chrono::duration<double> spent = std::chrono::steady_clock::now() - start;
+        if (ctx.timeout_s > 0 && spent.count() > ctx.timeout_s) {
+            for (bts_record_id id : ids) bts_session_cancel(ctx.session, id);
+            fail("BTS_E_TIMEOUT", "the run did not end within --timeout " + number(ctx.timeout_s) + " s; cancelled");
+        }
+        bts_session_wait(ctx.session, 200);
+    }
+}
+
+// Simulates the records' current versions (nothing to do for a trace that is already current) and waits.
+double run_records(Context& ctx, const std::vector<bts_record_id>& ids, std::vector<Note>& notes) {
+    bts_session* s = session(ctx);
+    for (bts_record_id id : ids) {
+        bts_record_info i = record_info(ctx, id);
+        if (i.level < 1) usage("--level N (1..13) is required for " + std::string(i.name));
+        check(bts_session_simulate(s, id, BTS_PRIORITY_EDITING, 0));
+    }
+    auto start = std::chrono::steady_clock::now();
+    wait_idle(ctx, ids, notes);
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+bts_trace* trace_of(Context& ctx, bts_record_id id) {
+    bts_trace* t = nullptr;
+    check(bts_trace_get(session(ctx), id, &t));
+    return t;
+}
+bts_trace_info trace_info(bts_trace* t) {
+    bts_trace_info i{};
+    check(bts_trace_info_get(t, &i));
+    return i;
+}
+double channel_at(bts_trace* t, const char* name, int64_t frame) {
+    double v = NAN;
+    check(bts_trace_channel(t, name, frame, 1, &v));
+    return v;
+}
+
+// Every settable quirk of the record: a switch as true / false, a count as a number.
+yyjson_mut_val* quirks_json(Context& ctx, Out& out, bts_record_id id) {
+    yyjson_mut_val* o = out.obj();
+    for (int32_t i = 0; i < bts_quirk_count(); ++i) {
+        bts_quirk_info q{};
+        check(bts_quirk_at(i, &q));
+        if (q.locked) continue;
+        int32_t v = 0;
+        check(bts_record_quirk_get(project(ctx), id, q.id, &v));
+        out.put(o, q.id, q.kind == BTS_QUIRK_SWITCH ? out.boolean(v != 0) : out.integer(v));
+    }
+    return o;
+}
+
+// The result of a run: what `sim` prints, and each record's part of `compare` and `wait`.
+yyjson_mut_val* summary(Context& ctx, Out& out, bts_record_id id, const std::vector<Note>& notes, double wall_s) {
+    bts_record_info ri = record_info(ctx, id);
+    bts_trace* t = trace_of(ctx, id);
+    bts_trace_info ti = trace_info(t);
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "record", ri.name);
+    out.put(o, "tas", ri.tas_path);
+    out.put(o, "level", ri.level);
+    out.put(o, "backend", backend_of(ctx));
+    out.put(o, "quirks", quirks_json(ctx, out, id));
+    out.put(o, "engine_build", ti.engine_build);
+    out.put(o, "state", state_name(ti.state));
+    const char* end = end_name(ti.end_reason);
+    out.put(o, "end_reason", end ? out.str(end) : out.null());
+    out.put(o, "frames", ti.frames);
+    out.put(o, "record_frames", ri.frames);
+    out.put_opt(o, "finish_frame", ti.finish_frame);
+    out.put(o, "sr_ms", ti.sr_ms >= 0 ? out.num(ti.sr_ms) : out.null());
+    out.put(o, "sr", ti.sr_ms >= 0 ? out.str(sr_text(ti.sr_ms)) : out.null());
+    // The same run on a float32 SR timer (what record names usually carry; docs/core.md).
+    double f32 = -1;
+    if (bts_trace_sr_f32(t, &f32) != BTS_OK) f32 = -1;
+    out.put(o, "sr_f32_ms", f32 >= 0 ? out.num(f32) : out.null());
+    out.put(o, "sr_f32", f32 >= 0 ? out.str(sr_text(f32)) : out.null());
+    int64_t last = ti.valid_frames - 1;
+    // Integers held as doubles by the channels; null without a frame.
+    auto whole = [&](const char* channel) {
+        double v = last >= 0 ? channel_at(t, channel, last) : NAN;
+        return std::isfinite(v) ? out.integer(int64_t(v)) : out.null();
+    };
+    out.put(o, "points", whole("points"));
+    out.put(o, "lives", whole("lives"));
+    out.put(o, "life_bonus", whole("life_bonus"));
+    out.put(o, "hs_headless", whole("hs"));
+    int64_t deaths = 0;
+    for (int64_t e = 0; e < bts_trace_event_count(t); ++e) {
+        bts_event_info ev{};
+        check(bts_trace_event(t, e, &ev));
+        deaths += ev.kind == BTS_EV_DEATH && !ev.stale;
+    }
+    out.put(o, "deaths", deaths);
+    out.put(o, "trace_hash", ti.state == BTS_TRACE_COMPLETE ? out.str(hex64(ti.trace_hash)) : out.null());
+    out.put(o, "determinism_errors", ti.determinism_errors);
+    out.put_opt(o, "first_mismatch", ti.first_mismatch);
+    out.put(o, "error", ti.error);
+    if (wall_s >= 0) out.put(o, "wall_s", wall_s);
+    yyjson_mut_val* list = out.arr();
+    for (const Note& n : notes) {
+        if (n.record != id && n.record != 0) continue;
+        yyjson_mut_val* x = out.obj();
+        out.put(x, "kind", n.kind);
+        out.put_opt(x, "frame", n.frame);
+        out.put(x, "text", n.text);
+        out.push(list, x);
+    }
+    out.put(o, "notices", list);
+    return o;
+}
+
+// A run that did not complete fails the command; its summary goes out with the error.
+void require_complete(Context& ctx, bts_record_id id, yyjson_mut_val* summary_val) {
+    bts_trace_info ti = trace_info(trace_of(ctx, id));
+    if (ti.state == BTS_TRACE_COMPLETE) return;
+    std::string name = record_info(ctx, id).name;
+    std::string why = *ti.error ? ti.error : std::string("the run ended in state ") + state_name(ti.state);
+    const char* code = bts_status_name(ti.state == BTS_TRACE_CANCELLED ? BTS_E_CANCELLED : BTS_E_ENGINE);
+    throw Error{code, name + ": " + why, kExitFailed, summary_val};
+}
+
+// Simulates one record and returns its trace; fails if the run did not complete.
+bts_trace* simulated(Context& ctx, Out& out, bts_record_id id) {
+    std::vector<Note> notes;
+    double wall = run_records(ctx, {id}, notes);
+    require_complete(ctx, id, summary(ctx, out, id, notes, wall));
+    return trace_of(ctx, id);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Commands on records
+
+yyjson_mut_val* cmd_info(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() > 1) usage("info takes one record");
+    bts_record_id id = resolve(ctx, a, pos_or_null(a, 0));
+    bts_record_info ri = record_info(ctx, id);
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "record", ri.name);
+    out.put(o, "tas", ri.tas_path);
+    out.put(o, "level", ri.level);
+    out.put(o, "frames", ri.frames);
+    out.put(o, "game_time_ms", ri.game_time_ms);
+
+    const bts_rate_run* runs = nullptr;
+    int64_t run_count = 0;
+    check(bts_record_rate_runs(ctx.project, id, &runs, &run_count));
+    struct Rate {
+        float delta;
+        int64_t frames = 0, runs = 0;
+    };
+    std::vector<Rate> rates;  // in order of first appearance
+    for (int64_t i = 0; i < run_count; ++i) {
+        auto it = std::find_if(rates.begin(), rates.end(), [&](const Rate& r) { return r.delta == runs[i].delta_ms; });
+        if (it == rates.end()) it = rates.insert(rates.end(), Rate{runs[i].delta_ms});
+        it->frames += runs[i].count;
+        it->runs += 1;
+    }
+    yyjson_mut_val* rl = out.arr();
+    for (const Rate& r : rates) {
+        yyjson_mut_val* x = out.obj();
+        out.put(x, "rate", std::round(1000.0 / r.delta * 1000) / 1000);
+        out.put(x, "delta_ms", double(r.delta));
+        out.put(x, "frames", r.frames);
+        out.put(x, "runs", r.runs);
+        out.push(rl, x);
+    }
+    out.put(o, "rates", rl);
+    out.put(o, "rate_changes", std::max<int64_t>(run_count - 1, 0));
+
+    yyjson_mut_val* kl = out.arr();
+    for (int k = 0; k < 9; ++k) {
+        const bts_clip* clips = nullptr;
+        int64_t n = 0;
+        check(bts_record_clips(ctx.project, id, k, &clips, &n));
+        int64_t held = 0;
+        for (int64_t c = 0; c < n; ++c) held += clips[c].count;
+        yyjson_mut_val* x = out.obj();
+        out.put(x, "key", kKeyNames[k]);
+        out.put(x, "frames", held);
+        out.put(x, "clips", n);
+        out.put_opt(x, "first", n ? clips[0].first : -1);
+        out.push(kl, x);
+    }
+    out.put(o, "keys", kl);
+    out.put(o, "unknown_keys", ri.unknown_keys);
+    return o;
+}
+
+yyjson_mut_val* cmd_sim(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() > 1) usage("sim takes one record");
+    bts_record_id id = resolve(ctx, a, pos_or_null(a, 0));
+    std::vector<Note> notes;
+    double wall = run_records(ctx, {id}, notes);
+    yyjson_mut_val* s = summary(ctx, out, id, notes, wall);
+    require_complete(ctx, id, s);
+    return s;
+}
+
+// Channel names: a channel, or a prefix naming a group ("pos" = pos.x, pos.y, pos.z; "contact0" = every contact0.*).
+std::vector<std::string> expand_fields(const std::string& spec) {
+    std::vector<std::string> all;
+    for (int32_t i = 0; i < bts_channel_count(); ++i) {
+        bts_channel_info c{};
+        check(bts_channel_at(i, &c));
+        all.emplace_back(c.name);
+    }
+    std::vector<std::string> out;
+    for (const std::string& f : split(spec, ',')) {
+        if (f.empty()) continue;
+        if (contains(all, f)) {
+            out.push_back(f);
+            continue;
+        }
+        size_t before = out.size();
+        for (const auto& c : all)
+            if (c.rfind(f + ".", 0) == 0) out.push_back(c);
+        if (out.size() == before) usage("unknown field " + f + " (btstudio channels lists them)");
+    }
+    if (out.empty()) usage("--fields is empty");
+    return out;
+}
+
+yyjson_mut_val* cmd_trace(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() > 1) usage("trace takes one record");
+    if (!a.has("--fields") && !a.has("--raw")) usage("--fields or --raw is required (btstudio channels lists the fields)");
+    std::vector<std::string> fields = a.has("--fields") ? expand_fields(*a.get("--fields")) : std::vector<std::string>{};
+    int64_t from = a.get_int("--from", 0), every = a.get_int("--every", 1);
+    if (from < 0) usage("--from is at least 0");
+    if (a.has("--to") && a.get_int("--to", 0) < from) usage("--to is below --from");
+    if (every < 1) usage("--every is at least 1");
+    bts_record_id id = resolve(ctx, a, pos_or_null(a, 0));
+    bts_trace* t = simulated(ctx, out, id);
+    int64_t frames = bts_trace_frames_ready(t);
+    int64_t to = a.get_int("--to", frames);
+    if (from > frames || to > frames) fail("BTS_E_RANGE", "the trace has frames 0.." + std::to_string(frames));
+    std::vector<std::vector<double>> cols(fields.size(), std::vector<double>(size_t(to - from)));
+    for (size_t c = 0; c < fields.size() && to > from; ++c)
+        check(bts_trace_channel(t, fields[c].c_str(), from, to - from, cols[c].data()));
+
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "record", record_info(ctx, id).name);
+    yyjson_mut_val* fl = out.arr();
+    out.push(fl, out.str("frame"));
+    for (const auto& f : fields) out.push(fl, out.str(f));
+    out.put(o, "fields", fl);
+    out.put(o, "from", from);
+    out.put(o, "to", to);
+    out.put(o, "every", every);
+    int64_t rows = 0;
+    if (const std::string* raw = a.get("--raw")) {
+        // The whole records as the engine wrote them (bts_proto.h), so a run can be compared byte for byte.
+        std::ofstream f(to_path(*raw), std::ios::binary);
+        if (!f) fail("BTS_E_IO", "cannot write " + *raw);
+        bts_trace_record r;
+        for (int64_t i = from; i < to; i += every, ++rows) {
+            check(bts_trace_frame(t, i, &r));
+            f.write(reinterpret_cast<const char*>(&r), sizeof r);
+        }
+        if (!f.flush()) fail("BTS_E_IO", "cannot write " + *raw);
+        out.put(o, "raw", absolute(*raw));
+    } else if (const std::string* csv = a.get("--csv")) {
+        std::ofstream f(to_path(*csv), std::ios::binary);
+        if (!f) fail("BTS_E_IO", "cannot write " + *csv);
+        f << "frame";
+        for (const auto& name : fields) f << ',' << name;
+        f << '\n';
+        for (int64_t i = from; i < to; i += every, ++rows) {
+            f << i;
+            for (const auto& col : cols) f << ',' << number(col[size_t(i - from)]);
+            f << '\n';
+        }
+        if (!f.flush()) fail("BTS_E_IO", "cannot write " + *csv);
+        out.put(o, "csv", absolute(*csv));
+    } else {
+        yyjson_mut_val* rl = out.arr();
+        for (int64_t i = from; i < to; i += every, ++rows) {
+            yyjson_mut_val* row = out.arr();
+            out.push(row, out.integer(i));
+            for (const auto& col : cols) out.push(row, out.num(col[size_t(i - from)]));
+            out.push(rl, row);
+        }
+        out.put(o, "rows", rl);
+    }
+    out.put(o, "row_count", rows);
+    return o;
+}
+
+yyjson_mut_val* event_json(Out& out, const bts_event_info& ev) {
+    yyjson_mut_val* x = out.obj();
+    out.put(x, "frame", ev.frame);
+    out.put(x, "n", ev.frame + 1);
+    out.put(x, "kind", event_name(ev.kind));
+    out.put(x, "a", ev.a);
+    out.put(x, "b", ev.b);
+    out.put(x, "text", ev.text);
+    return x;
+}
+
+yyjson_mut_val* cmd_events(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() > 1) usage("events takes one record");
+    bts_record_id id = resolve(ctx, a, pos_or_null(a, 0));
+    bts_trace* t = simulated(ctx, out, id);
+    yyjson_mut_val* list = out.arr();
+    for (int64_t e = 0; e < bts_trace_event_count(t); ++e) {
+        bts_event_info ev{};
+        check(bts_trace_event(t, e, &ev));
+        if (!ev.stale) out.push(list, event_json(out, ev));
+    }
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "record", record_info(ctx, id).name);
+    out.put(o, "events", list);
+    return o;
+}
+
+// "A:B" = frames A..B-1; A defaults to 0 and B to the end.
+std::pair<int64_t, int64_t> parse_range(const std::string& s, int64_t frames) {
+    auto parts = split(s, ':');
+    if (parts.size() != 2) usage("a range is A:B (frames A to B-1), not " + s);
+    int64_t first = parts[0].empty() ? 0 : parse_int(parts[0], "range start");
+    int64_t end = parts[1].empty() ? frames : parse_int(parts[1], "range end");
+    if (end < first) usage("range " + s + " ends before it starts");
+    return {first, end - first};
+}
+
+yyjson_mut_val* cmd_edit(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() > 1) usage("edit takes one record");
+    bts_record_id id = resolve(ctx, a, pos_or_null(a, 0));
+    bts_project* p = ctx.project;
+    bts_record_info before = record_info(ctx, id);
+    std::string tas_path = before.tas_path;
+    const std::string* target = a.get("-o");
+    if (!ctx.repl && !target) target = &tas_path;  // one-shot: rewrite the input, as the design's CLI says
+    int32_t mode = a.has("--keep-time") ? BTS_RATE_KEEP_GAME_TIME : BTS_RATE_KEEP_FRAMES;
+
+    yyjson_mut_val* ops = out.arr();
+    check(bts_edit_begin(p, "edit"));
+    try {
+        for (const auto& [name, v] : a.opts) {
+            int64_t frames = record_info(ctx, id).frames;
+            yyjson_mut_val* x = out.obj();
+            if (name == "--set-keys") {
+                auto [first, count] = parse_range(v[0], frames);
+                uint32_t mask = 0, value = 0;
+                yyjson_mut_val* keys = out.obj();
+                for (const std::string& item : split(v[1], ',')) {
+                    auto kv = split(item, '=');
+                    auto k = std::find(std::begin(kKeyNames), std::end(kKeyNames), kv[0]);
+                    if (kv.size() != 2 || k == std::end(kKeyNames) || (kv[1] != "0" && kv[1] != "1"))
+                        usage("--set-keys takes key=0|1 pairs (up, down, left, right, shift, space, q, esc, enter)");
+                    uint32_t bit = 1u << (k - std::begin(kKeyNames));
+                    mask |= bit;
+                    if (kv[1] == "1") value |= bit;
+                    out.put(keys, kv[0], kv[1] == "1" ? int32_t(1) : int32_t(0));
+                }
+                check(bts_edit_set_keys(p, id, first, count, mask, value));
+                out.put(x, "op", "set_keys");
+                out.put(x, "first", first);
+                out.put(x, "count", count);
+                out.put(x, "keys", keys);
+            } else if (name == "--insert") {
+                auto parts = split(v[0], ':');
+                if (parts.size() != 2) usage("--insert takes AT:COUNT");
+                int64_t at = parse_int(parts[0], "--insert"), count = parse_int(parts[1], "--insert");
+                check(bts_edit_insert_frames(p, id, at, count, nullptr));
+                out.put(x, "op", "insert");
+                out.put(x, "at", at);
+                out.put(x, "count", count);
+            } else if (name == "--delete") {
+                auto [first, count] = parse_range(v[0], frames);
+                check(bts_edit_delete_frames(p, id, first, count));
+                out.put(x, "op", "delete");
+                out.put(x, "first", first);
+                out.put(x, "count", count);
+            } else if (name == "--rate") {
+                auto [first, count] = parse_range(v[0], frames);
+                double rate = parse_double(v[1], "--rate");
+                bts_rate_report r{};
+                check(bts_edit_set_rate(p, id, first, count, rate, mode, &r));
+                out.put(x, "op", "rate");
+                out.put(x, "first", first);
+                out.put(x, "count", count);
+                out.put(x, "rate", rate);
+                out.put(x, "mode", mode == BTS_RATE_KEEP_GAME_TIME ? "keep_time" : "keep_frames");
+                out.put(x, "old_frames", r.old_frames);
+                out.put(x, "new_frames", r.new_frames);
+                out.put(x, "old_time_ms", r.old_time_ms);
+                out.put(x, "new_time_ms", r.new_time_ms);
+                out.put(x, "edges", r.edges);
+                out.put(x, "edges_moved", r.edges_moved);
+                out.put(x, "edges_lost", r.edges_lost);
+                out.put(x, "max_shift_ms", r.max_shift_ms);
+            } else {
+                continue;
+            }
+            out.push(ops, x);
+        }
+    } catch (...) {
+        bts_edit_abort(p);  // one command is one undo step, all or nothing
+        throw;
+    }
+    check(bts_edit_end(p));
+    if (yyjson_mut_arr_size(ops) == 0 && !a.has("-o")) usage("nothing to do: give --set-keys, --insert, --delete or --rate");
+    if (target) check(bts_record_export_tas(p, id, target->c_str()));
+
+    bts_record_info after = record_info(ctx, id);
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "record", after.name);
+    out.put(o, "ops", ops);
+    out.put(o, "frames_before", before.frames);
+    out.put(o, "frames_after", after.frames);
+    out.put(o, "game_time_ms_before", before.game_time_ms);
+    out.put(o, "game_time_ms_after", after.game_time_ms);
+    out.put(o, "written", target ? out.str(absolute(*target)) : out.null());
+    int32_t undo = 0;
+    check(bts_edit_history(p, &undo, nullptr, nullptr, nullptr));
+    out.put(o, "undo_steps", undo);
+    return o;
+}
+
+yyjson_mut_val* cmd_compare(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() != 2) usage("compare takes two records: the reference, then the other");
+    bts_record_id ref = resolve(ctx, a, &a.pos[0]);
+    bts_record_id other = resolve(ctx, a, &a.pos[1]);
+    if (ref == other) usage("compare needs two different records");
+    std::vector<Note> notes;
+    double wall = run_records(ctx, {ref, other}, notes);
+    yyjson_mut_val* o = out.obj();
+    yyjson_mut_val* sref = summary(ctx, out, ref, notes, wall);
+    yyjson_mut_val* sother = summary(ctx, out, other, notes, wall);
+    out.put(o, "reference", sref);
+    out.put(o, "other", sother);
+    require_complete(ctx, ref, o);
+    require_complete(ctx, other, o);
+    bts_trace* tr = trace_of(ctx, ref);
+    bts_trace* to = trace_of(ctx, other);
+    bts_trace_info ir = trace_info(tr), io = trace_info(to);
+    // SR is a finish time: a run that did not finish has a timer value but no SR to compare.
+    bool both = ir.finish_frame >= 0 && io.finish_frame >= 0;
+    out.put(o, "sr_delta_ms", both ? out.num(io.sr_ms - ir.sr_ms) : out.null());
+    out.put(o, "finish_delta_frames", both ? out.integer(io.finish_frame - ir.finish_frame) : out.null());
+
+    // The reference's markers are split points.
+    const bts_marker* markers = nullptr;
+    int32_t marker_count = 0;
+    check(bts_marker_list(ctx.project, ref, &markers, &marker_count));
+    std::vector<int64_t> mframes;
+    std::vector<std::string> mnames;
+    for (int32_t i = 0; i < marker_count; ++i) mframes.push_back(markers[i].frame), mnames.emplace_back(markers[i].name);
+    std::vector<const char*> mname_ptrs;
+    for (const auto& n : mnames) mname_ptrs.push_back(n.c_str());
+    bts_compare_options opt{};
+    opt.struct_size = sizeof opt;
+    opt.marker_frames = mframes.data();
+    opt.marker_names = mname_ptrs.data();
+    opt.marker_count = marker_count;
+    bts_comparison* raw = nullptr;
+    check(bts_compare(tr, to, &opt, &raw));
+    std::unique_ptr<bts_comparison, void (*)(bts_comparison*)> cmp(raw, bts_comparison_free);
+
+    bts_compare_curve c{};
+    check(bts_comparison_curve(cmp.get(), &c));
+    int64_t diverged = 0;
+    double dt_final = NAN, dt_min = NAN, dt_max = NAN, lat_max = NAN, gap_max = NAN;
+    for (int64_t i = 0; i < c.count; ++i) {
+        diverged += c.diverged[i] != 0;
+        if (std::isfinite(c.dt_ms[i])) {
+            dt_final = c.dt_ms[i];
+            dt_min = std::isnan(dt_min) ? c.dt_ms[i] : std::min(dt_min, c.dt_ms[i]);
+            dt_max = std::isnan(dt_max) ? c.dt_ms[i] : std::max(dt_max, c.dt_ms[i]);
+        }
+        if (std::isfinite(c.lateral[i]))
+            lat_max = std::isnan(lat_max) ? std::abs(c.lateral[i]) : std::max(lat_max, std::abs(c.lateral[i]));
+        if (std::isfinite(c.gap[i])) gap_max = std::isnan(gap_max) ? c.gap[i] : std::max(gap_max, c.gap[i]);
+    }
+    yyjson_mut_val* cv = out.obj();
+    out.put(cv, "samples", c.count);
+    out.put(cv, "diverged_frames", diverged);
+    out.put(cv, "dt_final_ms", dt_final);
+    out.put(cv, "dt_min_ms", dt_min);
+    out.put(cv, "dt_max_ms", dt_max);
+    out.put(cv, "lateral_max", lat_max);
+    out.put(cv, "gap_max", gap_max);
+    out.put(o, "curve", cv);
+
+    if (a.has("--splits")) {
+        const bts_split* splits = nullptr;
+        int32_t n = 0;
+        check(bts_comparison_splits(cmp.get(), &splits, &n));
+        yyjson_mut_val* sl = out.arr();
+        static const char* const kinds[] = {"", "sector", "marker", "finish"};
+        for (int32_t i = 0; i < n; ++i) {
+            const bts_split& s = splits[i];
+            yyjson_mut_val* x = out.obj();
+            out.put(x, "kind", s.kind >= 1 && s.kind <= 3 ? kinds[s.kind] : "unknown");
+            out.put(x, "sector", s.sector);
+            out.put(x, "name", s.name);
+            out.put_opt(x, "frame_ref", s.frame_ref);
+            out.put_opt(x, "frame_other", s.frame_other);
+            out.put(x, "time_ref_ms", s.time_ref_ms);
+            out.put(x, "time_other_ms", s.time_other_ms);
+            out.put(x, "delta_ms", s.delta_ms);
+            out.put(x, "gain_ms", s.gain_ms);
+            out.push(sl, x);
+        }
+        out.put(o, "splits", sl);
+    }
+    if (const std::string* path = a.get("--delta-curve")) {
+        std::ofstream f(to_path(*path), std::ios::binary);
+        if (!f) fail("BTS_E_IO", "cannot write " + *path);
+        f << "frame,s,time_ms,dt_ms,lateral,speed_diff,gap,diverged\n";
+        for (int64_t i = 0; i < c.count; ++i)
+            f << c.frame[i] << ',' << number(c.s[i]) << ',' << number(c.time[i]) << ',' << number(c.dt_ms[i]) << ','
+              << number(c.lateral[i]) << ',' << number(c.speed_diff[i]) << ',' << number(c.gap[i]) << ','
+              << int(c.diverged[i]) << '\n';
+        if (!f.flush()) fail("BTS_E_IO", "cannot write " + *path);
+        out.put(o, "delta_curve", absolute(*path));
+    }
+    return o;
+}
+
+yyjson_mut_val* cmd_map(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() > 1) usage("map takes one record");
+    if (!a.has("--png")) usage("--png OUT is required");
+    bts_record_id id = resolve(ctx, a, pos_or_null(a, 0));
+    bts_trace* t = simulated(ctx, out, id);
+    int32_t level = record_info(ctx, id).level;
+    // The level blob comes from the first run of the level; it may still be on its way after the run ended.
+    const bts_level* lv = nullptr;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (;;) {
+        bts_status s = bts_level_get(ctx.session, level, &lv);
+        if (s == BTS_OK) break;
+        if (s != BTS_E_NOT_READY || std::chrono::steady_clock::now() > deadline) check(s);
+        std::vector<Note> ignored;
+        bts_session_wait(ctx.session, 100);
+        drain(ctx, ignored);
+    }
+    bts_map_route route{};
+    route.trace = t;
+    route.count = -1;
+    const std::string* colour = a.get("--colour");
+    route.channel = colour ? colour->c_str() : nullptr;
+    route.colour = 0xE0A030;
+    bts_map_options opt{};
+    opt.struct_size = sizeof opt;
+    opt.width_px = int32_t(a.get_int("--width", 0));
+    const std::string& png = *a.get("--png");
+    check(bts_map_render_png(lv, &route, 1, &opt, png.c_str()));
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "record", record_info(ctx, id).name);
+    out.put(o, "level", level);
+    out.put(o, "png", absolute(png));
+    out.put(o, "colour", colour ? out.str(*colour) : out.null());
+    out.put(o, "frames", bts_trace_frames_ready(t));
+    return o;
+}
+
+yyjson_mut_val* cmd_not_available(const char* what) {
+    throw Error{"not_available", std::string(what) + " is not available yet", kExitNotAvailable};
+}
+yyjson_mut_val* cmd_render(Context&, const Args&, Out&) {
+    return cmd_not_available("render (headless frame rendering, phase 2)");
+}
+yyjson_mut_val* cmd_retail(Context&, const Args&, Out&) {
+    return cmd_not_available("retail (playback in the retail game, phase 3)");
+}
+
+yyjson_mut_val* cmd_channels(Context&, const Args& a, Out& out) {
+    if (!a.pos.empty()) usage("channels takes no arguments");
+    yyjson_mut_val* list = out.arr();
+    for (int32_t i = 0; i < bts_channel_count(); ++i) {
+        bts_channel_info c{};
+        check(bts_channel_at(i, &c));
+        yyjson_mut_val* x = out.obj();
+        out.put(x, "name", c.name);
+        out.put(x, "unit", c.unit);
+        out.put(x, "derived", c.derived != 0);
+        out.put(x, "description", c.description);
+        out.push(list, x);
+    }
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "channels", list);
+    return o;
+}
+
+yyjson_mut_val* cmd_quirks(Context&, const Args& a, Out& out) {
+    if (!a.pos.empty()) usage("quirks takes no arguments");
+    yyjson_mut_val* list = out.arr();
+    for (int32_t i = 0; i < bts_quirk_count(); ++i) {
+        bts_quirk_info q{};
+        check(bts_quirk_at(i, &q));
+        yyjson_mut_val* x = out.obj();
+        out.put(x, "id", q.id);
+        out.put(x, "name", q.name);
+        out.put(x, "kind", q.kind == BTS_QUIRK_SWITCH ? "switch" : "count");
+        out.put(x, "default", q.default_value);
+        out.put(x, "min", q.min_value);
+        out.put(x, "max", q.max_value);
+        out.put(x, "locked", q.locked != 0);
+        yyjson_mut_val* backends = out.arr();
+        if (q.backends & (1u << BTS_BACKEND_X87SOFT)) out.push(backends, out.str("x87soft"));
+        if (q.backends & (1u << BTS_BACKEND_PHYS2002)) out.push(backends, out.str("phys2002"));
+        out.put(x, "backends", backends);
+        out.put(x, "locked_reason", q.locked_reason);
+        out.put(x, "description", q.description);
+        out.put(x, "basis", q.basis);
+        out.push(list, x);
+    }
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "quirks", list);
+    return o;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Settings and projects
+
+yyjson_mut_val* cmd_settings(Context&, const Args& a, Out& out) {
+    if (a.pos.size() > 2) usage("settings [KEY [VALUE]] or settings --unset KEY");
+    bool changed = false;
+    if (const std::string* key = a.get("--unset")) {
+        check(bts_settings_set(key->c_str(), nullptr));
+        changed = true;
+    }
+    if (a.pos.size() == 2) {
+        check(bts_settings_set(a.pos[0].c_str(), a.pos[1].c_str()));
+        changed = true;
+    }
+    if (changed) check(bts_settings_save());
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "path", bts_settings_path());
+    yyjson_mut_val* values = out.obj();
+    if (a.pos.size() == 1) {
+        const char* v = nullptr;
+        check(bts_settings_get(a.pos[0].c_str(), &v));
+        out.put(values, a.pos[0], v ? out.str(v) : out.null());
+    } else {
+        const char *k = nullptr, *v = nullptr;
+        for (int32_t i = 0; bts_settings_at(i, &k, &v) == BTS_OK; ++i) out.put(values, k, v);
+    }
+    out.put(o, "values", values);
+    return o;
+}
+
+yyjson_mut_val* project_json(Context& ctx, Out& out) {
+    bts_project* p = ctx.project;
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "path", bts_project_path(p));
+    out.put(o, "dirty", bts_project_dirty(p) != 0);
+    yyjson_mut_val* settings = out.obj();
+    for (const char* key : {"backend", "default_rate", "playback_speed", "view.width", "view.height", "compare.reference",
+                            "compare.others"}) {
+        const char* v = nullptr;
+        if (bts_project_get_setting(p, key, &v) == BTS_OK && v) out.put(settings, key, v);
+    }
+    out.put(o, "settings", settings);
+    yyjson_mut_val* records = out.arr();
+    for (int32_t i = 0; i < bts_project_record_count(p); ++i) {
+        bts_record_info r = record_info(ctx, bts_project_record_at(p, i));
+        yyjson_mut_val* x = out.obj();
+        out.put(x, "name", r.name);
+        out.put(x, "level", r.level);
+        out.put(x, "frames", r.frames);
+        out.put(x, "game_time_ms", r.game_time_ms);
+        out.put(x, "colour", colour_text(r.colour));
+        out.put(x, "ball_order", r.ball_order);
+        out.put(x, "quirks", quirks_json(ctx, out, r.id));
+        out.put(x, "modified", r.modified != 0);
+        out.put(x, "tas", r.tas_path);
+        out.put(x, "notes", r.notes);
+        out.push(records, x);
+    }
+    out.put(o, "records", records);
+    const bts_marker* m = nullptr;
+    int32_t n = 0;
+    check(bts_marker_list(p, 0, &m, &n));
+    yyjson_mut_val* markers = out.arr();
+    for (int32_t i = 0; i < n; ++i) {
+        yyjson_mut_val* x = out.obj();
+        out.put(x, "id", m[i].id);
+        out.put(x, "record", record_info(ctx, m[i].record).name);
+        out.put(x, "frame", m[i].frame);
+        out.put(x, "name", m[i].name);
+        out.put(x, "colour", colour_text(m[i].colour));
+        out.push(markers, x);
+    }
+    out.put(o, "markers", markers);
+    const bts_map_mark* mm = nullptr;
+    check(bts_map_mark_list(p, 0, &mm, &n));
+    yyjson_mut_val* marks = out.arr();
+    for (int32_t i = 0; i < n; ++i) {
+        yyjson_mut_val* x = out.obj();
+        out.put(x, "id", mm[i].id);
+        out.put(x, "level", mm[i].level);
+        out.put(x, "x", double(mm[i].pos[0]));
+        out.put(x, "y", double(mm[i].pos[1]));
+        out.put(x, "z", double(mm[i].pos[2]));
+        out.put(x, "name", mm[i].name);
+        out.put(x, "kind", mm[i].kind);
+        out.push(marks, x);
+    }
+    out.put(o, "map_marks", marks);
+    const bts_colour_rule* rules = nullptr;
+    check(bts_colour_rule_list(p, &rules, &n));
+    yyjson_mut_val* rl = out.arr();
+    for (int32_t i = 0; i < n; ++i) {
+        yyjson_mut_val* x = out.obj();
+        out.put(x, "channel", rules[i].channel);
+        out.put(x, "palette", rules[i].palette);
+        out.put(x, "range_min", rules[i].range_min);
+        out.put(x, "range_max", rules[i].range_max);
+        out.push(rl, x);
+    }
+    out.put(o, "colour_rules", rl);
+    int32_t undo = 0, redo = 0;
+    check(bts_edit_history(p, &undo, &redo, nullptr, nullptr));
+    out.put(o, "undo_steps", undo);
+    out.put(o, "redo_steps", redo);
+    return o;
+}
+
+// One-shot: project SUB FILE ARGS... (the file is saved after a change). REPL: project SUB ARGS... on the open project.
+yyjson_mut_val* cmd_project(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.empty()) usage("project new|show|add|remove|record|setting|marker-add|marker-remove ...");
+    const std::string& sub = a.pos[0];
+    std::vector<std::string> rest(a.pos.begin() + 1, a.pos.end());
+    auto need = [&](size_t lo, size_t hi, const char* form) {
+        if (rest.size() < lo || rest.size() > hi) usage(std::string("project ") + sub + " " + form);
+    };
+    if (sub == "new") {
+        need(1, 1, "FILE.btsproj");
+        ctx.close_project();
+        check(bts_project_new(&ctx.project));
+        check(bts_project_save(ctx.project, rest[0].c_str()));
+        return project_json(ctx, out);
+    }
+    if (!ctx.repl) {
+        if (rest.empty()) usage("project " + sub + " FILE.btsproj ...");
+        ctx.close_project();
+        check(bts_project_open(rest[0].c_str(), &ctx.project));
+        rest.erase(rest.begin());
+    } else if (!ctx.project) {
+        usage("no project is open");
+    }
+    bts_project* p = ctx.project;
+    bool changed = true;
+    if (sub == "show") {
+        need(0, 0, "");
+        changed = false;
+    } else if (sub == "add") {
+        need(1, 1, "TAS [--level N] [--name NAME]");
+        bts_record_id id = resolve(ctx, a, &rest[0]);
+        if (const std::string* name = a.get("--name")) check(bts_record_set(p, id, "name", name->c_str()));
+    } else if (sub == "remove") {
+        need(1, 1, "RECORD");
+        bts_record_id id = find_record(ctx, rest[0]);
+        check(bts_record_remove(p, id));
+        if (ctx.current == id) ctx.current = 0;
+    } else if (sub == "record") {
+        need(2, 64, "RECORD key=value ... (name, level, colour, ball_order, notes, tas, quirk.ID)");
+        bts_record_id id = find_record(ctx, rest[0]);
+        for (size_t i = 1; i < rest.size(); ++i) {
+            size_t eq = rest[i].find('=');
+            if (eq == std::string::npos) usage("project record takes key=value pairs");
+            std::string key = rest[i].substr(0, eq), value = rest[i].substr(eq + 1);
+            bts_quirk_info q{};
+            if (key.rfind("quirk.", 0) == 0) {
+                if (!quirk_option("--" + key.substr(6), &q)) usage("no settable quirk " + key.substr(6) + " (btstudio quirks)");
+                check(bts_record_quirk_set(p, id, q.id, quirk_value(q, value)));
+            } else {
+                check(bts_record_set(p, id, key.c_str(), value.c_str()));
+            }
+        }
+    } else if (sub == "setting") {
+        need(1, 2, "KEY [VALUE]");
+        if (rest.size() == 2) check(bts_project_set_setting(p, rest[0].c_str(), rest[1].c_str()));
+        changed = rest.size() == 2;
+    } else if (sub == "marker-add") {
+        need(3, 3, "RECORD FRAME NAME [--colour #rrggbb]");
+        bts_record_id id = find_record(ctx, rest[0]);
+        uint32_t colour = a.get("--colour") ? parse_colour(*a.get("--colour")) : 0x40C0FF;
+        check(bts_marker_add(p, id, parse_int(rest[1], "FRAME"), rest[2].c_str(), colour, nullptr));
+    } else if (sub == "marker-remove") {
+        need(1, 1, "ID");
+        check(bts_marker_remove(p, int32_t(parse_int(rest[0], "ID"))));
+    } else {
+        usage("unknown project command " + sub);
+    }
+    if (!ctx.repl && changed) check(bts_project_save(p, nullptr));
+    return project_json(ctx, out);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// REPL-only commands
+
+yyjson_mut_val* cmd_open(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() != 1) usage("open FILE.btsproj | FILE.tas [--level N]");
+    ctx.close_project();
+    if (extension(a.pos[0]) == ".btsproj") {
+        check(bts_project_open(a.pos[0].c_str(), &ctx.project));
+        if (bts_project_record_count(ctx.project) > 0) ctx.current = bts_project_record_at(ctx.project, 0);
+    } else {
+        resolve(ctx, a, &a.pos[0]);
+    }
+    return project_json(ctx, out);
+}
+
+// A project opened from a .tas has no project file: then save writes the changed records back to their .tas files.
+yyjson_mut_val* cmd_save(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() > 1) usage("save [FILE.btsproj]");
+    if (!ctx.project) usage("no project is open");
+    yyjson_mut_val* written = out.arr();
+    if (a.pos.empty() && !*bts_project_path(ctx.project)) {
+        for (int32_t i = 0; i < bts_project_record_count(ctx.project); ++i) {
+            bts_record_id id = bts_project_record_at(ctx.project, i);
+            bts_record_info r = record_info(ctx, id);
+            if (!r.modified) continue;
+            if (!*r.tas_path) fail("BTS_E_ARG", "record " + std::string(r.name) + " has no .tas file: save FILE.btsproj");
+            check(bts_record_export_tas(ctx.project, id, r.tas_path));
+            out.push(written, out.str(r.tas_path));
+        }
+    } else {
+        check(bts_project_save(ctx.project, a.pos.empty() ? nullptr : a.pos[0].c_str()));
+    }
+    yyjson_mut_val* o = project_json(ctx, out);
+    out.put(o, "written", written);
+    return o;
+}
+
+yyjson_mut_val* cmd_seek(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.empty() || a.pos.size() > 2) usage("seek FRAME [RECORD]");
+    int64_t frame = parse_int(a.pos[0], "FRAME");
+    bts_record_id id = resolve(ctx, a, pos_or_null(a, 1));
+    bts_trace* t = simulated(ctx, out, id);
+    if (frame < 0 || frame >= bts_trace_frames_ready(t))
+        fail("BTS_E_RANGE", "the trace has frames 0.." + std::to_string(bts_trace_frames_ready(t) - 1));
+    yyjson_mut_val* values = out.obj();
+    for (int32_t i = 0; i < bts_channel_count(); ++i) {
+        bts_channel_info c{};
+        check(bts_channel_at(i, &c));
+        out.put(values, c.name, channel_at(t, c.name, frame));
+    }
+    yyjson_mut_val* events = out.arr();
+    for (int64_t e = 0; e < bts_trace_event_count(t); ++e) {
+        bts_event_info ev{};
+        check(bts_trace_event(t, e, &ev));
+        if (ev.frame == frame && !ev.stale) out.push(events, event_json(out, ev));
+    }
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "record", record_info(ctx, id).name);
+    out.put(o, "frame", frame);
+    out.put(o, "events", events);
+    out.put(o, "values", values);
+    return o;
+}
+
+yyjson_mut_val* history_step(Context& ctx, Out& out, bool undo) {
+    if (!ctx.project) usage("no project is open");
+    const char *ul = nullptr, *rl = nullptr;
+    check(bts_edit_history(ctx.project, nullptr, nullptr, &ul, &rl));
+    std::string label = undo ? ul : rl;
+    check(undo ? bts_edit_undo(ctx.project) : bts_edit_redo(ctx.project));
+    int32_t u = 0, r = 0;
+    check(bts_edit_history(ctx.project, &u, &r, nullptr, nullptr));
+    yyjson_mut_val* o = out.obj();
+    out.put(o, undo ? "undone" : "redone", label);
+    out.put(o, "undo_steps", u);
+    out.put(o, "redo_steps", r);
+    return o;
+}
+yyjson_mut_val* cmd_undo(Context& ctx, const Args& a, Out& out) {
+    if (!a.pos.empty()) usage("undo takes no arguments");
+    return history_step(ctx, out, true);
+}
+yyjson_mut_val* cmd_redo(Context& ctx, const Args& a, Out& out) {
+    if (!a.pos.empty()) usage("redo takes no arguments");
+    return history_step(ctx, out, false);
+}
+
+// Waits for the runs the session has going (edits re-simulate the records it follows) and reports the records named,
+// or every record the session has simulated.
+yyjson_mut_val* cmd_wait(Context& ctx, const Args& a, Out& out) {
+    std::vector<bts_record_id> ids;
+    for (const auto& name : a.pos) ids.push_back(resolve(ctx, a, &name));
+    yyjson_mut_val* list = out.arr();
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "records", list);
+    if (!ctx.session) return o;
+    if (a.pos.empty())
+        for (int32_t i = 0; i < bts_project_record_count(ctx.project); ++i) {
+            bts_record_id id = bts_project_record_at(ctx.project, i);
+            if (trace_info(trace_of(ctx, id)).state != BTS_TRACE_EMPTY) ids.push_back(id);
+        }
+    std::vector<Note> notes;
+    auto start = std::chrono::steady_clock::now();
+    wait_idle(ctx, ids, notes);
+    double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    for (bts_record_id id : ids) out.push(list, summary(ctx, out, id, notes, wall));
+    for (bts_record_id id : ids) require_complete(ctx, id, o);
+    return o;
+}
+
+yyjson_mut_val* cmd_help(Context&, const Args&, Out& out) { return out.str(help_text()); }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The command table
+
+using Handler = yyjson_mut_val* (*)(Context&, const Args&, Out&);
+struct Command {
+    const char* name;
+    bool repl_only;
+    std::vector<std::string> options;
+    Handler fn;
+};
+
+const std::vector<Command>& commands() {
+    static const std::vector<Command> list = {
+        {"info", false, {"--level"}, cmd_info},
+        {"sim", false, {"--level"}, cmd_sim},
+        {"trace", false, {"--level", "--fields", "--from", "--to", "--every", "--csv", "--raw"}, cmd_trace},
+        {"events", false, {"--level"}, cmd_events},
+        {"edit", false, {"--level", "--set-keys", "--insert", "--delete", "--rate", "--keep-time", "-o"}, cmd_edit},
+        {"compare", false, {"--level", "--splits", "--delta-curve"}, cmd_compare},
+        {"map", false, {"--level", "--png", "--colour", "--width"}, cmd_map},
+        {"render", false, {}, cmd_render},  // render and retail refuse before looking at their arguments
+        {"retail", false, {}, cmd_retail},
+        {"project", false, {"--level", "--name", "--colour"}, cmd_project},
+        {"channels", false, {}, cmd_channels},
+        {"quirks", false, {}, cmd_quirks},
+        {"settings", false, {"--unset"}, cmd_settings},
+        {"help", false, {}, cmd_help},
+        {"open", true, {"--level"}, cmd_open},
+        {"save", true, {}, cmd_save},
+        {"seek", true, {"--level"}, cmd_seek},
+        {"undo", true, {}, cmd_undo},
+        {"redo", true, {}, cmd_redo},
+        {"wait", true, {}, cmd_wait},
+    };
+    return list;
+}
+
+}  // namespace
+
+yyjson_mut_val* run_command(Context& ctx, const std::vector<std::string>& argv, Out& out) {
+    const std::string& name = argv.at(0);
+    auto it = std::find_if(commands().begin(), commands().end(), [&](const Command& c) { return name == c.name; });
+    if (it == commands().end()) usage("unknown command " + name + " (btstudio help)");
+    if (it->repl_only && !ctx.repl) usage(name + " works only in the REPL (btstudio repl)");
+    if (it->fn == cmd_render || it->fn == cmd_retail) return it->fn(ctx, Args{}, out);
+    Args a = parse_args(std::vector<std::string>(argv.begin() + 1, argv.end()), it->options);
+    if (ctx.repl && a.has("--config-dir")) usage("--config-dir works only on the btstudio command line");
+    apply_globals(ctx, a);
+    return it->fn(ctx, a, out);
+}
+
+const char* help_text() {
+    return R"(btstudio - Ballance TAS Studio command line (docs/cli.md)
+
+  btstudio info <file.tas>
+  btstudio sim <file.tas> --level N
+  btstudio trace <file.tas> --level N --fields pos,speed,... [--from A] [--to B] [--every K] [--csv OUT]
+  btstudio trace <file.tas> --level N --raw OUT [--from A] [--to B] [--every K]
+  btstudio events <file.tas> --level N
+  btstudio edit <file.tas> [--set-keys A:B up=1,shift=0] [--insert AT:COUNT] [--delete A:B]
+                [--rate A:B 264 [--keep-time]] [-o out.tas]      (no -o: the input file is rewritten)
+  btstudio compare <ref.tas> <other.tas> --level N [--splits] [--delta-curve OUT.csv]
+  btstudio map <file.tas> --level N --png OUT [--colour CHANNEL] [--width PX]
+  btstudio render ...            not available yet (phase 2)
+  btstudio retail ...            not available yet (phase 3)
+  btstudio project new|show|add|remove|record|setting|marker-add|marker-remove FILE.btsproj ...
+  btstudio channels              trace channel names
+  btstudio quirks                the engine's accuracy switches; set one with --<id> VALUE on any command
+                                 that takes --level (--extra-x87 off, --screen-modes 28)
+  btstudio settings [KEY [VALUE]] [--unset KEY]
+  btstudio repl                  one command per line; also open, save, seek, undo, redo, wait, quit
+
+Ranges A:B are frames A to B-1. Global options: --json, --engine EXE, --game-root DIR,
+--backend x87soft|phys2002, --timeout SECONDS, --config-dir DIR.
+Exit codes: 0 ok, 1 failed, 2 usage error, 3 not available yet.
+)";
+}
+
+}  // namespace cli

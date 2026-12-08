@@ -1,0 +1,334 @@
+# btstudio — the command line
+
+`btstudio` is the Studio's command line (design.md §14). It is a thin layer over the core's C API
+(`core/include/btstudio/btstudio.h`, docs/core.md) and uses nothing the GUI does not have. Source: `cli/`.
+
+```
+btstudio info <file.tas>
+btstudio sim <file.tas> --level N
+btstudio trace <file.tas> --level N --fields pos,speed,... [--from A] [--to B] [--every K] [--csv OUT]
+btstudio trace <file.tas> --level N --raw OUT [--from A] [--to B] [--every K]
+btstudio events <file.tas> --level N
+btstudio edit <file.tas> [--set-keys A:B up=1,shift=0] [--insert AT:COUNT] [--delete A:B]
+              [--rate A:B 264 [--keep-time]] [-o out.tas]
+btstudio compare <ref.tas> <other.tas> --level N [--splits] [--delta-curve OUT.csv]
+btstudio map <file.tas> --level N --png OUT [--colour CHANNEL] [--width PX]
+btstudio render ...        not available yet (phase 2)
+btstudio retail ...        not available yet (phase 3)
+btstudio project <sub> FILE.btsproj ...
+btstudio channels
+btstudio quirks
+btstudio settings [KEY [VALUE]] [--unset KEY]
+btstudio repl
+btstudio help
+```
+
+## Common rules
+
+- **Global options**, accepted by every command, before or after the command name:
+  - `--json` prints one JSON object per command (below);
+  - `--engine EXE` sets the engine executable;
+  - `--game-root DIR` sets the game copy;
+  - `--backend x87soft|phys2002` picks the backend (default: the project's `backend` setting, else `x87soft`);
+  - `--timeout SECONDS` bounds a wait for runs (default: none; the core's own load and stall timeouts still end a hung
+    engine). On a timeout the runs are cancelled and the command fails with `BTS_E_TIMEOUT` and `result` `null`;
+  - `--config-dir DIR` sets the directory of the user settings file (command line only, not on a REPL line).
+- **Engine and game root**: `--engine` / `--game-root`, else the environment variables `BTS_ENGINE` /
+  `BTS_GAME_ROOT`, else the user settings `engine.<backend>` / `game_root.<backend>` (`btstudio settings`).
+- **Ranges** `A:B` are frames A to B − 1 (B excluded, as in a Python slice). `A:` runs to the end and `:B` starts at 0.
+  Frame indices count from 0, and event numbers are n = index + 1 (design §2).
+- **Levels**: `--level N` (1..13) is required by every command that simulates. A record's level comes from the project
+  when it has one.
+- **Quirks** (the engine's accuracy switches, docs/engine.md 10; `btstudio quirks` lists them): every command that
+  takes `--level` also takes `--<id> VALUE` for each quirk that is not locked, with the id's underscores written as
+  dashes. A switch takes `on`, `off`, `true`, `false`, `1` or `0`; a count a whole number in its range.
+
+  | Option | Default | Effect |
+  |---|---|---|
+  | `--legacy-edit on\|off` | on | TASSupport legacy mode's edit of the trafo explosion scripts |
+  | `--reset-precision on\|off` | off | BallanceMMO's x87 precision reset at the level load |
+  | `--orig-random on\|off` | off | the engine's own Random blocks (x87soft only) |
+  | `--extra-x87 on\|off` | on | the score ball's small balls in the 2002 DLL's x87 arithmetic |
+  | `--default-mat on\|off` | on | the render manager's Default Mat made at load |
+  | `--screen-modes N` | 18 | rows of the display-mode list, 1..1024 |
+
+  The option sets the record's quirk before the command runs it: in a one-shot command for that run, in the REPL as
+  an edit of the record (undoable, kept for later commands and saved with the project). A value out of range fails
+  with `BTS_E_ARG`, a locked quirk or a value that is not a number or a switch word is a usage error.
+- **Simulation**: a command that needs a trace simulates the record's current version (from frame 0, phase 1) and
+  waits for the run. A one-shot command starts one engine per record and no spare. Runs stop at LevelFinish, plus the
+  SR timer's tail frames.
+- **Headless HS is not final.** `hs_headless` is Points + Lives × LifeBonus at the last frame of a headless run, with no
+  level bonus. Only a retail run gives the definitive HS (design §8.6).
+- **Processes**: the core starts and stops only the engines it launched, by their own handle or PID.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | the command succeeded |
+| 1 | the command failed: a file, format or core error, a run that did not complete (engine error, crash, stall, cancel), or a timeout |
+| 2 | usage error: unknown command or option, missing or malformed argument |
+| 3 | not available yet (`render`, `retail`) |
+
+The REPL itself exits 0 at end of input or `quit`; each command's own outcome is in its `ok` field.
+
+### JSON output
+
+With `--json` every command prints exactly one line on stdout:
+
+```json
+{"ok": true, "command": "sim", "result": {...}, "error": null}
+{"ok": false, "command": "sim", "result": null, "error": {"code": "BTS_E_ENGINE", "message": "..."}}
+```
+
+- `error.code` is the name of the core's status code (`bts_status_name`: `BTS_E_ARG`, `BTS_E_IO`, `BTS_E_FORMAT`,
+  `BTS_E_ENGINE`, `BTS_E_CANCELLED`, `BTS_E_NOT_FOUND`, `BTS_E_RANGE`, `BTS_E_TIMEOUT`, …), `usage`, `not_available`
+  or `internal`. `error.message` is the core's message (`bts_last_error`) or the CLI's.
+- When a run ended without completing (engine error, crash, stall, cancel), `result` still holds what is known (the
+  run summary below), so a partial trace's frame count and the engine's error are both visible. After a `--timeout`
+  it is `null`.
+- `btstudio --json` with no command prints one object with `command` `""` and a `usage` error.
+- NaN and infinite values are written as `null`. `trace_hash` is a 16-digit hex string. Paths are absolute.
+
+Without `--json` the same result is printed as indented `key: value` text, lists of flat objects as tables, and
+errors as `error: CODE: message` on stderr.
+
+## Commands
+
+### info
+
+`btstudio info <file.tas>` reads a record without simulating it.
+
+| Field | Meaning |
+|---|---|
+| `record`, `tas`, `level` | record name (the file stem), absolute path, level (0 = unknown) |
+| `frames`, `game_time_ms` | frame count and the sum of the deltas |
+| `rates[]` | `{rate, delta_ms, frames, runs}` per distinct delta, in order of first use; `rate` = 1000 / delta, rounded to 3 decimals |
+| `rate_changes` | number of rate runs − 1 |
+| `keys[]` | `{key, frames, clips, first}` for up, down, left, right, shift, space, q, esc, enter: frames held, clips (runs), first held frame (`null` if never) |
+| `unknown_keys` | key bits above enter found anywhere (kept, not editable) |
+
+### sim
+
+`btstudio sim <file.tas> --level N` runs the record once. The result is the **run summary**, which `compare` and the
+REPL's `wait` also use:
+
+| Field | Meaning |
+|---|---|
+| `record`, `tas`, `level`, `backend` | what was run |
+| `quirks` | the record's quirks by id: a switch as `true` / `false`, a count as a number |
+| `engine_build` | the engine's HELLO build string (BallanceMMO commit and patch hash) |
+| `state` | `complete`, `failed`, `cancelled`, `stale`, `running` or `empty` |
+| `end_reason` | `finish`, `input` (the input ran out), `gameover`, `end_frame`, `cancelled`, `error` |
+| `frames` | trace frames (the record's frames played) |
+| `record_frames` | frames in the record |
+| `finish_frame` | event number n of LevelFinish (`null` if the level was not finished) |
+| `sr_ms`, `sr` | SR timer after the run (BML+ rule) as a double and as `m:ss.mmm` (truncated); `null` if never started. It is the SR only when `finish_frame` is set; otherwise it is the timer where the input ran out |
+| `sr_f32_ms`, `sr_f32` | the same run's SR on a float32 timer (`bts_trace_sr_f32`, docs/core.md "The SR clock"), the value record names usually carry; `null` unless the level was finished |
+| `points`, `lives`, `life_bonus` | Energy at the last frame |
+| `hs_headless` | points + lives × life_bonus at the last frame: **not the final HS** |
+| `deaths` | death events |
+| `trace_hash` | the engine's TraceHash (FNV-1a over frame and ball matrix, docs/engine.md §3); `null` unless complete |
+| `determinism_errors`, `first_mismatch` | frames of a re-run that differed from the cached trace before the edit point, and the first one; never ignored |
+| `error` | the engine or run error, `""` if none |
+| `wall_s` | seconds from the start of the run(s) to the end of the wait, engine launch and boot included |
+| `notices[]` | `{kind, frame, text}`: `engine_error`, `determinism`, and engine `warning` / `error` log lines |
+
+### trace
+
+`btstudio trace <file.tas> --level N --fields F1,F2,... [--from A] [--to B] [--every K] [--csv OUT]` simulates and
+prints channels for frames A to B − 1 (default: all), every K-th frame.
+
+- A field is a channel name (`btstudio channels`: raw trace fields such as `ivp_pos.x`, `contact0.pressure`,
+  `ball_matrix.9`, and derived channels such as `speed`, `accel_lat_g`, `height`, `hs`, `key.up`), or a group prefix:
+  `pos` = `pos.x,pos.y,pos.z`, `velocity` = `velocity.x,…`, `contact0` = every `contact0.*` channel.
+- `--from` above `--to`, a negative `--from` or `--every` below 1 is a usage error, found before anything runs; a
+  range past the end of the trace fails with `BTS_E_RANGE`.
+- Result: `record`, `fields` (the column names, `frame` first), `from`, `to`, `every`, `row_count`, and either
+  `rows` (arrays `[frame, v1, v2, …]`) or, with `--csv`, `csv` (the file written: a header line, then one line per
+  row; NaN is an empty cell; numbers are the shortest text that reads back to the same double).
+- `--raw OUT` writes the whole records instead (no `--fields` needed): one 392-byte `bts_trace_record` (bts_proto.h)
+  per row, back to back, with no header. The reserved fields read 0. Result: `raw` (the file written) instead of
+  `csv` / `rows`. It is for comparing a run byte for byte, for example with the engine's batch `trace.bin`
+  (`scripts/gate_reference.py`).
+
+### events
+
+`btstudio events <file.tas> --level N` simulates and lists the events: `record`, `events[]` with
+`{frame, n, kind, a, b, text}`. Kinds: `level_start` (a = level), `sector` (a = new sector), `death` (a = lives left),
+`respawn`, `ball_change` (a = new, b = old ball type), `extra_point` (a = points added since the last one), `extra_life` (a = lives),
+`level_finish`, `game_over`, `pause`, `ballnav`, `camnav` (a = 1 on, 0 off), `sr_start`, `warning` (text).
+
+### edit
+
+`btstudio edit <file.tas> OPS... [-o out.tas]` applies the operations in the order given, as one undo step, and writes
+the record. **Without `-o` the input file is rewritten.** With `-o` and no operations the record is written unchanged.
+
+| Operation | Effect |
+|---|---|
+| `--set-keys A:B up=1,shift=0` | sets or releases keys on frames A..B−1 (up, down, left, right, shift, space, q, esc, enter) |
+| `--insert AT:COUNT` | inserts COUNT frames before frame AT, with no keys and the delta of the frame before |
+| `--delete A:B` | deletes frames A..B−1 |
+| `--rate A:B RATE` | sets the delta of frames A..B−1 to f32(1000 / RATE); key runs keep their frame counts |
+| `--keep-time` | with `--rate`: key edges move to the nearest frame of the new rate, so game time is kept (lossy when the rate drops) |
+
+Each range is read against the record as the earlier operations left it. If one operation fails, none is applied
+and the undo and redo history stay as they were (`bts_edit_abort`).
+Result: `record`, `ops[]` (each with `op`, its range, and for `rate` the core's report: `mode`, `old_frames`,
+`new_frames`, `old_time_ms`, `new_time_ms`, `edges`, `edges_moved`, `edges_lost`, `max_shift_ms`), `frames_before`,
+`frames_after`, `game_time_ms_before`, `game_time_ms_after`, `written` (path or `null`), `undo_steps`.
+
+### compare
+
+`btstudio compare <ref.tas> <other.tas> --level N [--splits] [--delta-curve OUT.csv]` simulates both records (in
+parallel when the pool allows) and aligns `other` to the reference by distance along the reference's route
+(design §12.3, docs/core.md).
+
+| Field | Meaning |
+|---|---|
+| `reference`, `other` | the two run summaries |
+| `sr_delta_ms` | SR(other) − SR(reference); negative = other is faster; `null` unless both runs finished |
+| `finish_delta_frames` | finish frame of other − reference; `null` unless both runs finished |
+| `curve` | `samples`, `diverged_frames` (frames farther than 4 units from the reference line), `dt_final_ms` (the last defined Δt), `dt_min_ms`, `dt_max_ms`, `lateral_max` (largest offset from the reference line), `gap_max` (largest distance between the balls at the same time) |
+| `splits[]` (with `--splits`) | `{kind, sector, name, frame_ref, frame_other, time_ref_ms, time_other_ms, delta_ms, gain_ms}`; kinds `sector`, `marker` (the reference's project markers), `finish`; gain < 0 = other gained |
+| `delta_curve` | with `--delta-curve`: the CSV written, columns `frame,s,time_ms,dt_ms,lateral,speed_diff,gap,diverged`, one row per frame of other |
+
+Δt = t_other(s) − t_ref(s): negative means other is ahead at that point of the route. Δt is undefined (null / empty)
+where the routes diverge. All times (`time_ms`, `time_ref_ms`, `time_other_ms`) are each record's SR timer, so pauses
+and the wait from a death to the respawn do not count; before the SR start they are game time, negative. The finish
+split's `delta_ms` equals `sr_delta_ms` when both runs finished (docs/core.md, Comparison).
+
+### map
+
+`btstudio map <file.tas> --level N --png OUT [--colour CHANNEL] [--width PX]` simulates and draws the top-down map
+(x to the right, z upward) with the route, solid or coloured by a channel. Result: `record`, `level`, `png`, `colour`,
+`frames`.
+
+### render, retail
+
+Not available yet: `render` comes in phase 2 and `retail` in phase 3. Both fail with exit code 3 and
+`error.code` = `not_available`.
+
+### project
+
+One-shot form `btstudio project SUB FILE.btsproj ARGS...` opens the project, applies the change and saves it (the
+project file and any `.tas` whose frames changed). In the REPL, `project SUB ARGS...` works on the open project and
+`save` writes it.
+
+| Sub-command | Effect |
+|---|---|
+| `new FILE` | creates an empty project file |
+| `show` | prints the project |
+| `add TAS [--level N] [--name NAME]` | adds a record (the same file twice is one record) |
+| `remove RECORD` | removes a record |
+| `record RECORD key=value...` | sets record properties: `name` (none of `, / \ : * ? " < > \|`), `level`, `colour` (`#rrggbb`), `ball_order`, `notes`, `tas`, and `quirk.ID` (a quirk, as the options above); `level`, `colour`, `ball_order` and quirks are undoable |
+| `setting KEY [VALUE]` | shows or sets a project setting: `backend` (`x87soft` or `phys2002`), `default_rate`, `playback_speed`, `view.width`, `view.height` (positive numbers), `compare.reference`, `compare.others` |
+| `marker-add RECORD FRAME NAME [--colour #rrggbb]` | adds a marker (undoable) |
+| `marker-remove ID` | removes a marker |
+
+Every sub-command prints the project: `path`, `dirty`, `settings`, `records[]` (`name`, `level`, `frames`,
+`game_time_ms`, `colour`, `ball_order`, `quirks`, `modified`, `tas`, `notes`), `markers[]` (`id`, `record`, `frame`, `name`,
+`colour`), `map_marks[]`, `colour_rules[]`, `undo_steps`, `redo_steps`.
+
+### channels
+
+`btstudio channels` lists every trace channel: `channels[]` with `{name, unit, derived, description}`.
+
+### quirks
+
+`btstudio quirks` lists the engine's accuracy switches from the core's table: `quirks[]` with `{id, name, kind
+(switch or count), default, min, max, locked, backends[], locked_reason, description, basis}`. Locked ones are listed
+for completeness and cannot be set.
+
+### settings
+
+The user settings (per machine, never in a project; docs/core.md). `btstudio settings` lists them, `settings KEY`
+shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` removes one. Keys: `game_root.x87soft`,
+`game_root.phys2002`, `engine.x87soft`, `engine.phys2002`, `pool_size`, `scratch_dir`, `language`,
+`key.*`. Result: `path` (the settings file), `values`.
+
+## The REPL
+
+`btstudio repl [global options]` reads one command per line from stdin and keeps one project, one session (its
+engines, a booted spare engine, the traces) and the undo history between lines. Words are split on blanks; `"..."` or
+`'...'` group words (no escapes, so Windows paths stay as typed). Empty lines and lines starting with `#` are skipped.
+`quit` or `exit` ends it. With `--json`, the REPL first prints the object of the `repl` command itself (`result`
+`null`), which tells a driving program that it is ready; then one object per command line (none for blank, `#` and
+`quit` lines). Output is flushed after every command.
+
+- **Records**: where a one-shot command takes a `.tas` file, a REPL command takes a record name of the open project or a
+  `.tas` file (imported into the open project the first time, the same record afterwards). With no record argument
+  it acts on the **current record**: the last one named, opened or imported.
+- Every one-shot command works in the REPL, and these are REPL-only:
+
+| Command | Effect | Result |
+|---|---|---|
+| `open FILE.btsproj` or `open FILE.tas [--level N]` | closes the open project and session and opens this one | the project (as `project show`) |
+| `save [FILE.btsproj]` | writes the project and every changed `.tas`; a project opened from a `.tas` (no project file, no FILE) writes only the changed `.tas` files (their `modified` flag stays set: the project itself was not saved) | the project, plus `written[]` (the `.tas` files written when there is no project file) |
+| `seek FRAME [RECORD]` | one frame of the trace | `record`, `frame`, `events[]` at that frame, `values` (every channel) |
+| `undo`, `redo` | one step of the edit history | `undone` / `redone` (the step's label), `undo_steps`, `redo_steps` |
+| `wait [RECORD...]` | waits until no run is going or due | `records[]`: run summaries of the records named, or of every record the session has simulated |
+
+- **Edits re-simulate.** After `sim`, the session follows the record: an `edit`, `undo` or `redo` that changes frames
+  the engine has already played restarts the run from frame 0 (debounced), and the old trace stays as stale frames
+  until the new run replaces them. `wait` (or any command that needs the trace) returns the new result. An edit past
+  the LevelFinish of a finished run changes nothing and starts nothing. A new level (`--level N`, or `project record`
+  with `level=` or `ball_order=`) makes the whole trace stale, so the next command that needs it runs the record
+  again.
+- The re-run's frames before the edit point are checked against the cached trace; a difference shows as
+  `determinism_errors` / `first_mismatch` and a `determinism` notice, and is a bug to report.
+- Global options given on a REPL line stay in force for later lines. Changing `--engine`, `--game-root` or
+  `--backend` (or the project's `backend` setting) closes the session and opens a new one; its traces are lost.
+
+Example (an agent's edit-and-resimulate loop):
+
+```
+$ btstudio repl --json --engine ENGINE --game-root GAME
+open run.tas --level 1
+sim
+edit --set-keys 20000:20100 right=1
+wait
+undo
+wait
+quit
+```
+
+## Reference gate through the CLI
+
+`scripts/gate_reference.py` runs the design 8.6 reference gate on the path a user or agent takes: for every record in
+`BTS_REFERENCE_DIR` it drives `btstudio repl --json` (`open`, `sim`, `trace --raw`, `events`, so every check reads one
+run through the core, the control pipe and the shared block) and also runs the same engine in batch mode
+(`--studio-host --batch --stop-at-gameover`, the stop rules the core's runs use).
+
+```
+python scripts/gate_reference.py --cli build/x64/bin/btstudio --engine ENGINE --game-root "$BTS_GAME_ROOT" \
+    --reference "$BTS_REFERENCE_DIR" --out runtime/gate/cli-x64 [--backend phys2002] [-j 3]
+```
+
+- **CLI = batch** (every record): every trace record byte for byte and the same count, the run summary (end reason, frames, finish frame, SR, TraceHash), the events, and the ball trace
+  written as SimTool `--tas-trace` lines byte for byte against the batch `trace.txt`.
+- **Retail** (judged records, as in `engine/tools/gate_simtool.py`): the LevelFinish frame, the final SR and the SR
+  at LevelFinish equal `meta.json`, and the ball trace equals the retail `trace.txt` through LevelFinish. The SR tail
+  frame count is not checked here: the core does not receive it (`bts_msg_done` has no field for it); the engine's
+  own gate checks it (docs/engine.md section 5).
+- Headless HS is shown against `hs_bml` and not judged.
+
+Result, 2026-12-07, Windows x64, engine `bts-x64soft-ba5ba279-535005ae` (protocol 3): **CLI = batch 37/37; retail 32/32 judged
+(LevelFinish 32, SR 32, ball trace 32)**. Not judged, all equal to batch: HS09 and HS13 differ from retail from n 7565
+and n 42749 (their playback environments); SR03_1_46_066_240, SR08 and SR09 end with the GameOver event at n 18909,
+14745 and 18350, the frames of the GameOver lines in their retail `events.txt`. Headless HS differs from `hs_bml` on
+HS02_5885, HS03, HS04, HS05, HS10 and HS12, as in the engine gate. With `--backend phys2002` and engine
+`bts-x86p2002-ba5ba279-42fcd085`: **CLI = batch 37/37, retail 32/32 judged** (LevelFinish 32, SR 32, ball trace
+32); the two level 9 records end with GameOver at n 18350 (SR09) and 13691 (HS09) (docs/engine.md 8.5). A first run from frame 0 has no cached prefix, so this gate cannot see a determinism error; the edit
+loop below can.
+
+Measured on the same machine (other projects' processes running):
+
+- `btstudio sim` of SR01_1_14_457_264 (level 1, 264 fps, 20 587 frames), one-shot, engine launch and boot included:
+  2.39-2.94 s for the process, `wall_s` 2.14-2.60 s (5 runs; one disturbed run 4.44 s). The engine alone in batch
+  mode, run by itself: 2.25-2.35 s for the process, of which 0.20 s boot and 1.81-1.90 s run (3 runs).
+- In the REPL, after `sim` (a spare engine is booted): an edit that moves a key run at frame 10 940, then `wait`:
+  1.47-1.49 s (3 times; the edited run ends in GameOver at 16 633 frames; frames before 10 940 byte-equal to the
+  cache, determinism errors 0, and the whole run byte-equal to a batch run of the edited record); `undo`, then `wait`
+  (the full 20 587 frames again, the original TraceHash): 1.91-2.01 s.

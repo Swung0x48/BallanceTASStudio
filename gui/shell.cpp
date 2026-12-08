@@ -1,0 +1,580 @@
+#include "shell.hpp"
+
+#include "app.hpp"
+#include "ui.hpp"
+#include "windows/windows.hpp"
+
+#include <imgui_internal.h>
+#include <implot.h>
+
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+
+using ui::tr;
+
+namespace shell {
+namespace {
+
+void undo(App& app) {
+    win::timeline_end_paint(app);
+    app.undo();
+}
+
+void redo(App& app) {
+    win::timeline_end_paint(app);
+    app.redo();
+}
+
+bool g_reset_layout = false;
+bool g_about = false;
+bool g_status_in_menu = false;  // the toolbar has no room for the run status: the menu bar shows it
+#ifndef NDEBUG
+bool g_imgui_demo = false;
+bool g_implot_demo = false;
+#endif
+
+constexpr ImGuiWindowFlags kPicture = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+
+// The dialogs' buttons: one width, wide enough for the longest label.
+ImVec2 button_size() { return ImVec2(ImGui::GetFontSize() * 7, 0); }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Layout
+
+// The Main mockup: Game View, Map and Dashboard on top; Timeline and Frame Inspector below. The other windows are
+// tabs: Compare and Settings beside the Game View, Records and Log beside the Timeline.
+void build_default_layout(ImGuiID dock, ImGuiViewport* vp) {
+    ImGui::DockBuilderRemoveNode(dock);
+    ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
+    ImGui::DockBuilderSetNodePos(dock, vp->WorkPos);
+    ImGui::DockBuilderSetNodeSize(dock, vp->WorkSize);
+    ImGuiID top, bottom, game, rest, map, dash, timeline, inspector;
+    ImGui::DockBuilderSplitNode(dock, ImGuiDir_Down, 0.36f, &bottom, &top);
+    ImGui::DockBuilderSplitNode(top, ImGuiDir_Left, 0.55f, &game, &rest);
+    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.42f, &dash, &map);
+    ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Right, 0.20f, &inspector, &timeline);
+    ImGui::DockBuilderDockWindow("###game_view", game);
+    ImGui::DockBuilderDockWindow("###compare", game);
+    ImGui::DockBuilderDockWindow("###settings", game);
+    ImGui::DockBuilderDockWindow("###accuracy", game);
+    ImGui::DockBuilderDockWindow("###map", map);
+    ImGui::DockBuilderDockWindow("###dashboard", dash);
+    ImGui::DockBuilderDockWindow("###timeline", timeline);
+    ImGui::DockBuilderDockWindow("###frame_inspector", inspector);
+    ImGui::DockBuilderDockWindow("###records", timeline);
+    ImGui::DockBuilderDockWindow("###log", timeline);
+    ImGui::DockBuilderFinish(dock);
+}
+
+void dock_space(App& app) {
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGuiID dock = ImGui::GetID("btstudio-dock");
+    if (g_reset_layout || !ImGui::DockBuilderGetNode(dock)) {
+        build_default_layout(dock, vp);
+        if (g_reset_layout)
+            for (Window& w : windows()) w.open = std::strcmp(w.id, "settings") != 0 && std::strcmp(w.id, "accuracy") != 0;
+        // The tabs in front once the windows exist (the next frame); requests made before (--focus) come after.
+        app.focus.insert(app.focus.begin(), {"game_view", "timeline"});
+        g_reset_layout = false;
+    }
+    ImGui::DockSpaceOverViewport(dock, vp, ImGuiDockNodeFlags_None);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// GUI preferences in the layout ini: [BTStudio][Prefs]
+
+void* ini_open(ImGuiContext*, ImGuiSettingsHandler*, const char* name) {
+    return std::strcmp(name, "Prefs") == 0 ? reinterpret_cast<void*>(1) : nullptr;
+}
+
+void ini_line(ImGuiContext*, ImGuiSettingsHandler* h, void*, const char* line) {
+    App& app = *static_cast<App*>(h->UserData);
+    const char* eq = std::strchr(line, '=');
+    if (!eq) return;
+    std::string key(line, eq), value(eq + 1);
+    if (key == "Recent" && !value.empty()) {
+        app.recent.push_back(value);
+    } else if (key == "Open") {
+        for (Window& w : windows()) w.open = (("," + value + ",").find(std::string(",") + w.id + ",") != std::string::npos);
+    }
+}
+
+void ini_write(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
+    App& app = *static_cast<App*>(h->UserData);
+    out->appendf("[%s][Prefs]\n", h->TypeName);
+    std::string open;
+    for (const Window& w : windows())
+        if (w.open) open += std::string(open.empty() ? "" : ",") + w.id;
+    out->appendf("Open=%s\n", open.c_str());
+    for (const std::string& r : app.recent) out->appendf("Recent=%s\n", r.c_str());
+    out->append("\n");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Menus, toolbar, shortcuts
+
+// The run status, right-aligned to x1 (window x) after x0: a dot and the line, cut with "…" when short of room (the
+// whole line in a tooltip). Nothing when idle.
+void run_status(App& app, float x0, float x1) {
+    std::string status = app.status();
+    if (status.empty()) return;
+    ui::push_mono();
+    float em = ImGui::GetFontSize(), dot = em * 0.28f, indent = em * 1.1f;  // the dot's radius, the text after it
+    float w = ImGui::CalcTextSize(status.c_str()).x + indent, fh = ImGui::GetFrameHeight(), start = std::max(x1 - w, x0);
+    ImGui::SameLine(start);
+    ImVec2 p = ImGui::GetCursorScreenPos();  // the menu bar offsets SameLine, so the right end is taken from here
+    float right = p.x + (x1 - start), ty = p.y + (fh - em) * 0.5f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddCircleFilled(ImVec2(p.x + dot, p.y + fh * 0.5f), dot, ui::col::rgb(app.busy() ? ui::col::accent : ui::col::error));
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(ui::col::dim));
+    ImGui::RenderTextEllipsis(dl, ImVec2(p.x + indent, ty), ImVec2(right, ty + fh), right, status.c_str(), nullptr, nullptr);
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(std::max(1.0f, right - p.x), fh));
+    if (p.x + w > right) ui::tip(status.c_str());
+    ui::pop_font();
+}
+
+void menu_bar(App& app) {
+    if (!ImGui::BeginMainMenuBar()) return;
+    ImGui::TextColored(ui::col::vec(ui::col::bright), "Ballance TAS Studio");
+    ImGui::Spacing();
+    auto chord = [](const char* action) { return ImGui::GetKeyChordName(key_chord(action)); };
+    if (ImGui::BeginMenu(tr("File", "文件"))) {
+        if (ImGui::MenuItem(tr("New project", "新建工程"))) app.after_saving([&app] { app.new_project(); });
+        if (ImGui::MenuItem(tr("Open…", "打开…"), chord("open")))
+            app.after_saving([&app] { app.dialog_open(App::Files::project_or_tas, [&app](const std::string& p) { app.open(p); }); });
+        if (ImGui::BeginMenu(tr("Open recent", "最近打开"), !app.recent.empty())) {
+            for (const std::string& r : std::vector<std::string>(app.recent))
+                if (ImGui::MenuItem(r.c_str())) app.after_saving([&app, r] { app.open(r); });
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem(tr("Save", "保存"), chord("save"))) app.save();
+        if (ImGui::MenuItem(tr("Save as…", "另存为…")))
+            app.dialog_save(App::Files::project, "project.btsproj", [&app](const std::string& p) { app.save(p); });
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Import .tas…", "导入 .tas…")))
+            app.dialog_open(App::Files::tas, [&app](const std::string& p) { app.request_import(p); });
+        bts_record_info cur = app.current();
+        if (ImGui::MenuItem(tr("Export .tas…", "导出 .tas…"), nullptr, false, cur.id != 0)) {
+            bts_record_id id = cur.id;
+            app.dialog_save(App::Files::tas, std::string(cur.name) + ".tas", [&app, id](const std::string& p) {
+                if (app.check(bts_record_export_tas(app.project, id, p.c_str()), "export .tas"))
+                    app.log_line(1, tr("exported ", "已导出 ") + p);
+            });
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Quit", "退出"))) app.after_saving([&app] { app.quit = true; });
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("Edit", "编辑"))) {
+        int32_t undo_n = 0, redo_n = 0;
+        const char *undo_label = "", *redo_label = "";
+        bts_edit_history(app.project, &undo_n, &redo_n, &undo_label, &redo_label);
+        std::string u = std::string(tr("Undo", "撤销")) + (*undo_label ? std::string(" ") + undo_label : "");
+        std::string r = std::string(tr("Redo", "重做")) + (*redo_label ? std::string(" ") + redo_label : "");
+        if (ImGui::MenuItem(u.c_str(), chord("undo"), false, undo_n > 0)) undo(app);
+        if (ImGui::MenuItem(r.c_str(), chord("redo"), false, redo_n > 0)) redo(app);
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Settings…", "设置…"))) open_window(app, "settings");
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("View", "视图"))) {
+        for (Window& w : windows()) ImGui::MenuItem(tr(w.en, w.zh), nullptr, &w.open);
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Reset layout", "重置布局"))) reset_layout();
+        if (ImGui::BeginMenu(tr("Language", "语言"))) {
+            bool zh = app.chinese;
+            if (ImGui::MenuItem("English", nullptr, !zh)) app.chinese = false;
+            // "中文" needs the CJK font, which loads only once Chinese is chosen.
+            if (ImGui::MenuItem(zh ? "中文" : "Chinese", nullptr, zh)) app.chinese = true;
+            if (app.chinese != zh) {
+                bts_settings_set("language", app.chinese ? "zh" : "en");
+                bts_settings_save();
+            }
+            ImGui::EndMenu();
+        }
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("Simulate", "模拟"))) {
+        bool have = app.record != 0;
+        if (ImGui::MenuItem(tr("Simulate record", "模拟当前记录"), chord("simulate"), false, have)) app.simulate(app.record);
+        if (ImGui::MenuItem(tr("Simulate all records", "模拟全部记录"))) app.simulate_all();
+        if (ImGui::MenuItem(tr("Cancel run", "取消模拟"), nullptr, false, have)) app.cancel(app.record);
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Restart engines", "重启引擎"))) app.restart_session();
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("Retail", "原版游戏"))) {
+        ImGui::BeginDisabled();
+        ImGui::MenuItem(tr("Play in retail (phase 3)", "在原版游戏中播放（第 3 阶段）"));
+        ImGui::EndDisabled();
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("Help", "帮助"))) {
+        if (ImGui::MenuItem(tr("About", "关于"))) g_about = true;
+#ifndef NDEBUG
+        ImGui::Separator();
+        ImGui::MenuItem("ImGui demo", nullptr, &g_imgui_demo);
+        ImGui::MenuItem("ImPlot demo", nullptr, &g_implot_demo);
+#endif
+        ImGui::EndMenu();
+    }
+    // The project file, right-aligned.
+    std::string path = bts_project_path(app.project);
+    size_t slash = path.find_last_of("/\\");
+    std::string label = path.empty() ? tr("unsaved project", "未保存的工程") : path.substr(slash + 1);
+    if (bts_project_dirty(app.project)) label += " *";
+    float w = ImGui::CalcTextSize(label.c_str()).x, em = ImGui::GetFontSize();
+    float x = ImGui::GetWindowWidth() - w - ImGui::GetStyle().WindowPadding.x * 2;
+    if (g_status_in_menu) run_status(app, ImGui::GetCursorPosX() + em * 1.4f, x - em * 1.7f);
+    ImGui::SameLine(x);
+    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", label.c_str());
+    ImGui::EndMainMenuBar();
+}
+
+void label(const char* text) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", text);
+    ImGui::SameLine();
+}
+
+void toolbar(App& app) {
+    float em = ImGui::GetFontSize();  // sizes in font sizes, so they follow the display scale
+    ImVec2 pad(em * 0.7f, em * 0.43f);
+    float h = ImGui::GetFrameHeight() + pad.y * 2;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, pad);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::col::vec(ui::col::panel));
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;
+    bool open = ImGui::BeginViewportSideBar("##toolbar", ImGui::GetMainViewport(), ImGuiDir_Up, h, flags);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    if (!open) return ImGui::End();
+
+    // Workspaces (the mockups' Edit / Compare / Retail switch): they bring their windows to the front. Compare is lit
+    // while the Compare window is in view, however it got there.
+    bool comparing = false;
+    for (const Window& w : windows()) comparing |= std::strcmp(w.id, "compare") == 0 && w.visible;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.15f, 0));
+    if (ui::toggle_button(tr("Edit", "编辑"), !comparing, ui::Toggle::segment))
+        app.focus = {"game_view", "timeline", "frame_inspector"};
+    ImGui::SameLine();
+    if (ui::toggle_button(tr("Compare", "对比"), comparing, ui::Toggle::segment)) open_window(app, "compare");
+    ImGui::SameLine();
+    ImGui::BeginDisabled();
+    ui::toggle_button(tr("Retail", "原版"), false, ui::Toggle::segment);
+    ImGui::EndDisabled();
+    ui::tip(tr("Retail playback comes in phase 3.", "原版游戏播放在第 3 阶段实现。"));
+    ImGui::PopStyleVar();
+    ImGui::SameLine(0, em);
+
+    // Record
+    bts_record_info cur = app.current();
+    char cur_label[160];
+    std::snprintf(cur_label, sizeof cur_label, tr("%s · Level %d", "%s · 第 %d 关"), cur.id ? cur.name : "-", cur.level);
+    label(tr("Record", "记录"));
+    ImGui::SetNextItemWidth(em * 13);
+    if (ImGui::BeginCombo("##record", cur.id ? cur_label : tr("(none)", "（无）"))) {
+        for (int32_t i = 0; i < bts_project_record_count(app.project); ++i) {
+            bts_record_info r = app.info(bts_project_record_at(app.project, i));
+            char item[160];
+            std::snprintf(item, sizeof item, tr("%s · Level %d", "%s · 第 %d 关"), r.name, r.level);
+            ImGui::PushID(r.id);
+            if (ImGui::Selectable(item, r.id == app.record)) app.select_record(r.id);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    // The record runs with non-default accuracy quirks: a badge that opens the Accuracy window.
+    if (cur.id && win::accuracy_changed(app, cur.id)) {
+        if (win::accuracy_badge(app, cur.id)) open_window(app, "accuracy");
+        ImGui::SameLine();
+    }
+
+    // Backend (a project setting; the session restarts on a change)
+    std::string backend = app.project_setting("backend");
+    label(tr("Backend", "后端"));
+    ImGui::SetNextItemWidth(em * 8.5f);
+    if (ImGui::BeginCombo("##backend", backend == "phys2002" ? "2002 DLL (x86)" : "x87-soft")) {
+        if (ImGui::Selectable("x87-soft", backend != "phys2002")) app.set_project_setting("backend", "x87soft");
+#if defined(_WIN32)
+        if (ImGui::Selectable("2002 DLL (x86)", backend == "phys2002")) app.set_project_setting("backend", "phys2002");
+#else
+        ImGui::Selectable(tr("2002 DLL (Windows only)", "2002 DLL（仅 Windows）"), false, ImGuiSelectableFlags_Disabled);
+#endif
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+
+    // Rate of new frames
+    double rate = std::atof(app.project_setting("default_rate").c_str());
+    if (rate <= 0) rate = 264;
+    label(tr("New frames", "新帧"));
+    ImGui::SetNextItemWidth(em * 13);
+    if (ImGui::BeginCombo("##rate", ui::rate_label(rate).c_str())) {
+        for (int fps : ui::kRates)
+            if (ImGui::Selectable(ui::rate_label(fps).c_str(), rate == fps))
+                app.set_project_setting("default_rate", std::to_string(fps));
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine(0, em);
+
+    ui::transport(app, "##transport");
+    ImGui::SameLine(0, em * 0.7f);
+
+    double speed = app.playback_speed();
+    label(tr("Speed", "速度"));
+    ImGui::SetNextItemWidth(em * 8.5f);
+    if (ImGui::BeginCombo("##speed", ui::speed_label(speed).c_str())) {
+        for (double s : kSpeeds)
+            if (ImGui::Selectable(ui::speed_label(s).c_str(), speed == s)) app.set_playback_speed(s);
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine(0, em * 0.85f);
+
+    // Frame and game time at the playhead, in a slot as wide as the record's last frame needs, so what follows does
+    // not move with the playhead.
+    const bts_frame* frames = nullptr;
+    int64_t n = 0;
+    double game_ms = 0, total_ms = 0;
+    if (cur.id && bts_record_frames(app.project, cur.id, &frames, &n) == BTS_OK)
+        for (int64_t i = 0; i < n; ++i)
+            if (total_ms += frames[i].delta_ms; i <= app.frame) game_ms = total_ms;
+    auto frame_text = [&](int64_t f, double ms) {
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "%s %s / %s · %s", tr("Frame", "帧"), ui::frames(f).c_str(), ui::frames(n).c_str(),
+                      ui::seconds(ms).c_str());
+        return std::string(buf);
+    };
+    ImGui::AlignTextToFramePadding();
+    ui::push_mono();
+    float text_end = ImGui::GetCursorPosX() + ImGui::CalcTextSize(frame_text(n, total_ms).c_str()).x;
+    ImGui::TextColored(ui::col::vec(ui::col::bright), "%s", frame_text(app.frame, game_ms).c_str());
+    ui::pop_font();
+
+    // Run status, right-aligned after the frame; when the toolbar leaves less than a whole status line (about 24 em),
+    // the menu bar shows it instead (decided per record and width, so it does not move during a run).
+    float right = ImGui::GetWindowWidth() - em * 0.85f, gap = em * 1.4f;
+    g_status_in_menu = right - (text_end + gap) < em * 24;
+    if (!g_status_in_menu) run_status(app, text_end + gap, right);
+    ImGui::End();
+}
+
+void shortcuts(App& app) {
+    bool typing = ImGui::GetIO().WantTextInput;
+    auto hit = [&](const char* action, bool repeat = false) {
+        ImGuiKeyChord c = key_chord(action);
+        if (!c || (typing && !(c & (ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiMod_Super)))) return false;
+        return ImGui::Shortcut(c, ImGuiInputFlags_RouteGlobal | (repeat ? ImGuiInputFlags_Repeat : 0));
+    };
+    if (hit("open"))
+        app.after_saving([&app] { app.dialog_open(App::Files::project_or_tas, [&app](const std::string& p) { app.open(p); }); });
+    if (hit("save")) app.save();
+    // While a text field is being edited, Ctrl+Z / Ctrl+Y are the field's own undo.
+    if (!typing && hit("undo", true)) undo(app);
+    if (!typing && hit("redo", true)) redo(app);
+    if (hit("play")) app.toggle_play();
+    if (hit("prev", true)) app.step(-1);
+    if (hit("next", true)) app.step(1);
+    if (hit("start")) app.seek(0);
+    if (hit("end")) app.seek(app.current().frames - 1);
+    if (hit("simulate") && app.record) app.simulate(app.record);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Dialogs
+
+void dialogs(App& app) {
+    ImVec2 centre = ImGui::GetMainViewport()->GetCenter();
+    if (!app.import_path.empty() && !ImGui::IsPopupOpen("###import")) ImGui::OpenPopup("###import");
+    ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    std::string title = std::string(tr("Import record", "导入记录")) + "###import";
+    if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(app.import_path.c_str());
+        ui::note(tr("Which level is this record for?", "这个记录是哪一关的？"));
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.5f);
+        ImGui::SliderInt(tr("Level", "关卡"), &app.import_level, 1, 13);
+        if (ImGui::Button(tr("Import", "导入"), button_size())) {
+            app.import_tas(app.import_path, app.import_level);
+            app.import_path.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Cancel", "取消"), button_size())) {
+            app.import_path.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    if (app.unsaved_then && !ImGui::IsPopupOpen("###unsaved")) ImGui::OpenPopup("###unsaved");
+    ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    title = std::string(tr("Unsaved changes", "未保存的修改")) + "###unsaved";
+    if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(tr("The project has unsaved changes. Save them first?", "工程有未保存的修改。先保存吗？"));
+        ImGui::Spacing();
+        auto then = app.unsaved_then;
+        if (ImGui::Button(tr("Save", "保存"), button_size())) {
+            app.unsaved_then = nullptr;
+            if (*bts_project_path(app.project))
+                (app.save() ? then() : void());
+            else
+                app.dialog_save(App::Files::project, "project.btsproj", [&app, then](const std::string& p) {
+                    if (app.save(p)) then();
+                });
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Don't save", "不保存"), button_size())) {
+            app.unsaved_then = nullptr;
+            then();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Cancel", "取消"), button_size())) {
+            app.unsaved_then = nullptr;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    if (g_about) ImGui::OpenPopup("###about"), g_about = false;
+    ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    title = std::string(tr("About", "关于")) + "###about";
+    if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextColored(ui::col::vec(ui::col::bright), "Ballance TAS Studio");
+        ImGui::Text("libbtstudio API %u · Dear ImGui %s · ImPlot %s", bts_api_version(), IMGUI_VERSION, IMPLOT_VERSION);
+        ui::note(tr("An editor, simulator and analysis tool for Ballance TAS records.",
+                    "Ballance TAS 记录的编辑、模拟与分析工具。"));
+        if (ImGui::Button("OK", button_size())) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+std::vector<Window>& windows() {
+    static std::vector<Window> list = {
+        {"game_view", "Game View", "游戏画面", win::game_view, kPicture, true},
+        {"map", "Map", "地图", win::map, kPicture, true},
+        {"dashboard", "Dashboard", "仪表盘", win::dashboard, 0, true},
+        {"timeline", "Timeline", "时间轴", win::timeline, kPicture, true},
+        {"frame_inspector", "Frame Inspector", "帧检查器", win::frame_inspector, 0, true},
+        {"compare", "Compare", "对比", win::compare, 0, true},
+        {"records", "Records", "记录", win::records, 0, true},
+        {"log", "Log", "日志", win::log, 0, true},
+        {"settings", "Settings", "设置", win::settings, 0, false},
+        {"accuracy", "Accuracy", "精确度", win::accuracy, 0, false},
+    };
+    return list;
+}
+
+void open_window(App& app, const char* id) {
+    for (Window& w : windows())
+        if (std::strcmp(w.id, id) == 0) w.open = true;
+    app.focus.push_back(id);
+}
+
+const std::vector<KeyAction>& key_actions() {
+    static const std::vector<KeyAction> list = {
+        {"open", "Open", "打开", "Ctrl+O"},
+        {"save", "Save", "保存", "Ctrl+S"},
+        {"undo", "Undo", "撤销", "Ctrl+Z"},
+        {"redo", "Redo", "重做", "Ctrl+Y"},
+        {"play", "Play / pause", "播放 / 暂停", "K"},
+        {"prev", "Previous frame", "上一帧", "Comma"},
+        {"next", "Next frame", "下一帧", "Period"},
+        {"start", "To start", "到开头", "Home"},
+        {"end", "To end", "到结尾", "End"},
+        {"simulate", "Simulate record", "模拟当前记录", "F5"},
+    };
+    return list;
+}
+
+bool parse_chord(const std::string& text, ImGuiKeyChord* out) {
+    ImGuiKeyChord chord = 0;
+    bool key = false;
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t plus = text.find('+', start);
+        std::string part = text.substr(start, plus == std::string::npos ? std::string::npos : plus - start);
+        start = plus == std::string::npos ? text.size() + 1 : plus + 1;
+        auto is = [&](const char* name) {
+            if (part.size() != std::strlen(name)) return false;
+            for (size_t i = 0; i < part.size(); ++i)
+                if (std::tolower(static_cast<unsigned char>(part[i])) != std::tolower(static_cast<unsigned char>(name[i])))
+                    return false;
+            return true;
+        };
+        if (is("Ctrl")) chord |= ImGuiMod_Ctrl;
+        else if (is("Shift")) chord |= ImGuiMod_Shift;
+        else if (is("Alt")) chord |= ImGuiMod_Alt;
+        else if (is("Super") || is("Cmd")) chord |= ImGuiMod_Super;
+        else {
+            bool found = false;
+            for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END && !found && !key; ++k)
+                if (is(ImGui::GetKeyName(ImGuiKey(k)))) chord |= k, found = key = true;
+            if (!found) return false;
+        }
+    }
+    if (!key) return false;
+    *out = chord;
+    return true;
+}
+
+ImGuiKeyChord key_chord(const char* action) {
+    for (const KeyAction& a : key_actions()) {
+        if (std::strcmp(a.id, action) != 0) continue;
+        const char* v = nullptr;
+        ImGuiKeyChord c = 0;
+        if (bts_settings_get((std::string("key.") + action).c_str(), &v) == BTS_OK && v && parse_chord(v, &c)) return c;
+        return parse_chord(a.chord, &c) ? c : 0;
+    }
+    return 0;
+}
+
+void install(App& app) {
+    ImGuiSettingsHandler h;
+    h.TypeName = "BTStudio";
+    h.TypeHash = ImHashStr("BTStudio");
+    h.ReadOpenFn = ini_open;
+    h.ReadLineFn = ini_line;
+    h.WriteAllFn = ini_write;
+    h.UserData = &app;
+    ImGui::AddSettingsHandler(&h);
+}
+
+void reset_layout() { g_reset_layout = true; }
+
+void draw(App& app) {
+    shortcuts(app);
+    menu_bar(app);
+    toolbar(app);
+    dock_space(app);
+    for (Window& w : windows()) {
+        w.visible = false;
+        if (!w.open) continue;
+        std::string title = std::string(tr(w.en, w.zh)) + "###" + w.id;
+        w.visible = ImGui::Begin(title.c_str(), &w.open, w.flags);
+        if (w.visible) w.draw(app);
+        ImGui::End();
+    }
+    for (const Window& w : windows())
+        if (w.draw == win::timeline && !w.visible) win::timeline_end_paint(app);
+    // After the windows, so that a window opened this frame exists. One a frame: only the last focus of a frame picks
+    // the front tab of its dock node.
+    if (!app.focus.empty()) {
+        ImGui::SetWindowFocus(("###" + app.focus.front()).c_str());
+        app.focus.erase(app.focus.begin());
+    }
+    dialogs(app);
+#ifndef NDEBUG
+    if (g_imgui_demo) ImGui::ShowDemoWindow(&g_imgui_demo);
+    if (g_implot_demo) ImPlot::ShowDemoWindow(&g_implot_demo);
+#endif
+}
+
+}  // namespace shell

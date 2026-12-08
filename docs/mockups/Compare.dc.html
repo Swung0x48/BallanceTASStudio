@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TAS Studio — compare workspace</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#101216}
+a{color:#7cc0ff}a:hover{color:#a8d4ff}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #d6d9df; background: #101216; font-size: 12px; min-height: 1000px; display: flex; flex-direction: column">
+
+<div style="display: flex; align-items: center; gap: 16px; padding: 0 12px; height: 28px; background: #0b0c0f; border-bottom: 1px solid #262a32; flex-wrap: wrap">
+<span style="font-weight: 600; color: #f0f2f5">Ballance TAS Studio</span>
+<span style="color: #a3abb8">File</span><span style="color: #a3abb8">Edit</span><span style="color: #a3abb8">View</span><span style="color: #a3abb8">Simulate</span><span style="color: #a3abb8">Retail</span><span style="color: #a3abb8">Window</span><span style="color: #a3abb8">Help</span>
+<span style="margin-left: auto; color: #a3abb8">l01_sr.btsproj</span>
+</div>
+
+<div style="display: flex; align-items: center; gap: 12px; padding: 6px 12px; background: #171a20; border-bottom: 1px solid #262a32; flex-wrap: wrap">
+<div style="display: flex; gap: 4px; padding: 2px; background: #0f1115; border-radius: 6px">
+<button type="button" style="font: inherit; color: #c3c9d3; background: transparent; border: 0; border-radius: 4px; padding: 4px 10px">Edit</button>
+<button type="button" style="font: inherit; color: #101216; background: #e0a030; border: 0; border-radius: 4px; padding: 4px 10px; font-weight: 600">Compare</button>
+<button type="button" style="font: inherit; color: #c3c9d3; background: transparent; border: 0; border-radius: 4px; padding: 4px 10px">Retail</button>
+</div>
+<label style="display: flex; align-items: center; gap: 6px; color: #a3abb8"><span style="width: 10px; height: 10px; border-radius: 2px; background: #a3abb8"></span>Reference
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 3px 6px"><option>main.tas</option></select></label>
+<label style="display: flex; align-items: center; gap: 6px; color: #a3abb8"><span style="width: 10px; height: 10px; border-radius: 2px; background: #4aa8ff"></span>Compared
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 3px 6px"><option>try_shift_late.tas</option></select></label>
+<label style="display: flex; align-items: center; gap: 6px; color: #a3abb8">Align by
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 3px 6px"><option>Distance along reference</option><option>Game time</option></select></label>
+<label style="display: flex; align-items: center; gap: 6px; color: #a3abb8">Backend
+<select style="font: inherit; color: #e6e8ec; background: #22262e; border: 1px solid #343a45; border-radius: 4px; padding: 3px 6px"><option>x87-soft</option></select></label>
+<span style="margin-left: auto; color: #a3abb8">Sample data, for layout only</span>
+</div>
+
+<!-- summary tiles -->
+<div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; padding: 4px 4px 0">
+<div style="background: #171a20; border: 1px solid #262a32; border-radius: 4px; padding: 8px 10px">
+<div style="color: #a3abb8">Final SR</div>
+<div class="mono" style="font-size: 20px; color: #f0f2f5">74.446 <span style="color: #a3abb8; font-size: 13px">→ 74.312</span></div>
+</div>
+<div style="background: #171a20; border: 1px solid #262a32; border-radius: 4px; padding: 8px 10px">
+<div style="color: #a3abb8">Δt at finish</div>
+<div class="mono" style="font-size: 20px; color: #7cc0ff">−0.134 s</div>
+</div>
+<div style="background: #171a20; border: 1px solid #262a32; border-radius: 4px; padding: 8px 10px">
+<div style="color: #a3abb8">Largest loss</div>
+<div class="mono" style="font-size: 20px; color: #ffb070">+0.061 s <span style="color: #a3abb8; font-size: 13px">1-3 spiral</span></div>
+</div>
+<div style="background: #171a20; border: 1px solid #262a32; border-radius: 4px; padding: 8px 10px">
+<div style="color: #a3abb8">Max lateral offset</div>
+<div class="mono" style="font-size: 20px; color: #f0f2f5">3.4 u</div>
+</div>
+<div style="background: #171a20; border: 1px solid #262a32; border-radius: 4px; padding: 8px 10px">
+<div style="color: #a3abb8">Routes diverge</div>
+<div class="mono" style="font-size: 20px; color: #f0f2f5">1 stretch <span style="color: #a3abb8; font-size: 13px">1-2</span></div>
+</div>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; flex: 1 1 auto">
+
+<!-- map -->
+<section style="flex: 1 1 460px; min-width: 0; background: #171a20; border: 1px solid #262a32; border-radius: 4px; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 26px; background: #1e222a; border-bottom: 1px solid #262a32">
+<span style="font-weight: 600; color: #f0f2f5">Map · Δt</span>
+<span style="color: #a3abb8">compared route coloured by time delta</span>
+</div>
+<div style="position: relative; flex: 1 1 auto; min-height: 520px; background: #12151a">
+<svg viewBox="0 0 400 420" style="position: absolute; inset: 0; width: 100%; height: 100%" role="img" aria-label="Top-down map with the reference route in grey and the compared route coloured by time delta">
+<g fill="#2a2f38" stroke="#3a404b">
+<rect x="30" y="330" width="90" height="50" rx="4"></rect>
+<rect x="150" y="280" width="120" height="40" rx="4"></rect>
+<rect x="280" y="170" width="70" height="130" rx="4"></rect>
+<rect x="120" y="70" width="160" height="50" rx="4"></rect>
+<rect x="30" y="40" width="70" height="100" rx="4"></rect>
+</g>
+<path d="M60 355 L120 355 C140 350 140 300 150 300 L270 300 C300 300 300 290 315 270 L315 170 C315 135 300 95 280 95 L120 95 C100 95 70 110 65 130" stroke="#a3abb8" stroke-width="2" fill="none" stroke-dasharray="5 3"></path>
+<path d="M60 358 L120 358" stroke="#4aa8ff" stroke-width="4" fill="none"></path>
+<path d="M120 358 C150 352 150 318 170 310 L230 306" stroke="#7cc0ff" stroke-width="4" fill="none"></path>
+<path d="M230 306 L268 303 C298 303 302 290 318 268" stroke="#c9d6e3" stroke-width="4" fill="none"></path>
+<path d="M318 268 L318 170 C318 132 302 92 282 92" stroke="#ffb070" stroke-width="4" fill="none"></path>
+<path d="M282 92 L120 92 C100 92 70 108 62 132" stroke="#4aa8ff" stroke-width="4" fill="none"></path>
+<rect x="138" y="296" width="44" height="30" fill="none" stroke="#e0a030" stroke-dasharray="3 2"></rect>
+<text x="140" y="340" fill="#e0a030" font-size="10" font-family="Inter, sans-serif">routes diverge</text>
+<g fill="none" stroke="#ff9a3c" stroke-width="2"><path d="M44 342 l6 -10 l6 10 z"></path><path d="M300 292 l6 -10 l6 10 z"></path><path d="M150 82 l6 -10 l6 10 z"></path></g>
+</svg>
+<div style="position: absolute; left: 8px; bottom: 8px; display: flex; gap: 8px; align-items: center; color: #c3c9d3; font-size: 11px; background: #12151acc; padding: 4px 6px; border-radius: 4px">
+ahead −0.1 s<span style="display: inline-block; width: 100px; height: 6px; background: linear-gradient(90deg, #4aa8ff, #c9d6e3, #ffb070)"></span>+0.1 s behind
+</div>
+</div>
+</section>
+
+<!-- charts -->
+<section style="flex: 999 1 620px; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+<sc-for list="{{charts}}" as="c" hint-placeholder-count="3">
+<div style="background: #171a20; border: 1px solid #262a32; border-radius: 4px">
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 26px; background: #1e222a; border-bottom: 1px solid #262a32">
+<span style="font-weight: 600; color: #f0f2f5">{{c.title}}</span>
+<span style="color: #a3abb8">{{c.sub}}</span>
+</div>
+<div style="padding: 6px 8px">
+<svg viewBox="0 0 600 120" style="width: 100%; height: 130px; display: block" role="img" aria-label="{{c.title}}">
+<g stroke="#262a32"><path d="M40 10H600M40 60H600M40 110H600"></path></g>
+<g stroke="#4a5160" stroke-dasharray="2 3"><path d="M150 5V115M330 5V115M470 5V115"></path></g>
+<g fill="#a3abb8" font-size="10" font-family="Inter, sans-serif"><text x="44" y="118">1-1</text><text x="154" y="118">1-2</text><text x="334" y="118">1-3</text><text x="474" y="118">1-4</text></g>
+<g fill="#a3abb8" font-size="10" font-family="JetBrains Mono, monospace"><text x="0" y="14">{{c.top}}</text><text x="0" y="64">{{c.mid}}</text><text x="0" y="112">{{c.bottom}}</text></g>
+<path d="{{c.ref}}" stroke="#a3abb8" stroke-width="1.5" fill="none"></path>
+<path d="{{c.line}}" stroke="#4aa8ff" stroke-width="2" fill="none"></path>
+<path d="M310 5V115" stroke="#ffffff" stroke-width="1"></path>
+</svg>
+</div>
+</div>
+</sc-for>
+</section>
+
+<!-- splits -->
+<section style="flex: 1 1 300px; min-width: 0; background: #171a20; border: 1px solid #262a32; border-radius: 4px">
+<div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 26px; background: #1e222a; border-bottom: 1px solid #262a32">
+<span style="font-weight: 600; color: #f0f2f5">Splits</span>
+<span style="color: #a3abb8">at each sector start, markers, finish</span>
+</div>
+<div style="overflow-x: auto">
+<table style="width: 100%; border-collapse: collapse; font-size: 12px">
+<thead>
+<tr style="color: #a3abb8; text-align: right">
+<th style="text-align: left; padding: 6px 8px; font-weight: 500">Split</th>
+<th style="padding: 6px 8px; font-weight: 500">Ref</th>
+<th style="padding: 6px 8px; font-weight: 500">Compared</th>
+<th style="padding: 6px 8px; font-weight: 500">Δ</th>
+</tr>
+</thead>
+<tbody class="mono">
+<sc-for list="{{splits}}" as="s" hint-placeholder-count="7">
+<tr style="border-top: 1px solid #22262e; text-align: right">
+<td style="text-align: left; padding: 6px 8px; font-family: Inter, sans-serif; color: #e6e8ec">{{s.name}}</td>
+<td style="padding: 6px 8px">{{s.ref}}</td>
+<td style="padding: 6px 8px">{{s.cmp}}</td>
+<td style="padding: 6px 8px; color: {{s.colour}}">{{s.d}}</td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+<div style="padding: 8px; color: #a3abb8; line-height: 1.5">Δ per split (gain or loss within the split). Blue = compared is faster, orange = slower. Where the routes diverge, Δt is shown only at shared splits.</div>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const blue = '#7cc0ff', orange = '#ffb070', grey = '#c3c9d3';
+    return {
+      charts: [
+        { title: 'Δt over distance', sub: 'compared − reference, seconds', top: '+0.1', mid: '0', bottom: '−0.2',
+          ref: 'M40 43H600',
+          line: 'M40 43 L100 44 L150 50 L190 62 L240 70 L300 74 L330 72 L360 64 L400 58 L440 56 L470 60 L520 68 L560 72 L600 76' },
+        { title: 'Speed over distance', sub: 'u/s · grey = reference', top: '40', mid: '20', bottom: '0',
+          ref: 'M40 100 L80 70 L150 52 L200 48 L260 40 L330 30 L360 46 L400 50 L470 44 L520 36 L600 34',
+          line: 'M40 100 L80 68 L150 50 L200 44 L260 38 L330 32 L360 50 L400 52 L470 46 L520 34 L600 32' },
+        { title: 'Lateral offset from reference', sub: 'u · + = right of the reference (player view)', top: '+4', mid: '0', bottom: '−4',
+          ref: 'M40 60H600',
+          line: 'M40 60 L120 58 L150 40 L190 20 L230 32 L270 56 L330 62 L380 70 L430 66 L470 60 L540 58 L600 60' }
+      ],
+      splits: [
+        { name: '1-1 → 1-2', ref: '18.204', cmp: '18.190', d: '−0.014', colour: blue },
+        { name: '1-2 → 1-3', ref: '21.877', cmp: '21.749', d: '−0.128', colour: blue },
+        { name: '1-3 → spiral entry', ref: '5.312', cmp: '5.373', d: '+0.061', colour: orange },
+        { name: 'spiral entry → 1-4', ref: '17.420', cmp: '17.388', d: '−0.032', colour: blue },
+        { name: '1-4 → finish', ref: '11.633', cmp: '11.612', d: '−0.021', colour: blue },
+        { name: 'SR', ref: '74.446', cmp: '74.312', d: '−0.134', colour: blue },
+        { name: 'HS (headless)', ref: '—', cmp: '—', d: '—', colour: grey }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,338 @@
+// Settings (design 13): project settings (stored in the project file) and user settings (this machine, the core's
+// settings file). Every change is applied at once; user settings are saved at once.
+#include "windows/windows.hpp"
+
+#include "app.hpp"
+#include "shell.hpp"
+#include "ui.hpp"
+
+#include <SDL3/SDL.h>
+#include <imgui_internal.h>  // GetKeyChordName
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <array>
+#include <map>
+#include <string>
+
+using ui::tr;
+
+namespace {
+
+const char* const kPalettes[] = {"viridis", "turbo", "diverging", "grey"};
+
+void heading(const char* text) {
+    ImGui::Spacing();
+    ImGui::TextColored(ui::col::vec(ui::col::bright), "%s", text);
+}
+
+std::string user_setting(const char* key) {
+    const char* v = nullptr;
+    return bts_settings_get(key, &v) == BTS_OK && v ? v : "";
+}
+
+bool set_user_setting(App& app, const std::string& key, const std::string& value) {
+    if (user_setting(key.c_str()) == value) return false;
+    return app.check(bts_settings_set(key.c_str(), value.empty() ? nullptr : value.c_str()), key.c_str()) &&
+           app.check(bts_settings_save(), "save settings");
+}
+
+// A text field showing `value` that hands back the text when an edit ends (true, *out set). Each field keeps its own
+// buffer, which follows `value` while the field is not being edited.
+bool text_field(const std::string& id, const std::string& value, float width, std::string* out) {
+    static std::map<std::string, std::array<char, 1024>> buffers;
+    auto [it, fresh] = buffers.try_emplace(id);
+    std::array<char, 1024>& buf = it->second;
+    if (fresh) std::snprintf(buf.data(), buf.size(), "%s", value.c_str());
+    ImGui::SetNextItemWidth(width);
+    ImGui::InputText(("##" + id).c_str(), buf.data(), buf.size());
+    bool done = ImGui::IsItemDeactivatedAfterEdit();
+    if (done) *out = buf.data();
+    if (!ImGui::IsItemActive()) std::snprintf(buf.data(), buf.size(), "%s", value.c_str());
+    return done;
+}
+
+// A text field bound to a user setting, written when the edit ends.
+bool text_setting(App& app, const std::string& key, float width) {
+    std::string text;
+    return text_field(key, user_setting(key.c_str()), width, &text) && set_user_setting(app, key, text);
+}
+
+// A path setting: the field, a Browse button and whether the path exists.
+bool path_setting(App& app, const std::string& key, bool folder) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    float browse = ImGui::CalcTextSize(tr("Browse…", "浏览…")).x + st.FramePadding.x * 2;
+    float found = std::max({ImGui::CalcTextSize(tr("not set", "未设置")).x, ImGui::CalcTextSize(tr("found", "存在")).x,
+                            ImGui::CalcTextSize(tr("not found", "不存在")).x});
+    bool changed = text_setting(app, key, ImGui::GetContentRegionAvail().x - browse - found - st.ItemSpacing.x * 2);
+    ImGui::SameLine();
+    if (ImGui::Button((std::string(tr("Browse…", "浏览…")) + "##" + key).c_str())) {
+        auto apply = [&app, key](const std::string& p) {
+            if (set_user_setting(app, key, p)) app.restart_session();
+        };
+        if (folder) app.dialog_folder(apply);
+        else app.dialog_open(App::Files::any, apply);
+    }
+    ImGui::SameLine();
+    std::string v = user_setting(key.c_str());
+    if (v.empty()) ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", tr("not set", "未设置"));
+    else if (SDL_GetPathInfo(v.c_str(), nullptr)) ImGui::TextColored(ui::col::vec(ui::col::ok), "%s", tr("found", "存在"));
+    else ImGui::TextColored(ui::col::vec(ui::col::error), "%s", tr("not found", "不存在"));
+    return changed;
+}
+
+void row_label(const char* text) {
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", text);
+    ImGui::TableNextColumn();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+void project_tab(App& app) {
+    heading(tr("Physics backend", "物理后端"));
+    std::string backend = app.project_setting("backend");
+    if (ImGui::RadioButton(tr("x87-soft (every platform)", "x87-soft（所有平台）"), backend != "phys2002"))
+        app.set_project_setting("backend", "x87soft");
+#if defined(_WIN32)
+    if (ImGui::RadioButton(tr("2002 physics_RT.dll (Windows, x86 engine process)", "2002 physics_RT.dll（Windows，x86 引擎进程）"),
+                           backend == "phys2002"))
+        app.set_project_setting("backend", "phys2002");
+#else
+    ImGui::BeginDisabled();
+    ImGui::RadioButton(tr("2002 physics_RT.dll (Windows only)", "2002 physics_RT.dll（仅 Windows）"), false);
+    ImGui::EndDisabled();
+#endif
+
+    heading(tr("TAS frame rate for new frames", "新帧的 TAS 帧率"));
+    double rate = std::atof(app.project_setting("default_rate").c_str());
+    bool preset = false;
+    for (int fps : ui::kRates) {
+        char label[32];
+        std::snprintf(label, sizeof label, "%d · %gx", fps, fps / 132.0);
+        if (ui::toggle_button(label, rate == fps)) app.set_project_setting("default_rate", std::to_string(fps));
+        preset = preset || rate == fps;
+        ImGui::SameLine(0, ImGui::GetFontSize() * 0.3f);
+    }
+    double custom = rate;
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+    if (ImGui::InputDouble(tr("custom fps", "自定义 fps"), &custom, 0, 0, "%g", ImGuiInputTextFlags_EnterReturnsTrue) &&
+        custom > 0) {
+        char v[32];
+        std::snprintf(v, sizeof v, "%g", custom);
+        app.set_project_setting("default_rate", v);
+    }
+    if (!preset && rate > 0) ui::note(ui::rate_label(rate).c_str());
+    ui::note(tr("Written into each frame's delta. Changes the trajectory. 264 fps = 2 frames per PSI; 66 fps = 2 PSIs "
+                "per frame.",
+                "写入每一帧的 delta，会改变轨迹。264 fps = 每 PSI 2 帧；66 fps = 每帧 2 个 PSI。"));
+
+    heading(tr("Playback speed", "播放速度"));
+    double speed = app.playback_speed();
+    int index = 2;
+    for (int i = 0; i < int(std::size(kSpeeds)); ++i)
+        if (std::fabs(kSpeeds[i] - speed) < 1e-9) index = i;
+    std::string speed_label = ui::speed_label(kSpeeds[index]);
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::SliderInt("##speed", &index, 0, int(std::size(kSpeeds)) - 1, speed_label.c_str()))
+        app.set_playback_speed(kSpeeds[index]);
+    ui::note(tr("0.25x to unlimited, in game time. Never changes the result.", "0.25 倍到不限速，按游戏时间计。不会改变结果。"));
+
+    heading(tr("Game View", "游戏画面"));
+    if (ImGui::BeginTable("view", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
+        ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
+        row_label(tr("Resolution", "分辨率"));
+        std::string w = app.project_setting("view.width"), h = app.project_setting("view.height");
+        std::string current = (w.empty() ? "1280" : w) + " × " + (h.empty() ? "720" : h);
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##res", current.c_str())) {
+            for (auto [rw, rh] : {std::pair{640, 360}, {1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}}) {
+                std::string item = std::to_string(rw) + " × " + std::to_string(rh);
+                if (ImGui::Selectable(item.c_str(), item == current)) {
+                    app.set_project_setting("view.width", std::to_string(rw));
+                    app.set_project_setting("view.height", std::to_string(rh));
+                }
+            }
+            ImGui::EndCombo();
+        }
+        row_label(tr("Display rate", "显示速率"));
+        auto rate_text = [](int r) {
+            return r > 0 ? "≤ " + std::to_string(r) + tr(" pictures / s", " 张 / 秒") : std::string(tr("every picture", "每一张"));
+        };
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##display", rate_text(app.display_rate()).c_str())) {
+            for (int r : {30, 60, 120, 0})
+                if (ImGui::Selectable(rate_text(r).c_str(), r == app.display_rate())) app.set_display_rate(r);
+            ImGui::EndCombo();
+        }
+        ImGui::EndTable();
+    }
+
+    heading(tr("Ball-ball contact order", "球与球接触顺序"));
+    bts_record_info cur = app.current();
+    if (!cur.id) {
+        ui::note(tr("Per record; select a record.", "按记录设置；请先选择记录。"));
+    } else {
+        std::string order = cur.ball_order;
+        bool retail = order.rfind("retail:", 0) == 0;
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 13.0f);
+        if (ImGui::BeginCombo("##order", order.empty() || order == "ckid" ? "ckid (default)" : order.c_str())) {
+            if (ImGui::Selectable("ckid (default)", order.empty() || order == "ckid"))
+                app.edited(bts_record_set(app.project, cur.id, "ball_order", "ckid"), "ball order");
+            if (ImGui::Selectable("retail:<seed>", retail) && !retail)
+                app.edited(bts_record_set(app.project, cur.id, "ball_order", "retail:0"), "ball order");
+            ImGui::EndCombo();
+        }
+        if (retail) {
+            ImGui::SameLine();
+            int seed = std::atoi(order.c_str() + 7);
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.5f);
+            if (ImGui::InputInt(tr("seed", "种子"), &seed, 1, 100, ImGuiInputTextFlags_EnterReturnsTrue))
+                app.edited(bts_record_set(app.project, cur.id, "ball_order", ("retail:" + std::to_string(seed)).c_str()),
+                          "ball order");
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(ui::col::vec(ui::col::dim), tr("for %s", "用于 %s"), cur.name);
+        ui::note(tr("The order of ball-ball contact pairs (design 8.1). Changing it re-simulates the record (undoable).",
+                    "球与球接触对的顺序（设计 8.1）。修改后会重新模拟该记录（可撤销）。"));
+    }
+
+    heading(tr("Route colour", "路线着色"));
+    const bts_colour_rule* rules = nullptr;
+    int32_t count = 0;
+    bts_colour_rule_list(app.project, &rules, &count);
+    std::vector<bts_colour_rule> list(rules, rules + count);
+    std::vector<std::string> channels, palettes;
+    for (const auto& r : list) channels.push_back(r.channel), palettes.push_back(r.palette);
+    if (ImGui::BeginTable("rules", 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
+        ImGui::TableSetupColumn(tr("Channel", "通道"));
+        ImGui::TableSetupColumn(tr("Palette", "调色板"));
+        ImGui::TableSetupColumn(tr("Min", "最小"));
+        ImGui::TableSetupColumn(tr("Max", "最大"));
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < list.size(); ++i) {
+            ImGui::PushID(int(i));
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(channels[i].c_str());
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::BeginCombo("##pal", palettes[i].c_str())) {
+                for (const char* p : kPalettes)
+                    if (ImGui::Selectable(p, palettes[i] == p))
+                        app.edited(bts_colour_rule_set(app.project, channels[i].c_str(), p, list[i].range_min,
+                                                      list[i].range_max), "colour rule");
+                ImGui::EndCombo();
+            }
+            double lo = list[i].range_min, hi = list[i].range_max;
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            bool edit = ImGui::InputDouble("##lo", &lo, 0, 0, "%g", ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            edit |= ImGui::InputDouble("##hi", &hi, 0, 0, "%g", ImGuiInputTextFlags_EnterReturnsTrue);
+            if (edit) app.edited(bts_colour_rule_set(app.project, channels[i].c_str(), palettes[i].c_str(), lo, hi), "colour rule");
+            ImGui::TableNextColumn();
+            if (ImGui::SmallButton("x")) app.edited(bts_colour_rule_remove(app.project, channels[i].c_str()), "colour rule");
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.5f);
+    if (ImGui::BeginCombo("##add_rule", tr("Add a channel…", "添加通道…"))) {
+        for (int32_t i = 0; i < bts_channel_count(); ++i) {
+            bts_channel_info ci{};
+            if (bts_channel_at(i, &ci) != BTS_OK) continue;
+            if (ImGui::Selectable(ci.name)) app.edited(bts_colour_rule_set(app.project, ci.name, "viridis", 0, 0), "colour rule");
+            if (*ci.description) ui::tip(ci.description);
+        }
+        ImGui::EndCombo();
+    }
+    ui::note(tr("Min = max: the range of the route.", "最小 = 最大：使用路线自身的范围。"));
+}
+
+void user_tab(App& app) {
+    bool restart = false;
+    if (ImGui::BeginTable("user", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
+        ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
+        row_label(tr("Game folder (x87-soft)", "游戏目录（x87-soft）"));
+        restart |= path_setting(app, "game_root.x87soft", true);
+        row_label(tr("Engine (x87-soft)", "引擎（x87-soft）"));
+        restart |= path_setting(app, "engine.x87soft", false);
+#if defined(_WIN32)
+        row_label(tr("Game folder (2002)", "游戏目录（2002）"));
+        restart |= path_setting(app, "game_root.phys2002", true);
+        row_label(tr("Engine (2002, x86)", "引擎（2002，x86）"));
+        restart |= path_setting(app, "engine.phys2002", false);
+#endif
+        row_label(tr("Engine processes", "引擎进程数"));
+        int pool = std::atoi(user_setting("pool_size").c_str());
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::SliderInt("##pool", &pool, 0, 16, pool ? "%d" : tr("auto (cores - 2, at most 8)", "自动（核心数 - 2，最多 8）")))
+            set_user_setting(app, "pool_size", pool ? std::to_string(pool) : "");
+        if (ImGui::IsItemDeactivatedAfterEdit()) restart = true;
+        row_label(tr("Scratch folder", "临时目录"));
+        restart |= path_setting(app, "scratch_dir", true);
+        row_label(tr("Language", "语言"));
+        if (ImGui::RadioButton("English", !app.chinese)) app.chinese = false, set_user_setting(app, "language", "en");
+        ImGui::SameLine();
+        if (ImGui::RadioButton(ui::chinese() ? "中文" : "Chinese", app.chinese)) app.chinese = true, set_user_setting(app, "language", "zh");
+        ImGui::EndTable();
+    }
+    if (restart) app.restart_session();
+    ui::note(tr("A change of an engine, a game folder, the processes or the scratch folder restarts the engines. "
+                "The trace cache is not written yet (docs/core.md).",
+                "修改引擎、游戏目录、进程数或临时目录会重启引擎。轨迹缓存尚未实现（docs/core.md）。"));
+
+    heading(tr("Key bindings", "快捷键"));
+    if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
+        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
+        ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("d", ImGuiTableColumnFlags_WidthFixed);
+        for (const shell::KeyAction& a : shell::key_actions()) {
+            ImGui::PushID(a.id);
+            row_label(tr(a.en, a.zh));
+            std::string key = std::string("key.") + a.id, text;
+            ImGuiKeyChord c = 0;
+            if (text_field(key, ImGui::GetKeyChordName(shell::key_chord(a.id)), -1, &text)) {
+                if (shell::parse_chord(text, &c)) set_user_setting(app, key, ImGui::GetKeyChordName(c));
+                else app.log_line(2, std::string(tr("not a key: ", "不是按键：")) + text);
+            }
+            ImGui::TableNextColumn();
+            ImGui::BeginDisabled(user_setting(key.c_str()).empty());
+            if (ImGui::SmallButton(tr("default", "默认"))) set_user_setting(app, key, "");
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ui::note(tr("Keys are written like Ctrl+S, Shift+F5, K, Comma, Period, Home.",
+                "按键写法如 Ctrl+S、Shift+F5、K、Comma、Period、Home。"));
+
+    ImGui::Spacing();
+    ImGui::TextColored(ui::col::vec(ui::col::faint), "%s %s", tr("Settings file:", "设置文件："), bts_settings_path());
+}
+
+}  // namespace
+
+void win::settings(App& app) {
+    if (!ImGui::BeginTabBar("settings_tabs")) return;
+    if (ImGui::BeginTabItem(tr("Project", "工程"))) {
+        if (ImGui::BeginChild("project")) project_tab(app);
+        ImGui::EndChild();
+        ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem(tr("User", "用户"))) {
+        if (ImGui::BeginChild("user")) user_tab(app);
+        ImGui::EndChild();
+        ImGui::EndTabItem();
+    }
+    ImGui::EndTabBar();
+}

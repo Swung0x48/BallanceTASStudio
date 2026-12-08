@@ -1,0 +1,100 @@
+# Third-party notices
+
+Ballance TAS Studio's own code is licensed under the BSD 3-Clause License (`LICENSE`). It builds on the components
+below. Versions are the commits pinned by `git submodule status`; each license text is the file named in the last
+column, inside that component's tree, and is not copied here. This file is a summary; the license files are
+authoritative.
+
+## 1. Direct submodules (`.gitmodules`)
+
+| Component | Upstream | Pinned version | License | License file |
+|---|---|---|---|---|
+| BallanceMMO | https://github.com/Swung0x48/BallanceMMO.git | `ba5ba279` (v3.2.9-beta12-1034) | BSD 3-Clause | `third_party/BallanceMMO/LICENSE` |
+| SDL | https://github.com/libsdl-org/SDL.git | `96292a5b` (release-3.2.20) | zlib | `third_party/SDL/LICENSE.txt` |
+| Dear ImGui (docking branch) | https://github.com/ocornut/imgui.git | `144727fa` (v1.93.1-docking) | MIT | `third_party/imgui/LICENSE.txt` |
+| ImPlot | https://github.com/epezent/implot.git | `72de2783` (v1.1-1) | MIT | `third_party/implot/LICENSE` |
+| doctest | https://github.com/doctest/doctest.git | `d44d4f6e` (v2.5.0) | MIT | `third_party/doctest/LICENSE.txt` |
+| miniz | https://github.com/richgel999/miniz.git | `77d0dce8` (3.1.2) | MIT | `third_party/miniz/LICENSE` |
+| yyjson | https://github.com/ibireme/yyjson.git | `64475360` (0.13.0) | MIT | `third_party/yyjson/LICENSE` |
+
+Use in Studio: SDL, ImGui and ImPlot are linked into the GUI; miniz (legacy `.tas` streams, PNG output) and yyjson
+(project files, JSON output) into the core library; doctest only into the tests. SDL is also built from this
+submodule inside the engine build (below).
+
+## 2. Inside the pinned BallanceMMO tree (built into the engine host)
+
+`engine/build/build_engine.py` exports `third_party/BallanceMMO` and its checked-out nested submodules with
+`git archive`, patches them with `engine/patches/`, and builds only `BallanceMMOSimTool` with
+`BUILD_CLIENT=OFF`, `BMMO_BUILD_SIM_ONLY=ON`, `BMMO_BUILD_PHYSICS_RT=OFF`, source physics with the x87 SOFT model. The
+`render` flavour adds `BMMO_SIM_RENDER=ON` (bgfx rasterizer, SDL video, image reader). The `x86p2002` flavour builds the
+same host for Windows x86 and can load the user's own 2002 `physics_RT.dll` (section 4).
+
+The BallanceMMO submodule's recipe (`cmake/BallancedHeadless.cmake`, `BallanceMMOServer/CMakeLists.txt`) compiles the
+parts below. Paths are relative to `third_party/BallanceMMO/submodule/Ballanced/` unless noted.
+
+| Component | Pinned version | License | License file |
+|---|---|---|---|
+| Ballanced (open reimplementation of the Virtools engine; top-level repository) | `b70ab01b` | MIT | `LICENSE` |
+| Ballanced CK2 (`Source/CK2`) | `a8211358` | Apache-2.0 | `Source/CK2/LICENSE` |
+| Ballanced VxMath (`Source/VxMath`) | `1b07da5b` | Apache-2.0 | `Source/VxMath/LICENSE` |
+| Ballanced RenderEngine (`Source/RenderEngine`; null rasterizer in sim-only, bgfx rasterizer in the render flavour) | `cd6f55a8` | Apache-2.0 | `Source/RenderEngine/LICENSE` |
+| Ballanced BuildingBlocks (`Source/BuildingBlocks`, including `physics_RT` source) | `2f1cdbdb` | Apache-2.0 | `Source/BuildingBlocks/LICENSE` |
+| Ballanced ParameterOperations (`Source/Managers/ParameterOperations`) | `85767ad` | Apache-2.0 | `Source/Managers/ParameterOperations/LICENSE` |
+| Ballanced Plugins (`Source/Plugins`: Virtools loader, WAV reader, and in the render flavour the image reader) | `78ba36e` | Apache-2.0 | `Source/Plugins/LICENSE` |
+| IVP physics source (`Source/BuildingBlocks/physics_RT/ivp`, nested submodule, with the x87 model) | `bbd137ac` | not determined, see note 1 | none in the tree |
+| Berkeley SoftFloat 3e and Bochs x87 numerics (`.../ivp/third_party/softfloat`) | imported at Bochs `0e850b79` | SoftFloat: BSD 3-Clause style; Bochs parts: LGPL-2.1, see note 2 | `.../softfloat/cpu/softfloat3e/COPYING.txt`, `.../softfloat/BOCHS-LICENSE`, `.../softfloat/BOCHS-COPYING` |
+| Qhull 8.1-alpha6 (`Source/BuildingBlocks/3DTrans/qhull`, reentrant library) | `d1c2fc0c` | Qhull license (BSD-style) | `Source/BuildingBlocks/3DTrans/qhull/COPYING.txt` |
+| miniz 3.1.1 (`Source/CK2/deps/miniz`) | `d10b03cc` | MIT | `Source/CK2/deps/miniz/LICENSE` |
+| SIMDe (`Source/VxMath/deps/simde`) | `f3e82621` (v0.8.4-rc3) | MIT | `Source/VxMath/deps/simde/COPYING` |
+| stb (`Source/VxMath/deps/stb`) | `31c1ad37` | MIT or public domain (dual) | `Source/VxMath/deps/stb/LICENSE` |
+| zstd 1.5.7 (`third_party/BallanceMMO/submodule/zstd`; `lib/` compiled into the sim library) | `f8745da6` | BSD 3-Clause (zstd is dual BSD / GPL-2.0; the BSD terms are used) | `third_party/BallanceMMO/submodule/zstd/LICENSE` |
+| bgfx (CMake wrapper, `Source/RenderEngine/deps/bgfx`; render flavour only) | `bc2f286a` | CC0-1.0 | `Source/RenderEngine/deps/bgfx/LICENSE` |
+| bgfx (`.../deps/bgfx/bgfx`; render flavour only) | `c7684e20` | BSD 2-Clause | `Source/RenderEngine/deps/bgfx/bgfx/LICENSE` |
+| bx (`.../deps/bgfx/bx`; render flavour only) | `0b001f5f` | BSD 2-Clause | `Source/RenderEngine/deps/bgfx/bx/LICENSE` |
+| bimg (`.../deps/bgfx/bimg`; render flavour only) | `3b4baab0` | BSD 2-Clause | `Source/RenderEngine/deps/bgfx/bimg/LICENSE` |
+
+Not compiled for the sim-only recipe, though present in the BallanceMMO tree: GameNetworkingSockets and vcpkg (not
+checked out here), asio, replxx, ya_getopt, parallel-hashmap, picojson. The sim tool links no transport
+(`BallanceMMOServer/CMakeLists.txt`). If a Studio build ever links the network or console code, add them here.
+
+Notes.
+
+1. IVP: the source files carry "Copyright (C) Ipion Software GmbH 1999-2000. All rights reserved." and the tree has no
+   license file for it. The terms under which this code may be redistributed could not be determined from the tree.
+   This must be settled by the maintainers before a binary release; until then the engine is built from source by the
+   user from the public submodule and no IVP-containing binary is distributed from this repository (assumption: that
+   is the current situation).
+2. SoftFloat 3e's license (COPYING.txt) is a three-clause BSD style license: keep the notice in source, reproduce it in
+   binary documentation. The imported Bochs files (x87 transcendental functions) are released under the GNU LGPL 2.1
+   as a whole (`BOCHS-LICENSE`), with per-file notices that must be kept. A statically linked engine binary that
+   contains them has to be accompanied by the corresponding source and the means to relink (LGPL-2.1 section 6);
+   the pinned submodule plus `engine/patches/` and `engine/host/` are that source.
+3. The pinned versions of nested submodules above come from `git submodule status --recursive` inside the BallanceMMO
+   submodule at the pinned commit. Components that bgfx's own build tree bundles (shader tools, third-party
+   dependencies of bgfx examples) are not compiled by Studio's recipe; this was not checked file by file (assumption).
+
+## 3. What a redistribution owes
+
+- BSD 3-Clause, BSD 2-Clause, MIT, zlib, Qhull, SoftFloat: reproduce the copyright notice and license text with a
+  binary distribution (zlib: only in source form; the others in the documentation or other materials). Ship this file
+  and the license texts named above next to any binary that contains these components. For the BSD 3-Clause and 2-Clause
+  licenses the names of the authors may not be used to endorse derived products.
+- Apache-2.0 (Ballanced's CK2, VxMath, RenderEngine, BuildingBlocks, ParameterOperations, Plugins): include a copy of
+  the license, keep copyright and attribution notices, and mark changed files; our patches in `engine/patches/` change
+  these sources, so the patch files serve as that mark. If a component ships a `NOTICE` file, a readable copy must go
+  with a binary. None of the Apache-2.0 components pinned here contains a `NOTICE` file (checked by listing their top
+  directories).
+- LGPL-2.1 (the Bochs numerics in section 2, note 2): see note 2.
+- CC0-1.0 (the bgfx CMake wrapper): no obligation.
+- zstd and stb: the terms chosen above are BSD 3-Clause and MIT/public domain; the BSD notice applies as above.
+
+## 4. Fonts, game files and the 2002 backend
+
+- Fonts are not bundled. The GUI loads fonts from the operating system at run time (`gui/ui.cpp`: Segoe UI / Arial,
+  Segoe UI Symbol, Consolas on Windows; the system Helvetica, SF and Menlo files on macOS; Noto Sans or DejaVu on Linux),
+  and falls back to Dear ImGui's built-in font. The system's own font licenses apply; Studio redistributes none.
+- No retail *Ballance* game file is distributed (no `Player.exe`, level files, textures, sounds or the original DLLs). The
+  user supplies their own game copy; records, levels and the engine read it from where the user points them.
+- The `x86p2002` backend (Windows x86) loads the user's own original `physics_RT.dll` (its sha256 is checked) and
+  resolves one function (`VxQuaternion::FromMatrix`) from the user's retail `Bin/VxMath.dll` at run time
+  (`docs/engine.md` 8.3). The Studio contains no copy of either DLL.
