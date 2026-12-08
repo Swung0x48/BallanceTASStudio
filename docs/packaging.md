@@ -132,7 +132,9 @@ few source file names and the `.pdb` path) and now fail the check. The recipe-2 
 (`bts-x64soft-ba5ba279-d52a3ee4`, `bts-render-ba5ba279-037907d3`, `bts-x86p2002-ba5ba279-7af79aa6`) holds none of
 those paths, passed the gates and computes byte for byte what the final2 engines compute (docs/engine.md 1 and 5.1).
 The builds with engine patch `0008` that replaced them on 2026-12-08 (`bts-x64soft-ba5ba279-90fbb035`,
-`bts-render-ba5ba279-b9773960`, `bts-x86p2002-ba5ba279-4eb67969`) hold none either (docs/engine.md 5.1).
+`bts-render-ba5ba279-b9773960`, `bts-x86p2002-ba5ba279-4eb67969`) hold none either (docs/engine.md 5.1), nor do the
+builds that count the small score balls (`bts-x64soft-ba5ba279-bd37c8d6`, `bts-render-ba5ba279-0b70c1e8`,
+`bts-x86p2002-ba5ba279-5db8de66`).
 The drive-letter strings `package.py` notes in it are the game code's literals (`C:\Programme\Virtools Dev 2.0\`,
 `C:\Temp\`) and binary data that the pattern matches (`F:\|F` in every engine, more in the x86 one); a Windows package with these engines
 and the programs gets no note naming the repository (2026-12-08, `package.py --zip` and `--check` on an unzipped

@@ -28,7 +28,9 @@ constexpr uint32_t app_bg = 0x101216, menu_bg = 0x0b0c0f, panel = 0x171a20, titl
                    // key tracks and map symbols
                    key_up = 0xe0a030, key_down = 0xd27a5a, key_side = 0x4aa8ff, key_shift = 0x9a7cff,
                    key_space = 0x5ec962, score_ball = 0xe8c34a, extra_life = 0xe05050, checkpoint = 0xff9a3c,
-                   trafo = 0xb083ff;
+                   trafo = 0xb083ff,
+                   // the game's score box under its full glow, behind its white digits (measured on its pictures)
+                   score_glow = 0x9a6b06;
 }  // namespace col
 
 // UI language (design 13). English is the source language; tr() picks the Chinese text when it is chosen.

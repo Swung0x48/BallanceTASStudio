@@ -37,8 +37,8 @@ shown inside the Studio.
 - **Rate**: frames per second of game time, which is 1000 / delta(ms). A rate whose PSI ratio is not whole (for
   example 240) is allowed but flagged in the UI.
 - **Game time** is the sum of frame deltas. **SR time** follows the BML+ SR timer rule (Ballrain's `headless.md` §3,
-  point 8). **HS** is Points + Lives × LifeBonus + the level bonus (100 × the level number; the retail total also adds 20 for each
-  small score ball still flying at the finish, which the headless HS leaves out).
+  point 8). **HS** is Points + Lives × LifeBonus + the level bonus (100 × the level number), plus 20 for each small score
+  ball still flying to the ball at the finish (the engine counts them per frame, docs/engine.md 3.2).
 - **Coordinates**: the game is left-handed. Top-down views draw x to the right and z upward and never flip z. "Left"
   and "right" in text mean the player's view.
 - **Chinese UI text** uses the Ballance community terms (盘点, 小节, 飞船, 变球器, 分数球, 生命球, 机关, 钢轨, 死亡区…),
@@ -387,8 +387,10 @@ The 2002 backend has no savestates. It always replays from frame 0.
     would show something other than what was simulated;
   - **2002 build**: the same checks. Level 9 was an exception in this design (§18); the crash is fixed (`docs/engine.md` 8.5), so it is no longer excepted.
 - **Known non-physics differences** that Ballrain lists for both headless backends: camera matrices to about 7e-4,
-  decorative objects, some rotating mechanism bodies, and score-ball follower timing. Final HS differs from retail in 6
-  of 11 HS records. The UI labels HS from a headless run as "headless HS"; only a retail run gives the definitive HS.
+  decorative objects, some rotating mechanism bodies, and score-ball follower timing. In this project's engines the
+  small balls in flight match the game on every frame of the 32 finished reference records, and the headless final HS
+  (with them) equals the game's on all 32 (docs/engine.md 3.2). The UI labels HS from a headless run as "headless HS";
+  a retail run is the proof.
 
 ## 9. Game state
 
@@ -615,7 +617,7 @@ agents use for iterative searches.
 
 `skills/` holds one directory per task, each with a `SKILL.md`: `sim-and-inspect`, `edit-and-resim`, `compare-records`,
 `render-frames`, `retail-verify`, `build-engine`. Each one states the commands, the JSON fields, how to judge success,
-and the rules (headless HS is not final; never kill processes by name; nothing private in committed files).
+and the rules (say "headless HS"; never kill processes by name; nothing private in committed files).
 
 ## 15. Build, platforms and dependencies
 
@@ -728,7 +730,7 @@ undoable edit. This document only points there.
 | Render build against the NULL build | built: byte-equal on 37 of 37 records (no window) and on the 6 window records (drawing, `--lookat-only`), `camera_dir` included since protocol 3; scripted by the spike's `render_gate.py`, not part of the product gate | render-spike.md 3; engine.md 9.3 |
 | 2002 build | built; level 9 is not excepted (fixed). Ball-ball contact order follows CK ids, not heap addresses, so a retail run can differ when prop balls touch | engine.md 8.4, 8.5 |
 | Not-judged records | 5 of 37 are reported only (their retail playback environments differ); the other 32 are judged | engine.md 5 |
-| Final HS | built as designed: shown as headless HS, not final | cli.md; core.md |
+| Final HS | built: headless HS with the small score balls in flight, equal to the game's on the 32 finished reference records; labelled headless HS | cli.md; core.md |
 
 ### 19.4 Game state (9, 9.1, 9.2)
 
@@ -737,7 +739,7 @@ undoable edit. This document only points there.
 | Time, ball (type, CK matrix, IVP pose, velocity, angular velocity), contacts (up to 4, kind, normal, point, pressure, gap), airborne flag, keys, sector, Points, Lives, LifeBonus | built | engine.md 3 |
 | Ball delta velocity | not built | |
 | Camera: yaw, position, direction | partial: `Cam_OrientRef` yaw (radians), the in-game camera's position, and `camera_dir`, the direction from the camera to its target (the same with and without drawing); no target position. `camera_quarter` is a derived channel | engine.md 3; core.md "Derived channels" |
-| Score: current HS and checkpoints lit | partial: HS is derived in the core from Points, Lives and LifeBonus; no checkpoint-lit field (sector only) | core.md "Trace store" |
+| Score: current HS and checkpoints lit | partial: HS is derived in the core from Points, Lives, LifeBonus and the small score balls in flight (`followers`), with the score box glow (`hs_glow`); no checkpoint-lit field (sector only) | core.md "Derived channels" |
 | Sparse moving bodies | not built (phase 2, for posed frames and the map) | render-spike.md 9, items 10-11 |
 | Events: checkpoint, death, respawn, ball change, ExtraPoint, extra life, CamNav and BallNav, pause, LevelFinish, GameOver, SR start, level start | built | engine.md 3.1 |
 | Events: Physicalize and release | not built | |

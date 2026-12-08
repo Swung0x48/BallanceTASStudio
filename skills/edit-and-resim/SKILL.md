@@ -69,7 +69,7 @@ quit
 
 ## Rules
 
-- **Headless HS is not final**; say "headless HS".
+- **Say "headless HS"**: it equals the game's HS on the finished reference records; a run in the game is the proof.
 - Never kill processes by name. Engines are stopped by the core, by PID; stop only a btstudio process you started.
 - Work on copies: reference records (`runtime/reference/`) are read-only.
 - Nothing private in committed files (absolute paths, user and host names, keys, tokens).

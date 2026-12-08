@@ -149,8 +149,14 @@ TEST_CASE("one-shot commands print one JSON object and exit with the documented 
     CHECK(sim.str("/result/end_reason") == "finish");
     CHECK(sim.num("/result/finish_frame") == sim.num("/result/frames"));
     CHECK(sim.str("/result/trace_hash") == hash_in_process(a));
-    CHECK(sim.num("/result/hs_headless") ==
-          sim.num("/result/points") + sim.num("/result/lives") * sim.num("/result/life_bonus") + 100);  // level 1
+    // The HS parts: what the box holds (level 1's bonus 100), the small balls in flight (the fake engine's count is
+    // frame % 7), and the sum the game counts at the level end.
+    CHECK(sim.num("/result/hs_collected") ==
+          sim.num("/result/points") + sim.num("/result/lives") * sim.num("/result/life_bonus") + 100);
+    CHECK(sim.num("/result/followers") == double((int64_t(sim.num("/result/frames")) - 1) % 7));
+    CHECK(sim.num("/result/followers") > 0);
+    CHECK(sim.num("/result/hs_pending") == 20 * sim.num("/result/followers"));
+    CHECK(sim.num("/result/hs_headless") == sim.num("/result/hs_collected") + sim.num("/result/hs_pending"));
 
     Doc trace = one({"trace", a, "--level", "1", "--fields", "pos,speed", "--from", "10", "--to", "20", "--every", "5"}, 0);
     CHECK(trace.num("/result/row_count") == 2);

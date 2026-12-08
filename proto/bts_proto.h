@@ -265,7 +265,7 @@ typedef struct bts_trace_record {
     uint8_t ball_type;           /* bts_ball_type */
     uint8_t contact_count;       /* contacts stored (<= BTS_TRACE_CONTACTS) */
     uint8_t contact_total;       /* contacts the ball had (may exceed the stored count) */
-    uint8_t reserved0;
+    uint8_t followers;           /* small score balls in flight after this frame (capped at 255); 0 from older engines */
     int32_t sector;              /* current sector (1-based), 0 if unknown */
     int32_t points;              /* Energy: points */
     int32_t lives;               /* Energy: lives */

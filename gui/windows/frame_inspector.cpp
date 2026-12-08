@@ -46,7 +46,7 @@ int group_of(const std::string& base, bool is_derived) {
     if (is_derived) return derived;
     if (starts(base, "contact")) return contacts;
     if (starts(base, "camera")) return camera;
-    for (const char* n : {"sector", "points", "lives", "life_bonus"})
+    for (const char* n : {"sector", "points", "lives", "life_bonus", "followers"})
         if (base == n) return score;
     for (const char* n : {"frame", "delta_ms", "keys", "game_time_ms", "sr_ms", "ivp_time", "psi_count",
                           "psis_this_frame", "flags"})

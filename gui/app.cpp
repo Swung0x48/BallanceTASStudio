@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cinttypes>
+#include <cmath>
 #include <cstdio>
 #include <mutex>
 #include <utility>
@@ -157,6 +158,18 @@ void App::handle(const bts_notice& n) {
             bts_trace_info ti{};
             if (bts_trace* t = trace(n.record); t && bts_trace_info_get(t, &ti) == BTS_OK && n.code != BTS_END_ERROR) {
                 if (ti.sr_ms >= 0) text += " · SR " + ui::sr(ti.sr_ms);
+                // The HS as the game counts it at the level end, with the small score balls' part when there is one.
+                double hs = NAN, pending = NAN;
+                if (ti.valid_frames > 0 && bts_trace_channel(t, "hs", ti.valid_frames - 1, 1, &hs) == BTS_OK &&
+                    bts_trace_channel(t, "hs_pending", ti.valid_frames - 1, 1, &pending) == BTS_OK &&
+                    std::isfinite(hs) && std::isfinite(pending)) {
+                    if (pending > 0)
+                        std::snprintf(buf, sizeof buf, tr(" · HS %.0f (%.0f + %.0f in flight)", " · HS %.0f（%.0f + 未收 %.0f）"),
+                                      hs + pending, hs, pending);
+                    else
+                        std::snprintf(buf, sizeof buf, " · HS %.0f", hs);
+                    text += buf;
+                }
                 std::snprintf(buf, sizeof buf, " · TraceHash %016" PRIx64, ti.trace_hash);
                 text += buf;
             }

@@ -43,6 +43,7 @@
 #include <cstddef>
 #include <cmath>
 #include <cstdarg>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -148,6 +149,22 @@ CKObject *object_cell(CKContext *ctx, CKDataArray *a, int row, int col) {
 
 bool starts_with(const char *s, const char *prefix) { return s && !std::strncmp(s, prefix, std::strlen(prefix)); }
 
+// A score ball's objects are P_Extra_Point_Ball<k><nnn>: k = 0 the ball the player touches, 1..6 its small balls,
+// nnn the instance (none for the template). Ballrain's ParseFollowerName.
+bool score_ball_name(const char *n, std::string &instance, int &k) {
+    static const char kPrefix[] = "P_Extra_Point_Ball";
+    const size_t length = sizeof(kPrefix) - 1;
+    if (!n || std::strncmp(n, kPrefix, length) || n[length] < '0' || n[length] > '6') return false;
+    const char *rest = n + length + 1;
+    const size_t r = std::strlen(rest);
+    if (r && !(r == 3 && std::isdigit(static_cast<unsigned char>(rest[0])) &&
+               std::isdigit(static_cast<unsigned char>(rest[1])) && std::isdigit(static_cast<unsigned char>(rest[2]))))
+        return false;
+    instance.assign(rest, r);
+    k = n[length] - '0';
+    return true;
+}
+
 void put_matrix(float out[12], const VxMatrix &m) {
     for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 3; ++c) out[r * 3 + c] = m[r][c];
@@ -213,6 +230,8 @@ private:
     CK3dEntity *live_entity(const void *p);
     uint32_t name_index(CKObject *o);
     uint8_t contact_kind(CK3dEntity *e);
+    uint8_t followers();
+    void find_score_balls();
     bool level_complete();
     void export_level();
 
@@ -266,6 +285,14 @@ private:
     std::unordered_map<CK_ID, uint8_t> kind_of_;
     std::unordered_set<const void *> entities_;   // live_entity's 3D entities, made again when their count changes
     int entity_count_ = -1;
+    // followers()'s score ball objects by instance: ids (0 where the object is missing) and the names they had. A
+    // cache of the scene, made again from the scene alone (followers()).
+    struct score_ball {
+        CK_ID ball[7] = {};
+        std::string name[7];
+    };
+    std::vector<score_ball> score_balls_;
+    int score_entities_ = -1;   // the 3D entity count they were found at
 };
 
 CKObject *Host::cached(CK_ID &id, const char *name, CK_CLASSID cid) {
@@ -354,6 +381,53 @@ uint8_t Host::contact_kind(CK3dEntity *e) {
     else if (starts_with(n, "P_Box")) kind = BTS_CONTACT_WOOD;
     if (floors_id_) kind_of_.emplace(e->GetID(), kind);   // the level's groups exist: the answer is final
     return kind;
+}
+
+// Small score balls in flight (Ballrain's Agent::CountFollowers, docs/engine.md 3.2): the visible small balls of every
+// instance whose touched ball is hidden. The game hides the touched ball when its 100 points are added, and a small
+// ball when it arrives (+20) or is lost at a checkpoint, so the count needs no history. An instance whose touched
+// ball is missing counts none.
+uint8_t Host::followers() {
+    // The objects are found again when the 3D entities (of every class: the balls are 3D sprites) change in number, or
+    // a cached one is gone or renamed (an id is reused once its object is gone).
+    int entities = 0;
+    for (CK_CLASSID cid = 0; cid < CKGetClassCount(); ++cid)
+        if (CKIsChildClassOf(cid, CKCID_3DENTITY)) entities += ctx_->GetObjectsCountByClassID(cid);
+    bool fresh = entities == score_entities_;
+    for (size_t i = 0; fresh && i < score_balls_.size(); ++i)
+        for (int k = 0; fresh && k < 7; ++k)
+            if (const CK_ID id = score_balls_[i].ball[k]) {
+                CKObject *o = ctx_->GetObject(id);
+                fresh = o && o->GetName() && score_balls_[i].name[k] == o->GetName();
+            }
+    if (!fresh) {
+        find_score_balls();
+        score_entities_ = entities;
+    }
+    unsigned n = 0;
+    for (const score_ball &s : score_balls_) {
+        CKObject *touched = s.ball[0] ? ctx_->GetObject(s.ball[0]) : nullptr;
+        if (!touched || touched->IsVisible()) continue;
+        for (int k = 1; k < 7; ++k)
+            if (CKObject *o = s.ball[k] ? ctx_->GetObject(s.ball[k]) : nullptr) n += o->IsVisible() ? 1 : 0;
+    }
+    return static_cast<uint8_t>(std::min(n, 255u));
+}
+
+void Host::find_score_balls() {
+    score_balls_.clear();
+    std::unordered_map<std::string, size_t> by_instance;
+    const XObjectPointerArray &all = ctx_->GetObjectListByType(CKCID_3DENTITY, TRUE);
+    for (int i = 0; i < all.Size(); ++i) {
+        CKObject *o = all[i];
+        std::string instance;
+        int k = 0;
+        if (!o || !score_ball_name(o->GetName(), instance, k)) continue;
+        auto it = by_instance.emplace(instance, score_balls_.size()).first;
+        if (it->second == score_balls_.size()) score_balls_.push_back(score_ball{});
+        score_balls_[it->second].ball[k] = o->GetID();
+        score_balls_[it->second].name[k] = o->GetName();
+    }
 }
 
 void Host::say(const char *fmt, ...) {
@@ -712,6 +786,7 @@ void Host::fill(bts_trace_record &r, const bts_input_frame &in) {
     r.points = cell(energy_id_, "Energy", 0, 0);
     r.lives = cell(energy_id_, "Energy", 0, 1);
     r.life_bonus = cell(energy_id_, "Energy", 0, 5);
+    r.followers = followers();
     if (r.points > points_before_) extra_gain_ += r.points - points_before_;   // a rise: pickup points
     points_before_ = r.points;
     r.ball_name = kNoName;

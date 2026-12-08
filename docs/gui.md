@@ -296,6 +296,20 @@ the same frame, and the Frame Inspector's header and editors show the frame its 
 - **Sector time** is SR time since the last `BTS_EV_SECTOR` at or before the frame (since the SR start in sector 1).
   When the current record is the Compare pair's `other`, the Dashboard also shows the comparison's Δt at the frame
   and the delta at the last split passed.
+- **HS** is the core's `hs` at the frame; while small score balls are in flight (`hs_pending` > 0) the tile reads
+  `hs + hs_pending` ("1949 + 120", the second part in a quieter colour). Tiles have a fixed size and the value keeps
+  its size when the second part comes and goes; the second part is drawn smaller where the room after the value is
+  short (down to 0.7 of the size, as in the default layout at 1600 × 1000), and anything past the tile is clipped. The tile's background is blended from its
+  own colour towards `ui::col::score_glow` (0x9a6b06, the game's box interior measured under full glow) by the core's
+  `hs_glow` at the frame, so it lights and fades on exactly the frames the game's score box does (docs/core.md), from
+  the trace alone: scrubbing back, stepping and `--screenshot --frame K` give the same tile as playing to K. The
+  numbers are frame f's, like the Points tile; the game's box shows Points of frame f − 1 (it changes on the frame of
+  the score message, one frame after Points rises), so at a pickup the tile's split moves one frame before the box's
+  number and its glow. The Game View's playback picture is a few frames behind the playhead, so while playing the
+  tile can lead the picture by those frames.
+- The Records window's HS cell and Compare's HS tile and split-table total show `hs_total` at the last valid frame
+  (the score as the game counts it at the level end); the Records tooltip gives the parts. The log line of a finished
+  run ends with "HS total (collected + pending in flight)", or "HS total" when nothing is in flight.
 
 ### Compare
 
@@ -638,6 +652,12 @@ The smoke check is a set of screenshot runs on reference records with the real e
 - `--scale 1.5` and `--scale 2` (the windows, toolbar, dialogs and badges follow the scale);
 - stepping while a run streams in: the Frame Inspector's header, its fields and the Dashboard show the same frame;
 - Compare on HS12 with one and two compared records, `--frames 300`: the UI frame time on stderr;
+- the HS tile on HS01_4736_1_32_258 with the Game View exact (`picture`): frame 7000 "1949 + 120" (6 small balls in
+  flight, no glow), 6653 dark and 6654 lit (the score ball's +100 message), each as the game's box, 6656 lit, 6772
+  (the rule's last lit frame, glow 0.008, the tile and the game's box both look dark) and 6773 (dark), 8475 during the
+  pause menu (lit, "2318 + 400", the game's box lit too) at 1280 × 800 and at `--scale 1.5`, the last frame 23 429
+  "4496 + 240" (4736, the game's final HS), the tooltip in English and Chinese; with an engine that writes no count,
+  the last frame "4496" and 6656 lit as before;
 - Accuracy (`--focus accuracy`, English and `--lang zh`): display modes 5 on SR08 through `--input` (untick the
   default, click 5) re-simulates to SR 1:59.602 and LevelFinish at 32 984 instead of SR 0:40.287 and game over at 14 745,
   with the QUIRKS badge in the window, Records and the toolbar; Ctrl+Z gives TraceHash 5e8a000f338eb8b7 back;

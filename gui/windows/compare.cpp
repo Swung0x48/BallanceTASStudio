@@ -124,8 +124,10 @@ bool due(const std::string& old_key, double made, const std::string& key, bool r
 }
 
 double headless_hs(bts_trace* t, int64_t valid) {
-    double hs = kNaN;  // the core's "hs" channel: points + lives x life_bonus + the level bonus
-    if (!t || valid <= 0 || bts_trace_channel(t, "hs", valid - 1, 1, &hs) != BTS_OK) return kNaN;
+    // The core's "hs_total": points + lives x life_bonus + the level bonus, plus 20 for each small score ball in
+    // flight, as the game counts the score at the level end.
+    double hs = kNaN;
+    if (!t || valid <= 0 || bts_trace_channel(t, "hs_total", valid - 1, 1, &hs) != BTS_OK) return kNaN;
     return hs;
 }
 

@@ -36,7 +36,9 @@ struct Gauges {
     uint32_t keys = 0;   // the trace's keys, or the record's where the trace has no frame
     double speed = kNaN, vspeed = kNaN, lat = kNaN, lon = kNaN, vert = kNaN, heading = kNaN, height = kNaN,
            pressure = kNaN,
-           hs = kNaN;
+           hs = kNaN,
+           hs_pending = kNaN,  // the points of the small score balls in flight
+           hs_glow = 0;        // the game's score box glow, 0..1
     double sector_ms = kNaN;   // SR time since the sector started
     double psi_n = kNaN, psi_k = kNaN;  // PSI phase n / k (psi_phase in reading.hpp)
     std::vector<ImVec2> trail;         // (lateral, longitudinal) g before, smoothed like lat and lon
@@ -81,6 +83,8 @@ Gauges gauges(App& app, const Reading& rd, bts_trace* t) {
     o.height = rd.value("height");
     o.pressure = rd.value("pressure");
     o.hs = rd.value("hs");
+    o.hs_pending = rd.value("hs_pending");
+    if (double v = rd.value("hs_glow"); v > 0) o.hs_glow = v;
     for (int64_t k = kTrail; k >= 1; --k) {
         if (f - k * step < 0) continue;
         double x = mean(lat, f - k * step), y = mean(lon, f - k * step);
@@ -268,21 +272,49 @@ struct Tile {
     const char* label;
     std::string value;
     const char* tip = nullptr;
+    std::string more;   // a second part after the value, in a quieter colour ("+ 120")
+    double glow = 0;    // 0..1: the background lit towards the game's score box glow
 };
+
+// The background blended from the tile's own colour towards `to` by t (0..1).
+uint32_t blend(uint32_t from, uint32_t to, double t) {
+    auto ch = [&](int shift) {
+        double a = double((from >> shift) & 0xFF), b = double((to >> shift) & 0xFF);
+        return uint32_t(std::lround(a + (b - a) * std::clamp(t, 0.0, 1.0))) << shift;
+    };
+    return ch(16) | ch(8) | ch(0);
+}
 
 void tiles(const std::vector<Tile>& list) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float fs = ImGui::GetFontSize(), gap = fs * 0.45f, w = ImGui::GetContentRegionAvail().x;
     int cols = w >= fs * 19.0f ? 3 : 2;
-    float tw = (w - gap * float(cols - 1)) / float(cols), th = fs * 2.75f;
+    float tw = (w - gap * float(cols - 1)) / float(cols), th = fs * 2.75f, pad = fs * 0.45f;
     ImVec2 p = ImGui::GetCursorScreenPos();
     for (size_t i = 0; i < list.size(); ++i) {
         ImVec2 a(p.x + float(i % cols) * (tw + gap), p.y + float(i / cols) * (th + gap)), b(a.x + tw, a.y + th);
-        dl->AddRectFilled(a, b, colour(ui::col::title), 4.0f);
-        text(dl, false, 0.85f, ImVec2(a.x + fs * 0.45f, a.y + fs * 0.3f), ui::col::dim, list[i].label);
-        text(dl, true, 1.1f, ImVec2(a.x + fs * 0.45f, a.y + fs * 1.3f), ui::col::bright, list[i].value);
-        if (list[i].tip && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(a, b))
-            ImGui::SetTooltip("%s", list[i].tip);
+        dl->AddRectFilled(a, b, colour(blend(ui::col::title, ui::col::score_glow, list[i].glow)), 4.0f);
+        text(dl, false, 0.85f, ImVec2(a.x + pad, a.y + fs * 0.3f), ui::col::dim, list[i].label);
+        // The tile keeps its size whatever it shows, and the value keeps its size when the second part comes and
+        // goes: the second part is drawn smaller where the room after the value is short (down to 0.7, on the same
+        // baseline), and anything past the tile is clipped.
+        const float size = 1.1f, room = tw - pad * 2;
+        ImVec2 v(a.x + pad, a.y + fs * 1.3f);
+        dl->PushClipRect(a, b, true);
+        text(dl, true, size, v, ui::col::bright, list[i].value);
+        if (!list[i].more.empty()) {
+            const std::string more = " " + list[i].more;
+            float x = text_width(true, size, list[i].value), wide = text_width(true, size, more), small = size;
+            if (x + wide > room) small = std::clamp(size * (room - x) / wide, 0.7f, size);
+            text(dl, true, small, ImVec2(v.x + x, v.y + fs * (size - small) * 0.8f), ui::col::soft, more);
+        }
+        dl->PopClipRect();
+        if (list[i].tip && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(a, b) && ImGui::BeginTooltip()) {
+            ImGui::PushTextWrapPos(fs * 30.0f);  // a long tip wraps instead of running off the screen
+            ImGui::TextUnformatted(list[i].tip);
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
     }
     int rows = int((list.size() + size_t(cols) - 1) / size_t(cols));
     ImGui::Dummy(ImVec2(w, float(rows) * th + float(rows - 1) * gap));
@@ -410,10 +442,15 @@ void win::dashboard(App& app) {
     else if (o.psi_k > 1) std::snprintf(psi, sizeof psi, "%.0f / %.3g", o.psi_n, o.psi_k);
     tiles({
         {"SR", o.have && r.sr_ms >= 0 ? ui::sr(r.sr_ms) : "–"},
-        {"HS", dfmt("%.0f", o.hs), tr("Points + lives × life bonus + level bonus (100 × level). Small score balls still flying at "
-                                     "the finish (20 each) are not counted, so the retail HS can be higher.",
-                                     "分数 + 生命 × 每条生命的奖励分 + 关卡奖励（关卡号 × 100）。"
-                                     "过关时还在飞的分数小球（每个 20 分）没有计入，原版的最终 HS 可能更高。")},
+        {"HS", dfmt("%.0f", o.hs),
+         tr("Points + lives × life bonus + level bonus (100 × level). While small score balls are flying to the ball, "
+            "the second number is their points, 20 each: they are added as the balls arrive, lost for the balls that "
+            "have not arrived when the next checkpoint is reached, and counted for the balls still flying at the level "
+            "end. The tile lights up when points are added, as the game's score box does.",
+            "分数 + 生命 × 每条生命的奖励分 + 关卡奖励（关卡号 × 100）。有分数小球正在飞向球时，第二个数是它们的分数，"
+            "每个 20 分：小球到达时加上；到下一个盘点时还没到达的不计分；过关时还在飞的照样计入。"
+            "加分时这一格会像游戏里的分数框一样亮起。"),
+         o.hs_pending > 0 ? "+ " + fmt("%.0f", o.hs_pending) : "", o.hs_glow},
         {tr("Sector", "小节"), sector},
         {tr("Points", "分数"), o.have ? std::to_string(r.points) : "–"},
         {tr("Lives", "生命"), o.have ? std::to_string(r.lives) : "–"},

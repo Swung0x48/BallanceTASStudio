@@ -17,6 +17,12 @@ carry it; the core refuses an engine with another version, and the engine refuse
 
 The trace record, the events and the level blob did not change in version 2.
 
+`bts_trace_record.followers` (the small score balls in flight after the frame, docs/engine.md 3.2) took the byte
+that was `reserved0`, without a protocol bump and with `BTS_TRACE_RECORD_VERSION` still 1: no offset, size or other
+meaning changed, every engine before it wrote 0 there, and a bump would only make the core refuse the engines that
+are otherwise the same. A record from such an engine, or from the retail mod while it does not fill the byte, reads
+as "no small ball in flight": a reader cannot tell that 0 from a count.
+
 The view block (`bts_view_header` and `bts_view_slot`: the render engine's pictures for the Game View,
 docs/engine.md 11) is versioned on its own, by `BTS_VIEW_MAGIC` and `BTS_VIEW_VERSION` in its header, which the engine
 checks when it maps the block named by `--view-shm`.

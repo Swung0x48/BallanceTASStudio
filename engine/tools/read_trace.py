@@ -11,10 +11,10 @@ import sys
 from pathlib import Path
 
 TRACE_HEADER = struct.Struct("<8sIIIIQ")
-RECORD = struct.Struct("<qfIdddIHHBBBxiiiiI12f3d4d3f3f3f3fff" + "II3f3fff" * 4)
+RECORD = struct.Struct("<qfIdddIHHBBBBiiiiI12f3d4d3f3f3f3fff" + "II3f3fff" * 4)
 assert RECORD.size == 392
 FIELDS = ("frame delta_ms keys game_time_ms sr_ms ivp_time psi_count psis_this_frame flags ball_type contact_count "
-          "contact_total sector points lives life_bonus ball_name").split()
+          "contact_total followers sector points lives life_bonus ball_name").split()
 CONTACT_KINDS = {0: "unknown", 1: "floor", 2: "rail", 3: "stopper", 4: "wood", 5: "module", 6: "ball"}
 LEVEL_HEADER = struct.Struct("<IIiIIIII")
 OBJECT = struct.Struct("<IIiI12f3f3f")
@@ -26,8 +26,8 @@ MESH_CLASSES = {0: "other", 1: "floor", 2: "rail", 3: "stopper", 4: "wood", 5: "
 
 
 def record(values):
-    r = dict(zip(FIELDS, values[:17]))
-    v = values[17:]
+    r = dict(zip(FIELDS, values[:18]))
+    v = values[18:]
     r["ball_matrix"], v = v[:12], v[12:]
     r["ivp_pos"], r["ivp_quat"], v = v[:3], v[3:7], v[7:]
     r["velocity"], r["angular_velocity"], v = v[:3], v[3:6], v[6:]

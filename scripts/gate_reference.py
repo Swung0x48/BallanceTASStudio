@@ -16,7 +16,9 @@ Per record:
           equal meta.json, and the ball trace equals the retail trace.txt on every retail line through LevelFinish.
           The SR tail frame count is not checked: the core does not receive it (bts_msg_done has no field for it).
 Judged and not judged as in engine/tools/gate_simtool.py. CLI = batch is required on every record.
-Headless HS (points + lives x life_bonus + 100 x level) is shown against meta's hs_mod and never judged.
+Headless HS is shown, never judged, in two parts: the collected score (points + lives x life_bonus + 100 x level)
+against meta's hs_mod, and the total with the small score balls still in flight (20 each) against meta's hs, the
+game's final score.
 Writes OUT/<record>/ and OUT/summary.json, prints one row per record; exit 0 only when every required check passes.
 """
 import argparse
@@ -143,6 +145,7 @@ def check_one(a, rec_dir):
          "cli_ok": sim["ok"], "cli_error": sim.get("error"), "state": s.get("state"), "end_reason": s.get("end_reason"),
          "frames": s.get("frames"), "record_frames": s.get("record_frames"), "finish_frame": s.get("finish_frame"),
          "sr_ms": s.get("sr_ms"), "trace_hash": s.get("trace_hash"), "hs_headless": s.get("hs_headless"),
+         "hs_collected": s.get("hs_collected"), "hs_pending": s.get("hs_pending"),
          "determinism_errors": s.get("determinism_errors"), "engine_build": s.get("engine_build"),
          "wall_s": s.get("wall_s"), "cli_seconds": round(cli_seconds, 2), "batch_rc": rc}
     (dest / "cli.trace.txt").write_text(text_lines(raw))
@@ -168,7 +171,8 @@ def check_one(a, rec_dir):
     r["retail_finish"] = meta.get("levelfinish_frame")
     r["retail_sr"] = meta.get("sr_double_final") if meta.get("levelfinish_frame") else None
     r["retail_sr_at_finish"] = meta.get("sr_double_at_levelfinish") if meta.get("levelfinish_frame") else None
-    r["retail_hs"] = meta.get("hs_mod")
+    r["retail_hs_mod"] = meta.get("hs_mod")
+    r["retail_hs"] = meta.get("hs")
     r["finish_ok"] = s.get("finish_frame") == r["retail_finish"]
     r["sr_ok"] = r["sr_ms"] == r["retail_sr"] and r["sr_at_finish"] == r["retail_sr_at_finish"] \
         if r["retail_finish"] else None
@@ -201,7 +205,8 @@ def row(r):
     end = r["end_reason"] if r["state"] == "complete" else (r["state"] or "error")
     return (f"{tag} {'j' if r['judged'] else '-'} {r['record']:<26} {end:<8} {str(r['frames']):>6} "
             f"{same(r['finish_frame'], r['retail_finish']):>13} {sr:>5} {retail + ' ' + str(r['retail_lines']):>12}  "
-            f"{batch:<22} {str(r['hs_headless']) + '/' + str(r['retail_hs']):>10} {r['wall_s'] or 0:6.2f}"
+            f"{batch:<22} {same(r['hs_collected'], r['retail_hs_mod']):>11} {same(r['hs_headless'], r['retail_hs']):>11} "
+            f"{r['wall_s'] or 0:6.2f}"
             f"{'  ' + r['note'] if r['note'] else ''}")
 
 
@@ -225,7 +230,7 @@ def main():
         keep = set(a.only.split(","))
         recs = [p for p in recs if p.name in keep]
     print("     j record                     end      frames  finish cli/ret    SR  retail n<=fin  "
-          "CLI vs batch           HS hl/bml wall_s", flush=True)
+          "CLI vs batch           collected       total wall_s", flush=True)
     results = []
     with cf.ThreadPoolExecutor(a.j) as pool:
         for r in pool.map(lambda p: check_one(a, p), recs):
@@ -238,6 +243,10 @@ def main():
           f"retail {sum(r['retail_ok'] for r in judged)}/{len(judged)} judged (LevelFinish "
           f"{sum(r['finish_ok'] for r in judged)}, SR {sum(bool(r['sr_ok']) for r in judged)}, ball trace "
           f"{sum(r['retail_first_difference'] is None for r in judged)}); PASS {sum(r['pass'] for r in results)}/{len(results)}")
+    finished = [r for r in judged if r["retail_finish"] and r["retail_hs"] is not None]
+    print(f"HS (not judged), {len(finished)} judged records that finish: collected = hs_mod "
+          f"{sum(r['hs_collected'] == r['retail_hs_mod'] for r in finished)}, total = hs "
+          f"{sum(r['hs_headless'] == r['retail_hs'] for r in finished)}")
     return 0 if all(r["pass"] for r in results) else 1
 
 

@@ -242,6 +242,7 @@ host looks the ball up in `CKIpionManager::m_PhysicsObjects`). Ball and contact 
 | `contact_count`, `contact_total` | stored contacts (at most 4) and all friction contacts of the ball |
 | `sector` | `IngameParameter[0][1]` ("Activate Sector") |
 | `points`, `lives`, `life_bonus` | `Energy[0][0]`, `[0][1]`, `[0][5]` |
+| `followers` | the small score balls in flight: visible `P_Extra_Point_Ball1..6<nnn>` of every instance whose `P_Extra_Point_Ball0<nnn>` is hidden (section 3.2), at most 255 |
 | `ball_name` | the ball's name in the level blob's names, `0xFFFFFFFF` before the blob exists (frames before 20-23) |
 | `ball_matrix` | the ball's CK world matrix, rows 0..3, columns 0..2: exactly what `--tas-trace` prints |
 | `ivp_pos`, `ivp_quat` | the ball core's `pos_world_f_core_last_psi`, `q_world_f_core_last_psi` (x, y, z, w) |
@@ -254,7 +255,7 @@ host looks the ball up in `CKIpionManager::m_PhysicsObjects`). Ball and contact 
 | `contacts[i].normal`, `.point` | the contact point's caches `surf_normal_ws`, `last_contact_point_ws` (`IVP_BMMO_State`), the normal flipped where needed so that it points from the ball to the partner |
 | `contacts[i].pressure`, `.gap` | `now_friction_pressure`, `last_gap_len` |
 
-Not filled: `reserved*`. The level blob's `WOOD` mesh class is never used (no group marks wooden floors apart).
+Not filled: `reserved1`. The level blob's `WOOD` mesh class is never used (no group marks wooden floors apart).
 
 **TraceHash** (`done.trace_hash`): FNV-1a 64 over every record's `frame` (int64, 8 bytes) and `ball_matrix`
 (48 bytes, zeros without a ball). It is not Ballrain's HASH (that one hashes `n = i + 1` as u32 and skips the finish
@@ -303,6 +304,54 @@ LevelFinish frame's record.
 SimTool 13204, host and retail 13205) and the host plays that frame. With `STOP_AT_FINISH` it then runs tail
 frames (the last delta, no keys, no records, no input consumed) while the timer runs, at most `sr_tail_max` (32):
 all 32 finished references end after 3, like retail.
+
+### 3.2 Small score balls in flight (`followers`)
+
+Touching a score ball adds 100 to Points in that frame and hides its ball `P_Extra_Point_Ball0<nnn>`; its six small
+balls `P_Extra_Point_Ball1..6<nnn>` then fly after the player ball, and each one that arrives is hidden in the frame
+Points rises by 20 (Ballrain `docs/state-spec.md` 2.9, `docs/benchmarks.md` "HS 读数"). `followers` counts, after the
+frame, the visible small balls of every instance whose ball 0 is hidden, as Ballrain's `Agent::CountFollowers`
+(`headless/src/ballrain_agent.cpp`) does; an instance without a ball 0 counts none. The rule needs no history, so
+the count of a frame is a function of that frame's scene.
+
+The host finds the objects by name (`P_Extra_Point_Ball<k>` with k 0..6 and an empty or three-digit instance suffix,
+Ballrain's `ParseFollowerName`) among all 3D entities; they are `CKSprite3D`s. The list is a cache, found again
+whenever the number of 3D entities (all classes) changes or a cached id no longer names an object of the same name
+(CK reuses the ids of deleted objects), so it is rebuilt from the scene alone and nothing in it needs a savestate.
+On the 37 reference records the instances exist from the level load on and none appears or vanishes later: as many
+instances, the template's included, as the sector with the most score balls has in the level blob (3-7), reused
+sector by sector; the last rebuild comes at frame 112-150, and the name scan finds exactly the objects of Ballrain's
+watched groups (`All_P_Extra*`, `P_Extra*`) at every rebuild.
+
+What the game does with them (x64soft, all 37 records, per-frame checks of the trace and the events):
+
+- **Checkpoints**: two frames after the SECTOR event every small ball still in flight is hidden with no points.
+  HS04_6925_2_27_295 loses 14, 12, 30 and 2 at frames 10832, 17475, 24968 and 33171 (SECTOR at 10830, 17473, 24966,
+  33169): 58, as Ballrain measured. 12 SR records lose 5-18 at 14 more checkpoints, each also two frames after the
+  SECTOR event.
+- **Pause**: the balls keep flying and are collected. HS04_6925_2_27_295_esc pauses five times with 14, 12, 30, 2 and
+  8 small balls in flight (the 58 the original record loses and the 8 it finishes with), and all 66 arrive during
+  the pauses, each fall with +20 per ball.
+- **Death** (one case in the data set, a record not judged): HS09_6170_2_04_662 has 18 in flight at its first death.
+  They stay in flight, uncollected, then vanish with no points two frames after the life is taken off (242 frames,
+  1.0 s, after BallOff). Retail does the same: 18 from BallOff at n = 8784 to n = 9025, 0 at 9026, Points unchanged;
+  the host does it 5 frames earlier, as its whole death sequence on this record (5.1). That the sector's reset hides
+  them is an inference from retail's Unphysicalize lines at 9026, not checked further.
+- **LevelFinish**: the balls in flight still arrive and score, so the final HS is Points + 20 x `followers` + Lives x
+  LifeBonus + LevelBonus at the end of the SR tail (Ballrain's definition, the reference meta.json `hs`).
+
+Results (builds `bts-x64soft-ba5ba279-bd37c8d6`, `bts-render-ba5ba279-0b70c1e8` and `bts-x86p2002-ba5ba279-5db8de66`,
+2026-12-08; the counts below are x64soft's): against Ballrain's retail per-frame count (BallrainIO 0.3.1's SCOR,
+`runtime/datasets/tas-v1/<record>/raw.npz`, observation n against the record of frame n - 1) the count is equal on
+every frame of the 32 finished records (1 011 269 frames) and of SR03_1_46_066_240, SR08_1_59_626_264 and
+SR09_1_29_321_264; HS09_6170_2_04_662 differs on the 5 frames of its earlier death (above), HS13_8484_4_17_833 from
+43940 on, after its ball divergence (42749). The last record of every finished record has the meta.json `hs_followers`
+count and gives meta.json `hs` exactly with the formula above, on all 32 (meta.json `hs_followers_at_hook` is the same
+count on all 32: no small ball arrived in an SR tail). Before the TT Extra patch (section 7) the headless HS differed
+on 6 of the judged HS records; with it and this count every finished record's final HS equals retail's. The byte
+changes no other output: on all 37 records `trace.bin` with byte 51 masked, `events.bin`, `level.bin`, the text trace
+and `done.json` (timings aside) are byte-equal to those of the builds before it (5.1), for x64soft, render, and x86p2002 with
+the source physics and with the 2002 DLL, and the count is the same in all four. Cost: section 6.
 
 ## 4. The level blob
 
@@ -389,6 +438,18 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 - `compare_records.py DIR_A DIR_B` compares two runs' `trace.bin` field by field (section 8.4).
 
 ### 5.1 Latest results
+
+Builds with the `followers` count (section 3.2) `bts-x64soft-ba5ba279-bd37c8d6`, `bts-x86p2002-ba5ba279-5db8de66`
+and `bts-render-ba5ba279-0b70c1e8`, 2026-12-08, fresh builds (`runtime/engine/final5`): they replace the builds with
+patch `0008` below. Every id changed because `proto/bts_proto.h` and the common host file are in every flavour's
+hash. No repository path in any of the three engines. `gate_host.py` (exit 0 on each) on x64soft, render NULL, x86
+source and x86 2002: GATE R 32/32, GATE B finish 32/32, SR 32/32, events 32/32. Against the runs of the builds below,
+on each of the four: `trace.bin` with byte 51 (`followers`) masked, `events.bin`, `level.bin`, the text trace and
+`done.json` (timings aside) byte-equal on 37/37, and the count is the same in all four on 37/37; against the real
+game's per-frame count it is equal on every frame of the 32 finished records (3.2). `scripts/gate_reference.py`
+through the CLI: PASS 37/37 (CLI = batch 37/37, retail 32/32 judged; HS collected = `hs_mod` 32, total = `hs` 32) on
+x64soft, on x86p2002 with `--backend phys2002` and on render. Not rerun on these builds: GATE A against plain SimTool
+and GATE X (the byte-equality with the builds below stands for both), `events_vs_retail.py`.
 
 Builds with patch `0008` (section 2.4) `bts-x64soft-ba5ba279-90fbb035`, `bts-x86p2002-ba5ba279-4eb67969` and
 `bts-render-ba5ba279-b9773960`, 2026-12-08, fresh builds (`runtime/engine/final4`): they replace the recipe-2 builds
@@ -526,6 +587,11 @@ The TT Extra patch (section 7) runs the score balls' arithmetic on the x87 model
 (two runs each, alternating, other agents' processes running), x64 host frames per second before / after the patch
 (builds `8f7bba21` / `b9d470fc`): SR01_1_14_457_264 10 040-10 220 / 9 110-9 270, HS12_9670_4_24_849 4 480-4 670 /
 3 740-4 290, so about 8-15 % slower.
+
+The `followers` count (section 3.2) costs less than the run-to-run noise. HS12_9670_4_24_849 (65 243 frames), final4
+builds against `bts-x64soft-ba5ba279-bd37c8d6` / `bts-x86p2002-ba5ba279-5db8de66`, alternating, one process at a time,
+other jobs' processes running: x64 4 runs each 3 810-5 401 / 4 257-5 379 frames per second (without the first,
+disturbed pair: 5 068-5 401 / 5 101-5 379); x86 with the 2002 DLL 3 runs each 11 713-13 541 / 13 019-13 440.
 
 ## 7. Known limits
 

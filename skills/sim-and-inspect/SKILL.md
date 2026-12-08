@@ -37,7 +37,7 @@ btstudio channels --json                           # every field name trace acce
 | `state`, `end_reason` | `complete` + `finish` = the level was finished; `input` = the record ran out first |
 | `finish_frame` | event number n of LevelFinish (index + 1); `null` if not finished |
 | `sr_ms`, `sr` | the SR when `finish_frame` is set |
-| `hs_headless`, `points`, `lives`, `life_bonus` | headless score at the last frame (points + lives × life_bonus + 100 × level; small score balls still flying at the finish are not counted) |
+| `hs_headless`, `hs_collected`, `hs_pending`, `followers`, `points`, `lives`, `life_bonus` | headless score at the last frame: `hs_headless` = `hs_collected` (points + lives × life_bonus + 100 × level) + `hs_pending` (20 × `followers`, the small score balls still in flight), as the game counts it at the level end |
 | `deaths` | deaths during the run |
 | `trace_hash` | 16 hex digits; the same record on the same `engine_build` must give the same hash |
 | `determinism_errors`, `notices` | must be 0 / empty; anything else is a finding |
@@ -56,7 +56,9 @@ btstudio channels --json                           # every field name trace acce
 
 ## Rules
 
-- **Headless HS is not final.** Report it as "headless HS". Only a retail run gives the definitive HS.
+- **Say "headless HS".** It counts the small score balls in flight as the game does and equals the game's HS on
+  the finished reference records; a run in the game is the proof. An engine that does not count the small balls
+  gives `hs_pending` 0, and then the HS can be lower than the game's.
 - Never kill processes by name (`Player.exe`, `BallanceMMOSimTool`, `python` run for other projects). The core stops
   only the engines it started; if btstudio itself hangs, stop that btstudio process by its PID.
 - Run long batches in the background.

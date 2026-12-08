@@ -381,6 +381,7 @@ bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
         rec.points = 1000 - int32_t(psi / 33);
         rec.lives = 3;
         rec.life_bonus = 200;
+        rec.followers = uint8_t(i % 7);  // small score balls in flight: any count, so the HS parts can be told apart
         rec.ball_name = 6;
         rec.ball_matrix[0] = rec.ball_matrix[4] = rec.ball_matrix[8] = 1;
         rec.ball_matrix[9] = float(x), rec.ball_matrix[10] = float(y), rec.ball_matrix[11] = float(z);

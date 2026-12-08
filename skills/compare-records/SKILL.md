@@ -51,6 +51,7 @@ empty cells are undefined values. Plot `dt_ms` against `s` for the racing "delta
 
 ## Rules
 
-- **Headless HS is not final**: compare scores as "headless HS" only.
+- **Say "headless HS"** when comparing scores: it equals the game's HS on the finished reference records, and a run
+  in the game is the proof.
 - Never kill processes by name; stop only a btstudio process you started, by PID.
 - Nothing private in committed files: no absolute paths (btstudio's JSON has them), user or host names, keys, tokens.

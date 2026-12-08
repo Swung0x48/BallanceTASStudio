@@ -43,7 +43,8 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
 - **Binaries** are not released yet. Build from source, or build a package for yourself
   ([docs/packaging.md](docs/packaging.md) lists what is open before a release).
 
-Headless HS is not final: only a retail run gives the definitive HS (design §8.6).
+The headless HS counts the small score balls still in flight, as the game does at the level end, and equals the
+game's HS on the 32 finished reference records; a run in the game is still the proof (design §8.6).
 
 ## Install and first start
 

@@ -163,17 +163,30 @@ void row(App& app, const bts_record_info& r) {
         ImGui::TextDisabled("-");
     }
     ImGui::TableNextColumn();
-    double hs = 0;  // the core's "hs" channel at the last valid frame
-    if (has && ti.valid_frames > 0 && bts_trace_channel(t, "hs", ti.valid_frames - 1, 1, &hs) == BTS_OK &&
-        std::isfinite(hs))
-        ImGui::Text("%.0f", hs);
+    // The core's "hs" (what the score box holds) and "hs_pending" (the small score balls in flight) at the last valid
+    // frame; the cell shows their sum, as the game counts it at the level end.
+    double hs = NAN, pending = NAN;
+    if (has && ti.valid_frames > 0) {
+        bts_trace_channel(t, "hs", ti.valid_frames - 1, 1, &hs);
+        bts_trace_channel(t, "hs_pending", ti.valid_frames - 1, 1, &pending);
+    }
+    if (std::isfinite(hs)) ImGui::Text("%.0f", hs + (std::isfinite(pending) ? pending : 0));
     else ImGui::TextDisabled("-");
     ui::pop_font();
-    if (has) ui::tip(tr("Headless HS: points + lives × life bonus + level bonus (100 × level). Small score balls still "
-                        "flying at the finish (20 each) are not counted; only a run in the original game gives the "
-                        "final HS.",
-                        "无头 HS：分数 + 生命 × 生命奖励 + 关卡奖励（关卡号 × 100）。过关时还在飞的分数小球"
-                        "（每个 20 分）没有计入，只有在原版游戏中运行才能得到最终 HS。"));
+    if (has) {
+        std::string tip = tr("Headless HS: points + lives × life bonus + level bonus (100 × level), plus 20 for each "
+                             "small score ball still flying to the ball, as the game counts them at the level end.",
+                             "无头 HS：分数 + 生命 × 生命奖励 + 关卡奖励（关卡号 × 100），再加上还在飞向球的分数小球，"
+                             "每个 20 分，与游戏在过关时的算法相同。");
+        if (std::isfinite(hs) && pending > 0) {
+            char buf[160];
+            std::snprintf(buf, sizeof buf, tr("\nAt the last frame: %.0f collected + %.0f in flight.",
+                                              "\n最后一帧：已得 %.0f + 未收 %.0f。"),
+                          hs, pending);
+            tip += buf;
+        }
+        ui::tip(tip.c_str());
+    }
     ImGui::PopID();
 }
 

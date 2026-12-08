@@ -39,6 +39,7 @@ std::vector<Field> make_fields() {
     add("points", OFF(points), T::I32, 1);
     add("lives", OFF(lives), T::I32, 1);
     add("life_bonus", OFF(life_bonus), T::I32, 1);
+    add("followers", OFF(followers), T::U8, 1);
     add("ball_name", OFF(ball_name), T::U32, 1);
     add("ball_matrix", OFF(ball_matrix), T::F32, 12, BTS_TF_BALL);
     add("ivp_pos", OFF(ivp_pos), T::F64, 3, BTS_TF_IVP);
@@ -114,16 +115,37 @@ std::vector<ChannelDesc> make_channels() {
     derived("contact", "", "0 airborne, else the first contact's kind (an unknown kind is 0 too); NaN without physics");
     derived("pressure", "", "sum of the stored contacts' friction pressure");
     derived("hs", "", "points + lives x life_bonus + the level bonus (100 x level)");
+    derived("hs_pending", "", "20 x followers: the points of the small score balls still flying to the ball");
+    derived("hs_total", "", "hs + hs_pending: the HS as the game counts it at the level end");
+    derived("hs_glow", "", "the game's score box glow: 1 at a score message, fading to 0 over 500 ms of game time");
     derived("psi_phase", "", "PSIs the frame ran (up to 132 fps); above, frames since the last frame that ran one");
     derived("camera_quarter", "", "camera_yaw's nearest quarter turn, 0..3; NaN without a camera");
     derived("sector_time_ms", "ms", "SR time since the last checkpoint lit (or the SR start); NaN before the SR start");
     for (int k = 0; k < 9; ++k)
         out.push_back({std::string("key.") + kKeyNames[k], "", "1 while the key is held", true, -1, k});
     const auto& f = trace_fields();
-    for (size_t i = 0; i < f.size(); ++i)
+    for (size_t i = 0; i < f.size(); ++i) {
+        // The one raw field the HS channels build on gets its meaning; the others are as the record defines them.
+        const char* desc = f[i].name == "followers" ? "small score balls in flight to the ball (the engine's count; 0 "
+                                                      "from engines that do not count them)"
+                                                    : "trace field";
         for (int c = 0; c < f[i].count; ++c)
-            out.push_back({f[i].name + component_suffix(f[i], c), "", "trace field", false, static_cast<int>(i), c});
+            out.push_back({f[i].name + component_suffix(f[i], c), "", desc, false, static_cast<int>(i), c});
+    }
     return out;
+}
+
+// The score box glow's opacity since_ms of game time after the end of the frame before the score message that lit
+// it (NaN: none yet).
+double score_glow(double since_ms) {
+    // The game's Gameplay_Energy script shows the glow at each Extrapoint message and fades it out in a straight line
+    // over 500 ms of game time, then hides it (measured on the render engine's pictures, docs/core.md "hs_glow"). The
+    // frame of the message already counts its own delta, so since_ms runs from the end of the frame before it. At
+    // 132 fps the 66th delta sums to 500 within rounding; the game's glow is hidden there or below 1e-6, and the
+    // margin makes that frame dark.
+    constexpr double kFadeMs = 500, kMarginMs = 0.001;
+    if (!(since_ms >= 0) || since_ms >= kFadeMs - kMarginMs) return 0;
+    return 1 - since_ms / kFadeMs;
 }
 
 }  // namespace
@@ -384,11 +406,32 @@ void bts_trace::compute(const std::string& name, std::vector<double>& out) const
         }
     } else if (name == "hs") {
         // The level bonus is 100 x the level number: the retail score screen's value on every finished reference
-        // record (levels 1 to 12; `hs_level_bonus` of their metadata). Not counted: the score balls' small balls
-        // still flying at the finish, 20 each in the retail total.
+        // record (levels 1 to 12; `hs_level_bonus` of their metadata). The small balls in flight are hs_pending.
         const double bonus = level > 0 ? 100.0 * level : 0.0;
         for (int64_t i = 0; i < n; ++i)
             out[i] = raw(f_points, 0, i) + raw(f_lives, 0, i) * raw(f_bonus, 0, i) + bonus;
+    } else if (name == "hs_pending") {
+        // Each small ball adds 20 points when it reaches the ball; the game's final score adds 20 for each one still
+        // in flight at the end (docs/engine.md 3.2: hs + this equals the retail HS on every finished reference record).
+        static const int f_followers = bts::field_index("followers");
+        for (int64_t i = 0; i < n; ++i) out[i] = 20.0 * raw(f_followers, 0, i);
+    } else if (name == "hs_total") {
+        const auto &hs = derived("hs"), &pending = derived("hs_pending");
+        for (int64_t i = 0; i < n; ++i) out[i] = hs[size_t(i)] + pending[size_t(i)];
+    } else if (name == "hs_glow") {
+        std::vector<int64_t> at;  // frames of the EXTRA_POINT events, the stale ones for the stale frames
+        for (const auto* list : {&events, &stale_events})
+            for (const auto& e : *list)
+                if (e.ev.kind == BTS_EV_EXTRA_POINT && e.ev.frame >= 0 && e.ev.frame < n) at.push_back(e.ev.frame);
+        std::sort(at.begin(), at.end());
+        static const int f_time = bts::field_index("game_time_ms");
+        size_t k = 0;
+        int64_t last = -1;
+        for (int64_t i = 0; i < n; ++i) {
+            for (; k < at.size() && at[k] <= i; ++k) last = at[k];
+            double since = last < 0 ? kNaN : raw(f_time, 0, i) - (last > 0 ? raw(f_time, 0, last - 1) : 0.0);
+            out[i] = bts::score_glow(since);
+        }
     } else if (name == "psi_phase") {
         // The physics runs at 132 PSIs per game second (design 2). Up to 132 fps a frame runs whole PSIs: its count.
         // Above, a PSI falls every fps / 132 frames: the frame's place in that cycle, 1 on a frame that ran one.

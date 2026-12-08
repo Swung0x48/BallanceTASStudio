@@ -506,7 +506,12 @@ yyjson_mut_val* summary(Context& ctx, Out& out, bts_record_id id, const std::vec
     out.put(o, "points", whole("points"));
     out.put(o, "lives", whole("lives"));
     out.put(o, "life_bonus", whole("life_bonus"));
-    out.put(o, "hs_headless", whole("hs"));
+    out.put(o, "followers", whole("followers"));
+    // The score as the game counts it at the level end, and its two parts: what the box holds and the small balls
+    // still in flight (docs/cli.md).
+    out.put(o, "hs_headless", whole("hs_total"));
+    out.put(o, "hs_collected", whole("hs"));
+    out.put(o, "hs_pending", whole("hs_pending"));
     int64_t deaths = 0;
     for (int64_t e = 0; e < bts_trace_event_count(t); ++e) {
         bts_event_info ev{};
