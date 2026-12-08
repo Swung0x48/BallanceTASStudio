@@ -29,3 +29,19 @@ It came without a protocol bump: no control message, no LOAD or RUN field and no
 record changed, so the engines that do not draw run exactly as before, and a bump would only make the core refuse
 them. A render engine built before the picture mode refuses `--view-shm` at start ("unknown arguments"), and the
 core's failure message quotes that line.
+
+## bts_retail.h
+
+`bts_retail.h` is what the retail mod (BTStudioIO, in the retail game's `Player.exe`) adds to `bts_proto.h`: the
+environment the core starts `Player.exe` with (`BTS_RETAIL_ENV_*`, `BTS_RETAIL_OPT_*`), the retail-only message range
+0x0200..0x02FF and `bts_retail_result` (`BTS_MSG_RETAIL_RESULT`, 128 bytes, sent right before every DONE). The mod
+otherwise speaks protocol 3 of `bts_proto.h` unchanged. It is a separate file because the engine build ids hash
+`bts_proto.h` and nothing else of this folder (docs/engine.md); a retail change must not rebuild the engines. It is
+plain C (`tests/c_header.c` includes it and checks the size in C). docs/retail.md describes its use.
+
+`BTS_RETAIL_VERSION` changes whenever a layout or meaning in this header changes; `bts_retail_result.version`
+carries it.
+
+| Retail version | Change |
+|---|---|
+| 1 | First version. |
