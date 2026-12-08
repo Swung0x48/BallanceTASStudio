@@ -18,7 +18,12 @@ using ui::tr;
 namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-constexpr int kTrail = 24;  // frames of the g-circle's trail
+constexpr int kTrail = 24;  // dots of the g-circle's trail
+// The accel channels are one PSI's velocity change over one PSI's time. A bounce or a contact impulse changes the
+// velocity at once, so in the channel it is a spike of several g that lasts one PSI (SR01 around frame 9000:
+// 0.2 g, then -3.6 g, then 0.2 g again), and a rolling ball has such impulses all the time. The gauge therefore
+// shows the mean over this much game time, which is the velocity change over that time; the channels stay raw.
+constexpr double kGaugeSmoothS = 0.1;
 
 // What the dashboard shows of the playhead's frame, worked out each UI frame from App::reading(), which reads the
 // trace again when the frame or the trace moves (its derived channels at most four times a second while it runs).
@@ -33,7 +38,7 @@ struct Gauges {
            hs = kNaN;
     double sector_ms = kNaN;   // SR time since the sector started
     double psi_n = kNaN, psi_k = kNaN;  // PSI phase n / k (psi_phase in reading.hpp)
-    std::vector<ImVec2> trail;         // (lateral, longitudinal) g of the frames before
+    std::vector<ImVec2> trail;         // (lateral, longitudinal) g before, smoothed like lat and lon
     std::string contact;               // name of the first contact's object
     double vs_ref_ms = kNaN;           // the Compare reference's time delta at this frame
     double split_ms = kNaN;            // ... at the last split passed
@@ -53,15 +58,29 @@ Gauges gauges(App& app, const Reading& rd, bts_trace* t) {
     o.pending = !rd.derived_ready();
     o.speed = rd.value("speed");
     o.vspeed = rd.value("vspeed");
-    o.lat = rd.value("accel_lat_g");
-    o.lon = rd.value("accel_long_g");
+    // lat and lon: the channels' mean over the last kGaugeSmoothS of game time (see the constant).
+    static const int32_t lat = channel_index("accel_lat_g"), lon = channel_index("accel_long_g");
+    const double dt = rd.r.delta_ms > 0 ? rd.r.delta_ms : 1000.0 / 264;
+    const int64_t win = std::clamp<int64_t>(std::llround(kGaugeSmoothS * 1000.0 / dt), 1, 256);
+    const int64_t step = std::max<int64_t>(1, win / 6);  // the trail reaches about four windows back
+    auto mean = [&](int32_t channel, int64_t end) {  // over (end - win, end]; NaN when no frame there has a value
+        double sum = 0;
+        int count = 0;
+        for (int64_t i = std::max<int64_t>(0, end - win + 1); i <= end; ++i) {
+            double v = rd.derived_at(channel, i);
+            if (std::isfinite(v)) sum += v, ++count;
+        }
+        return count ? sum / count : kNaN;
+    };
+    o.lat = mean(lat, f);
+    o.lon = mean(lon, f);
     o.heading = rd.value("heading");
     o.height = rd.value("height");
     o.pressure = rd.value("pressure");
     o.hs = rd.value("hs");
-    static const int32_t lat = channel_index("accel_lat_g"), lon = channel_index("accel_long_g");
-    for (int64_t i = std::max<int64_t>(0, f - kTrail); i < f; ++i) {
-        double x = rd.derived_at(lat, i), y = rd.derived_at(lon, i);
+    for (int64_t k = kTrail; k >= 1; --k) {
+        if (f - k * step < 0) continue;
+        double x = mean(lat, f - k * step), y = mean(lon, f - k * step);
         if (std::isfinite(x) && std::isfinite(y)) o.trail.push_back(ImVec2(float(x), float(y)));
     }
     psi_phase(t, f, 1, &o.psi_n, &o.psi_k);
@@ -186,6 +205,7 @@ void speed_row(const Gauges& o) {
 }
 
 // The g-circle: lateral g to the right, longitudinal g up (braking down); the outer ring is 1 g, the inner 0.5 g.
+// The values are means over kGaugeSmoothS of game time; a value beyond 1 g is drawn on the ring.
 void g_circle(const Gauges& o) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float fs = ImGui::GetFontSize(), d = fs * 7.0f, rad = d * 0.5f - 2;
@@ -206,6 +226,11 @@ void g_circle(const Gauges& o) {
     if (std::isfinite(o.lat) && std::isfinite(o.lon))
         dl->AddCircleFilled(at(ImVec2(float(o.lat), float(o.lon))), fs * 0.38f, colour(ui::col::accent));
     ImGui::Dummy(ImVec2(d, d));
+    ui::tip(tr("Acceleration in g (the game's gravity): right = to the player's right, up = gaining speed. "
+               "Averaged over 0.1 s of game time; rings at 0.5 g and 1 g. The raw per-PSI values are the "
+               "channels accel_lat_g and accel_long_g.",
+               "加速度，单位 g（游戏重力）：向右 = 玩家视角的右侧，向上 = 加速。取 0.1 秒游戏时间内的平均值；"
+               "内圈 0.5 g，外圈 1 g。逐 PSI 的原始值见通道 accel_lat_g 和 accel_long_g。"));
     ImGui::SameLine(0, fs * 0.8f);
 
     // Lat / Long / Heading / Vert beside it, two columns.
