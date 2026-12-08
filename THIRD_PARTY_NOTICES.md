@@ -126,7 +126,9 @@ Notes.
 - **LGPL-2.1 (note 2).** Every engine in a package contains the Bochs numerics. A published package must come with the
   corresponding source and the means to relink, as note 2 says. The package's `MANIFEST.json` records the commit of the
   tree it was packaged from; how the source is offered with a published package is not settled here.
-- **Linux (not packaged yet).** If `libstdc++.so.6` or `libgcc_s.so.1` were shipped beside the Linux binaries, the
-  GCC Runtime Library Exception (GPL-3.0 with that exception) would apply and its text would have to go with them;
-  linking them statically carries no notice duty under the exception (assumption, from reading the exception; not
-  checked by a lawyer).
+- **Linux.** The Linux programs and engines link libstdc++ and libgcc statically (the top-level `CMakeLists.txt`
+  and `engine/build/build_engine.py`; docs/packaging.md "Linux"), compiled by an unmodified GCC 13, so no
+  `libstdc++.so.6` or `libgcc_s.so.1` is shipped. Under the GCC Runtime Library Exception (GPL-3.0 with that
+  exception) linking them this way carries no notice duty (assumption, from reading the exception; not checked by a
+  lawyer). Were they ever shipped as shared libraries beside the binaries, the exception's text would have to go
+  with them.

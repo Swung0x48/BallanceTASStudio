@@ -38,10 +38,13 @@ a folder, and checks the result for these kinds.
 
 1. **Engines.** On Windows, `python engine/build/build_engine.py --flavour x64soft`, then `--flavour render` and
    `--flavour x86p2002` (docs/engine.md 1 for the toolchain and its environment). Each lands in
-   `runtime/engine/<flavour>/` with its `BUILD_ID`. Gate them before packaging (docs/engine.md 5, `scripts/gate_reference.py`).
+   `runtime/engine/<flavour>/` (or `--out`) with its `BUILD_ID`. The script trims every source and build path from
+   the engine (recipe 2, docs/engine.md 1). Gate them before packaging (docs/engine.md 5, `scripts/gate_reference.py`).
 2. **Programs.** A Release or RelWithDebInfo build of the core, the CLI and the GUI (`-DBTS_BUILD_GUI=ON`), as in the
-   README. MSVC builds strip the source directory from the binaries (`/d1trimfile`, `/PDBALTPATH`), GCC and Clang
-   with `-ffile-prefix-map`; the `.pdb` files stay in the build tree.
+   README. MSVC builds strip the source directory from the binaries (`/d1trimfile`, `/PDBALTPATH`); GCC and Clang
+   map the source and the build directory with `-ffile-prefix-map`, and on Linux the programs get the RUNPATH
+   `$ORIGIN` and link libstdc++ and libgcc statically (option `BTS_STATIC_LIBSTDCXX`, on by default). The `.pdb`
+   files and the unstripped Linux binaries stay in the build tree.
 3. **The package.** From a clean, committed tree:
 
    ```sh
@@ -78,12 +81,35 @@ The script fails, naming each file, when:
   dbghelp, bcrypt: what the binaries import today, present in System32 and SysWOW64 of Windows 10/11; plus a few
   common OS DLLs, listed on the assumption that every Windows 10/11 has them). The VC++ runtime never counts as system, even where an installed
   redistributable has put it into System32. A new import must be added to the list on purpose;
-- on Linux, a program's RUNPATH holds an absolute directory (a RUNPATH relative to the working directory is shown);
-- any file holds a home-directory path, ASCII or UTF-16: `\Users\<name>`, `/home/<name>`, `/Users/<name>`. Other
-  drive-letter paths are printed per file without failing, so the builder sees them;
-- a file differs from `MANIFEST.json`, or is not listed in it.
+- on Linux, an ELF file's RUNPATH or RPATH has an entry that does not start with `$ORIGIN`: an absolute directory,
+  or one relative to the working directory, the empty entry included (every entry is printed);
+- on Linux, an ELF file is not stripped (it has a `.symtab` or `.debug_*` section). The script strips every ELF file
+  it copies with `strip --strip-unneeded` and fails with a clear message when `strip` (binutils) is missing;
+- on Linux, an ELF file needs a glibc symbol version newer than `GLIBC_2.35` (the glibc of Ubuntu 22.04, the build
+  base of `scripts/linux/`), or any `GLIBCXX` or `CXXABI` version (libstdc++ must be linked in). The highest
+  version of each family that a file needs is printed, read from its `DT_VERNEED` table;
+- on Linux, checked on a Linux host, a file is writable by group or others. The script copies ELF files as
+  `rwxr-xr-x` and every other file as `rw-r--r--`, because a checkout on a Windows drive mounted into Linux shows every
+  file as `rwxrwxrwx`, which the `.tar.gz` would keep;
+- any file holds a home-directory path, ASCII or UTF-16: `\Users\<name>`, `/home/<name>`, `/Users/<name>`;
+- an exe, DLL or ELF file holds a build path: an absolute path (drive-letter, or on ELF files also `/...`) that lies
+  inside this repository or the build and engine folders given to the script, or that names a source, object or
+  debug file (`.c`, `.cpp`, `.cxx`, `.h`, `.pdb`, `.obj`, `.o` and similar), as a `__FILE__` or a `.pdb` path does.
+  Allowed: `/usr/...` (system headers and libraries) and `/build/gcc-...` (the distribution GCC's own build path that
+  static libstdc++ can carry). The VC++ runtime DLLs are not scanned for this: they are Microsoft's unmodified files
+  and name Microsoft's own `.pdb` paths. Other drive-letter paths, such as the game code's literals
+  `C:\Programme\Virtools Dev 2.0\` and `C:\Temp\`, are printed per file without failing;
+- a file differs from `MANIFEST.json`, or is not listed in it, or an engine's `BUILD_ID` differs from the id
+  `MANIFEST.json` records for it.
 
-It prints the libraries taken from the system, the package's file count and size, and the archive's size.
+The flavours a package must hold, and whether the PE or the ELF checks apply, follow the package's platform (the
+`platform` of its `MANIFEST.json`; the host's when there is no manifest), not the host the script runs on. It prints the libraries taken from the system, the package's file count and size, and the archive's
+size.
+
+Basis of the build-path rule (2026-12-08): it reports 4, 26 and 4 paths in the final2 engines x64soft, render and
+x86p2002 (their `.pdb` path and `__FILE__`s of the repository), none in the three recipe-2 engines (a Windows
+package with them and the Windows programs passes every check), and none in the stripped Linux package of the scout run (built on Ubuntu 24.04). Its
+Linux floor check reads `GLIBC_2.35` on that package's CLI and `GLIBC_2.38` on its other files, as the scout measured.
 
 `MANIFEST.json` records the commit of the tree at packaging time. It does not prove that the binaries were built from
 that commit: the engines' own record of what they were built from is their `BUILD_ID` (docs/engine.md 1).
@@ -101,23 +127,57 @@ Open points, as THIRD_PARTY_NOTICES.md states them:
 - **Visual C++ runtime (section 5):** shipped under Microsoft's Distributable Code terms, unmodified.
 
 Also: the package must come from a clean tree (`"dirty": false`), and the script's drive-letter notes should be
-read. The engines gated on 2026-12-07 still contain the absolute path of the tree they were built in (a few source
-file names and the `.pdb` path; the engine build has no prefix map), which the notes show and which is not a home
-directory: build the engines from a neutral directory, or add a prefix map to the engine build, before publishing.
+read. The engines gated on 2026-12-07 (the final2 builds) contain the absolute path of the tree they were built in (a
+few source file names and the `.pdb` path) and now fail the check. The recipe-2 rebuild of 2026-12-08
+(`bts-x64soft-ba5ba279-d52a3ee4`, `bts-render-ba5ba279-037907d3`, `bts-x86p2002-ba5ba279-7af79aa6`) holds none of
+those paths, passed the gates and computes byte for byte what the final2 engines compute (docs/engine.md 1 and 5.1).
+The drive-letter strings `package.py` notes in it are the game code's literals (`C:\Programme\Virtools Dev 2.0\`,
+`C:\Temp\`) and binary data that the pattern matches (`F:\|F` in every engine, more in the x86 one); a Windows package with these engines
+and the programs gets no note naming the repository (2026-12-08, `package.py --zip` and `--check` on an unzipped
+copy). The Visual C++ runtime DLLs name Microsoft's own build folder.
 
 ## Linux
 
-Not packageable yet. The script runs there (ELF reader, `.tar.gz`), and a try on a WSL Arch build (2026-12-08) found:
+The package is built in a container from `scripts/linux/`, from a checkout mounted read-only at a neutral path:
 
-- the GUI and CLI carry an absolute RUNPATH to their build directory; a package needs `$ORIGIN` (a build option);
-- every binary holds `/home/<name>` paths (debug info, unstripped, no prefix map in that build);
-- that build predates bundled-engine resolution and `btstudio check`; of the Linux engines found there, the x64soft
-  and one render build speak protocol 1 (the core speaks 3), and one render build (`bts-render-ba5ba279-bb22fa45-linux`,
-  no `BUILD_ID` file beside it) speaks 3 and gave SR01_1_14_457_264's Windows trace hash; no current Linux x64soft
-  engine was found;
-- the binaries need glibc 2.43/2.44 and GLIBCXX_3.4.31: a package must be built on an older base and link or ship
-  libstdc++ (THIRD_PARTY_NOTICES.md section 5);
-- the render engine needs the X11 / Wayland / GL libraries of a desktop session (its NEEDED entries and SDL's and
-  bgfx's dlopen names) and writes its shader cache `CKBgfxCache/` beside itself on Vulkan and OpenGL
-  (`Source/RenderEngine/src/CKRasterizer/CKBgfxRasterizer/CKBgfxCallback.cpp:121-136` in the Ballanced tree); in a
-  folder it cannot write, the cache is skipped (by code reading, not tested).
+```sh
+docker build -t bts-linux-build scripts/linux
+docker run --rm -v <checkout>:/src:ro -v <output folder>:/out bts-linux-build bash /src/scripts/linux/build.sh
+```
+
+- **Base.** `ubuntu:22.04`, so the binaries need glibc 2.35 or newer. GCC 13 from the `ppa:ubuntu-toolchain-r/test`
+  PPA builds everything (`CC=gcc-13 CXX=g++-13`): GCC 11, the base's own, cannot build the engine
+  (`-fexcess-precision=standard` for C++). CMake 3.24 or newer comes from PyPI (the base has 3.22). The package list is
+  the Dockerfile's: the compilers, Ninja, git, Python, binutils, and the X11, Wayland, libdecor, EGL/GL/GLES, DRM/GBM,
+  Vulkan, D-Bus and udev headers SDL needs to build its video back ends (it loads them at run time).
+- **build.sh** builds the x64soft and render engines with `build_engine.py` into `OUT/engines/`, the programs with
+  `-DBTS_BUILD_GUI=ON` into `OUT/build/`, runs `ctest`, and runs `package.py --zip` into `OUT/pkg/`. `JOBS`
+  (default 8), `BTS_ALLOW_DIRTY=1` (a test package of a tree with changes) and `BTS_SKIP_ENGINES=1` are its options.
+  Nothing is written into the checkout.
+- **What makes the binaries portable:** the engines get the prefix maps, no RUNPATH and static libstdc++ / libgcc from
+  `build_engine.py`; the programs get the source and build-directory prefix maps, the RUNPATH `$ORIGIN` and static
+  libstdc++ / libgcc from the top-level `CMakeLists.txt`; `package.py` strips every ELF file. The result needs only
+  libc, libm and the dynamic loader, plus the desktop's X11 / Wayland / GL libraries, which the GUI and the render
+  engine load at run time.
+
+Basis (2026-12-08, one end-to-end run of these two files on a tree with changes, so `--allow-dirty`): `build.sh`
+took 596 s at `JOBS=8` (x64soft engine 173 s, render engine 185 s, programs about 105 s, `ctest` 2/2, packaging
+about 110 s). The engines' `BUILD_ID`s equal the Windows ids of the same tree. The package is 41 files, 46.3 MB (44.1 MiB), and
+its `.tar.gz` 17.3 MB (16.5 MiB); every ELF file in it needs only libc, libm and the dynamic loader (plus `libbtstudio.so` beside
+the programs), its highest symbol version is `GLIBC_2.35`, it has no `GLIBCXX` or `CXXABI` need, the programs' RUNPATH
+is `$ORIGIN` and the engines have none, and every file is stripped. `package.py --check` passes it, and fails copies
+of it with an absolute RUNPATH, an empty RUNPATH entry, an unstripped binary holding a build path, a library needing
+`GLIBC_2.38`, or an engine `BUILD_ID` that differs from the manifest. Run from the `.tar.gz`, extracted into a
+read-only folder: `check --probe` (x87soft and the render probe) passes on fresh `ubuntu:22.04` and `ubuntu:24.04`
+containers with no packages added and on Arch (glibc 2.44). The containers had no display and no GL, EGL or Vulkan
+library, so there the render probe shows that the render engine starts and loads the game, not that it draws.
+`scripts/gate_reference.py` with the packaged CLI and x64soft engine passes 37/37 on Arch, and its trace hash, finish
+frame and SR equal those of the Windows gate run with the gated final2 x64soft engine on all 37 records; SR01_1_14_457_264, SR05_2_10_850_264 and HS03_4906_1_56_934 give the same values on the two containers. A
+hidden GUI screenshot run under WSLg with an `--input` script whose `picture` line waits for the render engine
+reported `flags EXACT` at frame 9216 of SR01_1_14_457_264 and showed the game picture; the read-only folder got no
+`CKBgfxCache/` and the picture was still drawn. The containers had no display, so the GUI ran only under WSLg.
+
+Open: the CLI's `--game-root` does not reach the render probe of `check --probe` (it needs the setting
+`game_root.x87soft`); a `--screenshot` without an `--input` `picture` line does not wait for the render engine's
+picture. No GUI run on a real X11 or Wayland desktop and no run on a distribution other than Ubuntu and Arch was
+made.

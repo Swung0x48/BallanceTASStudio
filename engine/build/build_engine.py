@@ -9,16 +9,35 @@ Steps:
      are not checked out (vcpkg, GameNetworkingSockets) are left out and listed in OUT/commits.txt.
   2. Unless --plain: apply engine/patches/common/*.diff and engine/patches/<flavour>/*.diff in name order,
      then copy engine/host/*, engine/host/<flavour>/* and proto/bts_proto.h into OUT/src/BallanceMMOServer/sim/.
-  3. Configure and build BallanceMMOSimTool with the sim-only, x87 SOFT recipe in OUT/build.
+  3. Configure and build BallanceMMOSimTool with the sim-only, x87 SOFT recipe in OUT/build. SDL is compiled in place
+     from third_party/SDL (it is not exported).
 
 --plain builds SimTool exactly as pinned. It is the reference that the Studio host is compared against.
+
+Recipe (RECIPE_VERSION; docs/engine.md 1). The engine holds no path of the build machine:
+  MSVC        /d1trimfile:<OUT>\\src\\ /d1trimfile:<OUT>\\build\\ /d1trimfile:<REPO>\\third_party\\ on C and C++,
+              /PDBALTPATH:%_PDB% on the link (the exe names its .pdb by file name only)
+  other       -ffile-prefix-map=<REPO>=. -ffile-prefix-map=<OUT>=. on C and C++, -DCMAKE_SKIP_RPATH=ON (the pinned
+              recipe's RUNPATH ':$ORIGIN:lib:../lib' would search the working directory first)
+  Linux       also -static-libstdc++ -static-libgcc on the link (no GLIBCXX / CXXABI need)
+The flags go in through CMAKE_<LANG>_FLAGS_INIT / CMAKE_EXE_LINKER_FLAGS_INIT, so CMake's own defaults stay. They are
+read only at the first configure of a build directory, so OUT/recipe.txt records the recipe OUT/build was configured
+with, and a run whose recipe differs (or an OUT/build without the stamp) is refused with exit 6: delete OUT/build or
+choose another --out.
+
+Build id: bts-<flavour>[-plain]-<BallanceMMO commit, 8 hex>-<hash, 8 hex>. The hash covers RECIPE_VERSION, the commit
+of third_party/SDL, the patches, the host files and proto/bts_proto.h. It does not cover the compiler, the vcpkg
+packages, the environment or the platform: the same tree gives the same id on Windows and Linux.
+
+Linux needs GCC 13 or newer (GCC 11 refuses BallanceMMO's -fexcess-precision=standard for C++) and CMake 3.24 or newer;
+scripts/linux/ holds the container recipe.
 
 Flavours:
   x64soft   Windows x64 / macOS / Linux, x87-soft source physics
   x86p2002  Windows x86, source physics plus the original 2002 physics_RT.dll host
   render    x64soft plus the bgfx rasterizer drawing into a hidden window (render spike, docs/render-spike.md)
 
-Environment (Windows only; nothing machine-specific is kept in this file):
+Environment (Windows only; nothing machine-specific is kept in this file; no BTS_* variable is needed on Linux):
   BTS_VCVARSALL     vcvarsall.bat (default: the standard Visual Studio 18 Community path)
   BTS_VCPKG_ROOT    a vcpkg tree; only its scripts/buildsystems/vcpkg.cmake is read
   BTS_VCPKG_INSTALLED_X64 / BTS_VCPKG_INSTALLED_X86
@@ -45,6 +64,9 @@ BMMO = REPO / "third_party" / "BallanceMMO"
 SDL = REPO / "third_party" / "SDL"
 FLAVOURS = {"x64soft": "x64", "x86p2002": "x86", "render": "x64"}
 FLAVOUR_CMAKE = {"render": ["-DBMMO_SIM_RENDER=ON"]}   # the option engine/patches/render adds
+# The build recipe beyond the patches and host files (the path trims, no RUNPATH, static libstdc++ on Linux). Raise it
+# whenever the flags below change: it goes into the build id and into OUT/recipe.txt. 1 was the recipe without trims.
+RECIPE_VERSION = 2
 
 
 def git(repo: Path, *args: str) -> bytes:
@@ -78,8 +100,8 @@ def patch_list(flavour: str) -> list[Path]:
     return patches
 
 
-def tree_hash(paths: list[Path]) -> str:
-    h = hashlib.sha256()
+def tree_hash(paths: list[Path], prefix: bytes = b"") -> str:
+    h = hashlib.sha256(prefix)
     for p in paths:
         h.update(p.relative_to(REPO).as_posix().encode())
         h.update(p.read_bytes().replace(b"\r\n", b"\n"))
@@ -91,6 +113,26 @@ def env_path(name: str, default: str | None = None) -> str:
     if not value:
         sys.exit(f"{name} is not set (see the header of build_engine.py)")
     return value.replace("\\", "/")
+
+
+def recipe_flags(out: Path) -> dict[str, str]:
+    """The *_FLAGS_INIT values and extra cache options of the recipe, for this platform and output directory."""
+    if os.name == "nt":
+        trims = " ".join(f"/d1trimfile:{d}\\" for d in (out / "src", out / "build", REPO / "third_party"))
+        return {"CMAKE_C_FLAGS_INIT": trims, "CMAKE_CXX_FLAGS_INIT": trims,
+                "CMAKE_EXE_LINKER_FLAGS_INIT": "/PDBALTPATH:%_PDB%"}
+    # GCC and Clang: the last matching map wins, so OUT (often inside the repository) comes after the repository.
+    maps = f"-ffile-prefix-map={REPO.as_posix()}=. -ffile-prefix-map={out.as_posix()}=."
+    flags = {"CMAKE_C_FLAGS_INIT": maps, "CMAKE_CXX_FLAGS_INIT": maps, "CMAKE_SKIP_RPATH": "ON"}
+    if sys.platform.startswith("linux"):
+        flags["CMAKE_EXE_LINKER_FLAGS_INIT"] = "-static-libstdc++ -static-libgcc"
+    return flags
+
+
+def bat_line(args: list[str]) -> str:
+    """One command line for cmd: quoted by the C runtime's rules (a trailing backslash before a closing quote is
+    doubled), and % doubled so cmd passes %_PDB% through to link.exe unexpanded."""
+    return subprocess.list2cmdline(args).replace("%", "%%")
 
 
 def main() -> int:
@@ -116,7 +158,27 @@ def main() -> int:
         host_files.append(REPO / "proto" / "bts_proto.h")   # the host speaks the frozen contract
     patches = [] if a.plain else patch_list(a.flavour)
     bmmo_commit = git(BMMO, "rev-parse", "HEAD").decode().strip()
-    build_id = f"bts-{a.flavour}{'-plain' if a.plain else ''}-{bmmo_commit[:8]}-{tree_hash(patches + host_files)}"
+    try:
+        sdl_commit = git(SDL, "rev-parse", "HEAD").decode().strip()
+    except subprocess.CalledProcessError:
+        sys.exit(f"cannot read the commit of {SDL} (git submodule update --init third_party/SDL)")
+    # The recipe and SDL go into the last field: core/src/view.cpp commit_of() reads the field before it.
+    id_prefix = f"recipe {RECIPE_VERSION}\nsdl {sdl_commit}\n".encode()
+    build_id = (f"bts-{a.flavour}{'-plain' if a.plain else ''}-{bmmo_commit[:8]}-"
+                f"{tree_hash(patches + host_files, id_prefix)}")
+
+    # Flags given as *_FLAGS_INIT apply only at the first configure of OUT/build: a build directory made by another
+    # recipe (or by one before the stamp existed) would silently keep its old flags, so it is refused.
+    flags = recipe_flags(out)
+    recipe = f"recipe {RECIPE_VERSION}\n" + "".join(f"{k}={v}\n" for k, v in sorted(flags.items()))
+    recipe_stamp = out / "recipe.txt"
+    if (build / "CMakeCache.txt").exists():
+        made_with = recipe_stamp.read_text() if recipe_stamp.exists() else "(no recipe.txt)\n"
+        if made_with != recipe:
+            print(f"refused: {build} was configured with another recipe.\n--- OUT/recipe.txt\n{made_with}"
+                  f"--- this run\n{recipe}Delete {build} or choose another --out.")
+            print("RECIPE-CHANGED")
+            return 6
 
     # The patches OUT/src was made with, so that --reuse-src cannot stamp an id naming patches it does not contain
     # (the host files and the proto header are copied on every build).
@@ -149,6 +211,7 @@ def main() -> int:
            "-DBUILD_CLIENT=OFF", "-DBUILD_SERVER=ON", "-DBMMO_BUILD_SIM=ON", "-DBMMO_BUILD_SIM_ONLY=ON",
            "-DBMMO_BUILD_PHYSICS_RT=OFF", "-DBMMO_PHYSICS_PORTABLE_MATH=ON", "-DBMMO_PHYSICS_FP_STRICT=ON",
            "-DBMMO_PHYSICS_X87=SOFT", f"-DBMMO_BUILD_ID={build_id}"]
+    cfg += [f"-D{k}={v}" for k, v in sorted(flags.items())]
     if not a.plain:
         cfg += FLAVOUR_CMAKE.get(a.flavour, [])
     if "BTS_NINJA" in os.environ:
@@ -167,17 +230,18 @@ def main() -> int:
                 "-DVCPKG_MANIFEST_INSTALL=OFF"]
         vcvars = env_path("BTS_VCVARSALL", r"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvarsall.bat")
         vc_arch = "x64" if arch == "x64" else "amd64_x86"
-        q = lambda args: " ".join(f'"{x}"' if " " in x or "(" in x else x for x in args)
         bat = out / "build_steps.bat"
         bat.write_text("\r\n".join([
             "@echo off",
             f'call "{vcvars}" {vc_arch} >nul || exit /b 4',
             "set VSLANG=1033",
-            f'{q(cfg)} > "{out / "configure.log"}" 2>&1 || exit /b 3',
-            f'{q(bld)} > "{out / "build.log"}" 2>&1 || exit /b 2',
+            f'{bat_line(cfg)} > "{out / "configure.log"}" 2>&1 || exit /b 3',
+            f'{bat_line(bld)} > "{out / "build.log"}" 2>&1 || exit /b 2',
         ]) + "\r\n", encoding="ascii")
+        recipe_stamp.write_text(recipe)
         rc = subprocess.run(["cmd", "/c", str(bat)]).returncode
     else:
+        recipe_stamp.write_text(recipe)
         with open(out / "configure.log", "w") as log_file:
             rc = subprocess.run(cfg, stdout=log_file, stderr=subprocess.STDOUT).returncode and 3
         if rc == 0:

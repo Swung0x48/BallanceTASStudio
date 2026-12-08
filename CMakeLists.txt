@@ -28,7 +28,20 @@ if (MSVC)
     add_compile_options(/d1trimfile:${_bts_source_dir})
     add_link_options(/PDBALTPATH:%_PDB%)
 else ()
-    add_compile_options(-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.)
+    # The build directory too: the debug info's compilation directory is the build directory. The last matching map
+    # wins, so a build directory inside the source tree is mapped by its own entry.
+    add_compile_options(-ffile-prefix-map=${CMAKE_SOURCE_DIR}=. -ffile-prefix-map=${CMAKE_BINARY_DIR}=.)
+    # The programs find libbtstudio.so beside themselves ($ORIGIN), not in the absolute build directory.
+    set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
+endif ()
+
+# Linux packages run on other distributions: libstdc++ and libgcc are linked in, so the binaries need only glibc
+# (docs/packaging.md; the GCC Runtime Library Exception, THIRD_PARTY_NOTICES.md section 5).
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(BTS_STATIC_LIBSTDCXX "Link libstdc++ and libgcc statically" ON)
+    if (BTS_STATIC_LIBSTDCXX)
+        add_link_options(-static-libstdc++ -static-libgcc)
+    endif ()
 endif ()
 
 include(cmake/ThirdParty.cmake)

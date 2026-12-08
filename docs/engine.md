@@ -22,8 +22,48 @@ copies `engine/host/*`, `engine/host/<flavour>/*` and `proto/bts_proto.h` into `
 `BallanceMMOSimTool` with the sim-only x87 SOFT recipe. `--reuse-src` copies the host files again but does not
 re-apply the patches; it is refused (exit 5) when the patches differ from those `OUT/src` was made with
 (`OUT/src_patches.txt`), so the build id never names patches the binary does not contain. A failing `vcvarsall`
-ends the script with `VCVARS-FAILED` (exit 4). Output: `runtime/engine/x64soft/build/BallanceMMOServer/BallanceMMOSimTool.exe`. The
-build id `bts-x64soft-<BallanceMMO commit>-<hash of patches and host files>` is compiled in and reported by HELLO.
+ends the script with `VCVARS-FAILED` (exit 4). Output: `runtime/engine/x64soft/build/BallanceMMOServer/BallanceMMOSimTool.exe`.
+
+**Build id.** `bts-<flavour>[-plain]-<BallanceMMO commit, 8 hex>-<hash, 8 hex>` is compiled in, reported by HELLO and
+written to `OUT/BUILD_ID`. The hash covers the script's `RECIPE_VERSION`, the commit of `third_party/SDL`, the patches,
+the host files and `proto/bts_proto.h`. It does not cover the compiler and its version, the vcpkg packages, the
+environment or the platform, and it does not see uncommitted changes inside `third_party/SDL`: the same tree gives
+the same id on Windows and Linux. The BallanceMMO commit stays the third field because `core/src/view.cpp`
+`commit_of()` reads it there; the recipe and SDL went into the last field. Ids made before recipe 2 (for example
+`bts-x64soft-ba5ba279-1105411b`) hashed the patches and host files only.
+
+**No machine path in the engine (recipe 2).** SDL is compiled in place from `third_party/SDL`
+(`FETCHCONTENT_SOURCE_DIR_BMMO_SDL3`), not exported, so three folders hold sources: `OUT/src`, `OUT/build` and
+`third_party/`. The script passes, through `CMAKE_C_FLAGS_INIT`, `CMAKE_CXX_FLAGS_INIT` and
+`CMAKE_EXE_LINKER_FLAGS_INIT` (which CMake puts in front of its own defaults, so `/DWIN32 /D_WINDOWS /GR /EHsc` stay):
+
+- MSVC: `/d1trimfile:<OUT>\src\ /d1trimfile:<OUT>\build\ /d1trimfile:<REPO>\third_party\` on C and C++, so a
+  `__FILE__` becomes `submodule\Ballanced\...` or `SDL\src\...`, and `/PDBALTPATH:%_PDB%` on the link, so the exe
+  names its `.pdb` by file name only. In `OUT/build_steps.bat` the arguments are quoted by the C runtime's rules and
+  `%` is written `%%`.
+- GCC and Clang: `-ffile-prefix-map=<REPO>=. -ffile-prefix-map=<OUT>=.` (the last matching map wins, so `OUT` inside the
+  repository is mapped by its own entry) and `-DCMAKE_SKIP_RPATH=ON`: the pinned recipe sets the RUNPATH
+  `:$ORIGIN:lib:../lib`, whose empty first entry makes the loader search the working directory first.
+- Linux: also `-static-libstdc++ -static-libgcc`, so the engine needs glibc only.
+
+Basis, x64soft on Windows (2026-12-08, `runtime/engine/final3/x64soft`, 173 s at `--jobs 8`): the engine holds no
+path of the repository (the final2 build held 4: the `.pdb` path, an IVP `__FILE__` and two SDL `__FILE__`s); its
+RSDS record names `BallanceMMOSimTool.pdb`; every per-edge FLAGS, DEFINES, INCLUDES and LINK_FLAGS value of
+`build.ninja` (11 340 values) equals final2's once the three trims and `/PDBALTPATH` are removed, and all 1 582 FLAGS
+lines carry the trims; `btstudio sim --json` gives final2's trace hash, finish frame and SR on 8 reference records.
+The render (186 s) and x86p2002 (192 s) engines were built the same way and hold no repository path either. All
+three recipe-2 engines (`bts-x64soft-ba5ba279-d52a3ee4`, `bts-render-ba5ba279-037907d3`,
+`bts-x86p2002-ba5ba279-7af79aa6`) then passed the gates of section 5 (all but `drive_host.py`, which could not run,
+5.1) and the checks of 11.4, and compute byte for byte what the final2 engines compute (section 5.1). On Linux the same recipe was built and run end to end in the container
+(docs/packaging.md "Linux").
+
+Flags given as `*_FLAGS_INIT` are read only at the first configure of a build directory. `OUT/recipe.txt` records the
+recipe `OUT/build` was configured with; a run whose recipe differs, or an `OUT/build` without the stamp (made before
+recipe 2), is refused with `RECIPE-CHANGED` (exit 6): delete `OUT/build` or choose another `--out`. Raise
+`RECIPE_VERSION` whenever these flags change.
+
+Linux needs GCC 13 or newer (GCC 11 refuses BallanceMMO's `-fexcess-precision=standard` for C++) and CMake 3.24 or
+newer, and no `BTS_*` variable; the engine needs no package beyond the programs' (scripts/linux/Dockerfile).
 
 `git apply` runs with `GIT_CEILING_DIRECTORIES` set: the output directory sits inside this repository, and without
 the ceiling git finds this repository and silently skips every path of the patch.
@@ -316,6 +356,25 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 - `compare_records.py DIR_A DIR_B` compares two runs' `trace.bin` field by field (section 8.4).
 
 ### 5.1 Latest results
+
+Recipe 2 builds (section 1, the path trims) `bts-x64soft-ba5ba279-d52a3ee4`, `bts-x86p2002-ba5ba279-7af79aa6` and
+`bts-render-ba5ba279-037907d3`, 2026-12-08: they replace the gated final2 builds `bts-x64soft-ba5ba279-1105411b`,
+`bts-x86p2002-ba5ba279-7357b36c` and `bts-render-ba5ba279-bb22fa45`, built from the same sources with only the
+trims and `/PDBALTPATH` added. `gate_host.py` (exit 0 on each): x64soft GATE A 37/37, GATE R 32/32, GATE B finish
+32/32, SR 32/32, events 32/32; x86 source and render NULL the same plus GATE X 37/37 and byte-equal to x64soft on
+37/37; x86 2002 GATE A, R and B the same, equal to x64soft except `ivp_time` of frame 0's record (as before).
+`events_vs_retail.py`: 32/32 events and HS equal on each. The same four runs, and x64soft with `--screen-modes 5`,
+made the same day with the final2 engines: `trace.bin`, `events.bin` and `level.bin` byte-equal on 37/37 in all
+five. `scripts/gate_reference.py` through the CLI: PASS 37/37 (CLI = batch 37/37, retail 32/32 judged) on x64soft,
+on x86p2002 with `--backend phys2002` and on render; against the same runs with the final2 engines and the same CLI,
+the summary fields (trace hash, finish frame, SR, end reason, frames) are equal and the batch and CLI files
+(`trace.bin`, `events.bin`, `level.bin`, the trace texts) byte-equal on 37/37 for each flavour. The checks of 11.4
+pass as well (drawing every tick 6/6, the view draw rule 6/6, 4/4 identical pictures in 3 processes, SR08 with
+`--screen-modes 5`), and the 12 pictures of the view runs are byte-equal to those of the final2 render engine. Not
+re-run: `drive_host.py`, which fails the same way on the final2 and the recipe-2 engines (the engine refuses its
+shared block as "not a version 3 block"; the script writes `PROTO = 2` into the block's header, while the host
+requires protocol 3), and the comparison of
+`--screen-modes 5 --no-default-mat` with the earlier verify runs, whose outputs no longer exist.
 
 Protocol 3 builds `bts-x64soft-ba5ba279-535005ae`, `bts-x86p2002-ba5ba279-42fcd085` and
 `bts-render-ba5ba279-855f13f5`, 2026-12-07, fresh builds, default quirks (`gate_host.py` exit 0 on each):
@@ -959,6 +1018,14 @@ core's heartbeat has not moved for 60 s.
 ### 11.4 Gates (2026-12-07, builds `bts-render-ba5ba279-bb22fa45`, `bts-x64soft-ba5ba279-1105411b`, `bts-x86p2002-ba5ba279-7357b36c`, 960x720, D3D11)
 
 Nothing masked: `camera_dir` is compared like every other field.
+
+On 2026-12-08 the recipe-2 rebuild with path trims (`bts-render-ba5ba279-037907d3`,
+`bts-x64soft-ba5ba279-d52a3ee4`, `bts-x86p2002-ba5ba279-7af79aa6`, section 1) replaced these ids. It was compared
+with them byte for byte (section 5.1). On it the rows "render without a window, and x86 source physics, against
+x64soft", "render with a window, drawing every tick", "the view draw rule", "SR08_1_59_626_264 with
+`--screen-modes 5`" and "the same frame in 3 processes" were re-run with the same results; the batch runs of the view
+rule ran at 4 860-9 640 frames/s. The first row was replaced by the comparison with final2, and the Linux row was not
+re-run.
 
 | Check | Result |
 |---|---|

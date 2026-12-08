@@ -30,7 +30,7 @@ WINDOWS = sys.platform == "win32"
 EXE = ".exe" if WINDOWS else ""
 ENGINE_EXE = "BallanceMMOSimTool" + EXE
 # The core finds an engine at <dir of the core library>/engine/<flavour>/ (docs/core.md "Engine resolution").
-FLAVOURS = ["x64soft", "render"] + (["x86p2002"] if WINDOWS else [])
+FLAVOURS = ["x64soft", "render"] + (["x86p2002"] if WINDOWS else [])   # this host's package; the check takes its own
 PROGRAMS = (["btstudio-gui.exe", "btstudio.exe", "btstudio.dll"] if WINDOWS
             else ["btstudio-gui", "btstudio", "libbtstudio.so"])
 
@@ -186,11 +186,14 @@ def pe_info(path):
 
 
 def elf_info(path):
-    """(NEEDED, RUNPATH/RPATH entries) of a 64-bit little-endian ELF file; None if it is not one."""
+    """Of a 64-bit little-endian ELF file (None if it is not one): {"needed": [NEEDED], "runpath": [every RUNPATH /
+    RPATH entry, empty ones included: an empty entry means the working directory], "versions": {library: [version
+    names it needs, e.g. GLIBC_2.34]}, "unstripped": [.symtab / .debug_* sections]}."""
     with open(path, "rb") as f:
         d = f.read()
     if d[:4] != b"\x7fELF" or d[4] != 2 or d[5] != 1:
         return None
+    info = {"needed": [], "runpath": [], "versions": {}, "unstripped": []}
     phoff, = struct.unpack_from("<Q", d, 0x20)
     phentsize, phnum = struct.unpack_from("<HH", d, 0x36)
     loads, dyn = [], None
@@ -200,18 +203,72 @@ def elf_info(path):
             loads.append((p_vaddr, p_off, p_filesz))
         elif p_type == 2:
             dyn = (p_off, p_filesz)
+
+    # Section headers: a symbol table or debug sections mean the file was not stripped.
+    shoff, = struct.unpack_from("<Q", d, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", d, 0x3A)
+    if shoff and shnum and shstrndx < shnum:
+        secs = [struct.unpack_from("<IIQQQQ", d, shoff + i * shentsize) for i in range(shnum)]
+        names_off = secs[shstrndx][4]
+        for name, sh_type, _, _, _, _ in secs:
+            sname = d[names_off + name:d.index(b"\0", names_off + name)].decode("ascii", "replace")
+            if sh_type == 2 or sname.startswith((".debug_", ".zdebug_")):
+                info["unstripped"].append(sname)
+
     if dyn is None:
-        return [], []
+        return info
     entries = [struct.unpack_from("<qQ", d, dyn[0] + 16 * i) for i in range(dyn[1] // 16)]
-    strtab = next(v for t, v in entries if t == 5)
-    stroff = next(o + strtab - va for va, o, n in loads if va <= strtab < va + n)
+
+    def file_off(va):
+        return next(o + va - lva for lva, o, n in loads if lva <= va < lva + n)
+
+    stroff = file_off(next(v for t, v in entries if t == 5))
 
     def s(v):
         return d[stroff + v:d.index(b"\0", stroff + v)].decode("utf-8", "replace")
 
-    needed = [s(v) for t, v in entries if t == 1]
-    runpath = [p for t, v in entries if t in (15, 29) for p in s(v).split(":") if p]
-    return needed, runpath
+    info["needed"] = [s(v) for t, v in entries if t == 1]
+    info["runpath"] = [p for t, v in entries if t in (15, 29) for p in s(v).split(":")]
+    # DT_VERNEED / DT_VERNEEDNUM: the symbol versions needed from each library (Elf64_Verneed, Elf64_Vernaux).
+    verneed = next((v for t, v in entries if t == 0x6FFFFFFE), None)
+    count = next((v for t, v in entries if t == 0x6FFFFFFF), 0)
+    if verneed is not None:
+        o = file_off(verneed)
+        for _ in range(count):
+            _, cnt, vn_file, vn_aux, vn_next = struct.unpack_from("<HHIII", d, o)
+            names, a = [], o + vn_aux
+            for _ in range(cnt):
+                _, _, _, vna_name, vna_next = struct.unpack_from("<IHHII", d, a)
+                names.append(s(vna_name))
+                a += vna_next
+            info["versions"][s(vn_file)] = names
+            if not vn_next:
+                break
+            o += vn_next
+    return info
+
+
+# The newest symbol versions a Linux binary may need: the glibc of Ubuntu 22.04, the build base of scripts/linux/
+# (docs/packaging.md). libstdc++ and libgcc are linked in, so no GLIBCXX or CXXABI version may be needed at all.
+GLIBC_FLOOR = (2, 35)
+FORBIDDEN_VERSIONS = ("GLIBCXX", "CXXABI")
+
+
+def version_key(name):
+    """('GLIBC', (2, 35)) of 'GLIBC_2.35'; non-numeric parts are left out of the tuple."""
+    family, _, number = name.partition("_")
+    return family, tuple(int(x) for x in number.split(".") if x.isdigit())
+
+
+def highest_versions(versions):
+    """{family: highest version name} over every library's needed versions."""
+    top = {}
+    for names in versions.values():
+        for n in names:
+            fam, key = version_key(n)
+            if fam not in top or key > version_key(top[fam])[1]:
+                top[fam] = n
+    return top
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -244,6 +301,37 @@ def scan_paths(path):
     return users, drives
 
 
+# Build paths in a binary: an absolute path that holds this repository's root (or another root the caller names), or
+# that names a source, object or debug file (__FILE__ of a build without a prefix map, a .pdb path). Allowed: the
+# system's own headers and libraries (/usr/...) and the build path of the distribution's GCC that static libstdc++
+# carries (/build/gcc-...). The game code's drive-letter literals ("C:\Programme\Virtools Dev 2.0\", "C:\Temp\") name
+# no such file and stay notes.
+POSIX_PATH = re.compile(r"(?<![A-Za-z0-9_.~+-])/[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+@-]+)+")
+SOURCE_FILE = re.compile(r"\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inl|ipp|tcc|asm|s|obj|o|pdb|lib|a)(?![A-Za-z0-9_])", re.I)
+POSIX_ALLOWED = ("/usr/", "/build/gcc-")
+
+
+def is_binary(path):
+    with open(path, "rb") as f:
+        return f.read(4) in (b"\x7fELF",) or Path(path).suffix.lower() in (".exe", ".dll")
+
+
+def build_paths(path, roots):
+    """Build paths (see above) in one binary file, ASCII and UTF-16 strings. roots: lower-case, '/'-separated
+    absolute directories whose appearance always fails (this repository)."""
+    hits = set()
+    elf = Path(path).read_bytes()[:4] == b"\x7fELF"
+    for s in strings_of(Path(path).read_bytes()):
+        found = [m.group(0) for m in DRIVE_PATH.finditer(s)]
+        if elf:
+            found += [m.group(0) for m in POSIX_PATH.finditer(s) if not m.group(0).startswith(POSIX_ALLOWED)]
+        for p in found:
+            low = p.replace("\\", "/").lower()
+            if any(low == r or low.startswith(r + "/") for r in roots) or SOURCE_FILE.search(p):
+                hits.add(p.strip())
+    return hits
+
+
 def forbidden(rel):
     name = rel.rsplit("/", 1)[-1].lower()
     return Path(name).suffix in FORBIDDEN_EXT or any(fnmatch.fnmatch(name, p) for p in FORBIDDEN_NAMES)
@@ -253,18 +341,27 @@ def files_of(root):
     return sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file())
 
 
-def check_package(root, windows=WINDOWS):
-    """Every check on a finished package folder. Returns the list of errors (empty when it passes)."""
+def flavours_of(windows):
+    return ["x64soft", "render"] + (["x86p2002"] if windows else [])
+
+
+def check_package(root, windows=WINDOWS, roots=()):
+    """Every check on a finished package folder. Returns the list of errors (empty when it passes). roots: absolute
+    directories (besides this repository) whose appearance in a binary fails the check, e.g. the build directory."""
     root = Path(root)
     errors = []
     rels = files_of(root)
     exe = ".exe" if windows else ""
+    flavours = flavours_of(windows)
     for rel in rels:
         if forbidden(rel):
             errors.append(f"{rel}: a file of a forbidden kind (build by-product, test program or game file)")
+        # Modes mean something only when both the package and the host are POSIX.
+        if not windows and not WINDOWS and (root / rel).stat().st_mode & 0o022:
+            errors.append(f"{rel}: writable by group or others (mode {(root / rel).stat().st_mode & 0o777:o})")
     needed = (["btstudio-gui.exe", "btstudio.exe", "btstudio.dll"] if windows
               else ["btstudio-gui", "btstudio", "libbtstudio.so"])
-    needed += [f"engine/{f}/BallanceMMOSimTool{exe}" for f in FLAVOURS] + [f"engine/{f}/BUILD_ID" for f in FLAVOURS]
+    needed += [f"engine/{f}/BallanceMMOSimTool{exe}" for f in flavours] + [f"engine/{f}/BUILD_ID" for f in flavours]
     needed += ["LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "MANIFEST.json"]
     for rel in needed:
         if rel not in rels:
@@ -299,24 +396,44 @@ def check_package(root, windows=WINDOWS):
             info = elf_info(p)
             if info is None:
                 continue
-            libs, runpath = info
-            for r in runpath:
+            libs = info["needed"]
+            if info["runpath"]:
+                print(f"runpath: {rel}: " + ", ".join(f"'{r}'" for r in info["runpath"]))
+            for r in info["runpath"]:
                 if r.startswith("/"):
                     errors.append(f"{rel}: RUNPATH entry '{r}' is absolute; the program would look for its "
                                   f"libraries there and not beside itself (build with an $ORIGIN RUNPATH)")
                 elif not r.startswith("$ORIGIN"):
-                    print(f"note: {rel}: RUNPATH entry '{r}' is relative to the working directory, not $ORIGIN")
+                    errors.append(f"{rel}: RUNPATH entry '{r}'{' (empty)' if not r else ''} is relative to the "
+                                  f"working directory: the loader would search the directory the user starts it in")
+            if info["unstripped"]:
+                errors.append(f"{rel}: not stripped ({', '.join(info['unstripped'][:4])})")
+            top = highest_versions(info["versions"])
+            if top:
+                print(f"floor: {rel}: " + ", ".join(top[k] for k in sorted(top)))
+            for fam, name in top.items():
+                if fam in FORBIDDEN_VERSIONS:
+                    errors.append(f"{rel} needs {name}: link libstdc++ and libgcc statically")
+                elif fam == "GLIBC" and version_key(name)[1] > GLIBC_FLOOR:
+                    errors.append(f"{rel} needs {name}, newer than the floor GLIBC_"
+                                  f"{'.'.join(map(str, GLIBC_FLOOR))}: build on an older base (scripts/linux/)")
             if "libbtstudio.so" in libs and not (p.parent / "libbtstudio.so").is_file():
                 errors.append(f"{rel} needs libbtstudio.so beside it")
             system_seen.update(l for l in libs if not (p.parent / l).is_file())
     if system_seen:
         print("from the system:", ", ".join(sorted(system_seen)))
 
-    # No home directory or user name in any file; other drive-letter paths are shown, not failed.
+    # No home directory or user name in any file, and no build path in a binary; other drive-letter paths are shown,
+    # not failed.
+    path_roots = [REPO.as_posix().lower().rstrip("/")] + [Path(r).as_posix().lower().rstrip("/") for r in roots]
     for rel in rels:
         users, drives = scan_paths(root / rel)
         for u in sorted(users):
             errors.append(f"{rel}: holds a home-directory path '{u}'")
+        # The VC++ runtime DLLs are Microsoft's unmodified files; they name Microsoft's own .pdb build paths.
+        if is_binary(root / rel) and not VC_RUNTIME.match(rel.rsplit("/", 1)[-1]):
+            for b in sorted(build_paths(root / rel, path_roots)):
+                errors.append(f"{rel}: holds a build path '{b[:160]}'")
         if drives:
             shown = ", ".join(f"{k} x{v}" for k, v in sorted(drives.items(), key=lambda kv: -kv[1])[:6])
             print(f"note: {rel}: drive-letter paths: {shown}")
@@ -335,6 +452,15 @@ def check_package(root, windows=WINDOWS):
                 errors.append(f"{rel}: differs from MANIFEST.json")
         for rel in listed:
             errors.append(f"{rel}: in MANIFEST.json but missing")
+        # The engines' own build ids against what the manifest says the package holds.
+        engines = json.loads(mpath.read_text(encoding="utf-8")).get("engines", {})
+        for f in flavours:
+            bid = root / "engine" / f / "BUILD_ID"
+            have = (bid.read_text(encoding="utf-8").splitlines() or [""])[0].strip() if bid.is_file() else None
+            if have is not None and engines.get(f) != have:
+                errors.append(f"engine/{f}/BUILD_ID is '{have}', MANIFEST.json's engines say '{engines.get(f)}'")
+        for f in sorted(set(engines) - set(flavours)):
+            errors.append(f"MANIFEST.json's engines name '{f}', which this platform's package does not hold")
     return errors
 
 
@@ -358,7 +484,7 @@ def project_version():
 
 def git_state():
     def git(*args):
-        r = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True)
+        r = subprocess.run(["git", "--no-optional-locks", "-C", str(REPO), *args], capture_output=True, text=True)
         if r.returncode:
             raise Fail(f"cannot read the git state (git {' '.join(args)}): {r.stderr.strip()}\n"
                        "If git reports 'dubious ownership', mark the repository safe with git config safe.directory.")
@@ -420,6 +546,22 @@ def add_runtime(folder, redist):
 def copy(src, dst):
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
+    if not WINDOWS:
+        # A checkout on a Windows drive mounted into Linux shows every file as rwxrwxrwx; the package's own modes are
+        # rwxr-xr-x for ELF files and rw-r--r-- for the rest, whatever the source tree's.
+        with open(dst, "rb") as f:
+            os.chmod(dst, 0o755 if f.read(4) == b"\x7fELF" else 0o644)
+
+
+def strip_elf(path):
+    """strip --strip-unneeded on one ELF file (Linux packages hold no symbol table or debug info; the unstripped
+    binaries stay in the build tree for symbolizing a crash)."""
+    tool = shutil.which("strip")
+    if not tool:
+        raise Fail("'strip' is not on PATH; install binutils (a Linux package holds only stripped ELF files)")
+    r = subprocess.run([tool, "--strip-unneeded", str(path)], capture_output=True, text=True)
+    if r.returncode:
+        raise Fail(f"strip {path} failed: {r.stderr.strip()}")
 
 
 def assemble(args):
@@ -441,10 +583,14 @@ def assemble(args):
         if not (bindir / prog).is_file():
             raise Fail(f"{bindir / prog} is missing; build the core, the CLI and the GUI first")
         copy(bindir / prog, stage / prog)
+        if not WINDOWS and elf_info(stage / prog) is not None:
+            strip_elf(stage / prog)
     build_ids = {}
     for flavour in FLAVOURS:
         exe, build_id = find_engine(args.engines, flavour)
         copy(exe, stage / "engine" / flavour / ENGINE_EXE)
+        if not WINDOWS:
+            strip_elf(stage / "engine" / flavour / ENGINE_EXE)
         copy(build_id, stage / "engine" / flavour / "BUILD_ID")
         build_ids[flavour] = build_id.read_text().splitlines()[0].strip()
     if WINDOWS:
@@ -470,7 +616,8 @@ def assemble(args):
                 "commit": commit, "dirty": dirty, "engines": build_ids, "files": files}
     (stage / "MANIFEST.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
 
-    errors = check_package(stage)
+    errors = check_package(stage, roots=[Path(args.build).resolve()] +
+                           [find_engine(args.engines, f)[1].parent.resolve() for f in FLAVOURS])
     if errors:
         raise Fail("the package fails its checks (left in " + str(stage) + ", do not ship it):\n  " +
                    "\n  ".join(errors))
@@ -517,7 +664,10 @@ def main():
     args = ap.parse_args()
     try:
         if args.check:
-            errors = check_package(args.check)
+            # The package's own platform (MANIFEST.json), not the host's: a Linux package checked on Windows too.
+            mpath = Path(args.check) / "MANIFEST.json"
+            platform = json.loads(mpath.read_text(encoding="utf-8")).get("platform") if mpath.is_file() else None
+            errors = check_package(args.check, windows=WINDOWS if platform is None else platform.startswith("win"))
             if errors:
                 raise Fail("the package fails its checks:\n  " + "\n  ".join(errors))
             print(f"{args.check}: every check passes")

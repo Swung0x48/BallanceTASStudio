@@ -85,6 +85,9 @@ python engine/build/build_engine.py --flavour render      # x87-soft with pictur
 # -> runtime/engine/<flavour>/build/BallanceMMOServer/BallanceMMOSimTool.exe
 ```
 
+The engine and the programs are built so that no path of the build machine stays in them (docs/engine.md 1,
+docs/packaging.md). The Linux package is built in a container from `scripts/linux/` (Ubuntu 22.04, GCC 13).
+
 A package puts the programs, the engines and the runtime files they need into one folder (details in
 [docs/packaging.md](docs/packaging.md)):
 
