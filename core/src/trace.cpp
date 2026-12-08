@@ -105,8 +105,9 @@ std::vector<ChannelDesc> make_channels() {
     derived("speed", "u/s", "|velocity|, IVP units per physics second");
     derived("hspeed", "u/s", "horizontal speed (x-z)");
     derived("vspeed", "u/s", "vertical speed (+ = up)");
-    derived("accel_long_g", "g", "acceleration along the velocity, between PSIs, in units of the game's gravity");
-    derived("accel_lat_g", "g", "horizontal acceleration across the velocity, + = to the player's right");
+    derived("accel_long_g", "g", "horizontal acceleration along the horizontal velocity (+ = gaining speed), between PSIs, in units of the game's gravity");
+    derived("accel_lat_g", "g", "horizontal acceleration across the horizontal velocity, + = to the right of the travel");
+    derived("accel_vert_g", "g", "vertical acceleration, + = up (about -1 in free fall)");
     derived("heading", "deg", "direction of horizontal travel: 0 = +z, 90 = +x");
     derived("distance", "u", "distance travelled by the ball (respawn jumps excluded)");
     derived("height", "u", "touching: centre to the lowest contact under it; else the centre above the floor");
@@ -292,10 +293,12 @@ void bts_trace::compute(const std::string& name, std::vector<double>& out) const
         for (int64_t i = 0; i < n; ++i)
             if (std::hypot(vel(i, 0), vel(i, 2)) > 1e-3)
                 out[i] = std::fmod(std::atan2(vel(i, 0), vel(i, 2)) * 180 / std::numbers::pi + 360, 360);
-    } else if (name == "accel_long_g" || name == "accel_lat_g") {
+    } else if (name == "accel_long_g" || name == "accel_lat_g" || name == "accel_vert_g") {
         // The velocity changes only at a PSI (at 264 fps every second frame repeats it), so differentiate between
         // PSI frames over the physics clock and hold the value in between. Without physics there is nothing to hold.
-        bool lat = name == "accel_lat_g";
+        // Three axes: along and across the horizontal velocity (the vertical speed is in neither, so a falling ball
+        // does not read as speeding up), and the vertical axis.
+        const bool lat = name == "accel_lat_g", vert = name == "accel_vert_g";
         int64_t last = -1;
         double hold = kNaN;
         for (int64_t i = 0; i < n; ++i) {
@@ -307,11 +310,13 @@ void bts_trace::compute(const std::string& name, std::vector<double>& out) const
                     if (dt > 0) {
                         double a[3], v[3];
                         for (int c = 0; c < 3; ++c) v[c] = vel(i, c), a[c] = (v[c] - vel(last, c)) / dt;
-                        double sp = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), h = std::hypot(v[0], v[2]);
-                        if (lat)
+                        double h = std::hypot(v[0], v[2]);
+                        if (vert)
+                            hold = a[1] / bts::kGravity;
+                        else if (lat)
                             hold = h > 1e-3 ? (a[0] * v[2] - a[2] * v[0]) / h / bts::kGravity : kNaN;
                         else
-                            hold = sp > 1e-3 ? (a[0] * v[0] + a[1] * v[1] + a[2] * v[2]) / sp / bts::kGravity : kNaN;
+                            hold = h > 1e-3 ? (a[0] * v[0] + a[2] * v[2]) / h / bts::kGravity : kNaN;
                     }
                 }
                 last = i;

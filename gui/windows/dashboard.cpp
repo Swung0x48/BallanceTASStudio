@@ -34,7 +34,8 @@ struct Gauges {
     int64_t frame = -1;
     bts_trace_record r{};
     uint32_t keys = 0;   // the trace's keys, or the record's where the trace has no frame
-    double speed = kNaN, vspeed = kNaN, lat = kNaN, lon = kNaN, heading = kNaN, height = kNaN, pressure = kNaN,
+    double speed = kNaN, vspeed = kNaN, lat = kNaN, lon = kNaN, vert = kNaN, heading = kNaN, height = kNaN,
+           pressure = kNaN,
            hs = kNaN;
     double sector_ms = kNaN;   // SR time since the sector started
     double psi_n = kNaN, psi_k = kNaN;  // PSI phase n / k (psi_phase in reading.hpp)
@@ -58,8 +59,9 @@ Gauges gauges(App& app, const Reading& rd, bts_trace* t) {
     o.pending = !rd.derived_ready();
     o.speed = rd.value("speed");
     o.vspeed = rd.value("vspeed");
-    // lat and lon: the channels' mean over the last kGaugeSmoothS of game time (see the constant).
-    static const int32_t lat = channel_index("accel_lat_g"), lon = channel_index("accel_long_g");
+    // lat, lon and vert: the channels' mean over the last kGaugeSmoothS of game time (see the constant).
+    static const int32_t lat = channel_index("accel_lat_g"), lon = channel_index("accel_long_g"),
+                         vert = channel_index("accel_vert_g");
     const double dt = rd.r.delta_ms > 0 ? rd.r.delta_ms : 1000.0 / 264;
     const int64_t win = std::clamp<int64_t>(std::llround(kGaugeSmoothS * 1000.0 / dt), 1, 256);
     const int64_t step = std::max<int64_t>(1, win / 6);  // the trail reaches about four windows back
@@ -74,6 +76,7 @@ Gauges gauges(App& app, const Reading& rd, bts_trace* t) {
     };
     o.lat = mean(lat, f);
     o.lon = mean(lon, f);
+    o.vert = mean(vert, f);
     o.heading = rd.value("heading");
     o.height = rd.value("height");
     o.pressure = rd.value("pressure");
@@ -204,7 +207,8 @@ void speed_row(const Gauges& o) {
     ImGui::Dummy(ImVec2(w, fs * big));
 }
 
-// The g-circle: lateral g to the right, longitudinal g up (braking down); the outer ring is 1 g, the inner 0.5 g.
+// The g-circle, in the horizontal plane only: lateral g to the right, longitudinal g up (braking down); the outer
+// ring is 1 g, the inner 0.5 g. The vertical axis is a number beside it.
 // The values are means over kGaugeSmoothS of game time; a value beyond 1 g is drawn on the ring.
 void g_circle(const Gauges& o) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -226,26 +230,33 @@ void g_circle(const Gauges& o) {
     if (std::isfinite(o.lat) && std::isfinite(o.lon))
         dl->AddCircleFilled(at(ImVec2(float(o.lat), float(o.lon))), fs * 0.38f, colour(ui::col::accent));
     ImGui::Dummy(ImVec2(d, d));
-    ui::tip(tr("Acceleration in g (the game's gravity): right = to the player's right, up = gaining speed. "
-               "Averaged over 0.1 s of game time; rings at 0.5 g and 1 g. The raw per-PSI values are the "
-               "channels accel_lat_g and accel_long_g.",
-               "加速度，单位 g（游戏重力）：向右 = 玩家视角的右侧，向上 = 加速。取 0.1 秒游戏时间内的平均值；"
-               "内圈 0.5 g，外圈 1 g。逐 PSI 的原始值见通道 accel_lat_g 和 accel_long_g。"));
+    ui::tip(tr("Acceleration in the horizontal plane, in g (the game's gravity): right = to the right of the "
+               "travel, up = gaining horizontal speed, down = losing it. Falling and jumping do not move the dot: "
+               "the vertical axis is the number beside it (about -1 g in free fall). Averaged over 0.1 s of game "
+               "time; rings at 0.5 g and 1 g. The raw per-PSI values are the channels accel_lat_g, accel_long_g "
+               "and accel_vert_g.",
+               "水平面内的加速度，单位 g（游戏重力）：向右 = 往前进方向的右侧，向上 = 水平速度在增加，"
+               "向下 = 在减少。下落和起跳不会移动这个点，垂直方向见旁边的数字（自由下落约 -1 g）。"
+               "取 0.1 秒游戏时间内的平均值；内圈 0.5 g，外圈 1 g。逐 PSI 的原始值见通道 accel_lat_g、"
+               "accel_long_g 和 accel_vert_g。"));
     ImGui::SameLine(0, fs * 0.8f);
 
-    // Lat / Long / Heading / Vert beside it, two columns.
+    // The three acceleration axes, then heading and vertical speed, beside it in two columns.
     ImGui::BeginGroup();
     struct Item { const char* label; std::string value; } items[] = {
-        {tr("Lat", "横向"), dfmt("%+.2f g", o.lat)},
-        {tr("Long", "纵向"), dfmt("%+.2f g", o.lon)},
+        {tr("Lateral", "横向"), dfmt("%+.2f g", o.lat)},
+        {tr("Longitudinal", "纵向"), dfmt("%+.2f g", o.lon)},
+        {tr("Vertical", "垂直"), dfmt("%+.2f g", o.vert)},
         {tr("Heading", "朝向"), dfmt("%.0f°", o.heading)},
-        {tr("Vert", "垂直"), dfmt("%+.1f u/s", o.vspeed)},
+        {tr("Climb", "升降速度"), dfmt("%+.1f u/s", o.vspeed)},
     };
+    const int count = int(sizeof items / sizeof items[0]);
+    const float pitch = fs * 2.3f;
     float col_w = std::max(fs * 5.0f, (ImGui::GetContentRegionAvail().x - fs) * 0.5f);
     ImVec2 q = ImGui::GetCursorScreenPos();
-    q.y += (d - fs * 4.6f) * 0.5f;
-    for (int i = 0; i < 4; ++i) {
-        ImVec2 cell(q.x + float(i % 2) * col_w, q.y + float(i / 2) * fs * 2.5f);
+    q.y += (d - (pitch * 2 + fs * 2.1f)) * 0.5f;
+    for (int i = 0; i < count; ++i) {
+        ImVec2 cell(q.x + float(i % 2) * col_w, q.y + float(i / 2) * pitch);
         text(dl, false, 1.0f, cell, ui::col::dim, items[i].label);
         text(dl, true, 1.0f, ImVec2(cell.x, cell.y + fs * 1.15f), ui::col::text, items[i].value);
     }

@@ -67,6 +67,7 @@ const Colouring kColourings[] = {
     {"height", "Height above floor", "离地高度", "u"},
     {"accel_long_g", "Acceleration along", "纵向加速度", "g"},
     {"accel_lat_g", "Acceleration across", "横向加速度", "g"},
+    {"accel_vert_g", "Acceleration vertical", "垂直加速度", "g"},
     {"contact", "Contact", "接触", ""},
     {"ball_type", "Ball type", "球的种类", ""},
     {"sector", "Sector", "小节", ""},
@@ -384,7 +385,7 @@ void build_route(App& app, Route& r, const bts_trace* t, const bts_trace_info& t
             if (rules[i].range_max > rules[i].range_min)
                 r.lo = float(rules[i].range_min), r.hi = float(rules[i].range_max), ranged = true;
         }
-    r.scaled = ranged || auto_range(r.value, r.lo, r.hi, channel == "vspeed" || channel == "accel_lat_g");
+    r.scaled = ranged || auto_range(r.value, r.lo, r.hi, channel == "vspeed" || channel == "accel_lat_g" || channel == "accel_vert_g");
 }
 
 std::string rules_key(App& app, const std::string& channel) {
