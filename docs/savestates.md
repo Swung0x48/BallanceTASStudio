@@ -153,9 +153,10 @@ physics, E final raw write, H host). Spike: whether the spike carried it in its 
 | # | Item | Owner (file) | Carrier | Phase | Basis | Spike |
 |---|---|---|---|---|---|---|
 | 1 | IVP environment: clock, cores, synapses, contacts, friction, mindists, time events, units, overlap tree, caches, IVP seed, BMMO `Random` state, movable list, physicalized entities' world matrices | `physics_savestate_*.cpp` | blob | P5 | blob identical after a no-op; every identical pair | yes |
-| 2 | Time factor and gravity | `CKIpionManager` | API `get/set_physics_globals` (bridge v28) | P4 | the blob keeps the factor live (`restore.cpp` clock step); the pause sets factor 0 | no |
+| 2 | Time factor and gravity | `CKIpionManager` | API `get/set_physics_globals` (bridge v28) | P4 | the blob keeps the factor live (`restore.cpp` clock step) and asserts the gravity in strict mode; the pause sets factor 0. On SR01 the write never changes anything (factor 0.002, gravity (0, -20, 0) throughout), so it is exercised by a test switch (`--ss-test globals@...`, 8.4): with both changed between frames 6000 and 10000, every state restores equal with the witness, and without the write a state inside the window loses the engine (gravity: the blob's strict check; the factor alone: the verify) | no |
 | 3 | PreSimulate queue | `CKIpionManager` | API `callbacks_get` / `callbacks_rebuild` | P3 | refused restore without it (SR01 500:1000) | yes |
 | 4 | Body set: bodies born after s, bodies dead since s | physics_RT, Physicalize blocks | handler: `unphysicalize`; revive by `physicalize(name, recipe, group)` from a birth log of the physics event log's `recipe` entries. The event-log listener is installed after the boot and before `load_level`, so every level body's recipe is known (the spike installed it after the load) | T2, P1 | 21 destroyed and 4 revived on SR01 2000:18000, 36 destroyed on HS12 30000:40000, identical; the listener left the trace hash unchanged (installed after the load; the earlier install point is checked by G0). Physicalize creates no CK object (no `CreateObject` or `CopyObject` in `BuildingBlocks/physics_RT`, grep), so P1 leaves the allocator alone. The body set is compared sorted: `m_PhysicsObjects`' order is its hash layout, and the game only finds, counts and clears it. A body alive at s and now whose life began after s (a sector reset, a ball changed back) is another life: it is taken away and made again from the state's birth. The event log keeps at most 256 KB and is drained every tick of the level build; the birth log is never cut (a restore forward needs it) | yes |
+| 4b | Named collision surfaces: the physics' cache of compiled surfaces by a Physicalize's surface name (`m_CollisionSurfaces`, owned through `m_CollisionSurfaceOwners`) | `CKIpionManager` (public members) | handler: per name a birth has used, the compact surface's bytes (shared between the states that hold the same bytes) and their FNV-1a (`surface_identity`); at T2b a name the cache gained after s is dropped (`RemoveCollisionSurface`), and a name whose surface is gone or another is made again from the state's bytes as Physicalize adds one it built (`IVP_SurfaceManager_Polygon`, `AddCollisionSurface`), before P1's Physicalize finds it by name; refused at the check when a body the restore leaves alive names a surface that changed, or a body it makes again names one made after s; compared | T2b | `CKIpionManager::Physicalize` looks the surface up by name and builds it only on a miss, from the scale of the entity's local matrix as it stands then (`PhysicsScaleFromMatrix`), so a surface built at another frame differs in the last bits of its vertices. Measured: HS11_6040_2_59_745 with the up arrow held on frames 6558-6607 turns wood to paper at 7735 (the record at 7715); restored at state 6337 from a world that had made `Ball_Paper` at 7716, the paper ball kept the cached surface of 7716 and the run differed from its run from 0 at 7783 (`ball_matrix`), the physics blob equal at 7736 and the paper ball's contact distances different in the last bits at 7762; with the drop it is byte-equal, and so is HS02_5885_1_57_481's edit at 12864 (the paper ball made at 14187). Restores forward need the state's bytes: a body made again from its birth builds other bytes when the cache held the surface of an earlier life (HS09, measured: the verify found the difference). The compact surface holds offsets, no pointers (`ivp_compact_surface.hxx`). Names: the surface names of the birth log's recipes; `Physicalize` is the only caller of `AddCollisionSurface` in physics_RT (grep), and every Physicalize is a birth. **Assumption**: two surfaces with equal FNV-1a are the same bytes (the shared copy is compared byte for byte when a state takes it, the live surface is not) | no |
 | 5 | Blocks that acquired an IVP handle since s | physics_RT blocks (Set Physics Slider, Ball Joint, Hinge, SetPhysicsForce) | handler: `CKM_BEHAVIORRESET` before the bodies go, also on a spring, joint or force block whose handle is the state's but whose body the restore takes away or makes again (made again at P2). A spring or constraint whose body is already gone went with it: only its address is cleared. Handler blocks whose handle address changed are reset; handles are compared by block id | T1 | without it 0xC0000374 heap corruption (SR01 7700:7900, SR09 2200:2500, HS12 30000:40000); a force controller outlives its body's core detached (`PhysicsForce.cpp`, `core_is_going_to_be_deleted_event` only clears `m_Core`), so writing the stored force into it left the new core without its controller and `set_savestate` refused ("no live controller") | yes (measured fix, not derived) |
 | 6 | Force controllers, joint constraints, springs | physics_RT blocks | API `force_block_get/set`, `joint_block_get/set`, images kept in the state (not in `script_replay`'s ledger of 8). A constraint made again is last among its cores' controllers, so its place (`order[]` of the joint image) is put back with `joint_blocks_order` after the joints are made; a joint holding the same constraint whose order differs only because others were made again is left to that call. Set Physics Spring keeps an `IVP_Actuator_Spring`, not an `IVP_Constraint`, so BallanceMMO's joint image is empty for it: accessors in `SetPhysicsSpring.cpp` (`BtsSpringGet / Release / Make`, patch 0009) carry its values and both anchors in object and core space, and a spring made again gets its anchors written back raw | P2 | spike; S1: restores made 150-153 springs again and continued equal; without the order call a restore was lost on "joint blocks" | yes |
 | 7 | CK time manager: `m_MainTickCount`, `m_PlayTime`, `m_DeltaTime`, `m_Paused`, `m_TimeScaleFactor`, the limits | `CKTimeManager` (protected) | raw. `m_LastTime`, `m_CurrentTime`, `m_DeltaTimeFree` and the chronos: **live**, not compared | C1 | `PreProcess` sets `m_CurrentTime` from `m_StartupChrono` and `m_DeltaTimeFree` from it (`CKTimeManager.cpp:92-96`): wall clock. The clamped `m_DeltaTime` is the frame's delta because the engine sets min = max delta every tick (`headless_engine.cpp`, `tick`). `GetAbsoluteTime` is `m_PlayTime` (`CKTimeManager.h:121`) | partly |
@@ -167,18 +168,20 @@ physics, E final raw write, H host). Spike: whether the spike carried it in its 
 | 13 | Variable-size plain types (strings) | `CKParameter` | raw bytes; the buffer resized through the base `CKParameter::SetValue` only when the size differs | C4 | spike | yes |
 | 14 | Types that own heap memory | `CKParameterTypeDesc` functions | Collection: its id list, written back into its own array; 2D Curve and Floor: their save function, a change since s refuses; dependency options: checked, a change refuses (section 3, point 1) | C4 | the type census (S1) | **no** |
 | 15 | Opaque locals (`POINTER`, `VOIDBUF`) and the heap state behind them (`OBJECTARRAY` and `2DCURVE` are the heap types of item 14, not opaque) | blocks | by prototype, from a fixed table: **handled** (items 5, 6, 16, 32a-e, and the Calculator: it parses its expression into a node stack behind a local address and parses again only when its input differs from the parsed string it keeps, so a restore parses again where it changes that string, accessor `BtsCalculatorParse`, and the node stack is in the comparison form as values, `BtsCalculatorNodes`); **constant** (Op, Text Display, TT_TextureSine: their opaque bytes, addresses included, are in the comparison form and a change refuses the restore). A block of a prototype not in the table holding a set opaque local makes the state unrestorable (taken, marked, refused at restore) | — | census of blocks holding a set opaque local on the four records: Op 507, Particle Systems 47, Set Physics Hinge 16, SetPhysicsForce 9, Text Display 7, Calculator 6, Set Physics Slider 2, TT Extra 2, Set Physics Spring, TT Simple Shadow, TT Sky, TT_TextureSine 1 each (SR01). The Calculator was first called constant; the witness found it holding a later expression's node stack after a restore | partly |
-| 16 | TT Extra small-ball list (previous positions decide pickups) | `TT_Gravity_RT/Behaviors/Extra.cpp` local "Smallballlist" | handler through accessor functions the access patch adds to `Extra.cpp` (the struct is private to that file) | C6 | without it "Couldn't execute the Extra" | yes (layout mirror) |
+| 16 | TT Extra small-ball list (previous positions decide pickups) | `TT_Gravity_RT/Behaviors/Extra.cpp` local "Smallballlist" | handler through accessor functions the access patch adds to `Extra.cpp` (the struct is private to that file); the list is carried whole, whatever its length (read in code: a fixed bound of 64 nodes would have lost the engine on a longer list), as are the contact manager's records (item 32d; read in code: a bound of 256 would have ended the run; no reference reached either bound) | C6 | without it "Couldn't execute the Extra" | yes (layout mirror) |
 | 17 | BeObject waiting flag, priority, last execution time, last-frame messages | `CKBeObject` (protected) | raw; messages kept by reference (`AddRef`) | C5 | spike part m/b; Switch On Message reads them | yes |
 | 18 | Message manager: wait lists per type, messages received this frame, last-frame objects | `CKMessageManager` (protected) | raw; a null wait list and an empty one are the same state | C5 | spike part m | yes |
 | 19 | Behaviour manager: active object order `m_BeObjects`, next-frame table `m_BeObjectNextFrame`, executed list `m_Behaviors` | `CKBehaviorManager` (public members, `CKBehaviorManager.h:77-79`) | raw, by id | E | spike part a (order and table); order follows ids (`docs/engine.md` 9.1). `m_Behaviors` is not scratch at the capture point: `Execute` pushes a behaviour and sets its `EXECUTEDLASTFRAME` only when the bit is clear, and `PreProcess` clears the bit only on the list's members, so a stale bit from another timeline would never clear | order: yes; executed list: **no** |
 | 20 | CK id allocator, class lists, dynamic list | `CKObjectManager` (public members) | raw | E | section 5 | **no** |
 | 21 | Objects born since s / dead since s | `CKObjectManager`, `CKContext` | section 5 | T3, C2 | spike census: pause rebuilds `Menu_Pause_ShowHide`'s 10 parameter cells; life HUD copies, a shadow material | counted only |
 | 22 | Data arrays: rows, cells, parameter cells (by id) | `CKDataArray` (public matrix) | raw; parameter cells per 12-14; a missing cell re-created at its old id (it first takes its old id off the free list and gets the array as its owner). `SetElementStringValue(null)` keeps the string, so an unset cell is freed directly; `AddRow` makes cells the restore destroys when the state does not hold them. A column whose type owns memory (a delete function) or is opaque marks the state unrestorable (none seen); a data array whose columns changed refuses at the check | C2 | spike part r | yes, without ids |
-| 23a | 3D entity hierarchy: parent, children in order | `RCK3dEntity` (public members, `RenderEngine/include/RCK3dEntity.h`) | API `SetParent(p, TRUE)` only where the parent differs (keeps the scene-graph links right); then each `m_Children` array whose order differs written raw | C7 | `SetParent` appends the child at the end of the new parent's list, so the order is not restored by the call; the game reparents piece frames at a ball's first explosion and in the tutorial (review) | no |
+| 23a | 3D entity hierarchy: parent, children in order | `RCK3dEntity` (public members, `RenderEngine/include/RCK3dEntity.h`) | API `SetParent(p, TRUE)` only where the parent differs (keeps the scene-graph links right), in two passes (every such entity detached, then attached: `SetParent` refuses a cycle, which a one-pass order can meet); then each `m_Children` array whose order differs written raw | C7 | `SetParent` appends the child at the end of the new parent's list, so the order is not restored by the call; the game reparents piece frames at a ball's first explosion and in the tutorial (review) | no |
 | 23b | 3D entities: `m_LocalMatrix`, `m_WorldMatrix`, `m_InverseWorldMatrix`, `m_MoveableFlags`, `m_3dEntityFlags`, the three boxes, `m_RenderExtents`; the scene-graph node's `m_Flags`, `m_Bbox`, `m_ChildToBeParsedCount`, `m_Priority`, `m_MaxPriority`, and the order of every node's children and of the root node's (`RCKRenderManager::m_SceneGraphRootNode`, the top-level entities: without it `m_Index` of a top-level entity differed at later states); `m_CurrentMesh` is compared, not written (a change loses the engine) | `RCK3dEntity`, `CKSceneGraphNode` (public) | raw, every 3D entity, after the physics | E | `SetLocalMatrix` and `SetWorldMatrix` clear `UPTODATE`, `WORLDALIGNED`, `INVERSEWORLDMATVALID`, set `HASMOVED` and add to the moved list (`CK3dEntity.cpp:2104-2119`, `:2173-2183`); `SetWorldMatrix` on a parented entity re-derives the local from the parent's inverse (`:2122-2129`), measured by BallanceMMO to round (`physics_savestate_restore.cpp:1816-1830`, `P_Modul_25_Bridge001`); `WorldPositionChanged` patches only the translation of a valid cached inverse in plain float (`:2263-2284`), while a fresh inverse is the x87-model `Vx3DInverseMatrix` (`:2788-2799`, `VxMath/src/VxMathX87Game.cpp`), so the cached inverse cannot be recomputed; it is read by `InverseTransform` and parent-relative locals | API only, residue seen |
-| 23c | Render manager: moved list `m_MovedEntities` (order), last-frame entity list `m_Entities` | `RCKRenderManager` (public, `RCKRenderManager.h:98`) | raw, by id | E | `PostProcess` sets `RESERVED2` on the list's members and `CleanMovedEntities` clears `HASMOVED` only on them (`CKRenderManager.cpp:346-351`, `:824-838`); the bits of 23b and this list must agree. The last-frame matrices are written by `SaveLastFrameMatrix` at the next `PreProcess` before any read (**assumption**, not read) | **no** |
+| 23c | Render manager: moved list `m_MovedEntities` (order), last-frame entity list `m_Entities`; the root node's transparent-object list (`m_TransparentObjects`, by entity id, in order) and every scene-graph node's draw stamp `m_TimeFpsCalc` that is not 0 | `RCKRenderManager` (public, `RCKRenderManager.h:98`), `CKSceneGraph.h` | raw, by id | E | `PostProcess` sets `RESERVED2` on the list's members and `CleanMovedEntities` clears `HASMOVED` only on them (`CKRenderManager.cpp:346-351`, `:824-838`); the bits of 23b and this list must agree. The last-frame matrices are written by `SaveLastFrameMatrix` at the next `PreProcess` before any read (**assumption**, not read). The transparent list outlives a draw: a node seen again keeps its place, new ones are appended, and the next draw sorts with ties left in that order and drops the nodes it did not see (`CKSceneGraph.cpp`, `AddTransparentObject`, `SortTransparentObjects`); each listed node's `INTRANSPARENTLIST` flag is in its node scalars (23b), so the list must be the state's. Empty in the headless engine (read in code, not reached by a measured difference) | **no** |
 | 24 | 2D entities (HUD): flags, rects, material, parent; the vertex and source rects `m_VtxPos`, `m_SrcRect` | `CK2dEntity` | raw where public, else API, then compared; the vertex and source rects are carried and written back but left out of the comparison form: only `UpdateExtents` writes them when the entity is drawn, and the constructor leaves them unset (`RenderEngine/src/CK2dEntity.cpp`), so a life-ball copy made again holds other bytes. A 2D entity whose homogeneous rect was made or dropped refuses at the check | C7, E | picture only (**assumption**); within RenderEngine the rects are read by `Pick` and the render path only, so that nothing in a headless run reads them is an **assumption** | **no** |
-| 25 | Picture state the game changes at run time: materials (colours, texture ids, blend, filter, shade and fill modes, flags, alpha reference; the render callback compared, a change refuses), lights, cameras (lens, aspect, clip planes, target: the in-game target camera's lens section changes in play), textures (current slot, transparent colour, bitmap flags), scene environment (background, ambient, fog), meshes (flags, bounds, vertices, colours, faces, lines, weights, channels with their texture coordinates, the material groups' materials; a structure change, i.e. other counts, refuses) | `RCKMaterial`, `RCKLight`, `RCKTargetLight`, `RCKCamera`, `RCKTargetCamera`, `RCKMesh` (friends, patch 0009), `CKScene`, `CKBitmapData` | raw by id. The engine keeps every object's picture record once, from its first state (the baseline, 3.7-4.4 MB on the four records), and a state keeps only the records that differ from it (SR01 24.5 KB of meshes, HS12 46.6 KB at the last state). After a mesh write its vertex buffer is marked for rebuilding (render engines only) | C7 (after the shadow materials are made again) | used blocks: Set Light Color (65 uses), Set Prelit Color (39), Texture Scroller (26), Set Current Slot, Set Fog (39), Set Background Color (review, from the blocks census); the reproducible witness found cameras, meshes' vertex section and flags, materials' data section and a light differing after restores without this item. Carried in every flavour so one capture serves both; its render-only effect in the render flavour is checked by G6 | **no** |
+| 25 | Picture state the game changes at run time: materials (colours, texture ids, blend, filter, shade and fill modes, flags, alpha reference; the render callback compared, a change refuses), lights, cameras (lens, aspect, clip planes, target: the in-game target camera's lens section changes in play), textures (current slot, transparent colour, bitmap flags), scene environment (background, ambient, fog), meshes (flags, bounds, vertices, colours, faces, lines, weights, the material channels with their texture coordinates, and what drawing keeps in the mesh: its material groups by material, the active texture channels, each channel's face list; a geometry change, i.e. other vertex, colour, face, line or weight counts, refuses) | `RCKMaterial`, `RCKLight`, `RCKTargetLight`, `RCKCamera`, `RCKTargetCamera`, `RCKMesh` (friends, patch 0009), `CKScene`, `CKBitmapData` | raw by id. The engine keeps every object's picture record once, from its first state (the baseline, 3.7-4.4 MB on the four records), and a state keeps only the records that differ from it (SR01 24.5 KB of meshes, HS12 46.6 KB at the last state). Drawing changes a mesh's structure (G6, render flavour): TT Simple Shadow's pre-render callback adds and removes its material as a channel on the floors under the ball (`SimpleShadow.cpp`), and the first draw builds the material groups (`RCKMesh::CreateRenderGroups`: groups pruned, faces' material indices renumbered, channel face lists dropped). A mesh whose channels are not the state's gets them again through `RemoveChannel` / `AddChannel` (which keep the faces' channel masks); groups that are not the state's are made again as a loaded mesh holds them and, when the state's mesh was built for drawing, built again with `CreateRenderGroups` from the state's faces, then the record is written again; a build that does not give the state's groups loses the engine. Where the groups are the state's, their vertex copies are taken again (`CKVBuffer::Update`); the mesh's hardware buffer is marked for rebuilding, and a texture whose record is written loses its copy in video memory (`FreeVideoMemory`; the next draw uploads the state's slot) | C7 (after the shadow materials are made again; the material made again at its id is named in its class list at once, so the picture pass reaches it) | used blocks: Set Light Color (65 uses), Set Prelit Color (39), Texture Scroller (26), Set Current Slot, Set Fog (39), Set Background Color (review, from the blocks census); the reproducible witness found cameras, meshes' vertex section and flags, materials' data section and a light differing after restores without this item. Carried in every flavour so one capture serves both; its render-only effect in the render flavour is checked by G6. Measured in the render flavour with drawing before the fixes: the old structure check refused every restore across a mesh's first draw ("the geometry of the mesh A01_Floor_03_Mesh changed after the state", SR01) and across a shadow channel (A01_Floor_01_02_Mesh); a shadow material made again kept no texture because the picture pass did not see it (HS12 state 44641 lost on "materials: id 63464 TT_SimpleShadow Material") | **no** |
+| 25b | Render callbacks of render objects (3D and 2D entities) and meshes: pre-render, render and post-render callbacks (function, argument, temporary flag) and whether a container exists at all | `RCKRenderObject::m_Callbacks` (protected: read through a member pointer of a derived class), `RCKMesh::m_RenderCallbacks`, `m_SubMeshCallbacks` | raw comparison of function and argument addresses (states never leave the process); where they differ the object's callbacks go (`RemoveAllCallbacks`, which also drops their temporary entries from the render manager) and the state's are added again through the container's own calls | C7 | a particle system shows its particles by adding its drawing as a post-render callback of its entity (`GeneralParticleSystem.cpp`, `ShowParticles`), and a render object without a mesh is drawn, its extents and frustum flags updated, only while it has a container (`RCK3dEntity::IsToBeRendered`); without it, SR01 restores before a checkpoint left `PC_TwoFlames_Flame_SmallB`'s render extents and node flags different at every later state (G2, render flavour with drawing) | **no** |
+| 25c | Render contexts: ambient light, fog (mode, start, end, density, colour) and the attached camera, kept by the context's rendered scene and set by scripts directly (Set Fog, Set As Active Camera); the context's three callback containers (pre-render, which also holds the post-render callbacks drawn before the transparent objects; post-render; post-sprite), permanent and temporary entries | `RCKRenderContext` (`m_RenderedScene`, `m_PreRenderCallBacks`, `m_PostRenderCallBacks`, `m_PostSpriteRenderCallBacks`) | API getters and setters (`AttachViewpointToCamera` where the camera differs; the viewpoint's members are written again at E); the containers, whose class is not reachable from the host (its header needs the render engine's sources), are found through the render manager's public record of temporary callbacks: a probe is added to each as a temporary callback and taken away again at once; where one differs its callbacks go and the state's are added again through the container's own calls | C7 | measured: a permanent post-sprite callback present at SR03_1_46_066_240 state 1921 and removed later by the scripts stayed missing after a restore, and the first 1-3 pictures after restores to 1921, 3841 and 5281 differed in every pixel (up to 64 levels; SR08_1_59_626_264 the same at 10033, 11617, 13201), equal once this part was added. The fog, the ambient light and the attached camera were added first and did not change that result: carried by reading only | **no** |
 | 26 | Group members, in order, and each BeObject's group bits | `CKGroup`, `CKBeObject::m_Groups` | API `Clear` + `AddObject` in order, then compared | C7 | Object Create of the Trafos and LifeBalls groups (Gameplay scripts) | **no** |
 | 27 | Scene: descriptor flags; membership | `CKScene` (protected `m_SceneObjects`) | raw flags; membership: check, objects born since s left out | C7 | spike part s (flags) | flags only |
 | 28 | Attributes: each BeObject's attribute list in order, and each attribute type's object lists in order | `CKAttributeManager` (`m_AttributeInfos`, lists through `GetAttributeListPtr` / `GetGlobalAttributeListPtr`), `CKBeObject::m_Attributes` | check, as ordered lists with the objects born since s removed (they leave at T3); the attribute parameters' values are item 12 | — | Gameplay_Ingame uses Set Attribute and Objects With Attribute Iterator (review), which iterates the per-type list, so order matters; refuse until the gate shows the need to restore | **no** |
@@ -199,8 +202,10 @@ physics, E final raw write, H host). Spike: whether the spike carried it in its 
 
 Not carried, with the reason:
 
-- The surface name cache and hull memo #24: a memo copy was measured byte-equal to a fresh build (BallanceMMO engine
-  change #24).
+- The hull memo of engine change #24 (convex surfaces by their full inputs: the scale's bytes, the x87 precision and
+  rounding, the meshes' vertices): a memo copy is byte-equal to a fresh build of the same inputs (BallanceMMO engine
+  change #24, measured there on 144 repeats), so a memo entry made after the state changes nothing. The named
+  surface cache is item 4b.
 - TT Interface Manager arrays and command queue: constant in a level; the queue drains every tick (**assumption**).
 - Files: `Database.tdb` is written only after LevelFinish; no state is taken after it.
 - BMMO's trafo bridge: its callbacks are off in `--tas` (**assumption**).
@@ -212,11 +217,22 @@ Not carried, with the reason:
   nothing calls that (review). Statics of blocks the game does not use (perlin, Noise, TT Chrono): not in the census.
 - `CKBehaviorManager::m_CurrentBehavior` and the context's profile statistics: written before they are read inside a
   frame (**assumption**).
-- A scene's initial conditions (written by TT Save IC, read by Restore IC): not carried. Only the witness would see a
-  change (`CKScene::Save` writes the initial-value sub-chunks); none was seen, and whether the block runs in play is
-  not checked (**assumption**).
-- Render caches: a mesh's vertex buffer (marked for rebuilding after a write), material sprite batches, material
-  groups' primitive lists.
+- A scene's initial conditions (written by TT Save IC and Set IC through `CKScene::SetObjectInitialValue`, by
+  `CKScene::AddObject` for an object added with the internal-IC flag; read by Restore IC, TT Restore IC, TT Restore
+  Dynamic IC, Gauge, the mesh modifiers and a scene's launch, `CKScene::Init`): not carried, **checked**. The gate's
+  census (with the witness) found TT Restore IC executing after the first state on all 37 references and Restore IC
+  on 34 (what triggers them was not traced), and TT Save IC, the only writer the levels hold, never executing after the first state. A state
+  keeps the identity of every scene object's chunk (its address and size, hashed in id order; `ck_state::
+  initial_conditions`): `SetObjectInitialValue` replaces a chunk and deletes the old one only after the new one exists,
+  so a written chunk has another address, and a restore refuses when the identity differs once the objects born since
+  are left out. Not covered: an object removed from a scene and added again whose new chunk lands at the old address
+  with the old size (**assumption** that this does not happen in play; no reference removes a scene object).
+- Render caches: a mesh's hardware buffer (marked for rebuilding after a write), the material groups' primitives and
+  vertex copies (built again or taken again, item 25), a texture's copy in video memory (dropped after a write, item
+  25), material sprite batches (rebuilt every draw, **assumption**). The render context's draw count, which restarts
+  every wall-clock second, is not carried: in the render flavour the listed transparent nodes' stamps are set before
+  and after every draw so the count is never compared with a stamp of an earlier draw (`BtsCkAccess::before_render`,
+  `after_render`; item 23c).
 - Structure: script graphs, links between parameters, the legacy edit made before the level. Nothing in the game
   rewires them during play (**assumption**; item 20's census, the verify and G2b would see a change).
 
@@ -261,17 +277,49 @@ Rules:
    a restore forward (the state is later than the world, by its tick count) such an object has not been made yet, and
    the refusal says so.
 5. **Allocator** (E, after every create and destroy of the restore): `m_ObjectCount`, `m_FreeObjectIDs`,
-   `m_ClassLists`, `m_DynamicObjects` set to the census. The verify (6.3) compares the whole census.
-6. **First state.** No state before the level's build has settled and the level blob exists: the first capture is at
-   the first interval mark after the host has made the level blob (frames 20-23) and seen `LEVEL_START`. Basis: SR01
-   50:1000, the spike's one crash, has A before the level's bodies exist (38 blob objects, 0 cores) and 12 objects
-   born in its window; every state at 500 or later ran. The crash is **not located**; two suspects, neither verified:
-   the born objects left alive while the raw state was written back (the spike handled no object-set difference), and
-   parameter bytes of heap-owning types written raw (item 14). The level blob is carried anyway (item 36), so the
-   rule rests on the crash, not on the blob. That `LEVEL_START` comes after these births on every level is an
-   **assumption** G1 checks (it reports births and refusals per state). S1 did not reproduce the crash: a test-only
-   state at SR01 frame 50 (`--ss-capture-at`) restored and verified, but its continuation differed from frame 53; a
-   state at 500 passed. This supports the rule on SR01 only.
+   `m_ClassLists`, `m_DynamicObjects` set to the census. The verify (6.3) compares the whole census. Before the CK
+   pass makes any object (a row's cells, a cell or shadow material before it moves to its old id), the next id is set
+   past the state's last id (the id table grown as `RegisterObject` grows it) and the free list emptied, so nothing the
+   restore makes takes an id of the state's. Without it 6 of the 111 restores forward on the 37 references (HS09 and SR10)
+   lost the engine ("the parameter ... of the state is gone"); with it all 6 play to the end equal. The mechanism, read
+   in code and not traced: a restore forward's live allocator is behind the state's, so a row's new cell or a cell
+   made before its move can take an id the state holds for another parameter. Moving an object to its old id
+   refuses an occupied slot or one past the table.
+6. **First state.** No state before the level's start-up has settled: the first capture is at the first interval
+   mark after the host has made the level blob (frames 20-23), seen `LEVEL_START` and then seen the camera navigation
+   switched on (`CAMNAV` 1; `Host::camera_on_`, set only after `LEVEL_START`). On the 37 references the camera comes on
+   10 frames after `LEVEL_START` on levels 2-13 and 36-206 frames after it on level 1 (input-dependent there), so the
+   rule changes no state frame at the default 2 s (the first mark is frame 265, 481 or 529). It decides the first
+   state whenever the first interval mark passes before the camera comes on: `LEVEL_START` is at 386-583 ms of game
+   time on the 240 and 264 frames/s references and at 811-856 ms on the 132 frames/s ones, so at 500 ms the rule
+   without the camera would have taken the first frame after `LEVEL_START` on a 132 frames/s record (SR06_1_36_163_132:
+   frame 108, computed), a state a measured run refuses (below).
+   Basis (S2, measured; test states of `--ss-capture-at`, each restored from the end of the run and played to its end
+   with the witness, on SR01_1_14_457_264, whose `LEVEL_START` is frame 102 and camera frame 141):
+   - The level's start-up scripts still change the world after `LEVEL_START`. During frame 105 they give the three
+     balls (`Ball_Wood`, `Ball_Stone`, `Ball_Paper`) the attribute `TrafoType` (dumps of states 50 to 120, the
+     attribute lists of item 28). Attribute lists are checked, not restored, so a state at 105 or earlier is refused
+     by any world that has passed frame 105 ("the attributes of an object changed after the state"): states 50 and
+     105, 3 restores each, all refused.
+   - States at 106, 107, 109 and 111 continue equal in every record and event but are not exact: every later state
+     differs from the straight run's in the sky (`TT_Sky_Mesh`'s vertices and `TT_Sky_Entity`'s render extents; which
+     of the two differs first varies between repeated restores of one state). States at 113, 115, 125, 133, 140 and
+     145 pass with every later state equal. The sky's state in these frames is a gap of the restore (item 32e /
+     25), not closed here; the rule keeps every state after it.
+   - The same on level 6 (SR06_1_36_163_132, 132 frames/s, `LEVEL_START` 107, camera 117): a state at 108 is refused
+     (attributes), states at 112 and 116 continue equal but every later state differs in the sky; at 500 ms the rule
+     takes 118, and all 200 states of that run continued equal with every later state equal (witness off).
+   - Per level, one record each (HS01-HS13), a state at the first frame after the camera came on (the earliest the
+     rule takes: 114-151) restored once and twice and played to the end with the witness: 13 of 13 pass, every later
+     state and witness equal. With a state every 20 ms (and a 64 MB budget) the first state of each of these records
+     is exactly that frame.
+   - Step 1's result for the frame-50 state (restored and verified, continuation different from frame 53 in points)
+     is the same attribute: that build neither carried nor checked attribute lists, so the restore into the world of
+     the end kept the three `TrafoType` entries, Gameplay_Ingame's Objects With Attribute Iterator failed (the log's
+     "Error(Execution)") and points differed. The state at 50 is otherwise exact: restored into a world that has not
+     passed frame 105 (the record cut to its first 100 frames, then the whole record played on from the restore with
+     `--ss-edit`), the run is byte-equal to the straight run (`trace.bin`, `events.bin`, `level.bin`).
+   - The spike's crash (SR01 50:1000) is still **not located**; it was not reproduced on S1's or this build.
 
 ## 6. The host's capture and restore, frame-exactly
 
@@ -298,9 +346,11 @@ computes the inverse when it is not valid (`CK3dEntity.cpp:2788-2799`), so calli
    scene-graph nodes, 2D entities, picture state (item 25), groups, scenes, attributes, object flags.
 5. Handlers: TT Extra lists, particle emitters, TT Simple Shadow structs, contact listeners and contact data, the set
    of blocks holding a set opaque local (by prototype, item 15), force and joint images.
-6. Physics: PreSimulate queue, body list, physics globals, then the blob (`get_savestate`).
+6. Physics: PreSimulate queue, body list, the named collision surfaces (item 4b: per name its compact surface's
+   bytes, shared between states, and their FNV-1a), physics globals, then the blob (`get_savestate`).
 
-**The comparison form.** Every part except the blob is written as canonical bytes that hold no address: objects by
+**The comparison form.** Every part except the blob is written as canonical bytes that hold no address (except the
+render callbacks of items 25b and 25c, kept as function and argument addresses: a state never leaves its process): objects by
 id, messages by content (type, sender id, receiver id, the ids of their parameters), lists in their order, floats as
 their bits. Items marked live are not in it. The same form serves the verify (6.3) and the gate's state comparison
 (G2), and `--ss-dump` prints it. The messages themselves are kept alive in the state with `AddRef` for the restore;
@@ -316,10 +366,21 @@ changed since s and its type has no save function; the attribute lists or scene 
 born since s are left out (items 27, 28); a data array's columns changed (22); a 2D entity's homogeneous rect was made
 or dropped (24); a spring's stored address lost its body (6); the bytes of a constant opaque block changed (15); a
 dependency option changed (14); a mesh's structure or a material's render callback changed (25); the record's input
-needs more frames than the shared block holds; the engine has ended in an ERROR or a lost restore. (A collision
-listener whose attachment differs is made again by its handler, not refused.) Some conditions are found only while
-applying and lose the engine instead of refusing: the message-type count, the behaviour IO count, the entity
-hierarchy, a scene-graph node made or dropped, a changed `m_CurrentMesh`. None is silent; none occurred in the gates.
+needs more frames than the shared block holds; the engine has ended in an ERROR or a lost restore; a named collision
+surface changed since s and a body the restore leaves alive names it, or one made after s is named by a body the
+restore makes again (4b). (A collision
+listener whose attachment differs is made again by its handler, not refused.) Five conditions the apply checks again
+are refused here as well, before anything changes, because no step of the apply can change them: the number of
+message types (types are only ever added), a behaviour's input and output counts and whether it is a graph (no
+restore step makes or drops an IO), a 3D entity's scene-graph node made or dropped and its `m_CurrentMesh` (no step
+sets either; a born mesh it points at is destroyed at T3, which the state's id then does not name), and a stored
+hierarchy that is not a tree or names a missing parent or a place under a place (the only cases in which
+`SetParent` refuses, `RCK3dEntity::SetParent`, `RCK2dEntity::SetParent`). The scene objects' initial conditions are checked as well (their chunks' identity, 4, "Not carried"): a
+changed one refuses. The apply sets the parents in two passes,
+every entity whose parent differs first detached and then attached, so a stored tree is reachable from any live
+hierarchy without a step meeting a cycle. The apply-time checks stay as a backstop and lose the engine if one ever
+fires; a test switch (`--ss-test tamper`, 8.4) proves each refusal with the stored field altered and the world
+unchanged.
 
 **Apply.**
 
@@ -329,6 +390,7 @@ hierarchy, a scene-graph node made or dropped, a changed `m_CurrentMesh`. None i
 | T0 | Set to 0 every data-array cell that points at a parameter born since s (5.3). |
 | T1 | Mute the physics event log. `CKM_BEHAVIORRESET` on every block that holds a set `POINTER` local now and held none at s, except TT Extra (handled at C6), and on every TT Simple Shadow whose struct is not the one of s (32b). Run before the CK pass (the spike ran it after the CK part): a reset may write the block's own flags and outputs, which C3-C4 then overwrite. |
 | T2 | `unphysicalize` every body alive now and not at s. |
+| T2b | Drop every named collision surface the cache gained after s and every one that is not the state's (`RemoveCollisionSurface`; no body uses it once T2 has run), and make the state's surfaces the cache lacks again from the state's bytes; a surface made after s is built by the game's next Physicalize of its name, as in the straight run (4b). |
 | T3 | Destroy the objects born since s that are still there (5.3). |
 | C1 | CK time manager (the deterministic fields of item 7); TT TimeManager. |
 | C2 | Data arrays: row counts, cells, parameter cells (re-created at old ids where dead, 5.4); TT Simple Shadow materials made again at their ids, before the BeObjects. |
@@ -378,15 +440,34 @@ refuses every later RUN and RESTORE. Cost: one capture, 7-9 ms (spike figures).
      +∞), and the engine applies it before choosing the state; every new run on a home engine starts with a RESTORE
      (also after a user cancel or a FINISH), so no run continues from a world whose later states were not filtered;
   3. a capture at a frame that already holds a state replaces it.
+
+  Built (S2), engine side: `engine_states::drop_after(frame)` drops every state after `frame` (none when it is
+  negative) and returns their frames; `engine_states::restore(frame_max, drop_after)` calls it first, whatever the
+  outcome (also on a refused or a lost engine), then chooses the newest state at or before `frame_max`. Rule 3 is the
+  capture's own (`capture_now`). The core's half (rules 1 and 2) is played in batch by `--ss-edit` (8.4), which keeps
+  `stale_from` as rule 1 says and passes `drop_after = min(k, stale_from)` to that call; the protocol step calls the
+  same function with RESTORE's `drop_after`. Every change of the store is logged in order (`store_log` in
+  `ss_states.json`: kept captures with their bytes, budget drops, `drop_after`, restores), and the gate replays the log
+  with the rules of this section (13, G4).
 - **Size.** Measured for the spike's subset: 0.66 MB (level 1) to 0.79 MB (level 12) per state. The complete state adds
   the census diff, groups, 2D entities, picture state, scene membership, the executed and moved lists and the sound
   state; the shared baseline census alone is 51 739-63 424 ids at 6-16 bytes each (0.3-1.0 MB, once per engine, an
   estimate). Measured since (section "Built"): a complete state is 1.49-2.37 MB at the end of the gate's records, the
-  baseline 3.7-4.4 MB once per engine; at 2 s the references hold 27-135 states, HS12 135 states and 311.9 MB.
+  baseline 3.7-4.4 MB once per engine; at 2 s the references hold 27-135 states, HS12 135 states and 311.9 MB. With
+  the named collision surfaces (4b, step S2) a state is 1.48-2.38 MB and HS12's 135 states 312.7 MB; the surfaces'
+  bytes are shared between states and counted with the baseline, which is 4.6-14.8 MB per engine on the 37 references.
 - **Per-engine budget** (`budget_bytes`, default 256 MB, lowered by the core, below). Over the budget, drop the state
   whose removal makes the smallest gap between its neighbours (ties: the older one); never the newest and never the
   oldest. Reason: the cost of a restore is the frames replayed after it, bounded by the largest gap, so even spacing
-  keeps the worst case low. Each drop is reported (SAVED's dropped list).
+  keeps the worst case low. Each drop is reported (SAVED's dropped list). Measured in S2 (the gate replays every
+  run's store history with this rule, 8.4, 13): at 256 MiB only HS12 (115 states kept, 20 dropped) and HS13 (121
+  kept, 10 dropped) of the 37 references thin, both to a largest gap of 960 frames (two 2 s marks at 240 frames/s);
+  every other reference keeps every state, largest gap one interval (264, 480 or 528 frames). With equal gaps the
+  tie rule drops the oldest first, so a thinned engine keeps its early states at the wider spacing and its late ones
+  at the interval. At 20 MiB SR01 keeps 14 of 38 states (largest gap 2 112 frames); at a state every 20 ms and 64 MiB
+  the 13 level records keep 29-43 states each after 2 796-13 533 drops (on the build before the surfaces of 4b, not
+  run again). Every budget drop of every run with a budget (over 105 000) was the state the rule names, and in the budget runs gated with restores (SR01 at 20 MiB, HS12 and
+  HS13 at 256 MiB, witness on) every kept state restored and played on equal.
 - **What an engine costs.** Private bytes 50.1-50.2 MB (SR01) and up to 74.2 MB (HS12), measured. The shared block
   commits capacity × 400 bytes (8 input + 392 trace) plus 8 MiB of events: about 41-47 MB for HS12 (capacity rounded
   to 4096-frame pages from the record length plus 16 384 frames of headroom, `Engine::Engine`, `bts_session::start`;
@@ -397,7 +478,9 @@ refuses every later RUN and RESTORE. Cost: one capture, 7-9 ms (spike figures).
   recently used first; at the defaults the worst case is 8 running engines + 2 idle homes + the render engine, about
   11 × 120 MB fixed + 1 GB of states ≈ 2.3 GB (computed).
 - **Cost.** Capture 5.8 ms (SR01) to 8.1 ms (HS12) per complete state with one engine running: about 7 % of HS12's
-  throughput at one state per 2 s; SR01's runs vary more than the difference (section "Built").
+  throughput at one state per 2 s; SR01's runs vary more than the difference (section "Built", step S1). With the
+  named collision surfaces (4b) 7.5-7.9 ms (SR01) and 11.1-11.3 ms (HS12), about 12 % of HS12's throughput (step S2;
+  the same runs on the engine before them: 5.2-5.4 and 7.4-7.6 ms).
 
 ## 8. Engine-side changes
 
@@ -492,11 +575,46 @@ the run with an error), `--rand-selftest` (8.2), and the test switches `--ss-cap
 first-state rule allows), `--ss-omit PARTS` (part names as in `ss_states.json`; parts a restore does not write,
 `objects`, `allocator`, `attributes`, `opaque_blocks`, `2d_derived`, `dependency_options`, are refused) and
 `--ss-corrupt` (every restore moves the ball core one ulp, writes the CK members back and stores the physics part
-again into the state, so the verify passes and the continuation must differ). Refused in IPC mode and by x86p2002
+again into the state, so the verify passes and the continuation must differ), and `--ss-test LIST` (";"-separated:
+`globals@F=K/T` sets, before frame F of every run through it, the gravity to K times its value and the physics time
+factor to T, so that states differ in the globals the restore writes at P4; `omit-globals` leaves that write out, a
+negative control; `tamper` makes the first restore first run the check on the state with each of five stored fields
+altered, the message-type count, a behaviour's input count, a 3D entity's parent made its own, its current mesh and
+its scene-graph node flag, prints whether each was refused for its own reason, and compares a capture after them with
+one before). With the witness on, the engine also prints the initial-condition blocks the level holds at the first
+state and each such prototype the first time one executes after it (4, not carried). Refused in IPC mode and by x86p2002
 (exit 2). Every run with states writes `OUT/ss_states.json` (frames, sizes by part, capture times, the baseline,
-budget drops, the type census, the witness's checks and its saved and skipped objects). `--ss-edit RAW --ss-edit-from
-K` (G4) is S2's. A restore that fails after its check loses the engine: the run ends with "a savestate restore failed
+budget drops, the type census, the witness's checks and its saved and skipped objects, and `store_log`: every kept
+capture with its bytes, every state dropped for the budget, every `drop_after` and every restore, in order, so a
+reader can replay the store's rules). `--ss-dump F` also writes `OUT/ss_dump_F_names.txt` (every object's id, class and
+name, and every attribute type's name, as the world holds them at the end of the run), since the dump names objects
+by id only. A restore that fails after its check loses the engine: the run ends with "a savestate restore failed
 (...); this engine can no longer be used", exit 1.
+
+Edited continuations (G4), built in S2: `--ss-edit RAW` plays the record to its end with states on, then restores
+the newest state at or before the edit's first changed frame k, dropping every state after k first (7), and plays
+the edited record RAW from there to its end. `OUT/` then holds the edited run's `trace.bin`, `events.bin`,
+`level.bin` and `done.json` (the run fields cover the whole run from frame 0, so they are comparable with a run of
+RAW from frame 0), `OUT/record/` the record's own run, and `OUT/ss_edit.json` every restore (asked frame,
+`drop_after`, outcome, the state restored, the states dropped) and every play. `--ss-edit-from K` names k (default:
+the first frame RAW differs from the record; RAW must equal the record before k, or the run is refused with exit 2).
+`--ss-edit-stale A,P,Q[,T]` scripts the stale-state case instead: restore the newest state at or before A (a seek, no
+edit), play the record to frame P, write the edit at k > P ahead of the playhead (the caller's `stale_from` becomes k;
+the engine is not told), play the edited record to Q > k, restore the newest state at or before T (a seek: `drop_after`
+= `stale_from` = k; T by default the first state held after Q, which was taken on the record before the edit) and
+play the edited record to its end. The batch code keeps `stale_from` as rule 7.1 has the core keep it and passes
+`drop_after` to the same `engine_states::restore(frame_max, drop_after)` a later protocol step calls. The test switch
+`--ss-keep-stale` passes no `drop_after`, so the stale case restores a stale state (G5's control for it). A refused
+or lost restore in a continuation ends the run with exit 1 and writes no edited outputs. `--ss-edit` is refused with
+`--ss-gate` and `--trace-text`.
+
+Pictures (G6), render flavour: `--ss-pictures` (with `--ss-gate` and `--render WxH --view-frames LIST`) keeps the
+straight run's pictures of the listed frames in memory; every continuation draws the listed frames from its state on
+and compares them byte for byte, a restore whose run is otherwise equal but whose pictures differ is
+`picture_differs`, and the differing pictures are saved as PNG beside `OUT/ss_gate.json`. The test switch
+`--ss-keep-render LIST` (`groups`, `vertices`, `textures`) leaves what drawing derives from the picture state as it
+is after a restore, so the picture comparison must find it; `--ss-omit render_context` and `--ss-omit
+render_callbacks` leave out those parts.
 
 ## 9. Protocol: `proto/bts_savestate.h`
 
@@ -652,6 +770,16 @@ today). In `core/src/view.cpp`:
   (`want_preview_`) therefore work from the second seek on, as they do today.
 - **Cost.** About 8 ms of restore plus up to one interval of frames at 4 500-7 800 frames/s, under 0.13 s at 528
   frames (**assumption**: measured parts added, not measured as a whole).
+- **Pictures after a restore** (G6). The render engine's pictures after a restore equal the straight run's when the
+  same frames are drawn after the state; drawing keeps history of its own (a mesh's draw counter, its render groups,
+  the transparent list), which the state carries (items 23c, 25, 25b, 25c), so a seek's picture still depends on which
+  frames were drawn before it, as without restores (`docs/engine.md` 11.4). In the render build the transparent
+  objects a draw keeps no longer depend on the wall-clock time between draws (`BtsCkAccess::before_render`,
+  `after_render`), which can change a picture against builds before it where two draws were a second or more apart.
+- **States with drawing are larger.** A drawn mesh's record differs from the first state's from its first draw on, so
+  every state stores it in full: at the end of the G6 records the mesh part is 1.9-5.2 MB per state with drawing
+  against 22-78 KB without (HS13: 893 MB for 131 states in a drawing gate process). A smaller form (the drawing's
+  counters apart from the geometry) is not built.
 
 ## 12. CLI and GUI
 
@@ -717,29 +845,65 @@ per record, 6-8 jobs, TMP and TEMP in the run folder.
    and the old end (the rules must have dropped the stale ones, so the newest valid state at or before it is used),
    play to the end, and compare with a run of the edited record from 0. Run in batch with a scripted sequence and in
    G3's IPC session.
+
+   Built in batch (S2; `gate_savestate.py --g4`, engine options of 8.4). Per record the edit's first frame k is
+   seeded among the frames with the ball under control (between BALLNAV on and off, before a game over, at or after
+   the first state), and the key is one of the arrows, held for 50 frames where it was released at k or released where
+   it was held, so k is the first changed frame and the edit reaches the ball. Each edit runs as `--ss-edit RAW
+   --ss-edit-from k` and as a plain run of RAW from 0 without savestates; `trace.bin`, `events.bin`, `level.bin` and
+   `done.json`'s run fields must be byte-equal, the restore must be of the newest state at or before k and must have
+   dropped exactly the states after k, and the process's own run of the record (`OUT/record/`) must equal the `off`
+   run. An edit counts as changing the run when the from-0 trace differs from `off`'s at or after k in a field other
+   than the echoed input keys; at least one of the three per record must. The stale case: A seeded in the first third
+   of the record, P = A + 1-599, k = P + 1-599 (a frame with the ball under control), Q = k + 50 + 1-599 with a state
+   after Q; T is the first state held after Q (one the record's own run took, made stale by the edit). It must equal
+   its run from 0, and the second restore must have dropped every state after k (at least one of them taken after Q)
+   and restored one at or before k. With the drop switched off (`--ss-keep-stale`, `--stale-control`) the second
+   restore is a restore forward of the stale state; that control must give a continuation that differs from the run
+   from 0 on at least one record whose edit changed the run (a refused restore forward shows nothing and is not
+   counted). With `--budget MB` every run keeps at most MB of states and the gate replays each run's `store_log`: every
+   budget drop must be the state the rule of 7 names, and the states held at the end must be the replay's.
 7. **G5 negative controls.** `--ss-omit tt_time` must fail on SR01 (the spike: points 970 vs 969 at the first frame
    after a 5000:5200 restore); `--ss-omit entities` (E without 23b) must fail G1, G2 or G2b; `--ss-corrupt` (one ulp
    on the ball core, stored into the state, so the verify passes) must fail G1; `--ss-omit cameras` (or `meshes`)
-   with the witness must be named by the witness, a control only the state comparison and the witness can see. A gate
-   that passes any of them is broken.
+   with the witness must be named by the witness, a control only the state comparison and the witness can see;
+   `--ss-keep-stale` (no state dropped before a restore chooses) must make G4's stale case differ on at least one
+   record. A gate that passes any of them is broken.
 8. **G6 render.** The render flavour passes G0-G2b; then its pictures: for 6 records, frames drawn after a restore
-   equal the straight run's pictures of the same frames byte for byte (batch `--view-frames`).
+   equal the straight run's pictures of the same frames byte for byte (batch `--view-frames`). As built:
+   `gate_savestate.py --pictures` (render build only) gives each gate process `--render 960x720`, `--ss-pictures` and a
+   seeded `--view-frames` list: for each of its states s, frame s (the first frame played after the restore), one
+   frame 1-40 frames later and one 600-12 000 frames later (at most the run's last frame). The straight run keeps its
+   pictures in memory (the host takes them from the view instead of PNG files); every played continuation draws the
+   listed frames from s on and compares each with the straight run's picture byte for byte. Its count must equal the
+   straight pictures at or after s (bookkeeping), and a continuation otherwise equal whose pictures differ is
+   `picture_differs`; the first differing picture of a restore is saved as PNG with the straight one and a mask, and
+   each process saves the first equal pictures of its first played restore as a sample. Since the straight run and
+   every continuation draw the same frames after s, history the drawing itself keeps (draw counters, render groups,
+   the transparent list) is compared too, and it is state: items 23c, 25, 25b and 25c. Test switch:
+   `--ss-keep-render groups,vertices,textures` leaves drawing's own caches as they are. Run on 8 records of 8 levels
+   (SR01_1_14_457_264, HS12_9670_4_24_849, HS13_8484_4_17_833, SR03_1_46_066_240, HS04_6925_2_27_295_esc,
+   SR06_1_36_163_132, SR08_1_59_626_264, SR11_2_00_382_132); results in "Built", step S2.
 9. **Product checks** (10): the [s, v) comparison with events, the verify, the DONE hash, the sampled re-check from 0.
 
-Paths no reference reaches (an **assumption** from their names: all 37 are finished runs): game over and the last life,
-a restart from the pause menu (Delete Dynamic Objects, Remove Attribute, Object Delete in Event_handler), the tutorial,
-level exit, joint images (the spike set none). A restore across one of them is not proven by the gate; G1's per-state
-report names what each window contained.
+Not all 37 references are finished runs. Four of the five `gate_host.py` does not judge (`NOT_JUDGED` in
+`engine/tools/gate_simtool.py`) lose every life and end with the input running out after the game over: HS09, SR09,
+SR03_1_46_066_240 and SR08 (lives 3, 2, 1, 0, the last state a little before the game over, after which none is
+taken). HS13 finishes. On these records every state is restored from the end of a run past the game over, so the
+gate restores backward across deaths, the last life and the game over (92 of their 128 states lie before the last
+lost life). Paths no reference reaches: a restart from the pause menu (Delete Dynamic Objects, Remove Attribute,
+Object Delete in Event_handler), the tutorial, level exit, joint images (the spike set none). A restore across one of
+them is not proven by the gate; G1's per-state report names what each window contained.
 
 ## 14. Steps
 
 No package and no gated engine build between S1 and S3: S1 and S2 commits change the tree's engine id without a gate.
-S1 is built (section "Built"); its gate also ran on SR11_2_00_382_132.
+S1 and S2 are built (section "Built"); S1's gate also ran on SR11_2_00_382_132.
 
 | Step | Deliverable | Files owned | Gate | Needs |
 |---|---|---|---|---|
 | S1 | Engine-side round trip in batch mode: the inventory of section 4, the census and allocator, patch 0009, the `rand` redirect, the batch options, the witness; the parameter-type census; the size of a complete state | `engine/host/studio_savestate.*`, `studio_ck_state.*`, `studio_rand.*`, `studio_host.cpp/.h` (batch only), `engine/patches/common/0009-*.diff`, `engine/tools/gate_savestate.py` | the patch-order check of 8.1; G0 on 37 (x64soft); G1 + G2 + G2b + G5 on SR01_1_14_457_264, SR09_1_29_321_264, HS01_4736_1_32_258, HS12_9670_4_24_849 (every state); the generator test x86 and x64 | a non-gated `--out` under `runtime/` |
-| S2 | Full gate: G1, G2, G2b, G4, G5 on 37/37; fixes found there; the render picture handlers and G6 in a non-gated render build | as S1, `engine/host/render/*` | G0-G2b, G4-G6 | S1 |
+| S2 (built) | Full gate: G1, G2, G2b, G4, G5 on 37/37; fixes found there; the render picture handlers and G6 in a non-gated render build | as S1, `engine/host/render/*` | G0-G2b, G4-G6 | S1 |
 | S3a | Engine-side protocol: `proto/bts_savestate.h` (or `engine/host/`, question 1), the host's IPC messages and counters, `studio_view.cpp`'s restore hook, `drive_host.py`, the `host_files` line of `build_engine.py`, `proto/README.md` section; then ONE rebuild of x64soft, x86p2002 and render into fresh folders and the full re-gate: `gate_host.py`, `gate_reference.py`, the checks of `docs/engine.md` 11.4, G0-G6 | `proto/bts_savestate.h`, `proto/README.md` (one section), `engine/host/studio_host.cpp` (IPC), `engine/host/render/studio_view.cpp`, `engine/tools/drive_host.py`, `engine/build/build_engine.py` (one line) | all | S2 |
 | S3b | Core-side test support: the fake engine's restore model, `tests/c_header.c` | `tests/fake_engine/main.cpp`, `tests/c_header.c` | offline tests | S3a's header frozen; after the retail job's S2 (it gives the fake engine a retail mode) |
 | S4 | Core: home engines, restore, fallback, checks, pool, API, settings | `core/src/engine.*`, `core/src/session.*`, `core/src/api.cpp`, `core/include/btstudio/btstudio.h`, `core/src/settings.*`, `tests/test_session.cpp` | offline tests against the fake engine (edit at k with a state, without one, REFUSED, LOST, a timeout, death while idle, capacity exceeded, debounced edits, user cancel keeps the home); a CLI script on 8 records: edits at seeded frames, results equal to replays from 0 | S3b; after the retail job's S2 (same core files) |
@@ -797,7 +961,9 @@ touched by any step.
    yes; Windows first.
 9. **Refusals the gate finds.** When G1 shows a class of object destroyed inside windows other than array cells and
    the shadow material, handle it (for example a chunk kept at destruction time) or accept the refusal and its replay
-   from 0. Recommendation: decide on G1's counts.
+   from 0. Recommendation: decide on G1's counts. Counts (step S2, section "Built"): on the 37 references no restore
+   backward is refused and 81 restores forward are (life-ball HUD copies and materials not made yet), so no class of
+   backward refusal needs objects made again; making those objects would serve restores forward only.
 10. **One rebuild with the menu-exit engine change.** Another job's common patch 0008 already moves every engine build
     id. Rebuild and re-gate once for both (S3a waits for it, or it waits for S3a), or twice? Recommendation: once, with
     S3a following the menu-exit change's commit; default: twice (no step waits for another job's gate).
@@ -806,12 +972,15 @@ touched by any step.
 
 - State outside the inventory: G2b and the re-check from 0 are the defence; the spike's 91-line residue shows such
   state exists, and paths no reference reaches (13) are not covered.
-- The A = 50 crash is not located; the first-state rule avoids it without explaining it.
+- The spike's A = 50 crash is not located. The first-state rule now rests on measured changes after `LEVEL_START`
+  (5.6: attributes and the sky), not on the crash; the sky's gap in those frames is open.
+- Edited continuations rest on every cache a later Physicalize or build consults being restored: one such cache,
+  the physics' named collision surfaces (4b), made edited continuations differ from their runs from 0 until it was
+  carried; another cache of that kind would show only in G4 or the re-check from 0, not in a same-input continuation.
 - The handle-block reset (item 5) is a measured fix; a block whose reset callback does more than free its handle could
   break a restore it is not measured on.
 - Strict `set_savestate`, the final raw write E, the graph delayed-link lists, the allocator, groups, input edges,
-  sound minions and `rand` are restored in every gate run, but only on the five records of S1's gate; the other 32
-  references are S2's.
+  sound minions and `rand` are restored in every gate run; step S2's gate ran them on all 37 references.
 - `CKSaveObjectState` as a witness was neither read only nor reproducible as first built (3, point 2); both are now
   checked at every kept capture. It still leaves out behaviours and the address locals of handled blocks.
 - Refusals by object churn fall back to a replay from 0; frequent ones would make savestates slow, not wrong.
@@ -819,16 +988,20 @@ touched by any step.
 - A complete state is 1.5-2.4 MB on the gate's records, and HS12 holds 312 MB of states at 2 s, over the 256 MB
   per-engine default: the budgets thin states to a coarser spacing than 2 s on long records (section "Built").
 - Memory: about 90-120 MB per kept idle home engine before states, plus the session's state budget.
-- Capture costs about 7 % of a straight run's speed on HS12 at one state per 2 s (section "Built"), more under load.
+- Capture costs about 12 % of a straight run's speed on HS12 at one state per 2 s (section "Built", step S2), more
+  under load; hashing every named collision surface at each capture (4b) is about a third of a capture.
 - A restore forward (a later state into the world of an earlier frame) is refused when the later state holds an
-  object the world has not made yet (a life-ball HUD copy, a material), since only data-array cells and shadow
-  materials are made again; the core falls back to a replay.
+  object the world has not made yet (a life-ball HUD copy, a material), since only data-array cells, shadow
+  materials and named collision surfaces are made again; the core falls back to a replay.
 - Patch 0009 touches many CK headers and block sources; a BallanceMMO bump must carry it, and it must keep applying
   under `render/0001` and `x86p2002/0001`.
 - S3a changes every engine build id; S3b-S7 collide with the retail and GUI work in flight (14).
-- The full gate takes about 25-30 minutes per flavour (estimated) and must be rerun on every engine rebuild.
+- The full gate takes about an hour for x64soft with the witness on 4 engines (measured in step S2) and must be
+  rerun on every engine rebuild.
 
 ## Built
+
+### Step S1: the engine side in batch mode
 
 Step S1, the engine side in batch mode, is built: the inventory of section 4 with the corrections above, the census
 and allocator, patch 0009, the `rand` redirect, the batch options of 8.4, the witness, and
@@ -950,6 +1123,194 @@ plain SimTool, GATE X, `scripts/gate_reference.py` through the CLI, and ctest. B
 2dEntity, Material and Parameter Out only) and the refusals for a constant block's bytes, a dependency option, a
 mesh's structure, a material's render callback and a data-array column that owns memory (0 refusals for these
 reasons). Paths no reference reaches (13) are not covered.
+
+### Step S2: the full gate, edited continuations, pictures
+
+Step S2 is built in batch mode, on the engine side only (the protocol and everything after it are later steps): the
+full continuation gate on all 37 references with its fixes, check-time refusals for the conditions that used to lose
+the engine during the apply, the named collision surfaces of the physics (4b), the edited continuations and the
+store's `drop_after` (7, 8.4), a first-state rule that waits for the camera (5.6), the picture state of the render
+flavour and the picture gate (G6), and the test switches `--ss-test`, `--ss-keep-stale`, `--ss-keep-render`. The
+gated engines stay those of `docs/engine.md` 5.1; the tree's engine ids are not gated builds (14).
+
+**Builds.** From this tree (2026-12-09, fresh builds, 6 jobs): `bts-x64soft-ba5ba279-5de1bfca`,
+`bts-x86p2002-ba5ba279-1762bbbc`, `bts-render-ba5ba279-6656cbf5`; x64soft and render also with GCC in the Linux build
+image, with the same ids. Patch order unchanged: common 0001-0009 then `x86p2002/0001`, and common 0001-0009 then
+`render/0001`, applied in a fresh export.
+
+**G0, savestates off, every flavour.** `gate_host.py` on the 37 references: GATE R 32/32 and GATE B finish 32/32, SR
+32/32, events 32/32 on x64soft, render, x86p2002 with the source physics and x86p2002 with the 2002 DLL, every run
+exiting 0; each byte-equal to the gated engine's run of the same backend on 37/37 (`trace.bin` whole, `events.bin`,
+`level.bin`, `done.json`'s run fields). On Linux: x64soft and render built with GCC: GATE R and GATE B 32/32 each,
+byte-equal on 37/37 to the Linux runs of the commit before step S1.
+
+**G0, captures and witness, 37/37.** x64soft and render (without a window): savestates off, on (a state every 2 s,
+2 299 states, 4.20 GB) and on with the witness byte-equal to each other and to the gated engine's runs on 37 of 37,
+`witness_changed_world` and `witness_unstable` 0 everywhere; the witness saved 47 149-58 062 objects per capture and
+left out 4 591-5 372.
+
+**G1, G2, G2b on all 37 references** (x64soft; every state restored once in a shuffled order, seed 1, plus per gate
+process a state restored twice and a restore forward; the witness on; 3 gate processes per record):
+
+| Record | States | Restores | Played, all equal | Restored, not played | Refused backward | Refused forward | Lost | Differ |
+|---|---|---|---|---|---|---|---|---|
+| HS01_4736_1_32_258 | 48 | 60 | 54 | 3 | 0 | 3 | 0 | 0 |
+| HS01_4738_1_31_317 | 48 | 60 | 54 | 3 | 0 | 3 | 0 | 0 |
+| HS01_4740_1_30_344 | 48 | 60 | 54 | 3 | 0 | 3 | 0 | 0 |
+| HS01_4741_1_29_696 | 47 | 59 | 53 | 3 | 0 | 3 | 0 | 0 |
+| HS02_5874_2_02_751 | 64 | 76 | 70 | 3 | 0 | 3 | 0 | 0 |
+| HS02_5885_1_57_481 | 61 | 73 | 67 | 3 | 0 | 3 | 0 | 0 |
+| HS03_4906_1_56_934 | 61 | 73 | 67 | 3 | 0 | 3 | 0 | 0 |
+| HS04_6925_2_27_295 | 75 | 87 | 81 | 3 | 0 | 3 | 0 | 0 |
+| HS04_6925_2_27_295_esc | 77 | 89 | 83 | 3 | 0 | 3 | 0 | 0 |
+| HS05_5046_2_26_749 | 75 | 87 | 81 | 3 | 0 | 3 | 0 | 0 |
+| HS06_5156_2_31_949 | 78 | 90 | 84 | 3 | 0 | 3 | 0 | 0 |
+| HS07_5008_2_35_802 | 80 | 92 | 86 | 3 | 0 | 3 | 0 | 0 |
+| HS08_5721_3_09_448 | 99 | 111 | 105 | 3 | 0 | 3 | 0 | 0 |
+| HS09_6170_2_04_662 | 28 | 40 | 37 | 3 | 0 | 0 | 0 | 0 |
+| HS10_5523_2_48_443 | 88 | 100 | 94 | 3 | 0 | 3 | 0 | 0 |
+| HS11_6040_2_59_745 | 93 | 105 | 99 | 3 | 0 | 3 | 0 | 0 |
+| HS12_9670_4_24_849 | 135 | 147 | 141 | 3 | 0 | 3 | 0 | 0 |
+| HS13_8484_4_17_833 | 131 | 143 | 137 | 3 | 0 | 3 | 0 | 0 |
+| SR01_1_14_457_264 | 38 | 50 | 47 | 3 | 0 | 0 | 0 | 0 |
+| SR01_1_15_797_240 | 39 | 51 | 48 | 3 | 0 | 0 | 0 | 0 |
+| SR01_1_16_726_240 | 40 | 52 | 49 | 3 | 0 | 0 | 0 | 0 |
+| SR02_1_28_992_264 | 46 | 58 | 55 | 3 | 0 | 0 | 0 | 0 |
+| SR02_1_33_070_240 | 48 | 60 | 54 | 3 | 0 | 3 | 0 | 0 |
+| SR03_1_36_884_264 | 50 | 62 | 56 | 3 | 0 | 3 | 0 | 0 |
+| SR03_1_46_066_240 | 39 | 51 | 48 | 3 | 0 | 0 | 0 | 0 |
+| SR03_1_50_730_264 | 57 | 69 | 63 | 3 | 0 | 3 | 0 | 0 |
+| SR04_2_04_431_264 | 63 | 75 | 69 | 3 | 0 | 3 | 0 | 0 |
+| SR05_2_10_850_264 | 67 | 79 | 73 | 3 | 0 | 3 | 0 | 0 |
+| SR06_1_29_838_264 | 46 | 58 | 52 | 3 | 0 | 3 | 0 | 0 |
+| SR06_1_36_163_132 | 50 | 62 | 56 | 3 | 0 | 3 | 0 | 0 |
+| SR06_1_36_602_132 | 50 | 62 | 56 | 3 | 0 | 3 | 0 | 0 |
+| SR07_2_05_840_264 | 64 | 76 | 70 | 3 | 0 | 3 | 0 | 0 |
+| SR08_1_59_626_264 | 27 | 39 | 36 | 3 | 0 | 0 | 0 | 0 |
+| SR09_1_29_321_264 | 34 | 46 | 43 | 3 | 0 | 0 | 0 | 0 |
+| SR10_2_24_432_264 | 74 | 86 | 83 | 3 | 0 | 0 | 0 | 0 |
+| SR11_2_00_382_132 | 63 | 75 | 69 | 3 | 0 | 3 | 0 | 0 |
+| SR12_2_12_823_240 | 68 | 80 | 77 | 3 | 0 | 0 | 0 | 0 |
+| total | 2 299 | 2 743 | 2 551 | 111 | 0 | 81 | 0 | 0 |
+
+All 2 299 states and all 222 repeated restores played to the end equal everywhere (records, events, end, every later
+state, the witness): 94 513 later states compared, none differing. No restore backward was refused or lost on any
+record. Restores made 18 603 born objects go, 9 610 data-array cells again, revived 33 021 bodies, destroyed 63 457,
+reset 81 636 handle blocks, made 771 springs, parsed 361 Calculator expressions again, dropped 757 named collision
+surfaces the cache had gained after the state and made 15 again from the state's bytes (all 15 in restores forward).
+Restore median 9.6 ms, max 81.3 ms; verify median 34.6 ms, max 158.9 ms (witness on, 4 engines). Every outcome equals
+the same gate's run on the build before the named collision surfaces, restore by restore (`--compare`). HS08 and HS10
+are from a second run of the same gate (the first one's gate processes of those two records ended in
+`std::bad_alloc`).
+
+On the engine of step S1 the same gate lost 6 restores forward (HS09 and SR10, "the parameter ... of the state is
+gone"): before the restore makes any object, the next id now moves past the state's last id and the free list is
+emptied (5, rule 5); all 6 play to the end equal.
+
+**Refusals: 81, all restores forward**, 3 per record on 27 records, each refused before anything changed because the
+state holds an object the earlier world has not made yet and a restore makes only data-array cells, shadow materials
+and named collision surfaces again: a life-ball HUD copy (2dEntity id 24565 or 24568) on 16 of the 18 HS records (not
+HS09, and not HS04_6925_2_27_295, whose restores forward meet a Material); a Material on HS04_6925_2_27_295 (56575),
+SR02_1_33_070_240 (57778), SR03_1_36_884_264 and SR03_1_50_730_264 (56350), SR04 (56575), SR05 (53000), the three SR06
+(56610; SR06_1_36_602_132 and SR06_1_36_163_132 three each), SR07 (56782), SR11 (59100). The product's restores are
+backward; a forward one is a convenience the caller can replace by playing on, so these are left refused (question 9).
+
+**Check-time refusals.** The message-type count, a behaviour's input and output counts, a 3D entity's scene-graph node
+made or dropped and its current mesh, and a stored hierarchy that `SetParent` would refuse are refused before
+anything changes (6.3). `--ss-test tamper` on SR01 (states 5, 20, 37, witness): each of the five altered fields
+refused for its own reason, the world after the refused checks equal to the world before, and the 7 restores after
+it 6 played equal and 1 restored. None of these refusals fired in the full gate.
+
+**Physics globals.** `--ss-test "globals@6000=0.5/0.0015;globals@10000=2/0.002"` on SR01 changes the run (trace hash
+22a37734c3bc331e against 9457cc005e379549); every state restores equal with the witness (27 restores: 26 played, 1
+restored). With `omit-globals` the first state inside the window is lost at the blob's strict check ("the
+environment's gravity differs"), states outside it pass (20 restores), and a change of the time factor alone is lost
+at the verify ("physics globals").
+
+**Named collision surfaces (4b).** Before this item an edited continuation could differ from its run from 0: on the
+build before it HS11_6040_2_59_745 with the up arrow held on frames 6558-6607 differed at frame 7783 (and the G4 edit
+of HS02_5885_1_57_481 at k 12864 failed on a build before the merge of this step). The paper ball the record's own run
+had made after the state left its compiled surface in the cache, and the edited run's trafo found it instead of
+building its own at its own frame. With the item both are byte-equal to their runs from 0, with the record cut at
+every frame around the birth (HS11 at 7716 and 7717, HS02 at 12900, 14186, 14187 and 14188).
+
+**G4, edited continuations, 37/37** (`--g4 --stale-control --budget 256`; per record 3 seeded edits and the
+stale-state case): 111 of 111 edits byte-equal to a run of the edited record from frame 0, all 111 changing the run
+after k; every restore of the newest state at or before k, having dropped exactly the states after k; every process's
+own run of the record equal to `off`. Stale case 37 of 37 equal (the second restore dropped 11-106 stale states per
+record and restored one at or before k). Control (`--ss-keep-stale`): the stale state restored forward differs from
+the run from 0 on 36 records; on HS12 that restore forward is refused (a HUD copy), which proves nothing and is not
+counted. 1 755 captures replaced a state held at their frame (rule 3).
+
+**Budget.** At 256 MB only HS12 (115 states kept, 20 dropped) and HS13 (121 kept, 10 dropped) thin, to a largest gap
+of 960 frames; the other 35 keep every state (largest gap one interval: 264, 480 or 528 frames). The gate replayed
+every store log (221 runs, 167 budget drops, 0 problems). `--budget 256 --witness` on HS12 and HS13, every kept state
+restored once: 252 played restores equal everywhere, 8 restores forward refused, 6 of 6 edits and 2 of 2 stale cases
+equal, 307 drops replayed without a problem. `--budget 20` on SR01: 14 of 38 states kept (largest gap 2 112 frames),
+26 played restores equal with the witness, edits 3/3, stale case and control as required, 291 drops replayed.
+
+**Intervals.** At 500 ms (SR01_1_14_457_264 155 states, SR01_1_15_797_240 158, SR06_1_36_163_132 200; first states
+at frames 142, 139 and 118) 545 played restores equal, 12 restored, 4 refused (SR06's restores forward, a Material);
+at 5 000 ms (15, 15, 20 states) 66 played equal, 6 restored, 2 refused (the same). Edits 9 of 9 and stale cases 3 of 3
+equal at each interval; the controls differ. The witness was off in these runs.
+
+**Render flavour.** With captures and the witness (no window), read only on 37/37 as for x64soft. The
+continuation gate with the witness on 8 records of 8 levels (SR01_1_14_457_264, HS12_9670_4_24_849,
+HS13_8484_4_17_833, SR03_1_46_066_240, HS04_6925_2_27_295_esc, SR06_1_36_163_132, SR08_1_59_626_264,
+SR11_2_00_382_132; 3 gate processes each): 656 restores, 617 played and equal everywhere, 24 restored, 15 refused
+(restores forward, the same objects as in x64soft), none lost or differing.
+
+**Pictures (G6).** The same 8 records with `--pictures` (960x720, Direct3D 11, a seeded list of frames per gate
+process): 617 played restores, all equal in records, events, end, every later state and 30 114 pictures, none
+differing (SR01 987, HS12 10 068, HS13 9 884, SR03 1 190, HS04_esc 3 594, SR06 1 413, SR08 647, SR11 2 331); 24
+restored, 15 refused forward. With the witness as well on SR03_1_46_066_240: 48 played restores equal, 1 190
+pictures. Controls on SR03_1_46_066_240: leaving out the render contexts' part (25c) gives 3 restores
+`picture_differs` (5 pictures) with everything else equal; leaving the material groups unbuilt gives 1 (the restore
+forward, 9 pictures); leaving out the render callbacks (25b) gives 43 `state_differs` and 31 differing pictures;
+leaving the vertex copies or the textures' video memory as they are shows no difference on that record.
+
+**Negative controls on SR01** (as step S1 ran them; each must fail and does): `--ss-omit tt_time` 44 differ;
+`--ss-omit entities` with the witness 24 differ, 14 lost, 8 not run; `--ss-corrupt` 40 differ, 1 lost, 4 not run;
+`--ss-omit cameras` with the witness 42 state_differs and 4 witness_differs, the witness naming "36015 (Target Camera
+InGameCam) section 0x0fc00000".
+
+**Rand generator.** 3 seeds x 10^6 draws equal to the UCRT's on x64soft and x86p2002; on Linux the first 8 draws after
+seed 1 equal the UCRT's known values.
+
+**Linux.** With the GCC builds (same ids): `--rand-selftest` passes; the continuation gate with the witness on
+SR01_1_14_457_264, SR11_2_00_382_132, HS12_9670_4_24_849, HS09_6170_2_04_662, HS01_4736_1_32_258 and
+SR03_1_36_884_264 (3 gate processes each): read only on 6/6, 434 restores, 404 played and equal, 18 restored, 12
+refused forward, every outcome equal to the Windows run's, restore for restore; G4 on the same 6 records: 18 of 18
+edits equal to their runs from 0 and changing the run, 6 of 6 stale cases, the control differing on 5 (HS12's
+restore forward refused), each edit's outcome equal to the Windows run's.
+
+**Cost** (one engine of this step at a time; other jobs were running on the machine). Capture, two runs each: SR01 11
+065 and 11 089 frames/s with savestates off, 9 013 and 9 592 with a state every 2 s, capture 7.6 / 7.7 ms mean, 9.5 /
+9.6 ms max; HS12 5 388 and 5 385 off, 4 721 and 4 720 on, capture 11.3 / 11.2 ms mean, 18.2 / 15.5 ms max; the trace
+hashes equal off and on. Restore and verify in one gate process per record, no witness: SR01 restore 7.4 ms median,
+11.2 ms max, verify 7.0 / 8.5 ms; HS12 restore 11.4 / 18.6 ms, verify 10.7 / 13.6 ms (peak private bytes of that HS12
+process 530 MB, 547 MB with the engine before the surfaces). Render flavour, picture gate, one process per record:
+SR01 restore 9.0 ms median, 17.5 ms max, the first picture after it drawn and read back in 6.8 / 36.5 ms (the same
+frames in the straight run 3.6 / 24.2 ms); HS12 restore 11.6 / 25.9 ms, first picture 3.6 / 11.7 ms (straight 4.8 /
+17.9 ms). (A first one-process x64soft gate of HS12 ended in `std::bad_alloc`; the figures are from its repeat.) The
+named collision surfaces' hashing is about a third of a capture: the same runs on the engine before them gave SR01 5.2
+/ 5.4 ms and HS12 7.4 / 7.6 ms per capture against 7.5 / 7.9 and 11.1 / 11.1 ms (about 7 % against 12 % of HS12's
+speed at a state every 2 s), and the per-engine baseline grows from 3.7-4.4 MB to 4.6-14.8 MB with the surfaces'
+shared bytes. Pictures without a restore are unchanged: SR01 frames 5000 and 15000 and HS04_6925_2_27_295 frames 12004
+and 30000 drawn by this render build and by step S1's are byte-equal, traces equal.
+
+**Not run or not exercised.** The core, the protocol (9) and everything after it. The render flavour's continuation
+and picture gates on the other 29 references, and the witness beside the pictures on records other than SR03; the
+render flavour's edited continuations; the sanitizer builds (ASan and UBSan in the Linux image; they ran on SR01, HS01
+and HS09 on the build before the named collision surfaces, with no finding in the host files or in patch 0009's code);
+`--ss-dump` was run once on SR01 (it writes the state, the names file and the collision surfaces' identities). Built
+but not triggered by any run: the initial-conditions refusal, the 2D hierarchy refusal and the 2D parent loss, the
+id-table growth during a restore, a named collision surface that changed under a body the restore leaves alive, a
+state without a surface's bytes, the refusals for a constant block's bytes, a dependency option, a mesh's structure
+and a material's render callback, and `BtsSkySet`. The store rule at a state every 20 ms (section 7's 105 000 drops
+are from the build before the named collision surfaces). The render flavour with captures on Linux. Paths no reference
+reaches (13) are not covered. 81 restores forward stay refused. A state taken between `LEVEL_START` + 4 and the
+camera's coming on is not exact (5.6: the sky); the first-state rule keeps states out of that window.
 
 ## Review points not taken
 

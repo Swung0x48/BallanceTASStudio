@@ -53,6 +53,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -160,11 +161,28 @@ uint8_t ball_type_of(const char *name) {
     return BTS_BALL_OTHER;
 }
 
+// A cell's value into `out` (n bytes) only when the cell holds exactly that many: CKDataArray::GetElementValue copies a
+// parameter cell's whole value, and a string cell's pointer, whatever the caller's buffer is. False (out untouched)
+// otherwise.
+bool cell_value(CKDataArray *a, int row, int col, void *out, size_t n) {
+    if (!a || row < 0 || col < 0 || row >= a->GetRowCount() || col >= a->GetColumnCount()) return false;
+    switch (a->GetColumnType(col)) {
+        case CKARRAYTYPE_INT:
+        case CKARRAYTYPE_FLOAT:
+        case CKARRAYTYPE_OBJECT: return n == sizeof(CKDWORD) && a->GetElementValue(row, col, out);
+        case CKARRAYTYPE_PARAMETER: {
+            auto *p = reinterpret_cast<CKParameter *>(*a->GetElement(row, col));
+            return p && p->GetDataSize() == static_cast<int>(n) && a->GetElementValue(row, col, out);
+        }
+        default: return false;
+    }
+}
+
 // An object cell: an object column holds the CK id, a parameter column a parameter whose value is the id.
 CKObject *object_cell(CKContext *ctx, CKDataArray *a, int row, int col) {
     if (a->GetColumnType(col) == CKARRAYTYPE_OBJECT) return a->GetElementObject(row, col);
     CK_ID id = 0;
-    return a->GetElementValue(row, col, &id) ? ctx->GetObject(id) : nullptr;
+    return cell_value(a, row, col, &id, sizeof(id)) ? ctx->GetObject(id) : nullptr;
 }
 
 bool starts_with(const char *s, const char *prefix) { return s && !std::strncmp(s, prefix, std::strlen(prefix)); }
@@ -330,6 +348,10 @@ private:
     std::vector<score_ball> score_balls_;
     int score_entities_ = -1;   // the 3D entity count they were found at
     bool level_started_ = false;   // LEVEL_START seen: no state is taken before it
+    // The camera navigation switched on after LEVEL_START: no state is taken before it either. Not in the host half:
+    // it is true at every state the rule takes and never goes back to false (only a test state of --ss-capture-at
+    // can be earlier; a restore of one leaves it true, which can move later states earlier, never the world).
+    bool camera_on_ = false;
     uint32_t rand_state_ = 1;      // the game's rand() state (studio_rand.h), per engine so a savestate can carry it
     double ss_interval_ = 0;
     int64_t ss_extra_frame_ = -1;   // a test's extra state, taken whatever the first-state rule says
@@ -349,7 +371,7 @@ CKObject *Host::cached(CK_ID &id, const char *name, CK_CLASSID cid) {
 int Host::cell(CK_ID &id, const char *name, int row, int col) {
     int value = 0;
     if (CKDataArray *a = array(id, name))
-        if (row < a->GetRowCount() && col < a->GetColumnCount()) a->GetElementValue(row, col, &value);
+        cell_value(a, row, col, &value, sizeof(value));
     return value;
 }
 
@@ -528,7 +550,12 @@ bool Host::load(const frame_scheme &s, std::string &error) {
         c.interval_ms = ss_interval_;
         c.witness = args_.ss_witness;
         c.corrupt = args_.ss_corrupt;
+        for (const std::string &item : split_list(args_.ss_keep_render))
+            c.options.keep_render |= item == "groups" ? bts_ss::ck_options::RENDER_GROUPS
+                                     : item == "vertices" ? bts_ss::ck_options::RENDER_VERTICES
+                                                          : bts_ss::ck_options::RENDER_TEXTURES;
         c.budget_bytes = static_cast<size_t>(args_.ss_budget_mb * 1024 * 1024);
+        c.test = args_.ss_test;
         for (const std::string &item : split_list(args_.ss_omit)) c.options.omit.push_back(bts_ss::ck_part_of(item));
         ss_ = std::make_unique<bts_ss::engine_states>(
             c, *engine_, engine_->physics(), &rand_state_,
@@ -719,7 +746,7 @@ bool Host::find_blocks(std::string &error) {
             CKParameterIn *in = sub->GetInputParameter(0);
             CKParameter *source = in ? in->GetDirectSource() : nullptr;
             int value = -1;
-            if (source) source->GetValue(&value);
+            if (source && source->GetDataSize() == static_cast<int>(sizeof(value))) source->GetValue(&value);
             if (message < 0 || value == message) found = sub;
         }
         return found;
@@ -820,7 +847,10 @@ void Host::apply(msg_code code) {
             ballnav_ = false;
             event(BTS_EV_BALLNAV, 0);
             break;
-        case M_CAMNAV_ON: event(BTS_EV_CAMNAV, 1); break;
+        case M_CAMNAV_ON:
+            if (level_started_) camera_on_ = true;
+            event(BTS_EV_CAMNAV, 1);
+            break;
         case M_CAMNAV_OFF: event(BTS_EV_CAMNAV, 0); break;
     }
 }
@@ -1002,8 +1032,10 @@ void Host::store_contact(bts_trace_contact &c, const VxVector &centre, CK3dEntit
 
 bool Host::savestate_point(std::string &error) {
 #ifndef BTS_PHYS2002_HOST
-    // No state after LevelFinish or a game over (the SR tail is not a frame), none before the level blob and the level
-    // start (the level's build has settled then).
+    // No state after LevelFinish or a game over (the SR tail is not a frame), none before the level blob, the level
+    // start and the camera navigation switched on after it: the level's start-up scripts still change the world for a
+    // few frames after the level start (level 1: the TrafoType attributes of the three balls three frames after it, the
+    // sky until ten frames after it), and the camera comes on after them.
     if (!ss_) return true;
     if (ss_->lost()) {   // a restore failed: nothing may play on from a world that was not fully restored
         error = "a savestate restore failed (" + ss_->lost_reason() + "); this engine can no longer be used";
@@ -1012,7 +1044,8 @@ bool Host::savestate_point(std::string &error) {
     if (finished() || game_over_) return true;
     error.clear();
     if (frame_ == ss_extra_frame_ && !ss_->capture_now(frame_, error)) return false;
-    return ss_->maybe_capture(frame_, game_time_, !level_.empty() && level_started_, error) || error.empty();
+    return ss_->maybe_capture(frame_, game_time_, !level_.empty() && level_started_ && camera_on_, error) ||
+           error.empty();
 #else
     (void)error;
     return true;
@@ -1235,9 +1268,9 @@ void Host::export_level() {
             int sector = 0;
             char type[128] = {};
             VxMatrix m;
-            ph->GetElementValue(r, 0, &sector);
+            cell_value(ph, r, 0, &sector, sizeof(sector));
             ph->GetElementStringValue(r, 1, type, sizeof(type));
-            ph->GetElementValue(r, 2, &m);
+            if (!cell_value(ph, r, 2, &m, sizeof(m))) Vx3DMatrixIdentity(m);
             auto *shape = CK3dEntity::Cast(object_cell(ctx_, ph, r, 3));
             uint32_t kind = BTS_OBJ_OTHER;
             if (!std::strcmp(type, "PS_Levelstart")) kind = BTS_OBJ_SPAWN;
@@ -1257,7 +1290,7 @@ void Host::export_level() {
     if (CKDataArray *cp = engine_->data_array("Checkpoints"))
         for (int r = 0; r < cp->GetRowCount(); ++r) {
             VxMatrix m;
-            cp->GetElementValue(r, 0, &m);
+            if (!cell_value(cp, r, 0, &m, sizeof(m))) Vx3DMatrixIdentity(m);
             CKObject *o = object_cell(ctx_, cp, r, 1);
             add_object(o && o->GetName() ? o->GetName() : "Checkpoint", BTS_OBJ_CHECKPOINT, r + 2, m,
                        CK3dEntity::Cast(o));
@@ -1265,7 +1298,7 @@ void Host::export_level() {
     if (CKDataArray *rp = engine_->data_array("ResetPoints"))
         for (int r = 0; r < rp->GetRowCount(); ++r) {
             VxMatrix m;
-            rp->GetElementValue(r, 0, &m);
+            if (!cell_value(rp, r, 0, &m, sizeof(m))) Vx3DMatrixIdentity(m);
             char name[32];
             std::snprintf(name, sizeof(name), "ResetPoint_%02d", r + 1);
             add_object(name, BTS_OBJ_RESET_POINT, r + 1, m, nullptr);
@@ -1435,6 +1468,14 @@ bool write_states_report(const std::filesystem::path &out, Host &host, const std
     json += ",\n \"captures_put_off\": " + std::to_string(ss.captures_put_off());
     json += ",\n \"dropped_for_budget\": [";
     for (size_t i = 0; i < ss.dropped().size(); ++i) json += (i ? "," : "") + std::to_string(ss.dropped()[i]);
+    json += "],\n \"budget_bytes\": " + std::to_string(ss.budget_bytes());
+    // the store's history (engine_states::store_log), so that its rules can be replayed by a reader
+    json += ",\n \"store_log\": [";
+    for (size_t i = 0; i < ss.store_log().size(); ++i) {
+        const auto &e = ss.store_log()[i];
+        json += std::string(i ? "," : "") + "[\"" + e.kind + "\"," + std::to_string(e.frame) + "," +
+                std::to_string(e.bytes) + "]";
+    }
     json += "]";
     {
         auto quote = [](const std::string &s) {
@@ -1506,6 +1547,127 @@ bool parse_indices(const std::string &list, size_t count, std::vector<size_t> &o
     return true;
 }
 
+// --ss-pictures: the pictures the straight run drew (the render build's --view-frames list), kept as RGB, and the
+// comparison of a continuation's pictures with them. A continuation from state s draws every listed frame from s on,
+// so it must give exactly the straight run's pictures of the frames >= s. The first differing pictures of a restore are
+// saved as PNG (restored, straight, and a mask: differing pixels red over the straight picture darkened).
+struct picture_check {
+    struct picture {
+        int width = 0, height = 0;
+        std::vector<unsigned char> rgb;
+        double ms = 0;   // drawing and read-back
+    };
+    std::map<int64_t, picture> straight;
+    bool comparing = false;
+    int64_t from = -1;
+    std::filesystem::path dir;   // OUT/pictures
+    int saved_files = 0;          // PNGs written by this process (bounded)
+    bool keep_equal = false;      // save the next equal pictures too (a sample for a human)
+    // this continuation
+    int compared = 0, differing = 0, missing = 0, kept = 0;
+    int64_t first_frame = -1, first_drawn = -1;
+    long long first_pixels = 0;
+    int first_level = 0, box[4] = {0, 0, 0, 0};
+    double first_ms = -1;
+    std::string files;
+
+    int expected(int64_t s) const {
+        int n = 0;
+        for (const auto &[f, p] : straight) n += f >= s;
+        return n;
+    }
+    void begin(int64_t s) {
+        comparing = true;
+        from = s;
+        compared = differing = missing = kept = 0;
+        first_frame = first_drawn = -1;
+        first_pixels = 0;
+        first_level = 0;
+        first_ms = -1;
+        files.clear();
+    }
+    bool save(const std::string &name, const picture &p, const std::vector<unsigned char> *mask_from = nullptr) {
+        if (!g_studio_pictures.save_png || saved_files >= 400) return false;
+        std::vector<unsigned char> rgba(static_cast<size_t>(p.width) * p.height * 4);
+        for (size_t i = 0, n = static_cast<size_t>(p.width) * p.height; i < n; ++i) {
+            const unsigned char *c = &p.rgb[3 * i];
+            if (mask_from) {   // the mask: red where the two pictures differ, the straight picture at a third elsewhere
+                const unsigned char *o = &(*mask_from)[3 * i];
+                const bool diff = c[0] != o[0] || c[1] != o[1] || c[2] != o[2];
+                rgba[4 * i] = diff ? 255 : static_cast<unsigned char>(o[0] / 3);
+                rgba[4 * i + 1] = diff ? 0 : static_cast<unsigned char>(o[1] / 3);
+                rgba[4 * i + 2] = diff ? 0 : static_cast<unsigned char>(o[2] / 3);
+            } else {
+                rgba[4 * i] = c[0], rgba[4 * i + 1] = c[1], rgba[4 * i + 2] = c[2];
+            }
+            rgba[4 * i + 3] = 255;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        if (!g_studio_pictures.save_png((dir / name).string(), p.width, p.height, rgba)) return false;
+        ++saved_files;
+        files += (files.empty() ? "" : " ") + name;
+        return true;
+    }
+    void take(int64_t frame, int width, int height, const std::vector<unsigned char> &rgba, double ms) {
+        picture p;
+        p.width = width, p.height = height, p.ms = ms;
+        p.rgb.resize(static_cast<size_t>(width) * height * 3);
+        for (size_t i = 0, n = static_cast<size_t>(width) * height; i < n; ++i)
+            p.rgb[3 * i] = rgba[4 * i], p.rgb[3 * i + 1] = rgba[4 * i + 1], p.rgb[3 * i + 2] = rgba[4 * i + 2];
+        if (!comparing) {
+            straight[frame] = std::move(p);
+            return;
+        }
+        if (first_drawn < 0) first_drawn = frame, first_ms = ms;
+        const std::string stem = "state_" + std::to_string(from) + "_frame_" + std::to_string(frame);
+        auto it = straight.find(frame);
+        if (it == straight.end() || frame < from) {   // the straight run drew no picture of this frame
+            ++missing, ++differing;
+            if (first_frame < 0) first_frame = frame;
+            return;
+        }
+        ++compared;
+        const picture &q = it->second;
+        if (q.width == p.width && q.height == p.height && q.rgb == p.rgb) {
+            if (keep_equal && kept < 3) {
+                ++kept;
+                save(stem + "_restored.png", p);
+                save(stem + "_straight.png", q);
+            }
+            return;
+        }
+        ++differing;
+        if (first_frame >= 0) return;
+        first_frame = frame;
+        if (q.width != p.width || q.height != p.height) {
+            first_pixels = -1;
+            return;
+        }
+        int x0 = p.width, y0 = p.height, x1 = -1, y1 = -1;
+        for (int y = 0; y < p.height; ++y)
+            for (int x = 0; x < p.width; ++x) {
+                const size_t i = (static_cast<size_t>(y) * p.width + x) * 3;
+                int level = 0;
+                for (int c = 0; c < 3; ++c) level = std::max(level, std::abs(int(p.rgb[i + c]) - int(q.rgb[i + c])));
+                if (!level) continue;
+                ++first_pixels;
+                first_level = std::max(first_level, level);
+                x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
+            }
+        box[0] = x0, box[1] = y0, box[2] = x1, box[3] = y1;
+        save(stem + "_restored.png", p);
+        save(stem + "_straight.png", q);
+        save(stem + "_mask.png", p, &q.rgb);
+    }
+};
+picture_check g_picture_check;
+
+bool picture_sink(int64_t frame, int width, int height, const std::vector<unsigned char> &rgba, double ms) {
+    g_picture_check.take(frame, width, height, rgba, ms);
+    return true;
+}
+
 // The rule a continuation must meet: restored at state s and played to the end, the run equals the straight run in
 // every record from s, every event and the end (DONE's fields, the SR tail). Each selected state once in a seeded
 // shuffled order (each restore comes from the end of the previous run, so every one after the first is chained), then
@@ -1553,6 +1715,10 @@ int savestate_gate(const studio_host_args &a, const std::filesystem::path &out, 
     // played and equal everywhere / restored and verified but not played (the first half of a forward restore) /
     // the continuation differs / it equals but a later state differs / both equal but the witness differs
     int passed = 0, restored = 0, differ = 0, state_differ = 0, witness_differ = 0, refused = 0, lost = 0, not_run = 0;
+    int picture_differ = 0;
+    const bool pictures = a.ss_pictures;
+    g_picture_check.dir = out / "pictures";
+    bool sample_saved = false;   // the first played restore's first equal pictures are saved as a sample
     for (size_t k = 0; k < plan.size(); ++k) {
         const step &st = plan[k];
         char line[4096];
@@ -1571,6 +1737,13 @@ int savestate_gate(const studio_host_args &a, const std::filesystem::path &out, 
         int64_t first_frame = -1, compared = 0;
         int first_byte = -1;
         std::string end_diff;
+        int pictures_expected = 0;
+        if (ri.ok && st.play && pictures) {
+            pictures_expected = g_picture_check.expected(ri.frame);
+            g_picture_check.begin(ri.frame);
+            g_picture_check.keep_equal = !sample_saved;
+            sample_saved = true;
+        }
         if (ri.ok && st.play) {
             int64_t first_bad = -1;
             const run_result rr = run(
@@ -1607,11 +1780,16 @@ int savestate_gate(const studio_host_args &a, const std::filesystem::path &out, 
             if (!rr.error.empty() && end_diff.empty()) end_diff = "error: " + rr.error;
             if (first_bad >= 0 || !end_diff.empty()) outcome = "differs";
         }
+        g_picture_check.comparing = false;
+        const picture_check &pc = g_picture_check;
+        const bool played = ri.ok && st.play && pictures;
         const int g2_compared = ss.compared() - compared_before, g2_differ = ss.differing() - differing_before;
         const int g2b_differ = ss.witness_differing() - witness_before + (ri.witness.empty() ? 0 : 1);
         if (g2_differ && (outcome == "pass" || outcome == "restored")) outcome = "state_differs";
         if (g2b_differ && (outcome == "pass" || outcome == "restored")) outcome = "witness_differs";
+        if (played && pc.differing && outcome == "pass") outcome = "picture_differs";
         if (outcome == "pass") ++passed;
+        else if (outcome == "picture_differs") ++picture_differ;
         else if (outcome == "restored") ++restored;
         else if (outcome == "differs") ++differ;
         else if (outcome == "state_differs") ++state_differ;
@@ -1631,16 +1809,29 @@ int savestate_gate(const studio_host_args &a, const std::filesystem::path &out, 
                       " \"end_difference\": \"%s\", \"states_compared\": %d, \"states_differing\": %d,"
                       " \"born\": %d, \"born_classes\": \"%s\", \"cells_made_again\": %d, \"bodies_destroyed\": %d,"
                       " \"bodies_revived\": %d, \"blocks_reset\": %d, \"springs_made\": %d,"
-                      " \"calculators_parsed\": %d, \"restore_ms\": %.3f,"
+                      " \"calculators_parsed\": %d, \"surfaces_dropped\": %d, \"surfaces_made\": %d,"
+                      " \"restore_ms\": %.3f,"
                       " \"verify_ms\": %.3f, \"state_difference\": \"%.300s\", \"witness_states_differing\": %d,"
                       " \"witness_difference\": \"%.700s\"}",
                       k ? "," : "", static_cast<long long>(st.frame), st.kind, outcome.c_str(), reason.c_str(),
                       static_cast<long long>(compared), static_cast<long long>(first_frame), first_byte,
                       end_diff.c_str(), g2_compared, g2_differ, ri.born, ri.born_classes.c_str(), ri.dead_cells,
                       ri.bodies_destroyed, ri.bodies_revived, ri.blocks_reset, ri.springs_made, ri.calculators_parsed,
-                      ri.ms, ri.verify_ms,
+                      ri.surfaces_dropped, ri.surfaces_made, ri.ms, ri.verify_ms,
                       state_difference.c_str(), g2b_differ, witness_difference.c_str());
         json += line;
+        if (played) {
+            std::snprintf(line, sizeof(line),
+                          ", \"pictures_expected\": %d, \"pictures_compared\": %d, \"pictures_differing\": %d,"
+                          " \"pictures_missing\": %d, \"first_differing_picture\": %lld, \"picture_pixels_differing\":"
+                          " %lld, \"picture_max_level\": %d, \"picture_box\": [%d, %d, %d, %d], \"first_picture\": %lld,"
+                          " \"first_picture_ms\": %.3f, \"straight_first_picture_ms\": %.3f, \"picture_files\": \"%.600s\"",
+                          pictures_expected, pc.compared, pc.differing, pc.missing, static_cast<long long>(pc.first_frame),
+                          pc.first_pixels, pc.first_level, pc.box[0], pc.box[1], pc.box[2], pc.box[3],
+                          static_cast<long long>(pc.first_drawn), pc.first_ms,
+                          pc.straight.count(pc.first_drawn) ? pc.straight.at(pc.first_drawn).ms : -1.0, pc.files.c_str());
+            json.insert(json.size() - 1, line);   // inside the entry's closing brace
+        }
         log("ss-gate: restore %zu/%zu %s state %lld: %s%s%s (%lld frames, restore %.2f ms, verify %.2f ms)", k + 1,
             plan.size(), st.kind, static_cast<long long>(ri.frame), outcome.c_str(), ri.reason.empty() ? "" : ": ",
             ri.reason.c_str(), static_cast<long long>(compared), ri.ms, ri.verify_ms);
@@ -1650,21 +1841,226 @@ int savestate_gate(const studio_host_args &a, const std::filesystem::path &out, 
         if (g2_differ) log("ss-gate:   %d of %d later states differ: %s", g2_differ, g2_compared,
                            ss.first_difference().c_str());
         if (g2b_differ) log("ss-gate:   witness differs (%d): %s", g2b_differ, witness_difference.c_str());
+        if (played)
+            log("ss-gate:   pictures: %d of %d compared, %d differ%s", pc.compared, pictures_expected, pc.differing,
+                pc.differing ? (", the first at frame " + std::to_string(pc.first_frame) + " (" +
+                                std::to_string(pc.first_pixels) + " pixels, up to " + std::to_string(pc.first_level) +
+                                " levels)").c_str()
+                             : "");
         if (ri.lost) log("ss-gate: the restore of state %lld failed and the engine is lost: %s; the remaining restores"
                          " are not run", static_cast<long long>(ri.frame), ri.reason.c_str());
     }
-    char tail[256];
+    char tail[512];
     std::snprintf(tail, sizeof(tail),
                   "\n ],\n \"summary\": {\"restores\": %zu, \"pass\": %d, \"restored\": %d, \"differs\": %d,"
-                  " \"state_differs\": %d, \"witness_differs\": %d, \"refused\": %d, \"lost\": %d, \"not_run\": %d}\n}\n",
-                  plan.size(), passed, restored, differ, state_differ, witness_differ, refused, lost, not_run);
+                  " \"state_differs\": %d, \"witness_differs\": %d, \"picture_differs\": %d, \"refused\": %d,"
+                  " \"lost\": %d, \"not_run\": %d, \"straight_pictures\": %zu}\n}\n",
+                  plan.size(), passed, restored, differ, state_differ, witness_differ, picture_differ, refused, lost,
+                  not_run, g_picture_check.straight.size());
     json += tail;
     log("ss-gate: %zu restores: %d played and equal, %d restored without playing, %d continuations differ, %d later"
-        " states differ, %d witnesses differ, %d refused, %d lost, %d not run", plan.size(), passed, restored, differ,
-        state_differ, witness_differ, refused, lost, not_run);
+        " states differ, %d witnesses differ, %d pictures differ, %d refused, %d lost, %d not run", plan.size(), passed,
+        restored, differ, state_differ, witness_differ, picture_differ, refused, lost, not_run);
     if (ss.lost()) log("ss-gate: error: this engine is lost after a failed restore (%s)", ss.lost_reason().c_str());
     const bool ok = write_file(out / "ss_gate.json", json.data(), json.size());
     return ok && passed + restored == static_cast<int>(plan.size()) ? 0 : 1;
+}
+
+// --ss-edit: the edited record, the first frame it changes and, for the stale-state sequence, its frames.
+struct edit_plan {
+    std::vector<bts_input_frame> frames;
+    int64_t from = -1;                  // the first changed frame k: frames [0, k) equal the record's
+    bool stale = false;                 // --ss-edit-stale A,P,Q[,T]
+    int64_t a = -1, p = -1, q = -1, t = -1;
+};
+
+// Reads --ss-edit RAW and checks it against the record. false with the reason: the run is refused before it starts.
+bool make_edit_plan(const studio_host_args &a, const std::vector<bts_input_frame> &original, edit_plan &plan,
+                    std::string &error) {
+    if (FILE *f = std::fopen(a.ss_edit.c_str(), "rb")) {
+        bts_input_frame in;
+        while (std::fread(&in, sizeof(in), 1, f) == 1) plan.frames.push_back(in);
+        std::fclose(f);
+    }
+    if (plan.frames.empty()) {
+        error = "--ss-edit: " + a.ss_edit + " holds no frames";
+        return false;
+    }
+    const auto same = [](const bts_input_frame &x, const bts_input_frame &y) {
+        return std::memcmp(&x, &y, sizeof(x)) == 0;
+    };
+    const int64_t common = static_cast<int64_t>(std::min(original.size(), plan.frames.size()));
+    int64_t first = 0;
+    while (first < common && same(original[static_cast<size_t>(first)], plan.frames[static_cast<size_t>(first)])) ++first;
+    plan.from = a.ss_edit_from >= 0 ? a.ss_edit_from : first;
+    if (plan.from > first) {
+        error = "--ss-edit-from " + std::to_string(plan.from) + ": the edited record already differs from the record at"
+                " frame " + std::to_string(first);
+        return false;
+    }
+    if (!a.ss_edit_stale.empty()) {
+        const std::vector<std::string> items = split_list(a.ss_edit_stale);
+        std::vector<int64_t> v;
+        for (const std::string &item : items) {
+            char *end = nullptr;
+            const long long x = std::strtoll(item.c_str(), &end, 10);
+            if (item.empty() || *end || x < 0) break;
+            v.push_back(x);
+        }
+        if (v.size() != items.size() || (v.size() != 3 && v.size() != 4)) {
+            error = "--ss-edit-stale: give A,P,Q or A,P,Q,T (frames)";
+            return false;
+        }
+        plan.stale = true;
+        plan.a = v[0], plan.p = v[1], plan.q = v[2], plan.t = v.size() == 4 ? v[3] : -1;
+        if (!(plan.a <= plan.p && plan.p < plan.from && plan.from < plan.q)) {
+            error = "--ss-edit-stale: the frames must keep A <= P < K < Q (K: the first changed frame, " +
+                    std::to_string(plan.from) + ")";
+            return false;
+        }
+    }
+    return true;
+}
+
+// The edited continuation, after the run of the record kept its states. The store's caller rules for stale states
+// are those a core follows: per engine the lowest first changed frame of every edit since its last restore
+// (`stale_from`, none: -1), and every restore drops the states after min(the restore's own edit, stale_from) before
+// choosing one (--ss-keep-stale, a test switch, drops none).
+//   plain:  restore the newest state at or before k (an edit at k), play the edited record to its end;
+//   stale:  restore the newest state at or before A (no edit), play the record to P, write the edit at k > P ahead of
+//           the playhead, play the edited record to Q > k, restore the newest state at or before T (no new edit; T by
+//           default the first state the store holds after Q, i.e. one taken on the record before the edit), play the
+//           edited record to its end.
+// On success records, host and `last` describe the edited run from frame 0. OUT/ss_edit.json lists every step.
+bool edited_continuation(const studio_host_args &a, Host &host, const std::vector<bts_input_frame> &original,
+                         const edit_plan &plan, std::vector<bts_trace_record> &records, run_result &last,
+                         std::string &json) {
+    bts_ss::engine_states &ss = *host.states();
+    const std::vector<bts_trace_record> record_run = records;   // the record's own run, from frame 0
+    const uint32_t flags = BTS_RUN_STOP_AT_FINISH | (a.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u);
+    auto frames_json = [](const std::vector<int64_t> &f) {
+        std::string out = "[";
+        for (size_t i = 0; i < f.size(); ++i) out += (i ? "," : "") + std::to_string(f[i]);
+        return out + "]";
+    };
+    auto quote = [](const std::string &text) {
+        std::string w;
+        for (char ch : text) w += (ch == '"' || ch == '\\') ? '\'' : ch;
+        return "\"" + w + "\"";
+    };
+    json = "{\n \"edit_from\": " + std::to_string(plan.from) + ",\n \"record_frames\": " +
+           std::to_string(original.size()) + ",\n \"edited_frames\": " + std::to_string(plan.frames.size()) +
+           ",\n \"stale_case\": " + (plan.stale ? "true" : "false") +
+           ",\n \"keep_stale\": " + (a.ss_keep_stale ? "true" : "false") +
+           ",\n \"states_after_record\": " + frames_json(ss.frames()) + ",\n \"steps\": [";
+    bool first_step = true;
+    auto step = [&](const std::string &body) {
+        json += std::string(first_step ? "" : ",") + "\n  {" + body + "}";
+        first_step = false;
+    };
+    int64_t stale_from = -1;   // none
+    auto lowest = [](int64_t x, int64_t y) { return x < 0 ? y : y < 0 ? x : std::min(x, y); };
+    std::string error;
+    auto restore = [&](int64_t frame_max, int64_t edit_at) {
+        const int64_t drop = a.ss_keep_stale ? -1 : lowest(edit_at, stale_from);
+        const bts_ss::restore_info ri = ss.restore(frame_max, drop);
+        stale_from = -1;   // the lowest changed frame since this restore: none yet
+        char line[512];
+        std::snprintf(line, sizeof(line),
+                      "\"step\": \"restore\", \"frame_max\": %lld, \"drop_after\": %lld, \"outcome\": \"%s\","
+                      " \"frame\": %lld, \"states_held\": %zu, \"restore_ms\": %.3f, \"verify_ms\": %.3f, ",
+                      static_cast<long long>(frame_max), static_cast<long long>(drop),
+                      ri.ok ? "ok" : ri.lost ? "lost" : "refused", static_cast<long long>(ri.frame), ri.states_held,
+                      ri.ms, ri.verify_ms);
+        char counts[512];
+        std::snprintf(counts, sizeof(counts),
+                      ", \"born\": %d, \"born_classes\": \"%s\", \"cells_made_again\": %d, \"bodies_destroyed\": %d,"
+                      " \"bodies_revived\": %d, \"blocks_reset\": %d, \"springs_made\": %d, \"calculators_parsed\": %d,"
+                      " \"surfaces_dropped\": %d, \"surfaces_made\": %d",
+                      ri.born, ri.born_classes.c_str(), ri.dead_cells, ri.bodies_destroyed, ri.bodies_revived,
+                      ri.blocks_reset, ri.springs_made, ri.calculators_parsed, ri.surfaces_dropped,
+                      ri.surfaces_made);
+        step(line + std::string("\"dropped\": ") + frames_json(ri.dropped) + ", \"reason\": " + quote(ri.reason) +
+             counts);
+        log("ss-edit: restore at or before %lld, states after %lld dropped (%zu): %s state %lld%s%s",
+            static_cast<long long>(frame_max), static_cast<long long>(drop), ri.dropped.size(),
+            ri.ok ? "restored" : ri.lost ? "LOST at" : "refused,", static_cast<long long>(ri.frame),
+            ri.reason.empty() ? "" : ": ", ri.reason.c_str());
+        if (!ri.ok) {
+            error = ri.lost ? "a savestate restore failed (" + ri.reason + "); this engine can no longer be used"
+                            : "the restore was refused: " + ri.reason;
+            return false;
+        }
+        // A state at or before the playhead: its records are the first s of those played. A state ahead of the
+        // playhead (a restore forward; here only a stale state with --ss-keep-stale) was taken by the record's own
+        // run, so the records up to it are that run's.
+        const size_t s = static_cast<size_t>(ri.frame);
+        if (s <= records.size()) {
+            records.resize(s);
+        } else if (s <= record_run.size()) {
+            records.insert(records.end(), record_run.begin() + static_cast<std::ptrdiff_t>(records.size()),
+                           record_run.begin() + static_cast<std::ptrdiff_t>(s));
+        } else {
+            error = "the restored state is past the records played";
+            return false;
+        }
+        return true;
+    };
+    auto play = [&](const std::vector<bts_input_frame> &input, const char *which, int64_t end_frame) {
+        const int64_t from = host.frames();
+        last = run(
+            host, flags, end_frame, kDefaultSrTail,
+            [&](int64_t f, bts_input_frame &in) {
+                if (f >= static_cast<int64_t>(input.size())) return 0;
+                in = input[static_cast<size_t>(f)];
+                return 1;
+            },
+            [&](const bts_trace_record &rec) {
+                if (rec.frame != static_cast<int64_t>(records.size())) return false;
+                records.push_back(rec);
+                return true;
+            });
+        char line[256];
+        std::snprintf(line, sizeof(line), "\"step\": \"play\", \"input\": \"%s\", \"from\": %lld, \"to\": %lld,"
+                      " \"end_reason\": %d, ", which, static_cast<long long>(from),
+                      static_cast<long long>(host.frames()), last.end_reason);
+        step(line + std::string("\"error\": ") + quote(last.error));
+        log("ss-edit: played the %s record from frame %lld to %lld (end %d)", which, static_cast<long long>(from),
+            static_cast<long long>(host.frames()), last.end_reason);
+        if (last.end_reason == BTS_END_ERROR) {
+            error = last.error;
+            return false;
+        }
+        return true;
+    };
+    bool ok;
+    if (!plan.stale) {
+        ok = restore(plan.from, plan.from) && play(plan.frames, "edited", -1);
+    } else {
+        ok = restore(plan.a, -1) && play(original, "record", plan.p);
+        if (ok) {   // the edit is written ahead of the playhead: the engine is not told, its caller's stale_from is
+            stale_from = lowest(stale_from, plan.from);
+            step("\"step\": \"edit_ahead\", \"frame\": " + std::to_string(plan.from) + ", \"playhead\": " +
+                 std::to_string(host.frames()));
+            ok = play(plan.frames, "edited", plan.q);
+        }
+        if (ok) {
+            int64_t t = plan.t;
+            if (t < 0) {
+                t = static_cast<int64_t>(plan.frames.size());
+                for (int64_t f : ss.frames())
+                    if (f > plan.q) {
+                        t = f;
+                        break;
+                    }
+            }
+            ok = restore(t, -1) && play(plan.frames, "edited", -1);
+        }
+    }
+    json += "\n ],\n \"states_after\": " + frames_json(ss.frames()) + ",\n \"ok\": " + (ok ? "true" : "false") +
+            ",\n \"error\": " + quote(error) + "\n}\n";
+    if (!ok) log("ss-edit: error: %s", error.c_str());
+    return ok;
 }
 #endif
 
@@ -1711,6 +2107,16 @@ int run_batch(const studio_host_args &a) {
         log("--batch needs --tas RAW (frames), --level N and --out DIR");
         return 2;
     }
+#ifndef BTS_PHYS2002_HOST
+    edit_plan edit;
+    if (!a.ss_edit.empty()) {
+        std::string why;
+        if (!make_edit_plan(a, frames, edit, why)) {
+            log("%s", why.c_str());
+            return 2;
+        }
+    }
+#endif
     // Absolute before the load: the engine changes into <root>/Bin.
     const std::filesystem::path out = std::filesystem::absolute(a.out_dir);
     const std::string trace_text = a.trace_text.empty() ? "" : std::filesystem::absolute(a.trace_text).string();
@@ -1723,6 +2129,10 @@ int run_batch(const studio_host_args &a) {
         return 1;
     }
     std::vector<double> capture_ms;   // per state taken by the straight run
+    [[maybe_unused]] int64_t counted_frame = -1;
+#ifndef BTS_PHYS2002_HOST
+    if (a.ss_pictures) g_studio_pictures.sink = picture_sink;   // the straight run's pictures are kept in memory
+#endif
     FILE *text = trace_text.empty() ? nullptr : std::fopen(trace_text.c_str(), "w");
     std::vector<bts_trace_record> records;
     records.reserve(frames.size());
@@ -1738,9 +2148,11 @@ int run_batch(const studio_host_args &a) {
         [&](const bts_trace_record &rec) {
             records.push_back(rec);
 #ifndef BTS_PHYS2002_HOST
-            if (host.states() && host.states()->last_capture().frame == rec.frame &&
-                capture_ms.size() < host.states()->frames().size())
+            // one entry per kept capture (a budget may since have dropped the state)
+            if (host.states() && host.states()->last_capture().frame == rec.frame && counted_frame != rec.frame) {
                 capture_ms.push_back(host.states()->last_capture().ms);
+                counted_frame = rec.frame;
+            }
 #endif
             if (text && (rec.flags & BTS_TF_BALL)) {   // SimTool --tas-trace's line, from the record
                 std::fprintf(text, "%lld %s", static_cast<long long>(rec.frame + 1), host.ball_name().c_str());
@@ -1749,57 +2161,99 @@ int run_batch(const studio_host_args &a) {
             }
             return true;
         });
-    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (text) std::fclose(text);
-    trace_file_header th{{'B', 'T', 'S', 'T', 'R', 'A', 'C', 'E'}, 1, BTS_TRACE_RECORD_VERSION,
-                         sizeof(bts_trace_record), 0, records.size()};
-    std::vector<uint8_t> trace(sizeof(th) + records.size() * sizeof(bts_trace_record));
-    std::memcpy(trace.data(), &th, sizeof(th));
-    if (!records.empty()) std::memcpy(trace.data() + sizeof(th), records.data(), records.size() * sizeof(bts_trace_record));
-    bool ok = write_file(out / "trace.bin", trace.data(), trace.size());
-    ok &= write_file(out / "events.bin", host.events().data(), host.events().size());
-    ok &= write_file(out / "level.bin", host.level_blob().data(), host.level_blob().size());
-    bts_msg_done d;
-    fill_done(d, host, 0, r);
-    std::string err;
-    for (const char *c = d.error; *c; ++c) err += (*c == '"' || *c == '\\') ? ' ' : *c;
-    auto tf = [](bool b) { return b ? "true" : "false"; };
-    char json[1536];
-    std::snprintf(json, sizeof(json),
-                  "{\n \"run_id\": %u,\n \"end_reason\": %d,\n \"frames_played\": %lld,\n \"finish_frame\": %lld,\n"
-                  " \"sr_ms\": %.17g,\n \"trace_hash\": \"%016llx\",\n \"error\": \"%s\",\n \"sr_at_finish\": %.17g,\n"
-                  " \"sr_tail_frames\": %d,\n \"boot_seconds\": %.3f,\n \"run_seconds\": %.3f,\n \"frames_per_second\": %.1f,\n"
-                  " \"physics\": \"%s\",\n \"physics_sha256\": \"%s\",\n"
-                  " \"quirks\": {\"legacy_edit\": %s, \"reset_precision\": %s, \"orig_random\": %s, \"extra_x87\": %s,"
-                  " \"default_mat\": %s, \"screen_modes\": %d},\n"
-                  " \"screen_mode_rows\": %d,\n \"default_mat_present\": %s\n}\n",
-                  d.run_id, d.end_reason, static_cast<long long>(d.frames_played),
-                  static_cast<long long>(d.finish_frame), d.sr_ms, static_cast<unsigned long long>(d.trace_hash),
-                  err.c_str(), r.sr_at_finish, r.tail_frames, host.boot_seconds(), secs,
-                  secs > 0 ? static_cast<double>(d.frames_played) / secs : 0.0, use_2002(a) ? "2002" : "source",
-                  physics_sha256(a).c_str(), tf(a.legacy), tf(a.reset_precision), tf(a.orig_random), tf(a.extra_x87),
-                  tf(a.default_mat), a.screen_modes, host.screen_mode_rows(), tf(host.default_mat_present()));
-    ok &= write_file(out / "done.json", json, std::strlen(json));
-    log("end %d at frame %lld, finish %lld, SR %.17g, %.0f frames/s", d.end_reason,
-        static_cast<long long>(d.frames_played), static_cast<long long>(d.finish_frame), d.sr_ms,
-        secs > 0 ? static_cast<double>(d.frames_played) / secs : 0.0);
-    if (!ok) log("cannot write the outputs in %s", a.out_dir.c_str());
+    // trace.bin, events.bin, level.bin and done.json of the run that ended with rr (from frame 0), into dir
+    auto write_outputs = [&](const std::filesystem::path &dir, const run_result &rr, double run_secs) {
+        std::filesystem::create_directories(dir);
+        trace_file_header th{{'B', 'T', 'S', 'T', 'R', 'A', 'C', 'E'}, 1, BTS_TRACE_RECORD_VERSION,
+                             sizeof(bts_trace_record), 0, records.size()};
+        std::vector<uint8_t> trace(sizeof(th) + records.size() * sizeof(bts_trace_record));
+        std::memcpy(trace.data(), &th, sizeof(th));
+        if (!records.empty())
+            std::memcpy(trace.data() + sizeof(th), records.data(), records.size() * sizeof(bts_trace_record));
+        bool written = write_file(dir / "trace.bin", trace.data(), trace.size());
+        written &= write_file(dir / "events.bin", host.events().data(), host.events().size());
+        written &= write_file(dir / "level.bin", host.level_blob().data(), host.level_blob().size());
+        bts_msg_done d;
+        fill_done(d, host, 0, rr);
+        std::string err;
+        for (const char *c = d.error; *c; ++c) err += (*c == '"' || *c == '\\') ? ' ' : *c;
+        auto tf = [](bool b) { return b ? "true" : "false"; };
+        char json[1536];
+        std::snprintf(json, sizeof(json),
+                      "{\n \"run_id\": %u,\n \"end_reason\": %d,\n \"frames_played\": %lld,\n \"finish_frame\": %lld,\n"
+                      " \"sr_ms\": %.17g,\n \"trace_hash\": \"%016llx\",\n \"error\": \"%s\",\n \"sr_at_finish\": %.17g,\n"
+                      " \"sr_tail_frames\": %d,\n \"boot_seconds\": %.3f,\n \"run_seconds\": %.3f,\n \"frames_per_second\": %.1f,\n"
+                      " \"physics\": \"%s\",\n \"physics_sha256\": \"%s\",\n"
+                      " \"quirks\": {\"legacy_edit\": %s, \"reset_precision\": %s, \"orig_random\": %s, \"extra_x87\": %s,"
+                      " \"default_mat\": %s, \"screen_modes\": %d},\n"
+                      " \"screen_mode_rows\": %d,\n \"default_mat_present\": %s\n}\n",
+                      d.run_id, d.end_reason, static_cast<long long>(d.frames_played),
+                      static_cast<long long>(d.finish_frame), d.sr_ms, static_cast<unsigned long long>(d.trace_hash),
+                      err.c_str(), rr.sr_at_finish, rr.tail_frames, host.boot_seconds(), run_secs,
+                      run_secs > 0 ? static_cast<double>(d.frames_played) / run_secs : 0.0, use_2002(a) ? "2002" : "source",
+                      physics_sha256(a).c_str(), tf(a.legacy), tf(a.reset_precision), tf(a.orig_random), tf(a.extra_x87),
+                      tf(a.default_mat), a.screen_modes, host.screen_mode_rows(), tf(host.default_mat_present()));
+        written &= write_file(dir / "done.json", json, std::strlen(json));
+        log("end %d at frame %lld, finish %lld, SR %.17g, %.0f frames/s", d.end_reason,
+            static_cast<long long>(d.frames_played), static_cast<long long>(d.finish_frame), d.sr_ms,
+            run_secs > 0 ? static_cast<double>(d.frames_played) / run_secs : 0.0);
+        if (!written) log("cannot write the outputs in %s", dir.string().c_str());
+        return written;
+    };
+    bool ok = true;
+    run_result end = r;   // the run OUT/'s outputs describe
 #ifndef BTS_PHYS2002_HOST
-    if (host.states() && r.end_reason != BTS_END_ERROR) {
+    bts_msg_done straight_done;
+    fill_done(straight_done, host, 0, r);
+    if (!a.ss_edit.empty() && r.end_reason != BTS_END_ERROR) {
+        // The record's own run goes to OUT/record/, the edited run's to OUT/.
+        ok &= write_outputs(out / "record", r, secs);
+        std::string edit_json;
+        const auto t1 = std::chrono::steady_clock::now();
+        if (!edited_continuation(a, host, frames, edit, records, end, edit_json)) {
+            end.end_reason = BTS_END_ERROR;
+            ok = false;
+        }
+        secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+        ok &= write_file(out / "ss_edit.json", edit_json.data(), edit_json.size());
+    }
+#endif
+    // A failed continuation writes no edited outputs: nothing may pass for the edited run's.
+    if (end.end_reason != BTS_END_ERROR || a.ss_edit.empty()) ok &= write_outputs(out, end, secs);
+#ifndef BTS_PHYS2002_HOST
+    if (host.states() && end.end_reason != BTS_END_ERROR) {
         ok &= write_states_report(out, host, capture_ms, secs);
         if (a.ss_dump >= 0) {
-            const std::string text = host.states()->dump(a.ss_dump);
-            if (text.empty()) {
+            const std::string dump = host.states()->dump(a.ss_dump);
+            if (dump.empty()) {
                 log("--ss-dump: no state is kept at frame %lld", static_cast<long long>(a.ss_dump));
                 ok = false;
             } else {
-                ok &= write_file(out / ("ss_dump_" + std::to_string(a.ss_dump) + ".txt"), text.data(), text.size());
+                ok &= write_file(out / ("ss_dump_" + std::to_string(a.ss_dump) + ".txt"), dump.data(), dump.size());
+                // the dump names objects by id only: their class and name, as the world holds them at the run's end
+                std::string names;
+                CKContext *ctx = host.context();
+                const XObjectPointerArray &all = ctx->GetObjectListByType(CKCID_OBJECT, TRUE);
+                for (int i = 0; i < all.Size(); ++i) {
+                    CKObject *o = all[i];
+                    const char *cls = CKClassIDToString(o->GetClassID());
+                    names += std::to_string(o->GetID()) + " " + (cls ? cls : "?") + " " +
+                             (o->GetName() ? o->GetName() : "") + "\n";
+                }
+                CKAttributeManager *am = ctx->GetAttributeManager();
+                for (int t = 0; t < am->GetAttributeCount(); ++t) {
+                    const char *n = am->GetAttributeNameByType(t);
+                    names += "attribute " + std::to_string(t) + " " + (n ? n : "") + "\n";
+                }
+                ok &= write_file(out / ("ss_dump_" + std::to_string(a.ss_dump) + "_names.txt"), names.data(), names.size());
             }
         }
-        if (a.ss_gate) ok &= savestate_gate(a, out, host, frames, records, d, r) == 0;
+        if (a.ss_gate) ok &= savestate_gate(a, out, host, frames, records, straight_done, r) == 0;
     }
 #endif
-    return ok && r.end_reason != BTS_END_ERROR ? 0 : 1;
+    return ok && end.end_reason != BTS_END_ERROR ? 0 : 1;
 }
 
 // ------------------------------------------------------------------------------------------------- IPC
@@ -2025,6 +2479,8 @@ int run_ipc(const studio_host_args &a) {
 }
 }  // namespace
 
+studio_pictures g_studio_pictures;
+
 std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_args &host) {
     std::vector<char *> rest{argv[0]};
     for (int i = 2; i < argc; ++i) {
@@ -2047,8 +2503,15 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--ss-witness") host.ss_witness = true;
         else if (arg == "--ss-omit" && has_value) host.ss_omit = argv[++i];
         else if (arg == "--ss-corrupt") host.ss_corrupt = true;
+        else if (arg == "--ss-pictures") host.ss_pictures = true;
+        else if (arg == "--ss-keep-render" && has_value) host.ss_keep_render = argv[++i];
         else if (arg == "--savestate-budget" && has_value) host.ss_budget_mb = std::atof(argv[++i]);
         else if (arg == "--ss-dump" && has_value) host.ss_dump = std::atoll(argv[++i]);
+        else if (arg == "--ss-test" && has_value) host.ss_test = argv[++i];
+        else if (arg == "--ss-edit" && has_value) host.ss_edit = argv[++i];
+        else if (arg == "--ss-edit-from" && has_value) host.ss_edit_from = std::atoll(argv[++i]);
+        else if (arg == "--ss-edit-stale" && has_value) host.ss_edit_stale = argv[++i];
+        else if (arg == "--ss-keep-stale") host.ss_keep_stale = true;
         else if (arg == "--rand-selftest") host.rand_selftest = true;
         else rest.push_back(argv[i]);
     }
@@ -2068,18 +2531,32 @@ int studio_host_main(const studio_host_args &args) {
     int rc = 2;
     const bool ss_asked = host.savestate_ms != 0 || host.ss_gate || !host.ss_states.empty() || host.ss_capture_at >= 0 ||
                           host.ss_witness || !host.ss_omit.empty() || host.ss_corrupt || host.ss_budget_mb != 0 ||
-                          host.ss_dump >= 0;
-    std::string bad_part;
+                          host.ss_dump >= 0 || !host.ss_test.empty() || !host.ss_edit.empty() || host.ss_edit_from >= 0 ||
+                          !host.ss_edit_stale.empty() || host.ss_keep_stale || host.ss_pictures ||
+                          !host.ss_keep_render.empty();
+    const bool edit_args = host.ss_edit_from >= 0 || !host.ss_edit_stale.empty() || host.ss_keep_stale;
+    std::string bad_part, bad_test, bad_render;
 #ifndef BTS_PHYS2002_HOST
     for (const std::string &item : split_list(host.ss_omit))
         if (!bts_ss::ck_part_omittable(bts_ss::ck_part_of(item))) bad_part = item;
+    bts_ss::test_spec_ok(host.ss_test, bad_test);
 #endif
+    for (const std::string &item : split_list(host.ss_keep_render))
+        if (item != "groups" && item != "vertices" && item != "textures") bad_render = item;
     if (host.rand_selftest) rc = rand_selftest();
     else if (!bad_part.empty()) log("--ss-omit: %s is not a part a restore can leave out", bad_part.c_str());
+    else if (!bad_test.empty()) log("--ss-test: %s", bad_test.c_str());
+    else if (!bad_render.empty()) log("--ss-keep-render: %s is not groups, vertices or textures", bad_render.c_str());
     else if (ss_asked && !kHasSavestates) log("--savestates: this build keeps no savestates");
     else if (ss_asked && !host.batch) log("--savestates and --ss-* are batch options");
     else if (ss_asked && !(host.savestate_ms > 0)) log("the savestate options need --savestates MS (MS > 0)");
+    else if (host.ss_pictures && !host.ss_gate) log("--ss-pictures is an option of --ss-gate");
+    else if (host.ss_pictures && !g_studio_pictures.available)
+        log("--ss-pictures needs the render build drawing a picture list (--render WxH --view-frames LIST)");
     else if (host.ss_budget_mb < 0) log("--savestate-budget is a number of megabytes (0: no bound)");
+    else if (edit_args && host.ss_edit.empty()) log("--ss-edit-from, --ss-edit-stale and --ss-keep-stale need --ss-edit RAW");
+    else if (!host.ss_edit.empty() && (host.ss_gate || !host.trace_text.empty()))
+        log("--ss-edit runs alone: not with --ss-gate or --trace-text");
     else if (ss_asked && use_2002(host)) log("--savestates: the 2002 physics keeps no savestates");
     else if (host.root.empty()) log("--root GAME is required");
     else if (!host.physics.empty() && host.physics != "source" && (host.physics != "2002" || !kHas2002))

@@ -5,7 +5,8 @@
 // the camera's target, never reads the turn). The boot and hidden ticks are not drawn.
 //
 //   --view-shm NAME          the view block the core created (IPC mode)
-//   --view-frames LIST       batch mode: draw only these frames and save them as DIR/frame_<i>.png
+//   --view-frames LIST       batch mode: draw only these frames and save them as DIR/frame_<i>.png (with the host's
+//                            --ss-pictures the savestate gate takes them instead and compares them, studio_host.h)
 //   --view-dir DIR           where those go (default: the working directory at start-up)
 //   --view-draw-every N      batch mode, a diagnostic: also draw (without reading back) every N-th frame
 //
@@ -195,8 +196,12 @@ void after_tick(headless_engine &engine) {
             const double ms = std::chrono::duration<double, std::milli>(clock_type::now() - t0).count();
             if (g_view) {
                 publish(frame, BTS_VIEW_PIC_EXACT, w, h, rgba, ms);
+            } else if (g_studio_pictures.sink && g_studio_pictures.sink(frame, w, h, rgba, ms)) {
+                // taken by the host (the savestate gate's picture comparison)
             } else {
                 const std::string path = (o.dir / ("frame_" + std::to_string(frame) + ".png")).string();
+                std::error_code ec;
+                std::filesystem::create_directories(o.dir, ec);
                 const bool ok = shared::save_png(path, w, h, rgba);
                 std::fprintf(stderr, "render: view: frame %lld in %.2f ms, %s %s\n", frame, ms,
                              ok ? "saved" : "COULD NOT SAVE", path.c_str());
@@ -241,6 +246,10 @@ bool studio_view_take_options(std::vector<char *> &args) {
 void studio_view_install(int frame0_tick) {
     if (o.shm.empty() && o.frames.empty() && o.draw_every <= 0) return;
     g_frame0 = frame0_tick;
+    if (o.shm.empty() && !o.frames.empty()) {   // batch pictures: the host's savestate gate may take them
+        g_studio_pictures.available = true;
+        g_studio_pictures.save_png = shared::save_png;
+    }
     if (!o.shm.empty()) {
         std::string error;
         uint8_t *block = studio_ipc::map_shared(o.shm, error);

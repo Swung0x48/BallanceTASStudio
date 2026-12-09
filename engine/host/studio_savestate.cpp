@@ -9,6 +9,8 @@
 #include "CKAll.h"
 #include "CKIpionManager.h"
 #include "ivu_x87.hxx"
+#include "ivp_compact_surface.hxx"
+#include "ivp_surman_polygon.hxx"
 
 #include <physics/physics_direct.hpp>
 #include <physics/physics_savestate.hpp>
@@ -22,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <iterator>
 
@@ -98,6 +101,11 @@ struct state {
     std::vector<std::pair<uint32_t, BtsContactImage>> contacts;          // continuous-contact blocks
     std::vector<std::pair<uint32_t, BtsSpringImage>> springs;            // spring blocks
     std::vector<BtsContactRecord> contact_records;
+    // The physics' named collision surfaces (CKIpionManager's cache, keyed by a Physicalize's surface name) present at
+    // the state, by name: the FNV-1a of the compact surface's bytes (1: no compact surface). Sorted. Beside them the
+    // bytes, shared between states (a restore builds a surface the cache has lost or replaced again from them).
+    std::vector<std::pair<std::string, uint64_t>> surfaces;
+    std::vector<std::shared_ptr<const bytes>> surface_bytes;
     bmmo_physics_globals globals{};
     IVP_X87_Control x87{};
     uint32_t rand_state = 0;
@@ -110,6 +118,7 @@ struct state {
         return queue.size() * sizeof(bmmo_physics_callback) + listeners.size() * sizeof(listeners[0]) +
                contacts.size() * sizeof(contacts[0]) + springs.size() * sizeof(springs[0]) + contact_records.size() * sizeof(BtsContactRecord) + forces.size() * sizeof(forces[0]) +
                joints.size() * sizeof(joints[0]) + handle_blocks.size() * 16 + lifetimes.size() * 40 + sizeof(globals) + 32 +
+               surfaces.size() * 48 +
                [&] { size_t n = 0; for (auto &b : bodies) n += b.size() + 1; return n; }();
     }
 };
@@ -125,6 +134,43 @@ bool same_spring(const BtsSpringImage &a, const BtsSpringImage &b) { return !std
 
 double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// A named collision surface's identity: the FNV-1a of its compact surface's bytes (the compact surface holds offsets,
+// no pointers: IVP_Compact_Surface, byte_size), 1 when the cache owns no compact surface for it, 0 when the cache has
+// no surface of that name. A Physicalize finds its surface by name first (CKIpionManager::Physicalize, the name cache)
+// and builds it only on a miss, from the entity's scale as it stands then (PhysicsScaleFromMatrix of its local matrix):
+// a surface built at another frame can differ in the last bits of every vertex.
+uint64_t surface_identity(CKIpionManager *phys, const std::string &name, const IVP_Compact_Surface **compact = nullptr) {
+    if (compact) *compact = nullptr;
+    IVP_SurfaceManager *surman = phys ? phys->GetCollisionSurface(name.c_str()) : nullptr;
+    if (!surman) return 0;
+    for (int i = 0; i < phys->m_CollisionSurfaceOwners.len(); ++i) {
+        const PhysicsCollisionSurface *o = phys->m_CollisionSurfaceOwners.element_at(i);
+        if (!o || o->m_SurfaceManager != surman || !o->m_CompactSurface) continue;
+        const auto *b = reinterpret_cast<const uint8_t *>(o->m_CompactSurface);
+        const int n = o->m_CompactSurface->get_size();
+        uint64_t h = 1469598103934665603ull;
+        for (int k = 0; k < n; ++k) h = (h ^ b[k]) * 1099511628211ull;
+        if (compact) *compact = o->m_CompactSurface;
+        return h > 1 ? h : 2;
+    }
+    return 1;
+}
+
+// The bytes of a compact surface, shared by every state that holds the same surface (a level's surfaces rarely change,
+// so the states keep one copy each).
+std::shared_ptr<const bytes> surface_bytes(std::unordered_map<uint64_t, std::weak_ptr<const bytes>> &pool, uint64_t id,
+                                           const IVP_Compact_Surface *compact) {
+    const auto *b = reinterpret_cast<const uint8_t *>(compact);
+    const size_t n = static_cast<size_t>(compact->get_size());
+    auto it = pool.find(id);
+    if (it != pool.end())
+        if (auto kept = it->second.lock())
+            if (kept->size() == n && !std::memcmp(kept->data(), b, n)) return kept;
+    auto made = std::make_shared<const bytes>(b, b + n);
+    pool[id] = made;
+    return made;
 }
 
 // The object a block's input names, or null when that input is not an object's. (CKBehavior::GetInputParameterObject
@@ -161,12 +207,85 @@ std::vector<std::pair<uint32_t, uintptr_t>> handle_blocks(CKContext *ctx) {
 }
 
 template <class T> bool same_pod(const T &a, const T &b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+
+// One item of a test-switch list: globals@F=K/T, omit-globals or tamper. False when malformed.
+bool parse_test_item(const std::string &item, int64_t &frame, double &scale, double &factor, std::string &kind) {
+    kind.clear();
+    if (item == "omit-globals" || item == "tamper") {
+        kind = item;
+        return true;
+    }
+    long long f = 0;
+    double k = 0, t = 0;
+    int used = 0;
+    if (std::sscanf(item.c_str(), "globals@%lld=%lf/%lf%n", &f, &k, &t, &used) == 3 &&
+        used == static_cast<int>(item.size()) && f >= 0 && std::isfinite(k) && std::isfinite(t)) {
+        kind = "globals", frame = f, scale = k, factor = t;
+        return true;
+    }
+    return false;
+}
+
+std::vector<std::string> split_items(const std::string &spec) {
+    std::vector<std::string> out;
+    size_t at = 0;
+    while (at <= spec.size()) {
+        const size_t end = std::min(spec.find(';', at), spec.size());
+        if (end > at) out.push_back(spec.substr(at, end - at));
+        at = end + 1;
+    }
+    return out;
+}
+
+// Prototypes that read or write a scene's initial conditions (the engine's callers of GetObjectInitialValue and
+// SetObjectInitialValue among the building blocks).
+const char *const kIcBlocks[] = {"Restore IC", "Set IC", "TT Restore IC", "TT Save IC", "TT Restore Dynamic IC",
+                                 "Gauge", "Bend", "Sine Deform", "Texture Displace", "Noise", "Stretch", "Taper",
+                                 "Twist", "Vertex Translate"};
 }  // namespace
+
+bool test_spec_ok(const std::string &spec, std::string &why) {
+    for (const std::string &item : split_items(spec)) {
+        int64_t f;
+        double k, t;
+        std::string kind;
+        if (!parse_test_item(item, f, k, t, kind)) {
+            why = "\"" + item + "\" is not globals@FRAME=GRAVITY_SCALE/TIME_FACTOR, omit-globals or tamper";
+            return false;
+        }
+    }
+    return true;
+}
 
 engine_states::engine_states(const config &c, bmmo::sim::headless_engine &engine, CKIpionManager *physics,
                              uint32_t *rand_state, host_half host)
     : config_(c), engine_(engine), ctx_(engine.context()), phys_(physics), rand_state_(rand_state),
-      host_(std::move(host)), births_(new std::vector<birth>), next_mark_(c.interval_ms) {}
+      host_(std::move(host)), births_(new std::vector<birth>), next_mark_(c.interval_ms) {
+    for (const std::string &item : split_items(c.test)) {
+        globals_change g{};
+        std::string kind;
+        if (!parse_test_item(item, g.frame, g.gravity_scale, g.factor, kind)) continue;   // refused by the host
+        if (kind == "globals") globals_changes_.push_back(g);
+        omit_globals_ |= kind == "omit-globals";
+        tamper_ |= kind == "tamper";
+    }
+}
+
+void engine_states::test_hooks(int64_t frame) {
+    for (const globals_change &g : globals_changes_) {
+        if (g.frame != frame) continue;
+        bmmo_physics_globals now{};
+        std::string e;
+        if (!bmmo::physics::get_physics_globals(phys_, now, e)) continue;
+        for (double &x : now.gravity) x *= g.gravity_scale;
+        if (g.factor >= 0) now.time_factor = static_cast<float>(g.factor);
+        const bool ok = bmmo::physics::set_physics_globals(phys_, now, e);
+        std::printf("savestate test: before frame %lld the physics globals set to gravity (%g, %g, %g), time factor %g%s%s\n",
+                    static_cast<long long>(frame), now.gravity[0], now.gravity[1], now.gravity[2],
+                    static_cast<double>(now.time_factor), ok ? "" : ": failed, ", ok ? "" : e.c_str());
+        std::fflush(stdout);
+    }
+}
 
 engine_states::~engine_states() { delete births_; }
 
@@ -176,6 +295,21 @@ void engine_states::start_birth_log() {
 }
 
 void engine_states::after_frame(int64_t f) {
+    if (config_.witness && f >= 0 && !states_.empty()) {   // the gate's census of the initial-condition blocks
+        CKBehaviorManager *bm = ctx_->GetBehaviorManager();
+        for (int k = 0; k < bm->m_Behaviors.Size(); ++k) {
+            auto *b = static_cast<CKBehavior *>(bm->m_Behaviors[k]);
+            const char *proto = b && b->GetPrototypeName() ? b->GetPrototypeName() : nullptr;
+            if (!proto) continue;
+            for (const char *ic : kIcBlocks)
+                if (!std::strcmp(proto, ic) && !ic_seen_.count(ic)) {
+                    ic_seen_[ic] = f;
+                    std::printf("savestate census: the block %s (id %u) executed in frame %lld, after the first state\n",
+                                proto, static_cast<unsigned>(b->GetID()), static_cast<long long>(f));
+                    std::fflush(stdout);
+                }
+        }
+    }
     CKIpionManager *phys = phys_ ? phys_ : engine_.physics();
     if (!phys) return;
     const std::string text = bmmo::physics::drain_event_log(phys);
@@ -184,6 +318,8 @@ void engine_states::after_frame(int64_t f) {
         birth b{f, {}};
         if (bmmo::session::parse_recipe_event(entry, b.body)) {
             lifetime_[b.body.name] = births_->size();
+            const char *cs = b.body.recipe.collision_surface;   // a fixed-size field, NUL-terminated when shorter
+            if (cs[0]) surface_names_.insert(std::string(cs, std::find(cs, cs + sizeof(b.body.recipe.collision_surface), '\0')));
             births_->push_back(std::move(b));
         }
     });
@@ -200,6 +336,8 @@ size_t engine_states::baseline_bytes() const {
     size_t n = base_->objects.size() * 8 + base_->dynamic.size() * 4;
     for (const auto &l : base_->class_lists) n += l.size() * 4;
     for (const auto &[id, rec] : base_->picture) n += 4 + rec.size();
+    for (const auto &[id, kept] : surface_pool_)   // the named collision surfaces' bytes the states share
+        if (const auto b = kept.lock()) n += b->size();
     return n;
 }
 
@@ -210,6 +348,7 @@ size_t engine_states::total_bytes() const {
 }
 
 bool engine_states::maybe_capture(int64_t frame, double game_time_ms, bool ready, std::string &error) {
+    if (!globals_changes_.empty() && !lost_) test_hooks(frame);
     if (!ready || lost_ || game_time_ms < next_mark_) return false;
     // An object waiting for its deferred deletion is neither alive nor gone: no state now, the next frame is tried.
     if (BtsCkAccess::deletions_pending(ctx_)) {
@@ -254,6 +393,20 @@ bool engine_states::capture_now(int64_t frame, std::string &error) {
         }
         return true;
     }
+    if (config_.witness && states_.empty()) {   // the gate's census: the initial-condition blocks the level holds
+        std::map<std::string, int> present;
+        const XObjectPointerArray &bs = ctx_->GetObjectListByType(CKCID_BEHAVIOR, TRUE);
+        for (int i = 0; i < bs.Size(); ++i) {
+            const char *proto = static_cast<CKBehavior *>(bs[i])->GetPrototypeName();
+            for (const char *ic : kIcBlocks)
+                if (proto && !std::strcmp(proto, ic)) ++present[ic];
+        }
+        std::string line;
+        for (auto &[p, n] : present) line += " " + p + " " + std::to_string(n) + ";";
+        std::printf("savestate census: initial-condition blocks at the first state (frame %lld):%s\n",
+                    static_cast<long long>(frame), line.empty() ? " none" : line.c_str());
+        std::fflush(stdout);
+    }
     last_ = capture_info{};
     last_.frame = frame;
     last_.host = s->host.size();
@@ -263,6 +416,7 @@ bool engine_states::capture_now(int64_t frame, std::string &error) {
     last_.physics = s->physics_size();
     last_.total = last_.host + last_.ck + last_.blob + last_.physics;
     states_[frame] = std::move(s);   // a capture at a frame that holds a state replaces it
+    log_.push_back({'c', frame, last_.total});
     thin();
     last_.ms = ms_since(t0);
     return true;
@@ -278,8 +432,20 @@ void engine_states::thin() {
             if (victim == states_.end() || gap < best) victim = it, best = gap;
         }
         dropped_.push_back(victim->first);
+        log_.push_back({'b', victim->first, 0});
         states_.erase(victim);
     }
+}
+
+std::vector<int64_t> engine_states::drop_after(int64_t frame) {
+    std::vector<int64_t> out;
+    if (frame < 0) return out;
+    for (auto it = states_.upper_bound(frame); it != states_.end();) {
+        out.push_back(it->first);
+        it = states_.erase(it);
+    }
+    log_.push_back({'a', frame, out.size()});
+    return out;
 }
 
 std::string engine_states::dump(int64_t frame) const {
@@ -306,6 +472,11 @@ std::string engine_states::dump(int64_t frame) const {
     out += line;
     out += "bodies " + std::to_string(s.bodies.size()) + ":";
     for (const std::string &b : s.bodies) out += " " + b;
+    out += "\ncollision surfaces " + std::to_string(s.surfaces.size()) + ":";
+    for (const auto &[n, id] : s.surfaces) {
+        std::snprintf(line, sizeof(line), " %s=%016llx", n.c_str(), static_cast<unsigned long long>(id));
+        out += line;
+    }
     std::snprintf(line, sizeof(line),
                   "\nPreSimulate queue %zu, forces %zu, joints %zu, springs %zu, collision listeners %zu, contact blocks "
                   "%zu, contact records %zu, blocks holding a handle %zu\n",
@@ -364,18 +535,28 @@ bool engine_states::capture(state &s, int64_t frame, std::string &error, bool ch
             if (bmmo::physics::joint_block_get(phys_, id, j, e)) s.joints.emplace_back(id, j);
         }
     }
-    s.contact_records.resize(256);
-    const int records = BtsContactRecordsGet(ctx_, s.contact_records.data(), 256);
-    if (records > 256) {
-        error = "more than 256 contact records";
-        return false;
+    // the accessor returns the whole count and fills at most the room it is given: asked again with room for all
+    s.contact_records.resize(64);
+    int records = BtsContactRecordsGet(ctx_, s.contact_records.data(), 64);
+    if (records > 64) {
+        s.contact_records.resize(static_cast<size_t>(records));
+        records = BtsContactRecordsGet(ctx_, s.contact_records.data(), records);
     }
-    s.contact_records.resize(static_cast<size_t>(records));
+    s.contact_records.resize(static_cast<size_t>(std::max(0, std::min<int>(records, static_cast<int>(s.contact_records.size())))));
     if (!bmmo::physics::callbacks_get(phys_, s.queue, error)) return false;
     s.bodies.clear();
     for (const auto &b : bmmo::physics::physics_direct(phys_).list_bodies()) s.bodies.emplace_back(b.name);
     // Sorted: the body table's order is its hash layout, not state (the game only finds, counts and clears it).
     std::sort(s.bodies.begin(), s.bodies.end());
+    s.surfaces.clear();
+    s.surface_bytes.clear();
+    for (const std::string &n : surface_names_) {   // a std::set: sorted
+        const IVP_Compact_Surface *compact = nullptr;
+        const uint64_t id = surface_identity(phys_, n, &compact);
+        if (!id) continue;
+        s.surfaces.emplace_back(n, id);
+        s.surface_bytes.push_back(compact ? surface_bytes(surface_pool_, id, compact) : nullptr);
+    }
     if (!bmmo::physics::get_physics_globals(phys_, s.globals, error)) return false;
     if (!bmmo::physics::get_savestate(phys_, s.blob, error, nullptr)) return false;
     if (config_.witness && !in_witness_check_) {
@@ -503,6 +684,13 @@ std::string engine_states::compare(const state &a, const state &b, const ck_opti
                (only_a.empty() ? "" : only_a[0]) + "), " + std::to_string(only_b.size()) + " only now (" +
                (only_b.empty() ? "" : only_b[0]) + ")";
     }
+    if (a.surfaces != b.surfaces) {
+        size_t i = 0;
+        while (i < a.surfaces.size() && i < b.surfaces.size() && a.surfaces[i] == b.surfaces[i]) ++i;
+        const std::string &n = i < a.surfaces.size() ? a.surfaces[i].first : b.surfaces[i].first;
+        return "collision surfaces (" + std::to_string(a.surfaces.size()) + " / " + std::to_string(b.surfaces.size()) +
+               ", first differing " + n + ")";
+    }
     // Field by field: the bridge's structs have padding a memcmp would read.
     auto same_queue = [](const bmmo_physics_callback &x, const bmmo_physics_callback &y) {
         return x.behavior == y.behavior && x.owner_script == y.owner_script && x.slot == y.slot && x.bmmo == y.bmmo;
@@ -565,9 +753,78 @@ std::string engine_states::compare(const state &a, const state &b, const ck_opti
     return "";
 }
 
-restore_info engine_states::restore(int64_t frame_max) {
+// Test (config::test "tamper"): the check of a state with one stored field altered at a time, each of the five
+// conditions the check refuses before anything changes although only the apply could see them before (the message
+// type count, a behaviour's inputs, a 3D entity's parent made its own, its current mesh, its scene-graph node). Each
+// must be refused for its own reason, and a capture after them must equal one before (nothing changed).
+void engine_states::tamper_check(const state &s) {
+    auto &ck = const_cast<ck_state &>(s.ck);   // altered and put back before this returns
+    auto get = [](const bytes &b, size_t at) {
+        uint32_t v = 0;
+        if (at + 4 <= b.size()) std::memcpy(&v, b.data() + at, 4);
+        return v;
+    };
+    auto put = [](bytes &b, size_t at, uint32_t v) {
+        if (at + 4 > b.size()) return false;
+        std::memcpy(b.data() + at, &v, 4);
+        return true;
+    };
+    // the first 3D entity's fields: id at 4, parent at 8, children count at 12, its mesh after the children, three
+    // matrices, two flag words, three boxes and the render extents; its node flag right after the mesh
+    const size_t mesh_at = 16 + 4 * static_cast<size_t>(get(ck.parts[CK_ENTITIES], 12)) + sizeof(VxMatrix) * 3 + 8 +
+                           sizeof(VxBbox) * 3 + sizeof(VxRect);
+    struct alteration {
+        const char *what;
+        int part;
+        std::function<bool(bytes &)> edit;
+        const char *expect;
+    };
+    const alteration alterations[] = {
+        {"message type count", CK_MESSAGES, [&](bytes &b) { return put(b, 0, get(b, 0) + 1); }, "message types"},
+        {"behaviour inputs", CK_BEHAVIOURS, [&](bytes &b) { return put(b, 16, get(b, 16) + 1); }, "inputs or outputs"},
+        {"entity hierarchy", CK_ENTITIES, [&](bytes &b) { return put(b, 8, get(b, 4)); }, "hierarchy"},
+        {"current mesh", CK_ENTITIES, [&](bytes &b) { return put(b, mesh_at, 0xFFFFFFF0u); }, "current mesh"},
+        {"scene-graph node", CK_ENTITIES, [&](bytes &b) {
+             if (mesh_at + 4 >= b.size()) return false;
+             b[mesh_at + 4] ^= 1;
+             return true;
+         }, "scene-graph node"},
+    };
+    state before, after;
+    std::string e;
+    if (!capture(before, s.frame, e)) {
+        std::printf("savestate test: tamper: the capture before failed: %s\n", e.c_str());
+        return;
+    }
+    const bool ahead = s.ticks > BtsHostAccess::ticks(engine_);
+    for (const alteration &a : alterations) {
+        const bytes kept = ck.parts[a.part];
+        std::string why;
+        bool refused = false, altered = a.edit(ck.parts[a.part]);
+        if (altered) {
+            ck_plan plan;
+            refused = !BtsCkAccess::check(ctx_, ck, plan, why, ahead);
+        }
+        ck.parts[a.part] = kept;
+        std::printf("savestate test: tamper %s at state %lld: %s (%s)\n", a.what, static_cast<long long>(s.frame),
+                    !altered ? "NOT ALTERED" : !refused ? "NOT REFUSED" : why.find(a.expect) != std::string::npos ? "refused" : "REFUSED FOR ANOTHER REASON",
+                    why.c_str());
+    }
+    if (!capture(after, s.frame, e)) {
+        std::printf("savestate test: tamper: the capture after failed: %s\n", e.c_str());
+        return;
+    }
+    const std::string d = compare(before, after);
+    std::printf("savestate test: tamper: the world after the refused checks %s%s\n", d.empty() ? "equals the world before" : "DIFFERS: ", d.c_str());
+    std::fflush(stdout);
+}
+
+restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame) {
     restore_info out;
     const auto t0 = std::chrono::steady_clock::now();
+    // Stale states go first, whatever the outcome: a refused or lost restore must not leave them to a later one.
+    out.dropped = drop_after(drop_after_frame);
+    out.states_held = states_.size();
     if (lost_) {
         out.reason = "an earlier restore failed; the engine cannot continue";
         out.lost = true;
@@ -581,6 +838,10 @@ restore_info engine_states::restore(int64_t frame_max) {
     state &s = *(--it)->second;   // not changed by a restore (only the corruption control writes it)
     out.frame = s.frame;
 
+    if (tamper_) {
+        tamper_ = false;
+        tamper_check(s);
+    }
     // ---- check: nothing changes before every step is known to be possible
     ck_plan plan;
     // A state later than the world (a restore forward): its tick count is ahead of the engine's.
@@ -665,6 +926,42 @@ restore_info engine_states::restore(int64_t frame_max) {
             }
         }
     }
+    // Named collision surfaces (4b). One the cache gained after the state goes: the next Physicalize of that name
+    // builds it from the entity as it stands then, as in the straight run. One the state held that is gone or another
+    // now is made again from the state's bytes at T2b, before P1's Physicalize of a body that names it finds it by
+    // name. A body the restore leaves alive keeps the surface it holds, so a change of its surface is refused.
+    auto surface_of = [](const bmmo::session::local_birth &birth) {
+        const char *cs = birth.recipe.collision_surface;   // a fixed-size field, NUL-terminated when shorter
+        return std::string(cs, std::find(cs, cs + sizeof(birth.recipe.collision_surface), '\0'));
+    };
+    std::vector<std::string> drop_surfaces;
+    std::vector<size_t> make_surfaces;   // indices into s.surfaces
+    for (const std::string &n : surface_names_) {
+        const auto held = std::lower_bound(s.surfaces.begin(), s.surfaces.end(), std::make_pair(n, uint64_t{0}));
+        const bool in_state = held != s.surfaces.end() && held->first == n;
+        const uint64_t was = in_state ? held->second : 0;
+        const uint64_t is = surface_identity(phys_, n);
+        if (was == is) continue;
+        std::string kept_user, made_user;   // a body the restore leaves alive / makes again that names it
+        for (const std::string &b : s.bodies) {
+            const auto life = s.lifetimes.find(b);
+            if (life == s.lifetimes.end() || life->second >= births_->size()) continue;
+            if (surface_of((*births_)[life->second].body) != n) continue;
+            bool made = false;
+            for (auto &[rn, rb] : revive) made |= rn == b;
+            (made ? made_user : kept_user) = b;
+        }
+        const size_t at = static_cast<size_t>(held - s.surfaces.begin());
+        if (!kept_user.empty() || (!was && !made_user.empty()) || (was && !s.surface_bytes[at])) {
+            out.reason = "the collision surface " + n + " changed after the state and " +
+                         (!kept_user.empty() ? "the body " + kept_user + " the restore leaves alive uses it"
+                          : !was ? "the body " + made_user + " the restore makes again names it"
+                                 : "the state holds no bytes of it");
+            return out;
+        }
+        if (is) drop_surfaces.push_back(n);
+        if (was) make_surfaces.push_back(at);
+    }
     out.born = static_cast<int>(plan.born.size());
     out.dead_cells = static_cast<int>(plan.dead_cells.size() + plan.dead_shadow_materials.size());
     for (int c = 0; c < 64; ++c)
@@ -710,6 +1007,18 @@ restore_info engine_states::restore(int64_t frame_max) {
             if (!pd.unphysicalize(n.c_str(), e)) return lose("the body " + n + " could not be taken away: " + e);
             ++out.bodies_destroyed;
         }
+    for (const std::string &n : drop_surfaces)                         // T2b: no body uses it any more
+        if (!phys_->RemoveCollisionSurface(n.c_str())) return lose("the collision surface " + n + " could not be dropped");
+    out.surfaces_dropped = static_cast<int>(drop_surfaces.size());
+    for (size_t at : make_surfaces) {   // the state's surface again, as Physicalize adds a surface it built
+        const bytes &b = *s.surface_bytes[at];
+        auto *compact = static_cast<IVP_Compact_Surface *>(ivp_malloc_aligned(b.size(), 16));
+        if (!compact) return lose("the collision surface " + s.surfaces[at].first + " could not be made again");
+        std::memcpy(compact, b.data(), b.size());
+        auto *surman = new IVP_SurfaceManager_Polygon(compact);
+        phys_->AddCollisionSurface(s.surfaces[at].first.c_str(), surman, compact);
+        ++out.surfaces_made;
+    }
     BtsCkAccess::destroy_born(ctx_, plan);                             // T3
     if (!BtsCkAccess::restore_ck(ctx_, s.ck, config_.options, e, &out.calculators_parsed)) return lose(e);   // C1-C8
     for (auto &[n, b] : revive) {                                      // P1
@@ -780,7 +1089,7 @@ restore_info engine_states::restore(int64_t frame_max) {
         bmmo::physics::callbacks_rebuild(phys_, scope, s.queue, e);
         if (!e.empty()) return lose("the PreSimulate queue: " + e);
     }
-    if (!bmmo::physics::set_physics_globals(phys_, s.globals, e)) return lose(e);   // P4
+    if (!omit_globals_ && !bmmo::physics::set_physics_globals(phys_, s.globals, e)) return lose(e);   // P4
     bmmo::physics::savestate_report report;                                          // P5
     if (!bmmo::physics::set_savestate(phys_, s.blob.data(), s.blob.size(), bmmo::physics::SAVESTATE_STRICT, e, &report))
         return lose("the physics: " + e);
@@ -817,7 +1126,8 @@ restore_info engine_states::restore(int64_t frame_max) {
     out.verify_ms = ms_since(v0);
     if (!diff.empty()) return lose("the world after the restore differs from the state in " + diff);
     if (config_.witness && s.witness && again.witness) out.witness = BtsCkAccess::compare_witness(ctx_, *s.witness, *again.witness);
-    // States after s stay: they were taken on the same input (the caller drops states an edit made stale).
+    // States after s stay: they were taken on the same input (drop_after removed the ones an edit made stale).
+    log_.push_back({'r', s.frame, 0});
     out.ok = true;
     return out;
 }

@@ -4,6 +4,7 @@
 // "Default Mat" is made at the composition load in every build (engine/patches/common/0004, docs/engine.md 9).
 
 #include "studio_render.h"
+#include "studio_ck_state.h"
 #include "bts_proto.h"
 #include "headless_engine.hpp"
 
@@ -175,7 +176,9 @@ bool wait_shot(picture &p) {
 
 // Render() with a screenshot request when `shot` (the callback runs inside the frame, after the sprites). The game
 // limits the frame rate (CK_FRAMERATE_LIMIT), which makes Render() wait for the vertical blank: unless --render-vsync,
-// the time manager's frame-rate mode is FREE during Render() only and restored before the next tick.
+// the time manager's frame-rate mode is FREE during Render() only and restored before the next tick. The
+// transparent objects a draw keeps do not depend on the wall-clock time since the last draw
+// (BtsCkAccess::before_render, after_render).
 double render(CKRenderContext *rc, bool shot) {
     if (shot) {
         g_shot.state.store(1, std::memory_order_relaxed);
@@ -186,9 +189,11 @@ double render(CKRenderContext *rc, bool shot) {
     const CKDWORD fps_mode = tm->GetLimitOptions() & CK_FRAMERATE_MASK;
     const bool free = !g.vsync && fps_mode != 0;
     if (free) tm->ChangeLimitOptions(CK_FRAMERATE_FREE);
+    BtsCkAccess::before_render(ctx);
     const auto t0 = clock_type::now();
     const CKERROR e = rc->Render();
     const double ms = std::chrono::duration<double, std::milli>(clock_type::now() - t0).count();
+    BtsCkAccess::after_render(ctx);
     if (free) tm->ChangeLimitOptions(static_cast<CK_FRAMERATE_LIMITS>(fps_mode));
     if (e != CK_OK) std::fprintf(stderr, "render: Render() returned %d\n", static_cast<int>(e));
     return ms;

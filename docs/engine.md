@@ -456,9 +456,16 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 - `gate_savestate.py` (`docs/savestates.md` 13) runs the savestate gates in batch mode: read only (savestates off,
   on, and with the witness, byte-equal; `--against DIR` compares the `off` runs with an earlier gate output) and the
   continuations (`--ss-gate` in several processes per record, `--shards`, `--seed`; `--witness`; `--engine-args` for
-  the negative controls; `--compare SUMMARY` lists the restores whose outcome changed). The engine's batch options
-  for it (`--savestates`, `--savestate-budget`, `--ss-gate`, `--ss-states`, `--ss-witness`, `--ss-dump`,
-  `--rand-selftest` and the test switches `--ss-capture-at`, `--ss-omit`, `--ss-corrupt`) are listed in
+  the negative controls; `--compare SUMMARY` lists the restores whose outcome changed), the edited continuations
+  (`--g4`: per record seeded edits, each played as a restore and the edited input from there and compared with a run
+  of the edited record from frame 0, plus the stale-state case; `--edits`, `--edit-frames`, `--stale-control`,
+  `--no-stale`), the state budget (`--budget MB`: every run keeps at most MB of states, and the store's history is
+  replayed against its thinning rule) and, in the render flavour, the pictures (`--pictures [--render-size WxH]`:
+  the gate processes draw a seeded list of frames into the hidden window, and every continuation's pictures must be
+  byte-equal to the straight run's). The engine's batch options for it (`--savestates`, `--savestate-budget`,
+  `--ss-gate`, `--ss-states`, `--ss-witness`, `--ss-dump`, `--ss-edit RAW` with `--ss-edit-from K` and
+  `--ss-edit-stale A,P,Q[,T]`, `--ss-pictures`, `--rand-selftest` and the test switches `--ss-capture-at`,
+  `--ss-omit`, `--ss-corrupt`, `--ss-test`, `--ss-keep-stale`, `--ss-keep-render`) are listed in
   `engine/host/studio_host.h` and `docs/savestates.md` 8.4; they are refused in IPC mode and by x86p2002.
 
 ### 5.1 Latest results
@@ -977,6 +984,13 @@ the compiler. None of the sanitizer reports is its cause.
 | UBSan: signed overflow in `IVP_MM_CMP::calc_hash_index` (a hash of two pointers) | Benign; not changed | See below |
 | UBSan: misaligned loads and stores in `VxTimeProfiler`, `CKStateChunk::ConvertFromBuffer` and `DatabaseManager::Load` | Benign; not changed | x86 and x64 allow them, and ARM64 allows them for plain loads. The profiler only measures time. |
 
+A later AddressSanitizer and UndefinedBehaviorSanitizer build of x64soft with the savestate host (gcc,
+RelWithDebInfo, captures and restores on SR01, HS01 and HS09, the host before the named collision surfaces of
+`docs/savestates.md` 4b) reported nothing in the host files or in the code patch `0009` adds. In older engine code it also
+reported, besides the rows above: an alloc-dealloc mismatch during the composition load (`CKFileObject::CleanData`
+frees with `delete[]` a chunk `CreateCKStateChunk` made with `new`) and a null source to `memcpy` in
+`CKStateChunk.cpp`. Not changed: a fix there would be a patch of its own.
+
 **TT Extra.** CK has one `CKBehaviorContext`, inside the `CKContext` (offset 0x1C0 in the retail `CK2.dll`).
 - The retail `CKBehavior::ExecuteFunction` (0x240048C4) passes that struct to the building block's function.
 - The retail `CKBehavior::CallCallbackFunction` (0x240049AE) writes `Behavior`, `CallbackMessage` and `CallbackArg`
@@ -1141,7 +1155,10 @@ $ENGINE --studio-host --batch ... --render 960x720 --view-frames 5000,15000 --vi
 - The core paces the run: it writes the target first, then raises `input_count` to target + 1. The engine waits at the
   end of its input (`BTS_RUN_WAIT_FOR_INPUT`), so playback, stepping and jumps forward are the same path.
 - The read-back is the rasterizer's screenshot, requested from a post-sprite callback (render-spike 4.1), converted
-  to RGBA. The frame-rate limit is off around `Render()`. Nothing is hidden for the picture: the 2D frames are drawn
+  to RGBA. The frame-rate limit is off around `Render()`. Around every draw the root node's listed transparent
+  objects get a fixed draw stamp (before: not seen in this draw; after: seen in the last one), because the render
+  context's own draw count restarts every wall-clock second, so what a draw keeps does not depend on the time since
+  the last draw (a savestate restore can then put the list back; `docs/savestates.md` item 23c). Nothing is hidden for the picture: the 2D frames are drawn
 as the game's scripts show them (the main menu is closed at the load, 2.4; until patch `0008` the main menu's `M_*`
 entities were hidden as in the spike).
 - On Linux, when `WAYLAND_DISPLAY` is set and `SDL_VIDEO_DRIVER` is not, the engine uses X11 (XWayland) if `DISPLAY`

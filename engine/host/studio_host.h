@@ -24,6 +24,30 @@
 //                         find what is missing
 //   --ss-corrupt          test only: every restore moves the ball core by the smallest step and stores that in the
 //                         state, so the restore's own check passes and the continuation must differ
+//   --ss-test LIST        test only, ";"-separated: globals@F=K/T (before frame F the gravity times K and the time
+//                         factor T, T < 0 kept), omit-globals (restores leave out the physics globals), tamper (the
+//                         first restore first checks the state with each of five stored fields altered: each must be
+//                         refused and the world must not change)
+//   --ss-edit RAW         after the run, the edited continuation: restore the newest state at or before the first
+//                         frame RAW changes and play RAW from there to its end. OUT/ then holds the edited run's
+//                         outputs (equal to a run of RAW from frame 0 without savestates), OUT/record/ the record's,
+//                         OUT/ss_edit.json every restore and play. States after the changed frame are dropped first
+//   --ss-edit-from K      with --ss-edit: the first changed frame (default: the first frame RAW differs from the record);
+//                         RAW must equal the record before it
+//   --ss-edit-stale A,P,Q[,T]  with --ss-edit, instead: restore the newest state at or before A, play the record to
+//                         frame P, write the edit (at K > P) ahead of the playhead, play the edited record to frame
+//                         Q > K, restore the newest state at or before T (default: the first state held after Q, taken
+//                         on the record before the edit) and play the edited record to its end; states made stale by
+//                         the edit are dropped before the second restore chooses
+//   --ss-keep-stale       test only: with --ss-edit, restores drop no state, so a stale one can be restored
+//   --ss-pictures         with --ss-gate in the render build (--render WxH --view-frames LIST): the pictures of the
+//                         listed frames the straight run drew are kept, and every continuation draws the listed frames
+//                         from its state on and compares them with them byte for byte; differing pictures are saved
+//                         as PNG beside OUT/ss_gate.json
+//   --ss-keep-render LIST test only: restores leave what drawing derives from the picture state as it is (groups: a
+//                         mesh's material groups not built for drawing; vertices: their vertex copies and the mesh's
+//                         hardware buffer; textures: a texture's copy in video memory), so the picture comparison must
+//                         find it
 //   --rand-selftest       compare the game's rand generator with the C library's over 10^6 draws, and exit
 // Every other argument is SimTool's (--boot-ticks, --tas-offset, --tas-reset-frame, ...), parsed by SimTool's own
 // parse() in sim_tool.cpp (engine/patches/common/0001-studio-host-entry.diff), so the defaults are --tas's.
@@ -66,10 +90,28 @@ struct studio_host_args {
     bool ss_witness = false;    // --ss-witness
     std::string ss_omit;        // --ss-omit PARTS
     bool ss_corrupt = false;    // --ss-corrupt
+    bool ss_pictures = false;   // --ss-pictures
+    std::string ss_keep_render; // --ss-keep-render LIST
     double ss_budget_mb = 0;    // --savestate-budget MB (0: no bound)
     int64_t ss_dump = -1;       // --ss-dump F
+    std::string ss_test;        // --ss-test LIST
+    std::string ss_edit;        // --ss-edit RAW
+    int64_t ss_edit_from = -1;  // --ss-edit-from K (-1: the first frame RAW differs)
+    std::string ss_edit_stale;  // --ss-edit-stale A,P,Q[,T]
+    bool ss_keep_stale = false; // --ss-keep-stale
     bool rand_selftest = false; // --rand-selftest
 };
+
+// The render build's batch pictures (render/studio_view.cpp fills this at install when --view-frames is given; it
+// stays empty in the other builds). The savestate gate takes the pictures through `sink` instead of PNG files.
+struct studio_pictures {
+    bool available = false;   // the render build draws the --view-frames list
+    // Called after the view drew and read back a listed frame (RGBA8, row 0 at the top; ms: drawing and read-back).
+    // Returns true when it took the picture (the view then writes no PNG).
+    bool (*sink)(int64_t frame, int width, int height, const std::vector<unsigned char> &rgba, double ms) = nullptr;
+    bool (*save_png)(const std::string &path, int width, int height, const std::vector<unsigned char> &rgba) = nullptr;
+};
+extern studio_pictures g_studio_pictures;
 
 // Removes the host's own options from argv; the rest goes to SimTool's parse().
 std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_args &host);

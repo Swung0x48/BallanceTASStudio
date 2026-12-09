@@ -11,6 +11,7 @@
 #include "CKAll.h"
 #include "RCK3dEntity.h"
 #include "RCKRenderManager.h"
+#include "RCKRenderObject.h"
 #include "RCK2dEntity.h"
 #include "RCKCamera.h"
 #include "RCKLight.h"
@@ -101,7 +102,8 @@ const char *const kPartNames[CK_PART_COUNT] = {
     "ck_time", "tt_time", "behaviours", "links", "parameters", "beobjects", "messages", "behaviour_manager", "scenes",
     "arrays", "entities", "render_lists", "2d_entities", "tt_extra", "tt_shadow", "particles", "input", "sound",
     "groups", "attributes", "heap_parameters", "opaque_blocks", "2d_derived", "materials", "lights", "cameras",
-    "textures", "scene_environment", "meshes", "tt_sky", "dependency_options", "objects", "allocator"};
+    "textures", "scene_environment", "meshes", "tt_sky", "render_callbacks", "render_context", "dependency_options", "objects",
+    "allocator"};
 
 const CKGUID kTTExtraGuid(0x36106bd9, 0x51813906);
 const CKGUID kTTShadowGuid(0x7f0517c2, 0x52cc76bb);
@@ -150,8 +152,6 @@ uint64_t fnv64(const void *p, size_t n, uint64_t h = 1469598103934665603ull) {
     for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t *>(p)[i]) * 1099511628211ull;
     return h;
 }
-
-constexpr int kMaxExtraNodes = 64;
 
 // Canonical bytes: little-endian values as the machine holds them (states never leave the process).
 struct writer {
@@ -345,6 +345,29 @@ void skip_node(reader &r) {
     r.at += static_cast<size_t>(n > 0 ? n : 0) * 4;
 }
 
+// Whether a child -> parent relation (0: no parent) has no cycle and no self-parent.
+bool hierarchy_is_tree(const std::unordered_map<uint32_t, uint32_t> &parent) {
+    for (auto &[id, p] : parent) {
+        uint32_t at = p;
+        for (size_t steps = 0; at; ++steps) {
+            if (at == id || steps > parent.size()) return false;
+            auto it = parent.find(at);
+            at = it == parent.end() ? 0u : it->second;
+        }
+    }
+    return true;
+}
+
+// A parameter's value read into `out` only when its size is the size of T (CKParameter::GetValue copies the value's
+// own size, whatever the caller's buffer is). False, with `out` cleared, otherwise.
+template <class T> bool value_of(CKParameter *p, T &out) {
+    out = T{};
+    const void *v = p ? p->GetReadDataPtr(FALSE) : nullptr;
+    if (!v || p->GetDataSize() != static_cast<int>(sizeof(T))) return false;
+    std::memcpy(&out, v, sizeof(T));
+    return true;
+}
+
 // The dependency-option types (settings of Object Copy, Object Delete and the like) and structures: their save
 // functions are not usable here. Both build their chunk with CreateCKStateChunk(nullptr), which picks the overload
 // that copies a chunk and so reads a null one (CK2/src/CKCallbackFunctions.cpp, CKDependenciesSaver and CKStructSaver).
@@ -369,7 +392,7 @@ void save_value(CKParameter *p, bytes &out) {
     out.clear();
     if (p->GetGUID() == CKPGUID_OBJECTARRAY) {   // a collection: its ids, in order (the array the value points to)
         XObjectArray *a = nullptr;
-        p->GetValue(&a, FALSE);
+        value_of(p, a);
         const int n = a ? a->Size() : -1;
         writer w{out};
         w.put(n);
@@ -389,7 +412,7 @@ void save_value(CKParameter *p, bytes &out) {
 bool load_value(CKParameter *p, const uint8_t *data, uint32_t n) {
     if (p->GetGUID() == CKPGUID_OBJECTARRAY) {   // the ids written into the collection's own array
         XObjectArray *a = nullptr;
-        p->GetValue(&a, FALSE);
+        value_of(p, a);
         int count = -1;
         if (n >= 4) std::memcpy(&count, data, 4);
         if (!a || count < 0 || n != 4u + 4u * static_cast<uint32_t>(count)) return false;
@@ -444,7 +467,7 @@ void write_dependencies(CKContext *ctx, bytes &out, const std::unordered_set<uin
         auto *p = static_cast<CKParameter *>(ps[i]);
         if (!dependency_type(p->GetGUID()) || skip.count(id_of(p))) continue;
         CKDependencies *d = nullptr;
-        p->GetValue(&d, FALSE);
+        value_of(p, d);
         w.put(id_of(p)), w.put(d ? static_cast<int>(d->m_Flags) : -1), w.put(d ? d->Size() : -1);
         for (int k = 0; d && k < d->Size(); ++k) w.put((*d)[k]);
     }
@@ -543,12 +566,27 @@ const picture_kind kPictureKinds[] = {{CK_MATERIALS, CKCID_MATERIAL}, {CK_LIGHTS
                                       {CK_CAMERAS, CKCID_CAMERA},     {CK_TEXTURES, CKCID_TEXTURE},
                                       {CK_SCENE_ENV, CKCID_SCENE},    {CK_MESHES, CKCID_MESH}};
 
-// A mesh record starts with its structure (the counts a raw write needs to be equal); this many bytes of it.
-size_t mesh_header_size(const uint8_t *rec, size_t n) {
-    if (n < 9 * 4) return n + 1;   // too short: never fits
-    int32_t channels = 0;
-    std::memcpy(&channels, rec + 6 * 4, 4);
-    return channels < 0 ? n + 1 : 9 * 4 + 8 * static_cast<size_t>(channels);
+// A mesh record starts with its geometry (the counts a raw write needs to be equal, which no restore changes:
+// vertices, colours, faces, face indices, lines, weights); this many bytes of it. Its material channels follow (count,
+// then per channel the material and whether it has texture coordinates of its own): drawing adds and removes them
+// (TT Simple Shadow's pre-render callback puts its material on the floors under the ball as a channel), so a restore
+// makes them again.
+constexpr size_t kMeshHeader = 6 * 4;
+size_t mesh_header_size(const uint8_t *, size_t n) { return n < kMeshHeader ? n + 1 : kMeshHeader; }
+// The material channels of a stored record (material id, texture coordinates of its own), or false.
+bool mesh_channels(const uint8_t *rec, size_t n, std::vector<std::pair<uint32_t, bool>> &out) {
+    out.clear();
+    int32_t count = 0;
+    if (n < kMeshHeader + 4) return false;
+    std::memcpy(&count, rec + kMeshHeader, 4);
+    if (count < 0 || count > 16 || n < kMeshHeader + 4 + 8 * static_cast<size_t>(count)) return false;
+    for (int c = 0; c < count; ++c) {
+        uint32_t id = 0, uv = 0;
+        std::memcpy(&id, rec + kMeshHeader + 4 + 8 * c, 4);
+        std::memcpy(&uv, rec + kMeshHeader + 8 + 8 * c, 4);
+        out.emplace_back(id, uv != 0);
+    }
+    return true;
 }
 
 template <class T> void put_array(writer &w, const XArray<T> &a) {
@@ -563,6 +601,104 @@ template <class T> void get_array(reader &r, XArray<T> &a) {
     }
     if (n) std::memcpy(a.Begin(), r.b.data() + r.at, n);
     r.at += n;
+}
+
+// Render callbacks (CK_CALLBACKS). A render object keeps its pre-render, render and post-render callbacks in a
+// container it makes at the first one added and keeps, emptied, after the last one goes (RCKRenderObject, a protected
+// member reached through a member pointer of a derived class); a mesh keeps two (its own and its sub-meshes').
+// Scripts add and remove them in play: a particle system shows its particles by adding its drawing as a post-render
+// callback of its entity (GeneralParticleSystem.cpp, ShowParticles), and a render object without a mesh is drawn, its
+// extents and frustum flags updated, only while it has a container (RCK3dEntity::IsToBeRendered). A temporary
+// callback lives until the next frame's start (RCKRenderManager::PreProcess) and is kept as such.
+struct render_object_peek : RCKRenderObject {
+    static CKCallbacksContainer *RCKRenderObject::*container() { return &render_object_peek::m_Callbacks; }
+};
+struct mesh_peek : RCKMesh {
+    static CKCallbacksContainer *RCKMesh::*own() { return &mesh_peek::m_RenderCallbacks; }
+    static CKCallbacksContainer *RCKMesh::*sub() { return &mesh_peek::m_SubMeshCallbacks; }
+};
+void put_callbacks(writer &w, const CKCallbacksContainer *c) {
+    w.put(static_cast<uint8_t>(c ? 1 : 0));
+    if (!c) return;
+    for (const XClassArray<VxCallBack> *list : {&c->m_PreCallBacks, &c->m_PostCallBacks}) {
+        w.put(list->Size());
+        for (int i = 0; i < list->Size(); ++i) {
+            const VxCallBack &cb = (*list)[i];
+            w.put(reinterpret_cast<uint64_t>(cb.callback)), w.put(reinterpret_cast<uint64_t>(cb.argument));
+            w.put(static_cast<int32_t>(cb.temp));
+        }
+    }
+    w.put(static_cast<uint8_t>(c->m_Callback ? 1 : 0));
+    if (c->m_Callback)
+        w.put(reinterpret_cast<uint64_t>(c->m_Callback->callback)), w.put(reinterpret_cast<uint64_t>(c->m_Callback->argument));
+}
+// A container made from its stored bytes (null when the object had none), the temporary callbacks registered with the
+// render manager as the container's own calls register them.
+// The stored callbacks (after the presence byte) added to an empty container.
+void fill_callbacks(reader &r, CKCallbacksContainer *c, CKRenderManager *rm) {
+    for (int pre = 1; pre >= 0; --pre) {
+        const int n = r.get<int>();
+        for (int i = 0; i < n && !r.bad; ++i) {
+            void *fn = reinterpret_cast<void *>(r.get<uint64_t>()), *arg = reinterpret_cast<void *>(r.get<uint64_t>());
+            const CKBOOL temp = r.get<int32_t>();
+            if (pre) c->AddPreCallback(fn, arg, temp, rm);
+            else c->AddPostCallback(fn, arg, temp, rm);
+        }
+    }
+    if (r.get<uint8_t>()) {
+        void *fn = reinterpret_cast<void *>(r.get<uint64_t>()), *arg = reinterpret_cast<void *>(r.get<uint64_t>());
+        c->SetCallBack(fn, arg);
+    }
+}
+CKCallbacksContainer *make_callbacks(reader &r, CKRenderManager *rm) {
+    if (!r.get<uint8_t>()) return nullptr;
+    auto *c = new CKCallbacksContainer();
+    fill_callbacks(r, c, rm);
+    return c;
+}
+// The record of one object: its containers in a fixed order (a render object's; a mesh's own and sub-meshes').
+void callbacks_record(CKObject *o, bytes &out) {
+    out.clear();
+    writer w{out};
+    if (CKIsChildClassOf(o, CKCID_MESH)) {
+        auto *m = static_cast<RCKMesh *>(o);
+        put_callbacks(w, m->*mesh_peek::own()), put_callbacks(w, m->*mesh_peek::sub());
+    } else {
+        put_callbacks(w, static_cast<RCKRenderObject *>(o)->*render_object_peek::container());
+    }
+}
+
+// A render context keeps three callback containers of its own (pre-render, which also holds the post-render
+// callbacks drawn before the transparent objects; post-render; post-sprite: RCKRenderContext, CKRenderContext.cpp
+// AddPreRenderCallBack .. AddPostSpriteRenderCallBack). Scripts add and remove permanent ones in play (Bitmap Text
+// Display, Display Progression Bar) and temporary ones every frame (TT Simple Shadow, Camera Color Filter). The class
+// is not reachable from here (its header needs the render engine's sources), so the containers are found through
+// the render manager's public record of temporary callbacks: a probe is added to each as a temporary callback, its
+// record names the container, and the probe and its record are taken away again at once.
+void render_context_probe(CKRenderContext *, void *) {}
+int g_render_context_probe_tag = 0;
+bool render_context_containers(CKContext *ctx, CKRenderContext *rc, CKCallbacksContainer *out[3]) {
+    auto *rm = static_cast<RCKRenderManager *>(ctx->GetRenderManager());
+    if (!rm || !rc) return false;
+    void *const fn = reinterpret_cast<void *>(&render_context_probe), *const tag = &g_render_context_probe_tag;
+    const int pre0 = rm->m_TemporaryPreRenderCallbacks.Size(), post0 = rm->m_TemporaryPostRenderCallbacks.Size();
+    rc->AddPreRenderCallBack(render_context_probe, tag, TRUE);
+    rc->AddPostRenderCallBack(render_context_probe, tag, TRUE, TRUE);
+    rc->AddPostSpriteRenderCallBack(render_context_probe, tag, TRUE);
+    out[0] = out[1] = out[2] = nullptr;
+    if (rm->m_TemporaryPreRenderCallbacks.Size() == pre0 + 1 && rm->m_TemporaryPostRenderCallbacks.Size() == post0 + 2) {
+        const VxCallBack &a = rm->m_TemporaryPreRenderCallbacks[pre0];
+        const VxCallBack &b = rm->m_TemporaryPostRenderCallbacks[post0], &c = rm->m_TemporaryPostRenderCallbacks[post0 + 1];
+        if (a.argument == fn && a.arg2 == tag && b.argument == fn && b.arg2 == tag && c.argument == fn && c.arg2 == tag)
+            out[0] = static_cast<CKCallbacksContainer *>(a.callback), out[1] = static_cast<CKCallbacksContainer *>(b.callback),
+            out[2] = static_cast<CKCallbacksContainer *>(c.callback);
+    }
+    rc->RemovePreRenderCallBack(render_context_probe, tag);
+    rc->RemovePostRenderCallBack(render_context_probe, tag);
+    rc->RemovePostSpriteRenderCallBack(render_context_probe, tag);
+    rm->m_TemporaryPreRenderCallbacks.Resize(pre0);
+    rm->m_TemporaryPostRenderCallbacks.Resize(post0);
+    return out[0] && out[1] && out[2] && out[0] != out[1] && out[1] != out[2] && out[0] != out[2];
 }
 
 }  // namespace
@@ -604,6 +740,25 @@ size_t ck_state::size() const {
 using namespace bts_ss;
 
 // ------------------------------------------------------------------------------------------------- capture
+
+// ck_state::initial_conditions of the world, leaving out the objects in `skip`.
+uint64_t BtsCkAccess::initial_conditions(CKContext *ctx, const std::unordered_set<uint32_t> &skip) {
+    std::vector<std::pair<uint64_t, uint64_t>> all;   // (scene id << 32 | object id, chunk address ^ size)
+    const XObjectPointerArray &ss = ctx->GetObjectListByType(CKCID_SCENE, TRUE);
+    for (int i = 0; i < ss.Size(); ++i) {
+        auto *scene = static_cast<CKScene *>(ss[i]);
+        for (CKSODHashIt it = scene->m_SceneObjects.Begin(); it != scene->m_SceneObjects.End(); ++it) {
+            const uint32_t id = static_cast<uint32_t>(it.GetKey());
+            CKStateChunk *c = (*it).m_InitialValue;
+            if (!c || skip.count(id)) continue;
+            all.emplace_back(static_cast<uint64_t>(id_of(scene)) << 32 | id,
+                             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(c)) * 31 + static_cast<uint64_t>(c->GetDataSize()));
+        }
+    }
+    std::sort(all.begin(), all.end());
+    return fnv64(all.data(), all.size() * sizeof(all[0]));
+}
+
 
 void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_baseline> &base) {
     CKObjectManager *om = ctx->m_ObjectManager;
@@ -705,10 +860,12 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
                 write_sky(sk, image);
             }
             if (b->IsUsingFunction() && b->GetPrototypeGuid() == kTTExtraGuid) {
-                TTExtraNode nodes[kMaxExtraNodes];
-                const int n = TTExtraListGet(b, nodes, kMaxExtraNodes);
+                // the accessor returns the list's length and fills at most the room it is given
+                std::vector<TTExtraNode> nodes(static_cast<size_t>(std::max(0, TTExtraListGet(b, nullptr, 0))));
+                const int n = std::min(TTExtraListGet(b, nodes.data(), static_cast<int>(nodes.size())),
+                                       static_cast<int>(nodes.size()));
                 x.put(id_of(b)), x.put(n);
-                for (int k = 0; k < std::min(n, kMaxExtraNodes); ++k)
+                for (int k = 0; k < n; ++k)
                     x.put(nodes[k].ball), x.put(nodes[k].position), x.put(nodes[k].force), x.put(nodes[k].flag);
             }
         }
@@ -756,6 +913,7 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
         }
     }
     write_attributes(ctx, s.parts[CK_ATTRIBUTES], {});
+    s.initial_conditions = initial_conditions(ctx, {});
     write_dependencies(ctx, s.parts[CK_DEPENDENCIES], {});
     {
         writer w{s.parts[CK_BEOBJECTS]};
@@ -911,6 +1069,27 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
             w.put(rm->m_Entities.Size());
             for (int k = 0; k < rm->m_Entities.Size(); ++k) w.put(id_of(rm->m_Entities[k]));
             write_node(w, &rm->m_SceneGraphRootNode);   // the top-level entities' nodes, in order
+            // The transparent objects of the last draw, in order (render engines; empty in the headless engine). The
+            // list outlives a draw: a node seen again keeps its place, new ones are appended, and the next draw sorts
+            // the list with ties left in that order and drops the nodes it did not see (CKSceneGraph.cpp,
+            // AddTransparentObject, SortTransparentObjects). Each listed node's INTRANSPARENTLIST flag is in its node
+            // scalars (the entities part), so the list must be the state's for the flags to agree with it.
+            const auto &t = rm->m_SceneGraphRootNode.m_TransparentObjects;
+            w.put(t.Size());
+            for (int k = 0; k < t.Size(); ++k) w.put(t[k].m_Node ? id_of(t[k].m_Node->m_Entity) : 0u);
+            // The nodes' draw stamps that are not 0 (a node's m_TimeFpsCalc: 0 until a draw lists it; in the render
+            // build the stamps no longer hold the wall-clock draw count, before_render / after_render).
+            const XObjectPointerArray &es = list(ctx, CKCID_3DENTITY);
+            int stamped = 0;
+            for (int i = 0; i < es.Size(); ++i) {
+                const CKSceneGraphNode *node = static_cast<RCK3dEntity *>(es[i])->m_SceneGraphNode;
+                stamped += node && node->m_TimeFpsCalc;
+            }
+            w.put(stamped);
+            for (int i = 0; i < es.Size(); ++i) {
+                const CKSceneGraphNode *node = static_cast<RCK3dEntity *>(es[i])->m_SceneGraphNode;
+                if (node && node->m_TimeFpsCalc) w.put(id_of(es[i])), w.put(node->m_TimeFpsCalc);
+            }
         }
     }
     {
@@ -947,6 +1126,35 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
         const bool have = bmmo::sim::null_input_state_get(ctx, in);
         w.put(static_cast<uint8_t>(have ? 1 : 0));
         if (have) w.put(in);
+    }
+    {   // render contexts: what scripts set on them directly (Set Fog, Set As Active Camera), kept by the context's
+        // rendered scene and not by any CK object (RCKRenderContext::SetFogMode .. SetFogColor, SetAmbientLight,
+        // AttachViewpointToCamera)
+        writer w{s.parts[CK_RENDER_ENV]};
+        const XObjectPointerArray &os = list(ctx, CKCID_RENDERCONTEXT);
+        for (int i = 0; i < os.Size(); ++i) {
+            auto *rc = static_cast<CKRenderContext *>(os[i]);
+            w.put(id_of(rc)), w.put(rc->GetAmbientLight()), w.put(static_cast<int32_t>(rc->GetFogMode()));
+            w.put(rc->GetFogStart()), w.put(rc->GetFogEnd()), w.put(rc->GetFogDensity()), w.put(rc->GetFogColor());
+            w.put(id_of(rc->GetAttachedCamera()));
+            CKCallbacksContainer *c[3];
+            const bool found = render_context_containers(ctx, rc, c);
+            w.put(static_cast<uint8_t>(found ? 1 : 0));
+            for (int k = 0; found && k < 3; ++k) put_callbacks(w, c[k]);
+        }
+    }
+    {   // render callbacks: the objects that keep a container (render objects, meshes), by id, in list order
+        writer w{s.parts[CK_CALLBACKS]};
+        bytes rec;
+        for (CK_CLASSID cid : {CKCID_RENDEROBJECT, CKCID_MESH}) {
+            const XObjectPointerArray &os = list(ctx, cid);
+            for (int i = 0; i < os.Size(); ++i) {
+                callbacks_record(os[i], rec);
+                if (rec.size() <= (cid == CKCID_MESH ? 2u : 1u)) continue;   // no container
+                w.put(id_of(os[i]));
+                w.put_bytes(rec.data(), rec.size());
+            }
+        }
     }
     {   // picture state: the records that differ from the baseline's (a new baseline takes every record)
         bytes rec;
@@ -1204,6 +1412,23 @@ std::string BtsCkAccess::compare_witness(CKContext *ctx, const ck_witness &a, co
 
 // ------------------------------------------------------------------------------------------------- picture state
 
+namespace {
+// Draw stamps the render build gives the listed transparent nodes between draws (the render context's draw count
+// restarts every wall-clock second, so it stays far below these).
+constexpr CKDWORD kStampStale = 0xFFFFFFFFu;   // before a draw: not seen yet in this draw
+constexpr CKDWORD kStampSeen = 0xFFFFFFFEu;    // after a draw: seen in the last draw
+void stamp_transparent(CKContext *ctx, CKDWORD value) {
+    auto *rm = ctx ? static_cast<RCKRenderManager *>(ctx->GetRenderManager()) : nullptr;
+    if (!rm) return;
+    auto &tl = rm->m_SceneGraphRootNode.m_TransparentObjects;
+    for (int k = 0; k < tl.Size(); ++k)
+        if (tl[k].m_Node) tl[k].m_Node->m_TimeFpsCalc = value;
+}
+}  // namespace
+
+void BtsCkAccess::before_render(CKContext *ctx) { stamp_transparent(ctx, kStampStale); }
+void BtsCkAccess::after_render(CKContext *ctx) { stamp_transparent(ctx, kStampSeen); }
+
 
 void BtsCkAccess::picture_record(CKObject *o, int part, bytes &out) {
     out.clear();
@@ -1249,37 +1474,72 @@ void BtsCkAccess::picture_record(CKObject *o, int part, bytes &out) {
         }
         case CK_MESHES: {
             auto *m = static_cast<RCKMesh *>(o);
-            // structure (mesh_header_size)
+            // geometry (mesh_header_size), then the material channels (mesh_channels)
             w.put(m->m_Vertices.Size()), w.put(m->m_VertexColors.Size()), w.put(m->m_Faces.Size());
             w.put(m->m_FaceVertexIndices.Size()), w.put(m->m_LineIndices.Size());
             w.put(m->m_VertexWeights ? m->m_VertexWeights->Size() : -1);
-            w.put(m->m_MaterialChannels.Size()), w.put(m->m_MaterialGroups.Size()), w.put(m->m_ActiveTextureChannels.Size());
-            for (int c = 0; c < m->m_MaterialChannels.Size(); ++c) {
-                const VxMaterialChannel &ch = m->m_MaterialChannels[c];
-                w.put(ch.m_UVs ? 1 : 0), w.put(ch.m_FaceIndices ? ch.m_FaceIndices->Size() : -1);
-            }
+            w.put(m->m_MaterialChannels.Size());
+            for (int c = 0; c < m->m_MaterialChannels.Size(); ++c)
+                w.put(id_of(m->m_MaterialChannels[c].m_Material)), w.put(m->m_MaterialChannels[c].m_UVs ? 1 : 0);
             // values
             w.put(m->m_Flags), w.put(m->m_BaryCenter), w.put(m->m_Radius), w.put(m->m_LocalBox), w.put(m->m_Valid);
             w.put(m->m_DrawFlags), w.put(m->m_FaceChannelMask);
-            put_array(w, m->m_ActiveTextureChannels);
             put_array(w, m->m_Vertices), put_array(w, m->m_VertexColors), put_array(w, m->m_Faces);
             put_array(w, m->m_FaceVertexIndices), put_array(w, m->m_LineIndices);
             if (m->m_VertexWeights) put_array(w, *m->m_VertexWeights);
             for (int c = 0; c < m->m_MaterialChannels.Size(); ++c) {
                 const VxMaterialChannel &ch = m->m_MaterialChannels[c];
-                w.put(id_of(ch.m_Material)), w.put(ch.m_Flags), w.put(ch.m_SourceBlend), w.put(ch.m_DestBlend);
+                w.put(ch.m_Flags), w.put(ch.m_SourceBlend), w.put(ch.m_DestBlend);
                 if (ch.m_UVs) {
                     const auto *u = reinterpret_cast<const uint8_t *>(ch.m_UVs);
                     out.insert(out.end(), u, u + static_cast<size_t>(m->m_Vertices.Size()) * sizeof(Vx2DVector));
                 }
-                if (ch.m_FaceIndices) put_array(w, *ch.m_FaceIndices);
             }
+            // What drawing builds and keeps in the mesh, with their sizes (drawing changes them, so a restore makes
+            // them again; RCKMesh::DefaultRender and CreateRenderGroups in RenderEngine/src/CKMesh.cpp): the texture
+            // channels of the last draw, each channel's own face list, and the material groups by their materials.
+            w.put(m->m_ActiveTextureChannels.Size());
+            put_array(w, m->m_ActiveTextureChannels);
+            for (int c = 0; c < m->m_MaterialChannels.Size(); ++c) {
+                const XArray<CKWORD> *faces = m->m_MaterialChannels[c].m_FaceIndices;
+                w.put(faces ? faces->Size() : -1);
+                if (faces) put_array(w, *faces);
+            }
+            w.put(m->m_MaterialGroups.Size());
             for (int g = 0; g < m->m_MaterialGroups.Size(); ++g)
                 w.put(m->m_MaterialGroups[g] ? id_of(m->m_MaterialGroups[g]->m_Material) : 0u);
             break;
         }
         default: break;
     }
+}
+
+// The size a stored mesh record has when it parses against the live mesh's structure (its header equal to the live
+// one): the values, then what drawing keeps with its own sizes; n + 1 when it does not parse.
+size_t BtsCkAccess::mesh_record_size(CKObject *mesh, const uint8_t *rec, size_t n) {
+    auto *m = static_cast<RCKMesh *>(mesh);
+    std::vector<std::pair<uint32_t, bool>> channels;
+    if (mesh_header_size(rec, n) > n || !mesh_channels(rec, n, channels)) return n + 1;
+    size_t at = kMeshHeader + 4 + 8 * channels.size();
+    at += 4 + sizeof(VxVector) + 4 + sizeof(VxBbox) + 4 + 4 + 4;   // flags .. face channel mask
+    at += m->m_Vertices.Size() * sizeof(VxVertex) + m->m_VertexColors.Size() * sizeof(VxColors);
+    at += m->m_Faces.Size() * sizeof(CKFace) + m->m_FaceVertexIndices.Size() * sizeof(CKWORD);
+    at += m->m_LineIndices.Size() * sizeof(CKWORD);
+    if (m->m_VertexWeights) at += m->m_VertexWeights->Size() * sizeof(float);
+    for (const auto &c : channels) at += 4 + 4 + 4 + (c.second ? m->m_Vertices.Size() * sizeof(Vx2DVector) : 0);
+    const auto count = [&](size_t element) {   // a size, then that many elements
+        int32_t k = 0;
+        if (at + 4 > n) return false;
+        std::memcpy(&k, rec + at, 4);
+        at += 4;
+        if (k >= 0) at += static_cast<size_t>(k) * element;
+        return at <= n;
+    };
+    if (!count(sizeof(int))) return n + 1;
+    for (size_t c = 0; c < channels.size(); ++c)
+        if (!count(sizeof(CKWORD))) return n + 1;
+    if (!count(sizeof(uint32_t))) return n + 1;
+    return at;
 }
 
 std::string BtsCkAccess::picture_fits(CKContext *ctx, CKObject *o, int part, const uint8_t *rec, size_t n) {
@@ -1292,7 +1552,9 @@ std::string BtsCkAccess::picture_fits(CKContext *ctx, CKObject *o, int part, con
         const size_t h = mesh_header_size(rec, n);
         if (h > n || now.size() < h || std::memcmp(now.data(), rec, h))
             return "the geometry of the mesh " + named() + " changed after the state";
-        if (now.size() != n) return "the stored record of the mesh " + named() + " does not read back";
+        // the channels and what drawing keeps vary in size: the stored record must parse against the live geometry
+        if (mesh_record_size(o, rec, n) != n)
+            return "the stored record of the mesh " + named() + " does not read back";
     } else if (now.size() != n) {
         return "the stored picture record of " + named() + " does not read back";
     }
@@ -1304,7 +1566,8 @@ std::string BtsCkAccess::picture_fits(CKContext *ctx, CKObject *o, int part, con
     return "";
 }
 
-bool BtsCkAccess::picture_write(CKContext *ctx, CKObject *o, int part, const uint8_t *rec, size_t n) {
+bool BtsCkAccess::picture_write(CKContext *ctx, CKObject *o, int part, const uint8_t *rec, size_t n,
+                                const ck_options &opt) {
     const bytes stored(rec, rec + n);
     reader r{stored};
     auto object = [&](auto *as) { return static_cast<decltype(as)>(ctx->GetObject(r.get<uint32_t>())); };
@@ -1341,6 +1604,11 @@ bool BtsCkAccess::picture_write(CKContext *ctx, CKObject *o, int part, const uin
         case CK_TEXTURES: {
             auto *x = static_cast<CKTexture *>(o);
             x->m_CurrentSlot = r.get<int>(), x->m_TransColor = r.get<CKDWORD>(), x->m_BitmapFlags = r.get<CKDWORD>();
+            // A render engine keeps the texture's picture in video memory, uploaded from the slot it showed when it was
+            // last made or restored (RCKTexture::SetAsCurrent, Restore): the copy may hold another slot or transparent
+            // colour now, so it goes, and the next draw makes it again from the state's slot (SystemToVideoMemory).
+            // No member of the record changes (FreeVideoMemory touches the video-memory members only).
+            if (!(opt.keep_render & ck_options::RENDER_TEXTURES)) x->FreeVideoMemory();
             break;
         }
         case CK_SCENE_ENV: {
@@ -1353,34 +1621,107 @@ bool BtsCkAccess::picture_write(CKContext *ctx, CKObject *o, int part, const uin
         }
         case CK_MESHES: {   // the structure is the live one (picture_fits)
             auto *m = static_cast<RCKMesh *>(o);
-            r.at = mesh_header_size(rec, n);
-            m->m_Flags = r.get<CKDWORD>(), m->m_BaryCenter = r.get<VxVector>(), m->m_Radius = r.get<float>();
-            m->m_LocalBox = r.get<VxBbox>(), m->m_Valid = r.get<CKDWORD>(), m->m_DrawFlags = r.get<CKDWORD>();
-            m->m_FaceChannelMask = r.get<CKDWORD>();
-            get_array(r, m->m_ActiveTextureChannels);
-            get_array(r, m->m_Vertices), get_array(r, m->m_VertexColors), get_array(r, m->m_Faces);
-            get_array(r, m->m_FaceVertexIndices), get_array(r, m->m_LineIndices);
-            if (m->m_VertexWeights) get_array(r, *m->m_VertexWeights);
-            for (int c = 0; c < m->m_MaterialChannels.Size() && !r.bad; ++c) {
-                VxMaterialChannel &ch = m->m_MaterialChannels[c];
-                ch.m_Material = object(static_cast<CKMaterial *>(nullptr));
-                ch.m_Flags = r.get<CKDWORD>(), ch.m_SourceBlend = r.get<VXBLEND_MODE>();
-                ch.m_DestBlend = r.get<VXBLEND_MODE>();
-                if (ch.m_UVs) {
-                    const size_t bytes_uv = static_cast<size_t>(m->m_Vertices.Size()) * sizeof(Vx2DVector);
-                    if (r.at + bytes_uv > stored.size()) return false;
-                    if (bytes_uv) std::memcpy(ch.m_UVs, stored.data() + r.at, bytes_uv);
-                    r.at += bytes_uv;
+            const bool was_optimized = (m->m_Flags & VXMESH_OPTIMIZED) != 0;
+            // The material channels first: when they are not the state's (other materials, or another number), every
+            // channel goes and the state's are added again in order through the mesh's own calls, which also keep the
+            // faces' channel masks (RCKMesh::AddChannel, RemoveChannel; the masks, flags and texture coordinates are
+            // then written raw below). An added channel has texture coordinates of its own when the mesh has
+            // vertices; a state whose channel has none there loses the engine.
+            std::vector<std::pair<uint32_t, bool>> channels;
+            if (!mesh_channels(rec, n, channels)) return false;
+            const auto channels_are = [&]() {
+                bool same = static_cast<int>(channels.size()) == m->m_MaterialChannels.Size();
+                for (int c = 0; same && c < m->m_MaterialChannels.Size(); ++c)
+                    same = channels[static_cast<size_t>(c)].first == id_of(m->m_MaterialChannels[c].m_Material) &&
+                           channels[static_cast<size_t>(c)].second == (m->m_MaterialChannels[c].m_UVs != nullptr);
+                return same;
+            };
+            if (!channels_are()) {
+                while (m->m_MaterialChannels.Size() > 0) m->RemoveChannel(m->m_MaterialChannels.Size() - 1);
+                for (const auto &c : channels)
+                    if (m->AddChannel(static_cast<CKMaterial *>(ctx->GetObject(c.first)), FALSE) < 0) return false;
+                if (!channels_are()) return false;
+            }
+            std::vector<CK_ID> groups;   // the state's material groups, by material
+            const auto write = [&]() {
+                r.at = kMeshHeader + 4 + 8 * channels.size();
+                r.bad = false;
+                m->m_Flags = r.get<CKDWORD>(), m->m_BaryCenter = r.get<VxVector>(), m->m_Radius = r.get<float>();
+                m->m_LocalBox = r.get<VxBbox>(), m->m_Valid = r.get<CKDWORD>(), m->m_DrawFlags = r.get<CKDWORD>();
+                m->m_FaceChannelMask = r.get<CKDWORD>();
+                get_array(r, m->m_Vertices), get_array(r, m->m_VertexColors), get_array(r, m->m_Faces);
+                get_array(r, m->m_FaceVertexIndices), get_array(r, m->m_LineIndices);
+                if (m->m_VertexWeights) get_array(r, *m->m_VertexWeights);
+                for (int c = 0; c < m->m_MaterialChannels.Size() && !r.bad; ++c) {
+                    VxMaterialChannel &ch = m->m_MaterialChannels[c];
+                    ch.m_Flags = r.get<CKDWORD>(), ch.m_SourceBlend = r.get<VXBLEND_MODE>();
+                    ch.m_DestBlend = r.get<VXBLEND_MODE>();
+                    if (ch.m_UVs) {
+                        const size_t bytes_uv = static_cast<size_t>(m->m_Vertices.Size()) * sizeof(Vx2DVector);
+                        if (r.at + bytes_uv > stored.size()) return false;
+                        if (bytes_uv) std::memcpy(ch.m_UVs, stored.data() + r.at, bytes_uv);
+                        r.at += bytes_uv;
+                    }
                 }
-                if (ch.m_FaceIndices) get_array(r, *ch.m_FaceIndices);
+                // what drawing keeps in the mesh: the active texture channels and the channels' face lists, made to
+                // the state's sizes (a face list is the engine's own `new XArray<CKWORD>`, freed with delete)
+                const int active = r.get<int>();
+                if (active < 0 || r.bad) return false;
+                m->m_ActiveTextureChannels.Resize(active);
+                get_array(r, m->m_ActiveTextureChannels);
+                for (int c = 0; c < m->m_MaterialChannels.Size() && !r.bad; ++c) {
+                    VxMaterialChannel &ch = m->m_MaterialChannels[c];
+                    const int faces = r.get<int>();
+                    if (faces < 0) {
+                        delete ch.m_FaceIndices;
+                        ch.m_FaceIndices = nullptr;
+                        continue;
+                    }
+                    if (!ch.m_FaceIndices) ch.m_FaceIndices = new XArray<CKWORD>();
+                    ch.m_FaceIndices->Resize(faces);
+                    get_array(r, *ch.m_FaceIndices);
+                }
+                const int count = r.get<int>();
+                if (count < 0 || r.bad) return false;
+                groups.resize(static_cast<size_t>(count));
+                for (CK_ID &g : groups) g = r.get<uint32_t>();
+                return !r.bad;
+            };
+            if (!write()) return false;
+            // The material groups: drawing builds them from the faces (CreateRenderGroups, on the first draw and
+            // after a change that clears VXMESH_OPTIMIZED), pruning the empty ones and renumbering the faces' material
+            // indices, and keeps per group the primitives and a copy of its vertices. When the state's groups are not
+            // the live ones (other materials, or the state's mesh built for drawing and the live one not), they are
+            // made again as a loaded mesh holds them (one bare group per material, RCKMesh::Load), and built for
+            // drawing from the state's faces when the state's were; then the record is written again over what the
+            // build changed (flags, face lists, counters). A build that does not give the state's groups loses the
+            // engine (picture_write fails).
+            bool same = static_cast<int>(groups.size()) == m->m_MaterialGroups.Size();
+            for (int g = 0; same && g < m->m_MaterialGroups.Size(); ++g)
+                same = groups[static_cast<size_t>(g)] ==
+                       (m->m_MaterialGroups[g] ? id_of(m->m_MaterialGroups[g]->m_Material) : 0u);
+            const bool optimized = (m->m_Flags & VXMESH_OPTIMIZED) != 0;
+            if (!same || (optimized && !was_optimized)) {
+                m->DeleteRenderGroup();
+                for (CK_ID g : groups) m->CreateNewMaterialGroup(static_cast<CKMaterial *>(g ? ctx->GetObject(g) : nullptr));
+                // (the negative control leaves the groups bare: the record is the state's, the drawing is not)
+                if (optimized && !(opt.keep_render & ck_options::RENDER_GROUPS)) m->CreateRenderGroups();
+                if (!write() || static_cast<int>(groups.size()) != m->m_MaterialGroups.Size()) return false;
+                for (int g = 0; g < m->m_MaterialGroups.Size(); ++g)
+                    if (groups[static_cast<size_t>(g)] !=
+                        (m->m_MaterialGroups[g] ? id_of(m->m_MaterialGroups[g]->m_Material) : 0u))
+                        return false;
+            } else if (!(opt.keep_render & ck_options::RENDER_VERTICES)) {
+                // The groups are the state's: their vertex copies (one per group of a mesh with several materials)
+                // are taken again from the vertices written above; a draw refreshes them only when the mesh's change
+                // flags say so (CKVBuffer::Update).
+                for (int g = 0; g < m->m_MaterialGroups.Size(); ++g)
+                    if (CKVBuffer *vb = m->m_MaterialGroups[g] ? m->GetVBuffer(m->m_MaterialGroups[g]) : nullptr)
+                        vb->Update(m, 1);
             }
-            for (int g = 0; g < m->m_MaterialGroups.Size(); ++g) {
-                auto *mat = static_cast<RCKMaterial *>(ctx->GetObject(r.get<uint32_t>()));
-                if (m->m_MaterialGroups[g]) m->m_MaterialGroups[g]->m_Material = mat;
-            }
-            // A render engine keeps the vertices in a buffer of its own: it makes it again from the arrays written
-            // here (not part of the state; the headless engine draws nothing).
-            m->m_VertexBufferReady = 0;
+            // A render engine keeps the vertices in a hardware buffer of its own: it makes it again from the arrays
+            // written here (not part of the state; the headless engine draws nothing).
+            if (!(opt.keep_render & ck_options::RENDER_VERTICES)) m->m_VertexBufferReady = 0;
             break;
         }
         default: return false;
@@ -1535,6 +1876,10 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
             }
         }
     }
+    if (initial_conditions(ctx, born) != s.initial_conditions) {
+        why = "the initial conditions of a scene object changed after the state";
+        return false;
+    }
     {   // attributes: checked, not written (no run has needed it); the born objects' entries go with them at T3
         bytes now;
         write_attributes(ctx, now, born);
@@ -1581,15 +1926,98 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
         }
         reader e{s.parts[CK_2D]};
         const int m = e.get<int>();
+        std::unordered_map<uint32_t, uint32_t> parent2d;
         for (int i = 0; i < m && !e.bad; ++i) {
-            auto *x = static_cast<RCK2dEntity *>(ctx->GetObject(e.get<uint32_t>()));
-            e.get<uint32_t>(), e.get<uint32_t>();
+            const uint32_t id = e.get<uint32_t>();
+            auto *x = static_cast<RCK2dEntity *>(ctx->GetObject(id));
+            parent2d[id] = e.get<uint32_t>();
+            e.get<uint32_t>();
             const int children = e.get<int>();
             e.at += static_cast<size_t>(children > 0 ? children : 0) * 4 + sizeof(VxRect) * 2 + 8;
             const bool homogeneous = e.get<uint8_t>() != 0;
             if (homogeneous) e.at += sizeof(VxRect);
-            if (!x || homogeneous != (x->m_HomogeneousRect != nullptr)) {
+            if (!x || !CKIsChildClassOf(x, CKCID_2DENTITY) || homogeneous != (x->m_HomogeneousRect != nullptr)) {
                 why = "a 2D entity's homogeneous rect was made or dropped after the state";
+                return false;
+            }
+        }
+        if (e.bad || !hierarchy_is_tree(parent2d)) {
+            why = "the stored 2D entity hierarchy is not a tree";
+            return false;
+        }
+    }
+    // What the apply cannot change and checks again (a difference there would lose the engine): the message types,
+    // each behaviour's inputs, outputs and graph data, each 3D entity's scene-graph node and current mesh, and the
+    // stored hierarchies (the apply sets every parent through SetParent, detaching first, so a tree is always
+    // reachable from any live hierarchy; SetParent refuses only a cycle or a place under a place).
+    {
+        reader r{s.parts[CK_MESSAGES]};
+        if (r.get<int>() != ctx->GetMessageManager()->GetMessageTypeCount()) {
+            why = "the number of message types changed after the state";
+            return false;
+        }
+    }
+    {
+        reader r{s.parts[CK_BEHAVIOURS]};
+        const int n = r.get<int>();
+        for (int i = 0; i < n && !r.bad; ++i) {
+            CKObject *o = ctx->GetObject(r.get<uint32_t>());
+            r.get<CKDWORD>(), r.get<float>();
+            const int ins = r.get<int>();
+            r.at += static_cast<size_t>(ins > 0 ? ins : 0) * 4;
+            const int outs = r.get<int>();
+            r.at += static_cast<size_t>(outs > 0 ? outs : 0) * 4;
+            const int delayed = r.get<int>();
+            r.at += static_cast<size_t>(delayed > 0 ? delayed : 0) * 4;
+            auto *b = o && o->GetClassID() == CKCID_BEHAVIOR ? static_cast<CKBehavior *>(o) : nullptr;
+            if (!b || ins != b->m_InputArray.Size() || outs != b->m_OutputArray.Size() ||
+                (delayed < 0) != (b->m_GraphData == nullptr)) {
+                why = std::string("the inputs or outputs of the behaviour ") + (b && b->GetName() ? b->GetName() : "?") +
+                      " changed after the state";
+                return false;
+            }
+        }
+        if (!r.done()) {
+            why = "the stored behaviours do not read back";
+            return false;
+        }
+    }
+    {
+        reader r{s.parts[CK_ENTITIES]};
+        const int n = r.get<int>();
+        std::unordered_map<uint32_t, uint32_t> parent;
+        for (int i = 0; i < n && !r.bad; ++i) {
+            const uint32_t id = r.get<uint32_t>();
+            CKObject *o = ctx->GetObject(id);
+            parent[id] = r.get<uint32_t>();
+            const int children = r.get<int>();
+            r.at += static_cast<size_t>(children > 0 ? children : 0) * 4;
+            r.at += sizeof(VxMatrix) * 3 + 8 + sizeof(VxBbox) * 3 + sizeof(VxRect);
+            const uint32_t mesh = r.get<uint32_t>();
+            const size_t node_at = r.at;
+            skip_node(r);
+            auto *e = o && CKIsChildClassOf(o, CKCID_3DENTITY) ? static_cast<RCK3dEntity *>(o) : nullptr;
+            const bool node = node_at < r.b.size() && r.b[node_at] != 0;
+            if (!e || node != (e->m_SceneGraphNode != nullptr)) {
+                why = std::string("the scene-graph node of the entity ") + (e && e->GetName() ? e->GetName() : "?") +
+                      " was made or dropped after the state";
+                return false;
+            }
+            if (mesh != id_of(reinterpret_cast<CKObject *>(e->m_CurrentMesh))) {
+                why = std::string("the current mesh of the entity ") + (e->GetName() ? e->GetName() : "?") +
+                      " changed after the state";
+                return false;
+            }
+        }
+        if (!r.done() || !hierarchy_is_tree(parent)) {
+            why = "the stored entity hierarchy is not a tree";
+            return false;
+        }
+        for (auto &[id, p] : parent) {
+            CKObject *po = p ? ctx->GetObject(p) : nullptr;
+            const bool place = CKIsChildClassOf(ctx->GetObject(id), CKCID_PLACE);
+            if ((p && (!po || !parent.count(p))) || (place && po && CKIsChildClassOf(po, CKCID_PLACE))) {
+                why = "the stored entity hierarchy cannot be made (a parent missing, or a place under a place)";
                 return false;
             }
         }
@@ -1648,6 +2076,7 @@ CKParameterOut *make_at(CKContext *ctx, uint32_t old_id, const CKGUID &type, boo
     // object made cannot get it.
     for (int k = om->m_FreeObjectIDs.Size() - 1; k >= 0; --k)
         if (static_cast<uint32_t>(om->m_FreeObjectIDs[k]) == old_id) om->m_FreeObjectIDs.RemoveAt(k);
+    if (old_id == 0 || static_cast<int>(old_id) >= om->m_AllocatedObjectCount || om->m_Objects[old_id]) return nullptr;
     CKParameterOut *p = ctx->CreateCKParameterOut(nullptr, type, dynamic ? TRUE : FALSE);
     if (!p) return nullptr;
     const CK_ID fresh = p->GetID();
@@ -1672,6 +2101,26 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
         error = std::string("the stored part ") + part + " does not read back";
         return false;
     };
+    {   // Every object this pass makes (a row's cells, a cell or a shadow material before it moves to its old id) must
+        // get an id no object of the state has: the next id goes past the state's last one and the free list is
+        // emptied (both are written back from the state at E, which also finds any object made here still alive above
+        // the state's last id). Without it a restore forward, whose live allocator is behind the state's, handed a
+        // row's new cell an id of the state's. The id table grows as CKObjectManager::RegisterObject grows it.
+        CKObjectManager *om = ctx->m_ObjectManager;
+        if (s.object_count + 1 >= om->m_AllocatedObjectCount) {
+            const int grown = s.object_count + 101;
+            auto **table = new CKObject *[grown];
+            std::memset(table, 0, sizeof(CKObject *) * static_cast<size_t>(grown));
+            if (om->m_Objects) {
+                std::memcpy(table, om->m_Objects, sizeof(CKObject *) * static_cast<size_t>(om->m_AllocatedObjectCount));
+                delete[] om->m_Objects;
+            }
+            om->m_Objects = table;
+            om->m_AllocatedObjectCount = grown;
+        }
+        if (om->m_ObjectCount < s.object_count) om->m_ObjectCount = s.object_count;
+        om->m_FreeObjectIDs.Resize(0);
+    }
     if (!o.omits(CK_TIME)) {   // C1 time
         reader r{s.parts[CK_TIME]};
         CKTimeManager *tm = ctx->GetTimeManager();
@@ -1771,12 +2220,19 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
             const BtsShadowImage want = read_shadow(r);
             if (!b) return fail("tt_shadow");
             if (want.exists && !ctx->GetObject(want.matID)) {
+                CKObjectManager *om = ctx->m_ObjectManager;
+                if (!want.matID || static_cast<int>(want.matID) >= om->m_AllocatedObjectCount) return fail("tt_shadow");
                 CKMaterial *mat = BtsShadowMakeMaterial(b);
                 if (!mat) return fail("tt_shadow");
-                CKObjectManager *om = ctx->m_ObjectManager;
-                om->m_Objects[mat->GetID()] = nullptr;
+                const CK_ID fresh = mat->GetID();
+                om->m_Objects[fresh] = nullptr;
                 om->m_Objects[want.matID] = mat;
                 mat->m_ID = want.matID;
+                // Its class list still names the fresh id until the allocator's write (E): name the old one, so the
+                // passes that list objects by class before it (the picture records at C7) reach the material.
+                XObjectArray &cl = om->m_ClassLists[mat->GetClassID()];
+                for (int k = 0; k < cl.Size(); ++k)
+                    if (cl[k] == fresh) cl[k] = want.matID;
             }
             BtsShadowSetStruct(b, &want);
         }
@@ -1971,12 +2427,13 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
         while (!r.bad && r.at < r.b.size()) {
             auto *b = static_cast<CKBehavior *>(ctx->GetObject(r.get<uint32_t>()));
             const int n = r.get<int>();
-            std::vector<TTExtraNode> want(std::min(n, kMaxExtraNodes));
+            if (n < 0 || static_cast<size_t>(n) > r.b.size()) return fail("tt_extra");
+            std::vector<TTExtraNode> want(static_cast<size_t>(n));
             for (TTExtraNode &x : want)
                 x.ball = r.get<CK_ID>(), x.position = r.get<VxVector>(), x.force = r.get<float>(), x.flag = r.get<bool>();
-            if (!b || n > kMaxExtraNodes) return fail("tt_extra");
-            TTExtraNode have[kMaxExtraNodes];
-            const int m = TTExtraListGet(b, have, kMaxExtraNodes);
+            if (!b) return fail("tt_extra");
+            std::vector<TTExtraNode> have(static_cast<size_t>(std::max(0, TTExtraListGet(b, nullptr, 0))));
+            const int m = TTExtraListGet(b, have.data(), static_cast<int>(have.size()));
             bool same = m == n;
             for (int k = 0; same && k < n; ++k)
                 same = have[k].ball == want[k].ball && !std::memcmp(&have[k].position, &want[k].position, sizeof(VxVector)) &&
@@ -2015,7 +2472,10 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
         if (!r.done()) return fail("tt_sky");
     }
     {   // C7 hierarchy: the parent through the API where it differs (it keeps the scene graph's links right); the
-        // children's order, the matrices and flags are written raw at E.
+        // children's order, the matrices and flags are written raw at E. Every entity whose parent differs is first
+        // detached, then attached: attaching into the stored tree then never meets a cycle (SetParent refuses one),
+        // whatever the live hierarchy was (the check found the stored one a tree).
+        std::vector<std::pair<RCK3dEntity *, uint32_t>> moves;
         reader r{s.parts[CK_ENTITIES]};
         const int n = r.get<int>();
         for (int i = 0; i < n && !r.bad; ++i) {
@@ -2026,10 +2486,13 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
             r.at += sizeof(VxMatrix) * 3 + 8 + sizeof(VxBbox) * 3 + sizeof(VxRect) + 4;
             skip_node(r);
             if (!e) return fail("entities");
-            if (id_of(e->m_Parent) != parent)
-                e->SetParent(static_cast<CK3dEntity *>(ctx->GetObject(parent)), TRUE);
+            if (id_of(e->m_Parent) != parent) moves.emplace_back(e, parent);
         }
         if (!r.done()) return fail("entities");
+        for (auto &[e, parent] : moves)
+            if (e->m_Parent) e->SetParent(nullptr, TRUE);
+        for (auto &[e, parent] : moves)
+            if (parent) e->SetParent(static_cast<CK3dEntity *>(ctx->GetObject(parent)), TRUE);
     }
     if (!o.omits(CK_GROUPS)) {   // C7 groups: emptied and filled in order where they differ (the API keeps each
         // member's group bit right)
@@ -2074,10 +2537,98 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
             else return fail(ck_part_name(k.part));   // the check found a record for every object
             picture_record(ob, k.part, now);
             if (now.size() == n && !std::memcmp(now.data(), want, n)) continue;
-            if (!picture_write(ctx, ob, k.part, want, n)) {
+            if (!picture_write(ctx, ob, k.part, want, n, o)) {
                 error = std::string("the ") + ck_part_name(k.part) + " record of " + (ob->GetName() ? ob->GetName() : "an object") +
                         " could not be written back";
                 return false;
+            }
+        }
+    }
+    if (!o.omits(CK_RENDER_ENV)) {   // C7 render contexts' ambient light, fog and attached camera, where they differ
+        reader r{s.parts[CK_RENDER_ENV]};
+        while (!r.bad && r.at < r.b.size()) {
+            auto *rc = static_cast<CKRenderContext *>(ctx->GetObject(r.get<uint32_t>()));
+            const CKDWORD ambient = r.get<CKDWORD>();
+            const auto mode = static_cast<VXFOG_MODE>(r.get<int32_t>());
+            const float start = r.get<float>(), end = r.get<float>(), density = r.get<float>();
+            const CKDWORD colour = r.get<CKDWORD>();
+            const CK_ID camera = r.get<uint32_t>();
+            if (!rc || r.bad) return fail("render_context");
+            // (each setter only stores its value in the context's rendered scene)
+            rc->SetAmbientLight(ambient), rc->SetFogMode(mode), rc->SetFogStart(start), rc->SetFogEnd(end);
+            rc->SetFogDensity(density), rc->SetFogColor(colour);
+            // the callback containers: where one differs, its callbacks go (with their temporary records) and the
+            // state's are added again through the container's own calls
+            if (r.get<uint8_t>()) {
+                CKCallbacksContainer *c[3];
+                if (!render_context_containers(ctx, rc, c)) return fail("render_context");
+                auto *rm = ctx->GetRenderManager();
+                bytes now;
+                for (int k = 0; k < 3; ++k) {
+                    const size_t at = r.at;
+                    now.clear();
+                    writer nw{now};
+                    put_callbacks(nw, c[k]);
+                    if (r.at + now.size() <= r.b.size() && !std::memcmp(r.b.data() + r.at, now.data(), now.size())) {
+                        r.at += now.size();
+                        continue;
+                    }
+                    static_cast<RCKRenderManager *>(rm)->RemoveTemporaryCallback(c[k]);
+                    c[k]->Clear();
+                    if (!r.get<uint8_t>()) return fail("render_context");   // a context's container always exists
+                    fill_callbacks(r, c[k], rm);
+                    now.clear();
+                    writer again{now};
+                    put_callbacks(again, c[k]);
+                    if (r.at < at || r.at - at != now.size() || std::memcmp(r.b.data() + at, now.data(), now.size()))
+                        return fail("render_context");
+                }
+            }
+            if (id_of(rc->GetAttachedCamera()) != camera) {
+                // the camera's matrix goes to the viewpoint entity, whose members the final raw write puts back
+                auto *cam = static_cast<CKCamera *>(camera ? ctx->GetObject(camera) : nullptr);
+                if (camera && !cam) return fail("render_context");
+                if (cam) rc->AttachViewpointToCamera(cam);
+                else rc->DetachViewpointFromCamera();
+            }
+        }
+        if (!r.done()) return fail("render_context");
+    }
+    if (!o.omits(CK_CALLBACKS)) {   // C7 render callbacks: an object whose containers are not the state's gets them again
+        std::unordered_map<uint32_t, std::pair<const uint8_t *, uint32_t>> listed;
+        reader r{s.parts[CK_CALLBACKS]};
+        while (!r.bad && r.at < r.b.size()) {
+            const uint32_t id = r.get<uint32_t>();
+            uint32_t len = 0;
+            const uint8_t *rec = r.get_bytes(len);
+            listed[id] = {rec, len};
+        }
+        if (!r.done()) return fail("render_callbacks");
+        CKRenderManager *rm = ctx->GetRenderManager();
+        bytes now;
+        for (CK_CLASSID cid : {CKCID_RENDEROBJECT, CKCID_MESH}) {
+            const XObjectPointerArray &os = list(ctx, cid);
+            for (int i = 0; i < os.Size(); ++i) {
+                CKObject *ob = os[i];
+                const bool mesh = cid == CKCID_MESH;
+                const bytes none = mesh ? bytes{0, 0} : bytes{0};
+                auto l = listed.find(id_of(ob));
+                const bytes want = l != listed.end() ? bytes(l->second.first, l->second.first + l->second.second) : none;
+                callbacks_record(ob, now);
+                if (now == want) continue;
+                reader x{want};
+                if (mesh) {
+                    auto *m = static_cast<RCKMesh *>(ob);
+                    m->RemoveAllCallbacks();   // also drops their temporary callbacks from the render manager
+                    m->m_RenderCallbacks = make_callbacks(x, rm);
+                    m->m_SubMeshCallbacks = make_callbacks(x, rm);
+                } else {
+                    auto *ro = static_cast<RCKRenderObject *>(ob);
+                    ro->RemoveAllCallbacks();
+                    ro->*render_object_peek::container() = make_callbacks(x, rm);
+                }
+                callbacks_record(ob, now);
+                if (!x.done() || now != want) return fail("render_callbacks");
             }
         }
     }
@@ -2160,7 +2711,28 @@ bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_opti
         }
         if (!r.done()) return fail("entities");
     }
-    if (!o.omits(CK_2D)) {   // 2D entities, raw (the parent through the API where it differs, first)
+    if (!o.omits(CK_2D)) {   // 2D entities, raw (the parent through the API where it differs, first: every one whose
+        // parent differs detached, then attached, so that no step meets a cycle)
+        {
+            std::vector<std::pair<RCK2dEntity *, uint32_t>> moves;
+            reader r{s.parts[CK_2D]};
+            const int n = r.get<int>();
+            for (int i = 0; i < n && !r.bad; ++i) {
+                auto *e = static_cast<RCK2dEntity *>(ctx->GetObject(r.get<uint32_t>()));
+                const uint32_t parent = r.get<uint32_t>();
+                r.get<uint32_t>();
+                const int children = r.get<int>();
+                r.at += static_cast<size_t>(children > 0 ? children : 0) * 4 + sizeof(VxRect) * 2 + 8;
+                if (r.get<uint8_t>()) r.at += sizeof(VxRect);
+                if (!e) return fail("2d_entities");
+                if (id_of(e->m_Parent) != parent) moves.emplace_back(e, parent);
+            }
+            if (r.bad) return fail("2d_entities");
+            for (auto &[e, parent] : moves)
+                if (e->m_Parent) e->SetParent(nullptr);
+            for (auto &[e, parent] : moves)
+                if (parent) e->SetParent(static_cast<CK2dEntity *>(ctx->GetObject(parent)));
+        }
         reader r{s.parts[CK_2D]};
         const int n = r.get<int>();
         for (int i = 0; i < n && !r.bad; ++i) {
@@ -2168,7 +2740,10 @@ bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_opti
             const uint32_t parent = r.get<uint32_t>(), material = r.get<uint32_t>();
             const int children = r.get<int>();
             if (!e) return fail("2d_entities");
-            if (id_of(e->m_Parent) != parent) e->SetParent(static_cast<CK2dEntity *>(ctx->GetObject(parent)));
+            if (id_of(e->m_Parent) != parent) {
+                error = "a 2D entity's parent differs after the restore";
+                return false;
+            }
             e->m_Material = static_cast<CKMaterial *>(ctx->GetObject(material));
             if (children != e->m_Children.Size()) {
                 error = "a 2D entity's children differ after the restore";
@@ -2206,6 +2781,31 @@ bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_opti
                     if (CKObject *o = ctx->GetObject(r.get<uint32_t>())) a->PushBack(o);
             }
             if (!read_node(r, &rm->m_SceneGraphRootNode, error)) return false;
+            // The transparent list and the nodes' draw stamps made again from the state's.
+            const int t = r.get<int>();
+            if (t < 0 || r.bad) return fail("render_lists");
+            auto &tl = rm->m_SceneGraphRootNode.m_TransparentObjects;
+            tl.Resize(0);
+            for (int k = 0; k < t; ++k) {
+                auto *e = static_cast<RCK3dEntity *>(ctx->GetObject(r.get<uint32_t>()));
+                if (!e || !e->m_SceneGraphNode) return fail("render_lists");
+                CKTransparentObject entry = {};
+                entry.m_Node = e->m_SceneGraphNode;
+                tl.PushBack(entry);
+            }
+            const int stamped = r.get<int>();
+            if (stamped < 0 || r.bad) return fail("render_lists");
+            std::unordered_map<uint32_t, CKDWORD> stamp;
+            for (int k = 0; k < stamped && !r.bad; ++k) {
+                const uint32_t id = r.get<uint32_t>();
+                stamp[id] = r.get<CKDWORD>();
+            }
+            const XObjectPointerArray &es = list(ctx, CKCID_3DENTITY);
+            for (int i = 0; i < es.Size(); ++i)
+                if (CKSceneGraphNode *node = static_cast<RCK3dEntity *>(es[i])->m_SceneGraphNode) {
+                    auto it = stamp.find(id_of(es[i]));
+                    node->m_TimeFpsCalc = it == stamp.end() ? 0 : it->second;
+                }
         }
         if (!r.done()) return fail("render_lists");
     }
@@ -2297,7 +2897,33 @@ std::string BtsCkAccess::differing_parts(const ck_state &a, const ck_state &b) {
     return out;
 }
 
+namespace {
+std::string compare_parts(const ck_state &a, const ck_state &b, const ck_options &o);
+}
+
+// The first difference named (compare_parts), with the bytes around it in both states (16 from the first differing
+// byte, hex), so a log shows the values and not only the field.
 std::string BtsCkAccess::compare(const ck_state &a, const ck_state &b, const ck_options &o) {
+    std::string named = compare_parts(a, b, o);
+    if (named.empty()) return named;
+    for (int p = 0; p < CK_PART_COUNT; ++p) {
+        if (!ck_part_compared(p) || o.omits(p) || a.parts[p] == b.parts[p]) continue;
+        size_t at = 0;
+        while (at < a.parts[p].size() && at < b.parts[p].size() && a.parts[p][at] == b.parts[p][at]) ++at;
+        auto hex = [&](const bytes &x) {
+            std::string h;
+            char c[4];
+            for (size_t i = at; i < x.size() && i < at + 16; ++i) std::snprintf(c, sizeof c, "%02x", x[i]), h += c;
+            return h.empty() ? std::string("(end)") : h;
+        };
+        named += " [byte " + std::to_string(at) + ": " + hex(a.parts[p]) + " / " + hex(b.parts[p]) + "]";
+        break;
+    }
+    return named;
+}
+
+namespace {
+std::string compare_parts(const ck_state &a, const ck_state &b, const ck_options &o) {
     for (int p = 0; p < CK_PART_COUNT; ++p) {
         if (!ck_part_compared(p) || o.omits(p) || a.parts[p] == b.parts[p]) continue;
         size_t at = 0;
@@ -2470,5 +3096,6 @@ std::string BtsCkAccess::compare(const ck_state &a, const ck_state &b, const ck_
     }
     return "";
 }
+}  // namespace
 
 #endif

@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class CKContext;
@@ -58,8 +59,11 @@ enum ck_part : int {
     CK_CAMERAS,     // cameras: field of view, clip planes, projection, zoom, aspect, target
     CK_TEXTURES,    // textures: current slot, transparent colour, bitmap flags
     CK_SCENE_ENV,   // scenes: background colour and texture, ambient light, fog
-    CK_MESHES,      // meshes: flags, bounds, vertices, colours, faces, lines, weights, channels, material groups
+    CK_MESHES,      // meshes: flags, bounds, vertices, colours, faces, lines, weights, channels, and what drawing
+                    // keeps in the mesh (its material groups, active texture channels, channels' face lists)
     CK_SKY,         // TT Sky blocks: their struct (sky entity, orientation object, distortion, projection matrix)
+    CK_CALLBACKS,   // render callbacks kept by 3D and 2D entities and meshes (the particle systems' drawing among them)
+    CK_RENDER_ENV,  // render contexts: ambient light, fog (mode, start, end, density, colour), the attached camera
     CK_DEPENDENCIES,// dependency-option values (Object Copy's and Object Delete's settings): checked, not written
     CK_OBJECTS,     // the object set: per id class and fingerprint, object flags (as a difference to the baseline)
     CK_ALLOCATOR,   // id allocator: last id, free ids, class lists, dynamic objects (difference to the baseline)
@@ -80,6 +84,12 @@ bool ck_part_omittable(int part);
 // not compare, so the gate's later checks must find what is missing.
 struct ck_options {
     std::vector<int> omit;   // ck_part values
+    // What drawing derives from the picture state, left as it is when the restore writes the state it derives from
+    // (a negative control only the picture comparison can see): RENDER_GROUPS, a mesh's material groups made again but
+    // not built for drawing; RENDER_VERTICES, the groups' vertex copies and the mesh's hardware buffer not refreshed;
+    // RENDER_TEXTURES, a texture's copy in video memory kept.
+    enum : unsigned { RENDER_GROUPS = 1, RENDER_VERTICES = 2, RENDER_TEXTURES = 4 };
+    unsigned keep_render = 0;
     bool omits(int part) const;
 };
 
@@ -101,6 +111,11 @@ struct ck_state {
     std::vector<bmmo::sim::null_sound_source> sources;   // the wave sounds' null sources, in the sound part's order
     std::vector<bmmo::sim::null_sound_minion> minions;   // the sound minions (sources named again at the restore)
     std::string unrestorable;                       // why no restore can be exact to this state ("": it can)
+    // The identity of every scene object's initial conditions (the chunks TT Save IC and Set IC write and Restore IC
+    // reads): per scene and object, the chunk's address and size, hashed in id order. Checked at a restore, not
+    // written and not in the comparison form (addresses): a chunk is replaced, never edited, by
+    // CKScene::SetObjectInitialValue, so the same addresses mean the same initial conditions.
+    uint64_t initial_conditions = 0;
     ck_state();
     ck_state(const ck_state &) = delete;
     ck_state &operator=(const ck_state &) = delete;
@@ -185,7 +200,20 @@ public:
     // Every part in which two states differ, by name ("a, b, c"); empty when equal.
     static std::string differing_parts(const bts_ss::ck_state &a, const bts_ss::ck_state &b);
 
+    // The render build, around every Render() (render/studio_render.cpp). A draw keeps the transparent objects it sees
+    // in a list that outlives it and stamps each with the render context's draw count; the next draw keeps the listed
+    // nodes whose stamp equals the count and drops the others (CKSceneGraph.cpp, SortTransparentObjects). That count
+    // starts again at 0 once a wall-clock second has passed since it last did (CKRenderContext.cpp, after DrawScene),
+    // so with draws a second or more apart a node seen in the last draw can pass as seen in this one: what a draw
+    // shows then depends on the time between draws. before_render marks every listed node as not seen yet (a stamp
+    // the count never reaches) and after_render marks the listed nodes as seen in the last draw, so a draw keeps
+    // exactly the nodes it sees, whatever the time, and the stamps between draws follow from the draws alone.
+    static void before_render(CKContext *ctx);
+    static void after_render(CKContext *ctx);
+
 private:
+    // ck_state::initial_conditions of the world, leaving out the objects in `skip`.
+    static uint64_t initial_conditions(CKContext *ctx, const std::unordered_set<uint32_t> &skip);
     // A stored value into the parameter's own buffer (resized through the base SetValue only when the size differs).
     static void write_param(CKParameter *p, const uint8_t *data, uint32_t n);
     // The picture record of an object of a picture part (CK_MATERIALS .. CK_MESHES), canonical bytes.
@@ -193,8 +221,11 @@ private:
     // Whether a record can be written into the object as it is now (same mesh structure, same material callback):
     // empty, or why not. Nothing is touched.
     static std::string picture_fits(CKContext *ctx, CKObject *o, int part, const uint8_t *rec, size_t n);
+    // The size a stored mesh record has when it parses against the live mesh's structure; n + 1 when it does not.
+    static size_t mesh_record_size(CKObject *mesh, const uint8_t *rec, size_t n);
     // The record written back raw (no setter: they post messages or mark render caches).
-    static bool picture_write(CKContext *ctx, CKObject *o, int part, const uint8_t *rec, size_t n);
+    static bool picture_write(CKContext *ctx, CKObject *o, int part, const uint8_t *rec, size_t n,
+                              const bts_ss::ck_options &opt);
 };
 
 #endif

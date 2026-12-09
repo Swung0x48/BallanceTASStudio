@@ -4,7 +4,8 @@ equals the straight run.
 
     python engine/tools/gate_savestate.py --exe ENGINE --root GAME --reference DIR --out DIR
         [--records A,B] [--interval MS] [--seed N] [--shards N] [-j N] [--against DIR] [--compare SUMMARY]
-        [--witness] [--engine-args "ARGS"]
+        [--witness] [--engine-args "ARGS"] [--pictures [--render-size WxH]] [--budget MB]
+        [--g4 [--edits N] [--edit-frames N] [--stale-control] [--no-stale]]
 
 Per record (REFERENCE/<record>/record.tas and meta.json):
   off            a straight run without savestates
@@ -20,17 +21,43 @@ Per record (REFERENCE/<record>/record.tas and meta.json):
                  with --witness the witness right after each restore and at every later state frame. The states are
                  split over --shards processes per record, each of whose straight run must equal `off` and keep as many
                  states as `on`; every restore that differs or loses the engine is run again alone in a fresh process.
+  edits          (--g4) edited continuations: per record --edits seeded edits (a key of the arrows held or released
+                 for --edit-frames frames from a seeded frame k at or after the first state), each played as --ss-edit
+                 (the record to its end, then a restore of the newest state at or before k and the edited record to
+                 its end) and compared with a run of the edited record from frame 0 without savestates: trace.bin,
+                 events.bin, level.bin and done.json's run fields byte-equal. The restore must be of the newest state
+                 at or before k and must have dropped exactly the states after k; the process's own run of the record
+                 (OUT/record/) must equal `off`. An edit changes the run when the from-0 trace differs from `off`'s at
+                 or after k; at least one edit per record must. Plus the stale-state case (--ss-edit-stale): an early
+                 state restored, the record played to P, an edit at k > P written ahead of the playhead, the edited
+                 record played to Q > k, a restore at or before the first state held after Q, and the edited record
+                 played to its end, compared with its run from 0; the second restore must have dropped every state
+                 after k and restored one at or before k. With --stale-control the stale case runs again with
+                 --ss-keep-stale (no state dropped): it must differ on at least one record, or the case proves nothing.
+  store          with --budget MB, every run keeps at most MB megabytes of states; the store's history (ss_states.json
+                 store_log) is replayed by this script: each state dropped for the budget must be the one whose removal
+                 leaves the smallest gap between its neighbours (ties: the older), never the oldest or the newest, and
+                 the states held at the end must be the ones the replay holds. The largest gap between kept states is
+                 reported per record.
 A record passes only with at least one state; every state must have exactly one `each` restore, and every restore
 whose continuation was found equal must have compared every frame after its state and every kept state after it.
+Pictures (--pictures, the render build only): the gate processes draw into a hidden window (--render-size, default
+960x720) the frames of a seeded list: for each of their states s, frame s (the first frame played after the restore),
+a frame 1-40 frames later and one 600-12 000 frames later (at most the run's last frame). The straight run keeps its
+pictures in memory; each continuation draws the listed frames from its state on and compares them with the straight
+run's byte for byte. Its count must equal the straight pictures at or after the state. A restore whose run is
+otherwise equal but whose pictures differ is picture_differs; the differing pictures (restored, straight, a mask)
+are saved under <process>/pictures/, and the first played restore of a process saves its first equal ones as a sample.
 Outcomes of a restore: pass (played to the end, everything equal), restored (verified, not played: the first half of a
-restore forward), differs (records, events or end), state_differs, witness_differs, refused (nothing changed), lost,
-not_run (after a lost engine in the same process).
-Writes OUT/<record>/{off,on,gate_<k>,alone_<i>}/ and OUT/summary.json (one entry per restore, sorted, so a later run
-can be compared with --compare). Exit 0 when every check passes.
+restore forward), differs (records, events or end), state_differs, witness_differs, picture_differs, refused (nothing
+changed), lost, not_run (after a lost engine in the same process).
+Writes OUT/<record>/{off,on,gate_<k>,alone_<i>,edit_<i>,plain_<i>,stale,plain_stale,stale_keep}/ and OUT/summary.json
+(one entry per restore, sorted, so a later run can be compared with --compare). Exit 0 when every check passes.
 """
 import argparse
 import concurrent.futures as cf
 import json
+import random
 import struct
 import subprocess
 import sys
@@ -90,8 +117,9 @@ def field_at(byte):
 
 def run_engine(exe, root, raw, level, out, extra, timeout=3600):
     out.mkdir(parents=True, exist_ok=True)
-    for f in ("done.json", "trace.bin", "events.bin", "level.bin", "ss_gate.json", "ss_states.json"):
+    for f in ("done.json", "trace.bin", "events.bin", "level.bin", "ss_gate.json", "ss_states.json", "ss_edit.json"):
         (out / f).unlink(missing_ok=True)
+        (out / "record" / f).unlink(missing_ok=True)
     cmd = [exe, "--studio-host", "--batch", "--tas", str(raw), "--level", str(level), "--root", root, "--out", str(out)]
     with open(out / "host.log", "w") as log:
         rc = subprocess.run(cmd + extra, stdout=log, stderr=subprocess.STDOUT, timeout=timeout).returncode
@@ -116,6 +144,94 @@ def same_outputs(a, b):
     return bad
 
 
+KEY_BITS = (1, 2, 4, 8)   # up, down, left, right
+FRAME = struct.Struct("<fI")
+
+
+def edit_raw(raw, k, length, bit):
+    """The raw record with `bit` of the keys set (held) or cleared (released) on frames [k, k + length): the opposite of
+    its value at frame k, so frame k is the first changed frame."""
+    b = bytearray(raw)
+    n = len(b) // 8
+    _, keys_k = FRAME.unpack_from(b, 8 * k)
+    hold = not (keys_k & bit)
+    for f in range(k, min(n, k + length)):
+        d, keys = FRAME.unpack_from(b, 8 * f)
+        FRAME.pack_into(b, 8 * f, d, (keys | bit) if hold else (keys & ~bit))
+    return bytes(b), hold
+
+
+def ball_frames(events, first, end):
+    """The frames in [first, end) with the ball under the player's control (between BALLNAV on and off events, before a
+    game over), from a run's events.bin: an edit there reaches the ball."""
+    data = events.read_bytes() if events.exists() else b""
+    out, on, at, i = [], None, first, 0
+    while i + 32 <= len(data):
+        size, kind, frame, a = struct.unpack_from("<IIqi", data, i)
+        i += max(size, 32)
+        if kind == 9:   # game over: nothing after it changes
+            end = min(end, frame)
+        elif kind == 11 and a == 1 and on is None:
+            on = frame
+        elif kind == 11 and a == 0 and on is not None:
+            out += range(max(on + 1, first), min(frame, end))
+            on = None
+    if on is not None:
+        out += range(max(on + 1, first), end)
+    return [f for f in out if f < end]
+
+
+def trace_records(path):
+    """The records of a trace.bin with their input keys (bytes 12-15, an echo of the input) blanked."""
+    data = path.read_bytes() if path.exists() else b""
+    return [data[i:i + 12] + b"\0\0\0\0" + data[i + 16:i + 392] for i in range(32, len(data), 392)] if data else []
+
+
+def changed_after(a, b, k):
+    """True when the game's response differs between two runs at or after frame k: any trace field but the echoed
+    input keys, or a different length."""
+    ra, rb = trace_records(a / "trace.bin"), trace_records(b / "trace.bin")
+    return len(ra) != len(rb) or ra[k:] != rb[k:]
+
+
+def replay_store(report):
+    """Replays the store's history (ss_states.json store_log) with the budget rule; returns the problems found."""
+    budget = report.get("budget_bytes", 0)
+    held, problems, engine_drops, predicted, replaced = {}, [], [], [], 0
+    for kind, frame, size in report.get("store_log", []):
+        if kind == "c":
+            replaced += frame in held
+            held[frame] = size
+            while budget and len(held) > 2 and sum(held.values()) > budget:
+                fs = sorted(held)
+                best = None
+                for i in range(1, len(fs) - 1):
+                    gap = fs[i + 1] - fs[i - 1]
+                    if best is None or gap < best[0]:
+                        best = (gap, fs[i])
+                predicted.append(best[1])
+                del held[best[1]]
+        elif kind == "b":
+            engine_drops.append(frame)
+        elif kind == "a":
+            for f in [f for f in held if f > frame]:
+                del held[f]
+    if engine_drops != predicted:
+        first = next((i for i, (x, y) in enumerate(zip(engine_drops, predicted)) if x != y),
+                     min(len(engine_drops), len(predicted)))
+        problems.append(f"budget drops differ from the rule at drop {first}: engine {engine_drops[first:first + 3]},"
+                        f" rule {predicted[first:first + 3]} ({len(engine_drops)} / {len(predicted)} drops)")
+    if sorted(held) != report.get("frames"):
+        problems.append(f"states held {len(report.get('frames', []))}, the rule holds {len(held)}")
+    if budget and report.get("total_bytes", 0) > budget and len(held) > 2:
+        problems.append(f"over the budget at the end: {report.get('total_bytes')} > {budget}")
+    return problems, len(engine_drops), replaced
+
+
+def largest_gap(frames):
+    return max((b - a for a, b in zip(frames, frames[1:])), default=0)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--exe", required=True)
@@ -134,12 +250,23 @@ def main():
                     "compared in every continuation")
     ap.add_argument("--engine-args", default="", help="more engine arguments for the gate processes (negative "
                     "controls)")
+    ap.add_argument("--budget", type=float, default=0, help="keep at most this many megabytes of states in every run"
+                    " with states (the store's rule is checked in each)")
+    ap.add_argument("--g4", action="store_true", help="edited continuations and the stale-state case")
+    ap.add_argument("--edits", type=int, default=3, help="seeded edits per record (--g4)")
+    ap.add_argument("--edit-frames", type=int, default=50, help="frames each edit changes (--g4)")
+    ap.add_argument("--stale-control", action="store_true", help="also the stale-state case with no state dropped,"
+                    " which must differ on at least one record")
+    ap.add_argument("--no-stale", action="store_true", help="--g4 without the stale-state case")
+    ap.add_argument("--pictures", action="store_true", help="the gate processes draw a seeded list of frames and "
+                    "compare every continuation's pictures with the straight run's (the render build only)")
+    ap.add_argument("--render-size", default="960x720", help="the picture size with --pictures")
     a = ap.parse_args()
     exe, root, out = str(Path(a.exe).resolve()), str(Path(a.root).resolve()), Path(a.out).resolve()
     ref = Path(a.reference)
     records = [r for r in a.records.split(",") if r]
     out.mkdir(parents=True, exist_ok=True)
-    interval = ["--savestates", f"{a.interval:g}"]
+    interval = ["--savestates", f"{a.interval:g}"] + (["--savestate-budget", f"{a.budget:g}"] if a.budget else [])
     witness = ["--ss-witness"] if a.witness else []
     engine_args = a.engine_args.split()
     modes = ("off", "on", "witness") if a.witness else ("off", "on")
@@ -203,6 +330,22 @@ def main():
                  if a.witness else "") +
               f" {entry['fps_off']} / {entry['fps_on']} frames/s", flush=True)
 
+    def picture_args(r, idx):
+        """The picture options of a gate process restoring the states with these indices (empty without --pictures)."""
+        if not a.pictures:
+            return []
+        p = out / r / "on" / "ss_states.json"
+        frames = json.loads(p.read_text())["frames"] if p.exists() else []
+        d = out / r / "off" / "done.json"
+        last = json.loads(d.read_text()).get("frames_played", 1) - 1 if d.exists() else 0
+        want = set()
+        for i in idx:
+            s = frames[i]
+            rng = random.Random(f"{a.seed}:{r}:{s}")
+            near, far = s + rng.randint(1, 40), s + rng.randint(600, 12000)
+            want.update(f for f in (s, near, min(far, last)) if s <= f <= last)
+        return ["--render", a.render_size, "--view-frames", ",".join(str(f) for f in sorted(want)), "--ss-pictures"]
+
     restores = []
     if not a.no_g1:
         jobs = {}
@@ -210,7 +353,8 @@ def main():
             n = g0[r]["states"]
             for k in range(min(a.shards, n)):
                 idx = ",".join(str(i) for i in range(k, n, a.shards))
-                extra = interval + witness + engine_args + ["--ss-gate", str(a.seed + k), "--ss-states", idx]
+                extra = interval + witness + engine_args + picture_args(r, range(k, n, a.shards)) + \
+                    ["--ss-gate", str(a.seed + k), "--ss-states", idx]
                 jobs[(r, k)] = pool.submit(run_engine, exe, root, raws[r], meta[r]["level"], out / r / f"gate_{k}", extra)
         shard_checks = {}
         for (r, k), job in sorted(jobs.items()):
@@ -221,6 +365,11 @@ def main():
             n = json.loads(sp.read_text()).get("states") if sp.exists() else None
             if n != g0[r]["states"]:
                 bad.append(f"states {n} / {g0[r]['states']}")
+            if a.witness and a.pictures and sp.exists():   # the drawing straight run's own witness checks
+                rep = json.loads(sp.read_text())
+                if rep.get("witness_changed_world") != 0 or rep.get("witness_unstable") != 0:
+                    bad.append(f"witness changed the world {rep.get('witness_changed_world')}, not reproducible"
+                               f" {rep.get('witness_unstable')}")
             shard_checks[f"{r} gate_{k}"] = bad
             if bad:
                 print(f"gate process {r} gate_{k}: its straight run differs from off: {bad}", flush=True)
@@ -247,7 +396,8 @@ def main():
                 break
             jobs = {}
             for r, idx in left.items():
-                extra = interval + witness + engine_args + ["--ss-gate", str(a.seed + 100 * round_), "--ss-states", ",".join(map(str, sorted(idx)))]
+                extra = interval + witness + engine_args + picture_args(r, idx) + \
+                    ["--ss-gate", str(a.seed + 100 * round_), "--ss-states", ",".join(map(str, sorted(idx)))]
                 jobs[r] = pool.submit(run_engine, exe, root, raws[r], meta[r]["level"], out / r / f"rerun_{round_}", extra)
             for r, job in jobs.items():
                 job.result()
@@ -262,7 +412,8 @@ def main():
         for x in restores:
             if x["outcome"] in ("differs", "lost") and x["kind"] == "each" and x["frame"] in states_of[x["record"]]:
                 i = states_of[x["record"]].index(x["frame"])
-                extra = interval + witness + engine_args + ["--ss-gate", str(a.seed), "--ss-states", str(i)]
+                extra = interval + witness + engine_args + picture_args(x["record"], [i]) + \
+                    ["--ss-gate", str(a.seed), "--ss-states", str(i)]
                 alone[(x["record"], i)] = pool.submit(run_engine, exe, root, raws[x["record"]],
                                                       meta[x["record"]]["level"], out / x["record"] / f"alone_{i}", extra)
         for (r, i), job in alone.items():
@@ -272,6 +423,167 @@ def main():
             for x in restores:
                 if x["record"] == r and x["kind"] == "each" and x["frame"] == states_of[r][i]:
                     x["alone"] = first["outcome"]
+
+    gaps = {}
+    for r in records:
+        p = out / r / "on" / "ss_states.json"
+        if p.exists():
+            rep = json.loads(p.read_text())
+            frames_on = rep["frames"]
+            d = out / r / "off" / "done.json"
+            played = json.loads(d.read_text()).get("frames_played", 0) if d.exists() else 0
+            gaps[r] = {"states": len(frames_on), "bytes": rep.get("total_bytes"), "budget_drops": len(rep.get("dropped_for_budget", [])),
+                       "largest_gap": largest_gap(frames_on), "first": frames_on[0] if frames_on else None,
+                       "tail": played - frames_on[-1] if frames_on else None}
+
+    g4 = {}
+    if a.g4:
+        jobs = {}
+        plans = {}
+        for r in records:
+            frames_on = gaps.get(r, {}).get("first")
+            d = out / r / "off" / "done.json"
+            played = json.loads(d.read_text()).get("frames_played", 0) if d.exists() else 0
+            raw = raws[r].read_bytes()
+            first = frames_on if frames_on is not None else played
+            # an edit's first frame: a frame with the ball under control, at or after the first state
+            where = ball_frames(out / r / "off" / "events.bin", first, played - 1) or list(range(first, max(first + 1, played - 1)))
+            plan = []
+            for i in range(a.edits):
+                rng = random.Random(f"{a.seed}:{r}:edit:{i}")
+                k = rng.choice(where)
+                bit = rng.choice(KEY_BITS)
+                data, hold = edit_raw(raw, k, a.edit_frames, bit)
+                path = out / r / f"edit_{i}.raw"
+                path.write_bytes(data)
+                plan.append({"name": f"edit_{i}", "k": k, "key": bit, "hold": hold, "raw": path, "args": []})
+            if not a.no_stale:
+                rng = random.Random(f"{a.seed}:{r}:stale")
+                span = max(1, (played - first) // 3)
+                on_frames = json.loads((out / r / "on" / "ss_states.json").read_text())["frames"]
+                found = False
+                live = set(where)
+                for _ in range(1000):
+                    A = rng.randrange(first, first + span)
+                    P = A + rng.randrange(1, 600)
+                    k = P + rng.randrange(1, 600)
+                    Q = k + a.edit_frames + rng.randrange(1, 600)
+                    if k in live and Q < max(where) and any(f > Q for f in on_frames):
+                        found = True
+                        break
+                bit = rng.choice(KEY_BITS)
+                data, hold = edit_raw(raw, k, a.edit_frames, bit)
+                path = out / r / "edit_stale.raw"
+                path.write_bytes(data)
+                args = ["--ss-edit-stale", f"{A},{P},{Q}"]
+                plan.append({"name": "stale", "k": k, "key": bit, "hold": hold, "raw": path, "args": args,
+                             "stale": [A, P, Q], "planned": found})
+                if a.stale_control:
+                    plan.append({"name": "stale_keep", "k": k, "key": bit, "hold": hold, "raw": path,
+                                 "args": args + ["--ss-keep-stale"], "stale": [A, P, Q], "control": True})
+            plans[r] = plan
+            for e in plan:
+                jobs[(r, e["name"])] = pool.submit(
+                    run_engine, exe, root, raws[r], meta[r]["level"], out / r / e["name"],
+                    interval + ["--ss-edit", str(e["raw"]), "--ss-edit-from", str(e["k"])] + e["args"])
+                plain = "plain_" + e["name"].replace("edit_", "").replace("stale_keep", "stale")
+                if (r, plain) not in jobs:
+                    jobs[(r, plain)] = pool.submit(run_engine, exe, root, e["raw"], meta[r]["level"], out / r / plain, [])
+                e["plain_dir"] = plain
+        for r in records:
+            entries = []
+            for e in plans[r]:
+                rc = jobs[(r, e["name"])].result()
+                rc_plain = jobs[(r, e["plain_dir"])].result()
+                run_dir, plain_dir = out / r / e["name"], out / r / e["plain_dir"]
+                problems = []
+                if rc != 0:
+                    problems.append(f"rc {rc}")
+                if rc_plain != 0:
+                    problems.append(f"from-0 rc {rc_plain}")
+                bad = same_outputs(run_dir, plain_dir)
+                if bad:
+                    problems.append(f"differs from the run from 0: {bad}")
+                own = same_outputs(run_dir / "record", out / r / "off")
+                if own:
+                    problems.append(f"the process's run of the record differs from off: {own}")
+                sp = run_dir / "ss_edit.json"
+                info = json.loads(sp.read_text()) if sp.exists() else {}
+                steps = [x for x in info.get("steps", []) if x.get("step") == "restore"]
+                held = info.get("states_after_record", [])
+                k = e["k"]
+                entry = {"edit": e["name"], "k": k, "key": e["key"], "hold": e["hold"], "stale": e.get("stale"),
+                         "outputs_equal": not bad, "changed": changed_after(plain_dir, out / r / "off", k),
+                         "restores": [{x2: x.get(x2) for x2 in ("frame_max", "drop_after", "frame", "outcome",
+                                                                  "restore_ms", "verify_ms", "reason")}
+                                      | {"dropped": len(x.get("dropped", [])), "dropped_frames": x.get("dropped", [])}
+                                      for x in steps]}
+                if not steps or any(x.get("outcome") != "ok" for x in steps):
+                    problems.append("restore " + "; ".join(f"{x.get('outcome')}: {x.get('reason')}" for x in steps) if steps
+                                    else "no restore")
+                elif "stale" not in e:
+                    want = max((f for f in held if f <= k), default=None)
+                    if steps[0]["frame"] != want:
+                        problems.append(f"restored state {steps[0]['frame']}, the newest at or before {k} is {want}")
+                    if sorted(steps[0].get("dropped", [])) != [f for f in held if f > k]:
+                        problems.append("the states dropped are not those after the edit")
+                else:
+                    second = entry["restores"][-1]
+                    entry["second_restore"] = second.get("frame")
+                    entry["stale_state_restored"] = second.get("frame", -1) > k
+                    # the second restore must have had stale states to drop: some taken on the record after Q
+                    stale_held = [f for f in second.get("dropped_frames", []) if f > e["stale"][2]]
+                    entry["stale_states_dropped"] = len(stale_held)
+                    if not e.get("planned", True):
+                        problems.append("no stale plan fits the record (Q before the end with a state after it)")
+                    if not e.get("control"):
+                        if not stale_held:
+                            problems.append("the second restore dropped no state taken after Q: nothing stale was held")
+                        if second.get("drop_after") != k:
+                            problems.append(f"second restore dropped after {second.get('drop_after')}, not {k}")
+                        if second.get("frame", k + 1) > k:
+                            problems.append(f"second restore took state {second.get('frame')} after the edit {k}")
+                entry["problems"] = problems
+                entry["pass"] = not problems
+                entries.append(entry)
+                print(f"edit {r} {e['name']}: k {k} key {e['key']} {'held' if e['hold'] else 'released'}"
+                      f"{' stale ' + str(e.get('stale')) if 'stale' in e else ''}: restores "
+                      f"{[(x['frame_max'], x['drop_after'], x['frame'], x['outcome']) for x in entry['restores']]};"
+                      f" {'equal' if not bad else 'DIFFERS ' + str(bad)} to the run from 0;"
+                      f" changed the run: {entry['changed']}; {'PASS' if entry['pass'] else 'FAIL ' + str(problems)}",
+                      flush=True)
+            plain_edits = [x for x in entries if x["edit"].startswith("edit_")]
+            changed = sum(1 for x in plain_edits if x["changed"])
+            g4[r] = {"edits": entries, "edits_changing_the_run": changed,
+                     "pass": all(x["pass"] for x in entries if not x["edit"] == "stale_keep") and
+                     (changed > 0 or not plain_edits)}
+            if plain_edits and not changed:
+                print(f"edit {r}: no edit changed the run", flush=True)
+        control = [x for r in records for x in g4[r]["edits"] if x["edit"] == "stale_keep"]
+        # the control proves the case only by a continuation that was restored, played and differs (a refused
+        # restore forward of a stale state shows nothing)
+        # (and only where the edit changed the game's response: a stale state then holds the record's response)
+        control_failed = [x for x in control if not x["outputs_equal"] and x["restores"] and x["changed"] and
+                          all(y["outcome"] == "ok" for y in x["restores"])]
+        g4_ok = all(v["pass"] for v in g4.values()) and (not a.stale_control or bool(control_failed))
+        print(f"edits: {sum(1 for v in g4.values() if v['pass'])}/{len(g4)} records pass;"
+              f" {sum(v['edits_changing_the_run'] for v in g4.values())} of"
+              f" {sum(1 for v in g4.values() for x in v['edits'] if x['edit'].startswith('edit_'))} edits changed the run"
+              + (f"; stale control (no state dropped) failed on {len(control_failed)} of {len(control)} records"
+                 f" ({'as required' if control_failed else 'NOT FAILING: the stale case proves nothing'})"
+                 if a.stale_control else ""), flush=True)
+    else:
+        g4_ok = True
+
+    # the store's rule in every run that kept states (the edited runs included)
+    store = {}
+    for r in records:
+        for p in sorted((out / r).glob("*/ss_states.json")):
+            problems, drops, replaced = replay_store(json.loads(p.read_text()))
+            store[f"{r}/{p.parent.name}"] = {"budget_drops": drops, "replaced": replaced, "problems": problems}
+            if problems:
+                print(f"store {r}/{p.parent.name}: {problems}", flush=True)
+    store_ok = not any(v["problems"] for v in store.values())
 
     restores.sort(key=lambda x: (x["record"], x.get("kind", ""), x.get("frame", -1), str(x.get("shard", 0))))
     # bookkeeping: one `each` restore per state, and every played restore compared all it had to
@@ -292,12 +604,17 @@ def main():
                 # a continuation found equal must have compared everything (one that differs may stop at the first
                 # difference; the first half of a restore forward is not played)
                 if x["record"] != r or x.get("kind") == "forward_from" or \
-                        x["outcome"] not in ("pass", "state_differs", "witness_differs"):
+                        x["outcome"] not in ("pass", "state_differs", "witness_differs", "picture_differs"):
                     continue
                 want_states = sum(1 for f in frames if f > x["frame"])
                 if x.get("states_compared") != want_states or x.get("compared_frames") != played_frames - x["frame"]:
                     bookkeeping.append(f"{r} {x['kind']} {x['frame']}: compared {x.get('compared_frames')} frames of"
                                        f" {played_frames - x['frame']}, {x.get('states_compared')} states of {want_states}")
+                # with --pictures: every straight picture at or after the state compared, and at least one
+                if a.pictures and (x.get("pictures_compared") is None or x.get("pictures_compared") != x.get(
+                        "pictures_expected") or not x.get("pictures_compared")):
+                    bookkeeping.append(f"{r} {x['kind']} {x['frame']}: compared {x.get('pictures_compared')} pictures"
+                                       f" of {x.get('pictures_expected')}")
         for line in bookkeeping:
             print(f"bookkeeping: {line}", flush=True)
     counts = {}
@@ -307,16 +624,23 @@ def main():
     #   continuation_equal  the records, events and end equal the straight run's (pass, state_differs, witness_differs)
     #   states_equal        and every later state as well (pass, witness_differs)
     #   witness_equal       and, with --witness, the witness as well (pass)
+    #   pictures_equal      and, with --pictures, every picture as well (pass)
     played = [x for x in restores if x["outcome"] not in ("restored", "refused", "lost", "not_run")
               and not str(x["outcome"]).startswith("crash")]
     continuations = {"restores": len(restores), "played": len(played),
-                     "continuation_equal": sum(x["outcome"] in ("pass", "state_differs", "witness_differs") for x in played),
-                     "states_equal": sum(x["outcome"] in ("pass", "witness_differs") for x in played),
-                     "witness_equal": sum(x["outcome"] == "pass" for x in played),
+                     "continuation_equal": sum(x["outcome"] in ("pass", "state_differs", "witness_differs",
+                                                                "picture_differs") for x in played),
+                     "states_equal": sum(x["outcome"] in ("pass", "witness_differs", "picture_differs") for x in played),
+                     "witness_equal": sum(x["outcome"] in ("pass", "picture_differs") for x in played),
                      "restored_not_played": counts.get("restored", 0), "refused": counts.get("refused", 0),
                      "lost": counts.get("lost", 0), "differs": counts.get("differs", 0),
                      "not_run": counts.get("not_run", 0)}
-    summary = {"interval_ms": a.interval, "seed": a.seed, "read_only": g0, "continuations": continuations,
+    if a.pictures:
+        continuations["pictures_equal"] = sum(x["outcome"] == "pass" for x in played)
+        continuations["pictures_compared"] = sum(x.get("pictures_compared") or 0 for x in played)
+        continuations["pictures_differing"] = sum(x.get("pictures_differing") or 0 for x in played)
+    summary = {"interval_ms": a.interval, "seed": a.seed, "budget_mb": a.budget, "read_only": g0,
+               "continuations": continuations, "store": store, "gaps": gaps, "edits": g4,
                "bookkeeping": bookkeeping,
                "outcomes": counts, "gate_processes": shard_checks if not a.no_g1 else {}, "restores": restores}
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
@@ -326,6 +650,11 @@ def main():
         for x in mine:
             c[x["outcome"]] = c.get(x["outcome"], 0) + 1
         print(f"continuations {r}: {len(mine)} restores {c}")
+        if a.pictures:
+            pm = [x for x in mine if x.get("pictures_expected") is not None]
+            print(f"  pictures: {sum(x.get('pictures_compared') or 0 for x in pm)} compared over {len(pm)} played"
+                  f" restores, {sum(x.get('pictures_differing') or 0 for x in pm)} differing, first differing"
+                  f" {[(x['frame'], x.get('first_differing_picture')) for x in pm if x.get('pictures_differing')][:6]}")
         g2 = {}
         for x in mine:
             if x["outcome"] == "state_differs":
@@ -334,10 +663,13 @@ def main():
             if x["outcome"] == "witness_differs":
                 d = "witness: " + x.get("witness_difference", "?")[:240]
                 g2[d] = g2.get(d, 0) + 1
+            if x["outcome"] == "picture_differs":
+                d = f"picture: {x.get('pictures_differing')} of {x.get('pictures_compared')} differ"
+                g2[d] = g2.get(d, 0) + 1
         for d, n in sorted(g2.items(), key=lambda kv: -kv[1]):
             print(f"  {n} restores, first difference {d}")
         for x in mine:
-            if x["outcome"] not in ("pass", "restored", "state_differs", "witness_differs"):
+            if x["outcome"] not in ("pass", "restored", "state_differs", "witness_differs", "picture_differs"):
                 print(f"  {x['kind']} state {x['frame']}: {x['outcome']} {x.get('reason', '')}"
                       f" first frame {x.get('first_differing_frame')} field {x.get('field')} end {x.get('end_difference')}"
                       f" alone {x.get('alone')}")
@@ -350,11 +682,15 @@ def main():
                 print(f"CHANGED {key}: {old.get(key)} -> {x['outcome']}")
     processes_ok = a.no_g1 or not any(shard_checks.values())
     ok = all(e["pass"] for e in g0.values()) and processes_ok and not bookkeeping and \
-        all(x["outcome"] in ("pass", "restored") for x in restores)
+        all(x["outcome"] in ("pass", "restored") for x in restores) and store_ok and g4_ok
     print(f"read only {'PASS' if all(e['pass'] for e in g0.values()) else 'FAIL'};"
           f" bookkeeping {'OK' if not bookkeeping else f'{len(bookkeeping)} problems'};"
           f" gate processes {'equal to off' if processes_ok else 'DIFFER'}; continuations {continuations};"
-          f" outcomes {counts}; {'ALL PASS' if ok else 'NOT ALL PASS'}")
+          f" outcomes {counts}; store {'OK' if store_ok else 'RULE BROKEN'};"
+          f" edits {'PASS' if g4_ok else 'FAIL'}{'' if a.g4 else ' (not run)'}; {'ALL PASS' if ok else 'NOT ALL PASS'}")
+    for r, g in gaps.items():
+        print(f"states {r}: {g['states']} kept, {g['bytes']} bytes, {g['budget_drops']} dropped for the budget,"
+              f" largest gap {g['largest_gap']} frames, first {g['first']}, end {g['tail']} frames after the last")
     return 0 if ok else 1
 
 

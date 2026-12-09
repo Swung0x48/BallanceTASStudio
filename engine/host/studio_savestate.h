@@ -17,7 +17,9 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -34,7 +36,15 @@ struct config {
     ck_options options;          // parts a restore leaves out (negative controls)
     bool corrupt = false;        // every restore stores the ball one ulp off in its state (negative control)
     size_t budget_bytes = 0;     // the states' bytes an engine keeps at most (0: no bound); over it, see thin()
+    std::string test;            // test switches, ";"-separated (test_spec_ok):
+                                 //   globals@F=K/T  before frame F: gravity times K, time factor T (T < 0: kept)
+                                 //   omit-globals   restores leave out the physics globals (a negative control)
+                                 //   tamper         the first restore first checks the state with each of five stored
+                                 //                  fields altered; each must be refused with the world unchanged
 };
+
+// Whether a test-switch list (config::test) is well formed; why not in `why`.
+bool test_spec_ok(const std::string &spec, std::string &why);
 
 // The host's own members as bytes (save), and back (load: false with an error leaves the engine lost).
 struct host_half {
@@ -56,9 +66,13 @@ struct restore_info {
     bool ok = false, lost = false;   // refused: !ok && !lost (nothing changed)
     std::string reason;
     int64_t frame = -1;              // the state restored
+    std::vector<int64_t> dropped;    // the states drop_after removed before the state was chosen
+    size_t states_held = 0;          // the states held after drop_after (whatever the outcome)
     double ms = 0, verify_ms = 0;
     int born = 0, dead_cells = 0, bodies_destroyed = 0, bodies_revived = 0, blocks_reset = 0, springs_made = 0;
     int calculators_parsed = 0;      // Calculators whose expression the restore changed (their node stack parsed again)
+    int surfaces_dropped = 0;        // named collision surfaces dropped (gained after the state, or not the state's)
+    int surfaces_made = 0;           // named collision surfaces of the state built again by a body made again
     std::string witness;             // the witness after the restore against the state's (gate, --ss-witness)
     std::string born_classes;
 };
@@ -78,16 +92,32 @@ public:
     bool maybe_capture(int64_t frame, double game_time_ms, bool ready, std::string &error);
     bool capture_now(int64_t frame, std::string &error);
 
-    // Restores the newest state at or before frame_max.
-    restore_info restore(int64_t frame_max);
+    // Restores the newest state at or before frame_max. First, whatever the outcome, drops every state after
+    // drop_after (none when it is negative): the caller's rule for states an edit made stale. A state s depends on
+    // the input frames [0, s) only, so an edit whose first changed frame is k leaves the states s <= k valid; the
+    // caller passes the lowest first changed frame of every edit since the last restore (the edit of this restore
+    // included), or -1 when there was none.
+    restore_info restore(int64_t frame_max, int64_t drop_after = -1);
+    // Drops every state after `frame` (none when it is negative); returns the frames dropped, oldest first.
+    std::vector<int64_t> drop_after(int64_t frame);
 
     std::vector<int64_t> frames() const;
     size_t total_bytes() const;
-    // The engine's first-state baseline every state is stored against (object table, lists, picture records),
-    // counted once and not in total_bytes().
+    // The engine's first-state baseline every state is stored against (object table, lists, picture records) and the
+    // named collision surfaces' bytes the states share, counted once and not in total_bytes().
     size_t baseline_bytes() const;
     // The frames of the states dropped to stay within the budget, in the order they went.
     const std::vector<int64_t> &dropped() const { return dropped_; }
+    // What happened to the store, in order, so that a reader can replay its rules: a capture kept ('c', its frame and
+    // bytes; a capture at a frame that holds a state replaces it), a state dropped for the budget ('b', its frame), a
+    // drop_after ('a', its frame and the number of states it dropped), a restore that succeeded ('r', its frame).
+    struct store_event {
+        char kind;
+        int64_t frame;
+        size_t bytes;
+    };
+    const std::vector<store_event> &store_log() const { return log_; }
+    size_t budget_bytes() const { return config_.budget_bytes; }
     // A stored state as text: each part of the comparison form in hex, the physics bookkeeping, the blob's size and
     // hash. Empty when no state is held at `frame`.
     std::string dump(int64_t frame) const;
@@ -136,9 +166,12 @@ private:
     std::shared_ptr<const ck_baseline> base_;
     std::map<int64_t, std::unique_ptr<state>> states_;
     std::vector<int64_t> dropped_;
+    std::vector<store_event> log_;
     struct birth;
     std::vector<birth> *births_;   // every body's births, in order, with the frame that made it
     std::map<std::string, size_t> lifetime_;   // per body name, the index of its current life's birth in births_
+    std::set<std::string> surface_names_;   // every collision surface name a birth has used (the physics' cache keys)
+    std::unordered_map<uint64_t, std::weak_ptr<const bytes>> surface_pool_;   // compact surfaces the states hold, by FNV-1a
     double next_mark_;
     bool lost_ = false;
     std::string lost_reason_;
@@ -150,6 +183,19 @@ private:
     bool in_witness_check_ = false;
     std::string first_witness_change_, first_witness_unstable_;
     std::string first_difference_, first_witness_;
+    // test switches (config::test)
+    struct globals_change {
+        int64_t frame;
+        double gravity_scale;
+        double factor;
+    };
+    std::vector<globals_change> globals_changes_;
+    bool omit_globals_ = false, tamper_ = false;
+    void test_hooks(int64_t frame);
+    void tamper_check(const state &s);
+    // The gate's census (with the witness) of the blocks that read or write a scene's initial conditions: per
+    // prototype the frames after the first state in which one executed (reported once per prototype).
+    std::map<std::string, int64_t> ic_seen_;
 };
 
 }  // namespace bts_ss
