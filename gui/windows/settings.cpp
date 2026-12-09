@@ -432,6 +432,70 @@ void user_tab(App& app) {
     ImGui::TextColored(ui::col::vec(ui::col::faint), "%s %s", tr("Settings file:", "设置文件："), bts_settings_path());
 }
 
+// The original game: the game copy and the mod (the settings retail.copy and retail.mod), the copy check item by item,
+// the mod's install and removal with the plan first, and playback in the original game (docs/gui.md, "Setting up the
+// original game"). Nothing here starts the game but the Play button, which hands the Game View the original game.
+void original_game_tab(App& app) {
+#if !defined(_WIN32)
+    (void)app;
+    setup::windows_only_text();
+#else
+    setup::game_copy_text();
+    ImGui::Spacing();
+    const std::string copy = user_setting("retail.copy"), mod = user_setting("retail.mod");
+    if (ImGui::BeginTable("original", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
+        ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float browse = ImGui::CalcTextSize(tr("Browse…", "浏览…")).x + st.FramePadding.x * 2;
+        // A change takes effect at once: the Game View opens the game with the new copy or mod by itself.
+        auto row = [&](const char* label, const char* key, const std::string& value, const std::string& hint, bool folder) {
+            row_label(label);
+            std::string text;
+            if (text_field(key, value, ImGui::GetContentRegionAvail().x - browse - st.ItemSpacing.x, &text, hint.c_str()))
+                set_user_setting(app, key, text.empty() ? "" : setup::absolute(text));
+            ImGui::SameLine();
+            if (ImGui::Button((std::string(tr("Browse…", "浏览…")) + "##" + key).c_str())) {
+                auto apply = [&app, k = std::string(key)](const std::string& p) { set_user_setting(app, k, p); };
+                if (folder) app.dialog_folder(apply);
+                else app.dialog_open(App::Files::any, apply);
+            }
+        };
+        row(tr("Game copy", "原版游戏目录"), "retail.copy", copy, tr("not set", "未设置"), true);
+        // Empty: the field shows the bundled mod greyed, if there is one (resolved once, as the line below reads it).
+        std::string hint = tr("not set: BTStudioIO.bmodp", "未设置：BTStudioIO.bmodp");
+        if (mod.empty())
+            if (const setup::Engine& m = app.game_copy.resolved_mod(""); m.source == BTS_ENGINE_SOURCE_BUNDLED) hint = m.path;
+        row(tr("Mod file", "模组文件"), "retail.mod", mod, hint, false);
+        ImGui::EndTable();
+    }
+    ui::note(tr("An empty mod file means BTStudioIO.bmodp beside the Studio's program, if it is there.",
+                "模组文件留空表示使用本软件程序旁边的 BTStudioIO.bmodp（如果有）。"));
+    ImGui::Spacing();
+    setup::game_copy_view(app, app.game_copy, copy, mod);
+
+    heading(tr("Play", "播放"));
+    const bool record = app.current().id != 0;
+    ImGui::BeginDisabled(!record);
+    if (ImGui::Button(tr("Play in the original game", "在原版游戏中播放"))) {
+        app.set_original_game(true);
+        shell::open_window(app, "game_view");
+    }
+    ImGui::EndDisabled();
+    if (!record) ui::tip(tr("Open or import a record first.", "请先打开或导入一个记录。"));
+    ImGui::SameLine();
+    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s",
+                       app.original_game() ? tr("The Game View shows the original game.", "游戏画面正在显示原版游戏。")
+                                           : tr("The Game View shows the headless render.", "游戏画面正在显示无头渲染。"));
+    ui::note(tr("The game runs hidden and muted and plays the current record up to the playhead; the Game View shows its "
+                "own pictures. Edits ahead of the game apply as it plays. An edit of frames it has already played, or a "
+                "step back past its kept pictures, starts a new game, which catches up to the playhead without drawing "
+                "(a few seconds).",
+                "游戏隐藏、静音运行，把当前记录播放到播放头；游戏画面显示游戏自己的画面。在游戏前方的修改会在播放中生效。"
+                "修改游戏已玩过的帧，或退回到保留的画面之外，会开始新的一局，它不绘制画面地追赶到播放头（几秒钟）。"));
+#endif
+}
+
 }  // namespace
 
 void win::settings(App& app) {
@@ -446,6 +510,15 @@ void win::settings(App& app) {
     }
     if (ImGui::BeginTabItem(tr("User", "用户"), nullptr, to_user ? ImGuiTabItemFlags_SetSelected : 0)) {
         if (ImGui::BeginChild("user")) user_tab(app);
+        ImGui::EndChild();
+        ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem(tr("Original game", "原版游戏"))) {
+        if (ImGui::BeginChild("original")) {
+            ImGui::PushTextWrapPos(0.0f);
+            original_game_tab(app);
+            ImGui::PopTextWrapPos();
+        }
         ImGui::EndChild();
         ImGui::EndTabItem();
     }

@@ -17,6 +17,12 @@ using ui::tr;
 namespace shell {
 namespace {
 
+// The Game View's source becomes the original game, and the Game View comes to the front.
+void play_original(App& app) {
+    app.set_original_game(true);
+    open_window(app, "game_view");
+}
+
 void undo(App& app) {
     win::timeline_end_paint(app);
     app.undo();
@@ -207,10 +213,12 @@ void menu_bar(App& app) {
         if (ImGui::MenuItem(tr("Restart engines", "重启引擎"))) app.restart_session();
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu(tr("Retail", "原版游戏"))) {
-        ImGui::BeginDisabled();
-        ImGui::MenuItem(tr("Play in the original game (not available yet)", "在原版游戏中播放（尚未提供）"));
-        ImGui::EndDisabled();
+    if (ImGui::BeginMenu(tr("Original game", "原版游戏"))) {
+        // The Game View's source; what is missing (no game copy, the mod, ...) the Game View says once it tries.
+        if (ImGui::MenuItem(tr("Play in the original game", "在原版游戏中播放"), nullptr, app.original_game()))
+            play_original(app);
+        if (ImGui::MenuItem(tr("Show the headless render", "显示无头渲染"), nullptr, !app.original_game()))
+            app.set_original_game(false);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Help", "帮助"))) {
@@ -257,19 +265,23 @@ void toolbar(App& app) {
     if (!open) return ImGui::End();
 
     // Workspaces (the mockups' Edit / Compare / Retail switch): they bring their windows to the front. Compare is lit
-    // while the Compare window is in view, however it got there.
-    bool comparing = false;
-    for (const Window& w : windows()) comparing |= std::strcmp(w.id, "compare") == 0 && w.visible;
+    // while the Compare window is in view, however it got there; Original game while the Game View is in view with the
+    // original game as its source.
+    bool comparing = false, original = false;
+    for (const Window& w : windows()) {
+        comparing |= std::strcmp(w.id, "compare") == 0 && w.visible;
+        original |= std::strcmp(w.id, "game_view") == 0 && w.visible && app.original_game();
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.15f, 0));
-    if (ui::toggle_button(tr("Edit", "编辑"), !comparing, ui::Toggle::segment))
+    if (ui::toggle_button(tr("Edit", "编辑"), !comparing && !original, ui::Toggle::segment))
         app.focus = {"game_view", "timeline", "frame_inspector"};
     ImGui::SameLine();
     if (ui::toggle_button(tr("Compare", "对比"), comparing, ui::Toggle::segment)) open_window(app, "compare");
     ImGui::SameLine();
-    ImGui::BeginDisabled();
-    ui::toggle_button(tr("Retail", "原版"), false, ui::Toggle::segment);
-    ImGui::EndDisabled();
-    ui::tip(tr("Playback in the original game is not available yet.", "在原版游戏中播放尚未提供。"));
+    if (ui::toggle_button(tr("Original game", "原版游戏"), original, ui::Toggle::segment)) play_original(app);
+    ui::tip(tr("Play the record in the original game: the Game View shows your game copy's own pictures at the "
+               "playhead (the game runs hidden and muted).",
+               "在原版游戏中播放记录：游戏画面显示你的原版游戏目录在播放头处的画面（游戏隐藏并静音运行）。"));
     ImGui::PopStyleVar();
     ImGui::SameLine(0, em);
 
@@ -687,7 +699,10 @@ void draw(App& app) {
     for (const Window& w : windows())
         if (w.draw == win::timeline && !w.visible) win::timeline_end_paint(app);
     for (const Window& w : windows())
-        if (w.draw == win::game_view && !w.open) win::game_view_close();
+        if (w.draw == win::game_view) {
+            app.game_view_open = w.open;  // a closed Game View has no game (App::poll closes it)
+            if (!w.open) win::game_view_close();
+        }
     // After the windows, so that a window opened this frame exists. One a frame: only the last focus of a frame picks
     // the front tab of its dock node. Not while the wizard is up: a focus would take the keys from its modal.
     if (!app.focus.empty() && !app.wizard.is_open()) {

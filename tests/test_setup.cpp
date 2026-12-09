@@ -3,7 +3,11 @@
 
 #include <btstudio/btstudio_internal.h>
 
+#include "../gui/copy_gate.hpp"
+
 #include <fstream>
+#include <iterator>
+#include <map>
 
 namespace {
 
@@ -190,3 +194,249 @@ TEST_CASE("setup: the probe loads a level, and says why when the engine cannot")
     CHECK(std::string(r.error).find("HELLO") != std::string::npos);
     CHECK(r.load_ms < 0);
 }
+
+// The original game's game copy as the setup wizard's page and Settings → Original game show it: bts_game_check of
+// kind 3 (the same items as bts_retail_copy_check, which also gives the versions), item by item, in the states a
+// user meets. The page shows each item's state and its detail, with a fallback of its own only for a MISSING item
+// with no detail. Windows only: the fake player stands in for Player.exe and BMLPlus.dll (their FileVersion).
+#ifdef BTS_FAKE_PLAYER
+namespace {
+
+// A synthetic game copy: the fake player as the player and as BML+ 0.3.14, a windowed 4:3 Player.ini, Overclock off,
+// the x87-soft game files, and made-up 2002 DLLs (their sha256 is not the retail one: those two items are WRONG_HASH
+// in every case here, so `ok` stays 0; a real copy is needed for an all-OK answer).
+fs::path retail_copy(const std::string& name) {
+    fs::path root = game_folder("setup_copy_" + name);
+    fs::create_directories(root / "Bin");
+    fs::create_directories(root / "ModLoader" / "Mods");
+    fs::copy_file(BTS_FAKE_PLAYER, root / "Bin" / "Player.exe", fs::copy_options::overwrite_existing);
+    fs::create_directories(root / "BuildingBlocks");
+    fs::copy_file(BTS_FAKE_PLAYER, root / "BuildingBlocks" / "BMLPlus.dll", fs::copy_options::overwrite_existing);
+    touch(root / "Bin" / "Player.ini", "[Graphics]\nWidth=1024\nHeight=768\nFullScreen=0\n[Game]\nSkipOpening=1\n");
+    touch(root / "Bin" / "VxMath.dll");
+    touch(root / "BuildingBlocks" / "physics_RT.dll");
+    touch(root / "ModLoader" / "Configs" / "BML.cfg", "Tweak {\n\tB FixLifeBallFreeze 1\n\tB Overclock 0\n}\n");
+    return root;
+}
+
+bool contains(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+fs::path retail_mod(const std::string& id) {
+    fs::path p = test_dir() / ("setup_mod_" + id) / "BTStudioIO.bmodp";
+    touch(p, "MZ test mod " + id + " end");
+    return p;
+}
+
+// The kind-3 items as the wizard's page reads them, by id; *ok is the page's headline.
+std::map<std::string, bts_game_item> copy_items(const fs::path& copy, const fs::path& mod, int32_t* ok,
+                                                bts_retail_copy_info* info = nullptr) {
+    REQUIRE_OK(bts_settings_set("retail.mod", u8(mod).c_str()));  // bts_game_check compares with the engine rule's mod
+    const bts_game_item* items = nullptr;
+    int32_t count = 0;
+    REQUIRE_OK(bts_game_check(u8(copy).c_str(), BTS_ENGINE_KIND_RETAIL, &items, &count, ok));
+    std::map<std::string, bts_game_item> out;
+    std::vector<std::string> ids;
+    for (int32_t i = 0; i < count; ++i) out[items[i].id] = items[i], ids.push_back(items[i].id);
+    // The copy check (the page's versions, the mod's state) has the same items, in the same order and states.
+    bts_retail_copy_info local{sizeof local};
+    REQUIRE_OK(bts_retail_copy_check(u8(copy).c_str(), nullptr, &items, &count, info ? info : &local));
+    REQUIRE(size_t(count) == ids.size());
+    for (int32_t i = 0; i < count; ++i) {
+        CHECK(ids[size_t(i)] == items[i].id);
+        CHECK(out[items[i].id].state == items[i].state);
+    }
+    // bts_game_check's strings last until its next call on this thread: the map's are from the copy check's call.
+    for (int32_t i = 0; i < count; ++i) out[items[i].id] = items[i];
+    REQUIRE_OK(bts_settings_set("retail.mod", nullptr));
+    return out;
+}
+
+// The GUI's reading of the copy check before a game plays (gui/copy_gate.hpp): the items that refuse a run, joined.
+copy_gate::Verdict gate(const fs::path& copy, const fs::path& mod, std::string* joined) {
+    const bts_game_item* items = nullptr;
+    int32_t count = 0;
+    bts_retail_copy_info info{sizeof info};
+    REQUIRE_OK(bts_retail_copy_check(u8(copy).c_str(), u8(mod).c_str(), &items, &count, &info));
+    copy_gate::Verdict v = copy_gate::read(items, count, info);
+    joined->clear();
+    for (const std::string& b : v.blocking) *joined += b + "|";
+    return v;
+}
+
+}  // namespace
+
+TEST_CASE("setup: the original game's copy check, item by item, as the wizard's page and Settings show it") {
+    fs::path copy = retail_copy("items");
+    fs::path mod = retail_mod("btsio-0314-0123abcd");
+    const std::string c = u8(copy), m = u8(mod);
+    int32_t ok = 0;
+    bts_retail_copy_info info{sizeof info};
+    auto state = [](const std::map<std::string, bts_game_item>& items, const char* id) {
+        auto it = items.find(id);
+        REQUIRE_MESSAGE(it != items.end(), id);
+        return it->second.state;
+    };
+    auto detail = [](const std::map<std::string, bts_game_item>& items, const char* id) {
+        return std::string(items.at(id).detail);
+    };
+    const char* retail_ids[] = {"player_exe", "player_ini", "fullscreen", "picture_shape", "skip_opening", "bmlplus_dll",
+                                "bml_cfg", "mod", "conflict_ballrainio", "conflict_tassupport", "conflict_ballancetas"};
+
+    // Ready but for the made-up 2002 DLLs: the mod installed (the page's Install), every item of the original game OK.
+    REQUIRE_OK(bts_retail_install(c.c_str(), m.c_str()));
+    auto items = copy_items(copy, mod, &ok, &info);
+    for (const char* id : retail_ids) CHECK_MESSAGE(state(items, id) == BTS_GAME_ITEM_OK, id);
+    CHECK(state(items, "physics_rt_dll") == BTS_GAME_ITEM_WRONG_HASH);
+    CHECK(state(items, "vxmath_dll") == BTS_GAME_ITEM_WRONG_HASH);
+    CHECK(ok == 0);
+    CHECK(info.mod_state == 1);
+    CHECK(std::string(info.mod_build) == "btsio-0314-0123abcd");
+    CHECK(std::string(info.bml_version) == "0.3.14+fake");
+    CHECK(info.bml_supported == 1);
+    CHECK(info.width == 1024);
+    CHECK(info.height == 768);
+    CHECK(info.fullscreen == 0);
+    CHECK(info.running_pid == 0);
+    CHECK(detail(items, "mod") == "build btsio-0314-0123abcd");
+    CHECK(contains(detail(items, "player_exe"), "version 0.3.14+fake"));
+    CHECK(contains(detail(items, "bml_cfg"), "Overclock 0"));
+    std::string why;
+    copy_gate::Verdict v = gate(copy, mod, &why);
+    CHECK_MESSAGE(v.blocking.empty(), why);  // another hash is a warning for a run, not a refusal
+    CHECK(!v.install_helps);                 // the mod is there
+
+    // Settings reads the copy from the setting retail.copy: the same answer.
+    REQUIRE_OK(bts_settings_set("retail.copy", c.c_str()));
+    {
+        const bts_game_item* list = nullptr;
+        int32_t n = 0, ok2 = -1;
+        REQUIRE_OK(bts_settings_set("retail.mod", m.c_str()));
+        REQUIRE_OK(bts_game_check(nullptr, BTS_ENGINE_KIND_RETAIL, &list, &n, &ok2));
+        CHECK(size_t(n) == items.size());
+        CHECK(ok2 == ok);
+        REQUIRE_OK(bts_settings_set("retail.mod", nullptr));
+    }
+    REQUIRE_OK(bts_settings_set("retail.copy", nullptr));
+
+    // The mod missing (the page's Remove): MISSING with a detail that says so.
+    REQUIRE_OK(bts_retail_uninstall(c.c_str()));
+    items = copy_items(copy, mod, &ok, &info);
+    CHECK(state(items, "mod") == BTS_GAME_ITEM_MISSING);
+    CHECK(contains(detail(items, "mod"), "not installed"));
+    CHECK(info.mod_state == 0);
+    v = gate(copy, mod, &why);
+    CHECK(why == "ModLoader/Mods/BTStudioIO.bmodp: the mod BTStudioIO is not installed in this copy|");
+    CHECK(v.install_helps);
+    {
+        const char* text = nullptr;
+        REQUIRE_OK(bts_retail_install_plan(c.c_str(), m.c_str(), &text));
+        CHECK(!copy_gate::plan_refused(text));
+    }
+
+    // Another build of the mod: BAD, naming the build in the copy, and "install it again".
+    REQUIRE_OK(bts_retail_install(c.c_str(), u8(retail_mod("btsio-0314-89abcdef")).c_str()));
+    items = copy_items(copy, mod, &ok, &info);
+    CHECK(state(items, "mod") == BTS_GAME_ITEM_BAD);
+    CHECK(contains(detail(items, "mod"), "build btsio-0314-89abcdef"));
+    CHECK(contains(detail(items, "mod"), "install it again"));
+    CHECK(info.mod_state == 2);
+    v = gate(copy, mod, &why);
+    CHECK(v.blocking.size() == 1);
+    CHECK(contains(why, "ModLoader/Mods/BTStudioIO.bmodp: "));
+    CHECK(v.install_helps);
+    REQUIRE_OK(bts_retail_install(c.c_str(), m.c_str()));
+
+    // A mod built for another BML+ release: BML+ is BAD and says which release the mod needs.
+    fs::path m0312 = retail_mod("btsio-0312-0123abcd");
+    items = copy_items(copy, m0312, &ok, &info);
+    CHECK(state(items, "bmlplus_dll") == BTS_GAME_ITEM_BAD);
+    CHECK(contains(detail(items, "bmlplus_dll"), "built for BML+ 0.3.12"));
+    CHECK(info.bml_supported == 0);
+    const char* plan = nullptr;
+    REQUIRE_OK(bts_retail_install_plan(c.c_str(), u8(m0312).c_str(), &plan));
+    CHECK(contains(plan, "Refused: the game copy's BML+ is 0.3.14+fake"));
+    CHECK(copy_gate::plan_refused(plan));  // the dialogs hold Install back
+    v = gate(copy, m0312, &why);  // refused before any game, with the mod's line (another build) too; no install offer
+    CHECK(contains(why, "BuildingBlocks/BMLPlus.dll: version 0.3.14+fake; the mod is built for BML+ 0.3.12|"));
+    CHECK(!v.install_helps);
+
+    // Overclock on: BML.cfg is BAD and says to turn it off.
+    touch(copy / "ModLoader" / "Configs" / "BML.cfg", "Tweak {\n\tB Overclock 1\n}\n");
+    items = copy_items(copy, mod, &ok, &info);
+    CHECK(state(items, "bml_cfg") == BTS_GAME_ITEM_BAD);
+    CHECK(contains(detail(items, "bml_cfg"), "Overclock 1"));
+    CHECK(contains(detail(items, "bml_cfg"), "set it off"));
+    v = gate(copy, mod, &why);  // the game's own start does not look at Overclock: this refusal is the only one
+    CHECK(v.blocking.size() == 1);
+    CHECK(contains(why, "ModLoader/Configs/BML.cfg: Overclock 1"));
+    CHECK(!v.install_helps);
+    touch(copy / "ModLoader" / "Configs" / "BML.cfg", "Tweak {\n\tB Overclock 0\n}\n");
+
+    // A conflicting mod: BAD, named, with what to do; the other mods only listed.
+    touch(copy / "ModLoader" / "Mods" / "BallrainIO.bmodp");
+    touch(copy / "ModLoader" / "Mods" / "CameraUtilities.bmodp");
+    items = copy_items(copy, mod, &ok, &info);
+    CHECK(state(items, "conflict_ballrainio") == BTS_GAME_ITEM_BAD);
+    CHECK(contains(detail(items, "conflict_ballrainio"), "remove it from ModLoader/Mods"));
+    CHECK(std::string(info.conflicts) == "BallrainIO.bmodp\n");
+    CHECK(std::string(info.other_mods) == "CameraUtilities.bmodp\n");
+    v = gate(copy, mod, &why);
+    CHECK(v.blocking.size() == 1);
+    CHECK(contains(why, "ModLoader/Mods/BallrainIO.bmodp: present"));
+    fs::remove(copy / "ModLoader" / "Mods" / "BTStudioIO.bmodp");
+    CHECK(!gate(copy, mod, &why).install_helps);  // the install would be refused beside a conflicting mod
+    fs::remove(copy / "ModLoader" / "Mods" / "BallrainIO.bmodp");
+    fs::remove(copy / "ModLoader" / "Mods" / "CameraUtilities.bmodp");
+    REQUIRE_OK(bts_retail_install(c.c_str(), m.c_str()));
+
+    // Full screen in Player.ini (read, never written): BAD; another shape and the intro are warnings (not required).
+    const std::string ini = "[Graphics]\nWidth=1600\nHeight=900\nFullScreen=1\n[Game]\nSkipOpening=0\n";
+    touch(copy / "Bin" / "Player.ini", ini);
+    items = copy_items(copy, mod, &ok, &info);
+    CHECK(state(items, "fullscreen") == BTS_GAME_ITEM_BAD);
+    CHECK(contains(detail(items, "fullscreen"), "set FullScreen=0"));
+    CHECK(state(items, "picture_shape") == BTS_GAME_ITEM_BAD);
+    CHECK(items.at("picture_shape").required == 0);
+    CHECK(state(items, "skip_opening") == BTS_GAME_ITEM_BAD);
+    CHECK(items.at("skip_opening").required == 0);
+    v = gate(copy, mod, &why);  // full screen refuses; the shape and the intro do not
+    CHECK(v.blocking.size() == 1);
+    CHECK(contains(why, "Bin/Player.ini: FullScreen=1"));
+    std::ifstream in(copy / "Bin" / "Player.ini", std::ios::binary);
+    CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == ini);
+    touch(copy / "Bin" / "Player.ini", "[Graphics]\nWidth=1024\nHeight=768\nFullScreen=0\n[Game]\nSkipOpening=1\n");
+
+    // No BML+ (and no BML.cfg it would write): MISSING with a detail, BML.cfg missing too (no loader, so no default);
+    // the install is refused.
+    fs::remove(copy / "BuildingBlocks" / "BMLPlus.dll");
+    fs::remove(copy / "ModLoader" / "Configs" / "BML.cfg");
+    items = copy_items(copy, mod, &ok, &info);
+    CHECK(state(items, "bmlplus_dll") == BTS_GAME_ITEM_MISSING);
+    CHECK(contains(detail(items, "bmlplus_dll"), "BML+ is not installed"));
+    CHECK(state(items, "bml_cfg") == BTS_GAME_ITEM_MISSING);
+    CHECK(std::string(info.bml_version).empty());
+    CHECK(bts_retail_install(c.c_str(), u8(retail_mod("btsio-0314-89abcdef")).c_str()) == BTS_E_NOT_FOUND);
+    CHECK(contains(bts_last_error(), "no BuildingBlocks/BMLPlus.dll"));
+    v = gate(copy, mod, &why);
+    CHECK(contains(why, "BuildingBlocks/BMLPlus.dll: BML+ is not installed|"));
+    CHECK(contains(why, "ModLoader/Configs/BML.cfg: "));
+    CHECK(!v.install_helps);
+
+    // Every item that is not OK has a detail for the page, except a missing player or Player.ini (the page's own text).
+    fs::remove(copy / "Bin" / "Player.exe");
+    items = copy_items(copy, mod, &ok, &info);
+    for (const char* id : retail_ids) {
+        const bts_game_item& it = items.at(id);
+        if (it.state == BTS_GAME_ITEM_OK) continue;
+        if (std::string(id) == "player_exe") CHECK(std::string(it.detail).empty());
+        else CHECK_MESSAGE(!std::string(it.detail).empty(), id);
+    }
+    CHECK(state(items, "player_exe") == BTS_GAME_ITEM_MISSING);
+
+    // A folder that is not there: one reason (the page shows it under its heading), no items.
+    const bts_game_item* none = nullptr;
+    int32_t n = 0;
+    CHECK(bts_retail_copy_check(u8(test_dir() / "no-such-copy").c_str(), m.c_str(), &none, &n, nullptr) == BTS_E_NOT_FOUND);
+    CHECK(contains(bts_last_error(), "no-such-copy"));
+}
+#endif

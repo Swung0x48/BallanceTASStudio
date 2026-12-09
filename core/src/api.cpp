@@ -1056,6 +1056,19 @@ BTS_API void bts_trace_free(bts_trace* t) {
     if (t && t->standalone) delete t;
 }
 
+BTS_API bts_status bts_trace_copy(const bts_trace* t, bts_trace** out) {
+    return guard([&] {
+        need(t, "trace"), need(out, "out");
+        auto c = std::make_unique<bts_trace>(*t);
+        c->standalone = true;
+        c->level_data = nullptr;  // the owner's (a session's levels): the copy may outlive it
+        // The derived channels and the merged event list are caches of the source (the latter points into its events):
+        // a new generation makes the copy build its own.
+        ++c->generation;
+        *out = c.release();
+    });
+}
+
 BTS_API bts_status bts_trace_info_get(const bts_trace* t, bts_trace_info* out) {
     return guard([&] {
         need(t, "trace"), need(out, "out");

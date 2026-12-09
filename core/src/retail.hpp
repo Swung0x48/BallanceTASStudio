@@ -154,6 +154,10 @@ private:
     int64_t end_ = -1;             // the last frame of a run that ended (LevelFinish, GameOver) on this version
     bool end_tried_ = false;       // the relaunch to draw end_ for a target past it was made
     bool relaunch_ = false, relaunch_edit_ = false;  // a new game is due (for an edit behind the game: not cancelled)
+    bool edit_due_ = false;        // an edit the game did not take: the run's end and result are an earlier version's
+                                   // until the new game for it starts
+    int64_t stale_from_ = INT64_MAX;  // the running game's records and events from this frame on, which it may still
+                                      // send after an edit behind it, are an earlier version's: not taken
     Clock::time_point changed_at_{};
     bool hung_ = false;
     int64_t progress_frame_ = -2;

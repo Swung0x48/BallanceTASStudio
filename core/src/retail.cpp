@@ -510,7 +510,8 @@ void bts_retail::set_paced_target(const Project& project, int32_t record, int64_
         prefix_difference_ = -1;
         target_ = frame;
         state_ = BTS_RETAIL_LAUNCHING;
-        relaunch_edit_ = false;
+        relaunch_edit_ = edit_due_ = false;
+        stale_from_ = INT64_MAX;
         relaunch_ = pending_ = false;
         if (std::erase_if(exiting_, [](const auto& e) { return e->worker_done(); }); exiting_.empty()) {
             try {
@@ -549,7 +550,8 @@ void bts_retail::set_paced_target(const Project& project, int32_t record, int64_
         if (state_ != BTS_RETAIL_FAILED)
             message_ = written ? "edit applied ahead of the game at frame " + std::to_string(keep) : std::string();
         if (!written) {
-            relaunch_edit_ = true;
+            relaunch_edit_ = edit_due_ = true;
+            stale_from_ = std::min(stale_from_, keep);
             relaunch(false);
         }
     }
@@ -708,7 +710,8 @@ void bts_retail::launch() {
     engine_ = std::make_unique<Engine>(es, key_, capacity, false, signal_);
     launched_at_ = Clock::now();
     ++launches_;
-    done_ = has_result_ = run_given_ = loaded_ = false;
+    done_ = has_result_ = run_given_ = loaded_ = edit_due_ = false;
+    stale_from_ = INT64_MAX;
     done_msg_ = {};
     result_ = {};
     launch_target_ = target;
@@ -938,6 +941,7 @@ void bts_retail::update_paced() {
         const int64_t f = o.first_frame + int64_t(i);
         bts_trace_record rec = o.records[i];
         run_records_ = std::max(run_records_, f + 1);
+        if (f >= stale_from_) continue;  // played before the edit reached it (the picture can come before its record)
         if (f < accept_from_ && f < t.count) {
             // The prefix an earlier game of this version played: compared, not taken (retail is not single-valued;
             // a difference is reported, and the new game's frames replace the old from there). Frame 0's clock is the
@@ -956,13 +960,14 @@ void bts_retail::update_paced() {
         }
         t.put(f, rec);
     }
-    if (!o.records.empty() && run_records_ > accept_from_) t.advance_valid(run_records_), t.state = BTS_TRACE_RUNNING;
+    const int64_t taken = std::min(run_records_, stale_from_);
+    if (!o.records.empty() && taken > accept_from_) t.advance_valid(taken), t.state = BTS_TRACE_RUNNING;
     for (size_t pos = 0; pos + sizeof(bts_event) <= o.events.size();) {
         bts_event ev;
         std::memcpy(&ev, o.events.data() + pos, sizeof ev);
         if (ev.size < sizeof ev || ev.size % 8 || pos + ev.size > o.events.size() || sizeof ev + ev.text_length > ev.size)
             break;
-        if (ev.frame >= events_from_)  // the prefix's events are in the trace already
+        if (ev.frame >= events_from_ && ev.frame < stale_from_)  // the prefix's are in the trace already
             t.add_event(ev, std::string(reinterpret_cast<const char*>(o.events.data() + pos + sizeof ev), ev.text_length));
         pos += ev.size;
     }
@@ -1124,6 +1129,9 @@ bool bts_retail::result(bts_retail_run_result* out) {
     update();
     if (state_ != BTS_RETAIL_ENDED && state_ != BTS_RETAIL_FAILED) return false;
     if (paced_ && !done_ && state_ != BTS_RETAIL_FAILED) return false;
+    // An ended run (or one that ends before the new game starts) that played the frames an edit changed: its result is
+    // the earlier version's.
+    if (paced_ && edit_due_ && state_ != BTS_RETAIL_FAILED) return false;
     const bts_retail_result& m = result_;
     bts_retail_run_result r{};
     r.struct_size = sizeof r;

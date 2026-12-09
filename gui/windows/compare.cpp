@@ -3,9 +3,13 @@
 // along the reference (ImPlot); the split table.
 //
 // The first compared record is App::compare_other (the Map shows that pair); further ones follow it in the project
-// setting compare.others. The comparisons are the App's (App::comparison), copied out when they change. The charts
-// draw each line decimated to the plot's pixel columns. Hovering a chart reports the frame of the current record at
-// that distance (when the current record is one of the compared ones); a click moves the playhead there.
+// setting compare.others. Each side is a trace (TraceRef): a record's headless trace, or its original game's trace
+// once the record has run to its end in the game (App::game_run); the game's are listed after compare.others
+// (App::compare_games) and are not saved. With a record's two traces as the pair, the verify of the game against
+// the headless run shows above the tiles. The comparisons are the App's (App::comparison), copied out when they
+// change. The charts draw each line decimated to the plot's pixel columns. Hovering a chart reports the frame of the
+// current record at that distance (when the current record is one of the compared ones); a click moves the playhead
+// there.
 #include "windows/windows.hpp"
 
 #include "app.hpp"
@@ -53,7 +57,7 @@ struct Plotted {
 
 // One compared record: its comparison with the reference, copied out of the App's.
 struct Line {
-    bts_record_id id = 0;
+    TraceRef id;
     uint64_t serial = 0;  // App::comparison's serial of the copy (0 = none yet)
     std::string error;    // why the core could not compare
     std::vector<int64_t> frame;                      // frame of this record at each sample
@@ -66,7 +70,7 @@ struct Line {
 };
 
 struct State {
-    bts_record_id ref = 0;
+    TraceRef ref;
     std::string ref_key;
     double ref_made = -1;
     std::vector<double> ref_s, ref_speed;  // per frame of the reference
@@ -83,39 +87,46 @@ struct State {
 
 // ---- Data ------------------------------------------------------------------------------------------------------------
 
-// The compared records: compare_other first, then the rest of compare.others (never the reference, no repeats).
-std::vector<bts_record_id> compared(App& app) {
-    std::vector<bts_record_id> ids;
-    auto add = [&](bts_record_id id) {
-        if (id && id != app.compare_reference && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+// The compared traces: compare_other first, then the rest of compare.others, then the game traces of compare_games
+// (never the reference, no repeats).
+std::vector<TraceRef> compared(App& app) {
+    std::vector<TraceRef> ids;
+    auto add = [&](TraceRef id) {
+        if (id.record && id != app.compare_reference_ref() && std::find(ids.begin(), ids.end(), id) == ids.end())
+            ids.push_back(id);
     };
-    add(app.compare_other);
+    add(app.compare_other_ref());
     std::string list = app.project_setting("compare.others");
     for (size_t a = 0; a < list.size();) {
         size_t b = std::min(list.find(',', a), list.size());
         bts_record_id id = 0;
-        if (bts_record_find(app.project, list.substr(a, b - a).c_str(), &id) == BTS_OK) add(id);
+        if (bts_record_find(app.project, list.substr(a, b - a).c_str(), &id) == BTS_OK) add({id, false});
         a = b + 1;
     }
+    for (bts_record_id id : app.compare_games) add({id, true});
     return ids;
 }
 
-void set_compared(App& app, const std::vector<bts_record_id>& ids) {
+void set_compared(App& app, const std::vector<TraceRef>& ids) {
     std::string list;
-    for (bts_record_id id : ids) list += (list.empty() ? "" : ",") + app.name(id);
+    app.compare_games.clear();
+    for (TraceRef id : ids) {
+        if (id.game) app.compare_games.push_back(id.record);
+        else list += (list.empty() ? "" : ",") + app.name(id.record);
+    }
     app.set_project_setting("compare.others", list);
-    app.compare_other = ids.empty() ? 0 : ids[0];
+    app.compare_other = ids.empty() ? 0 : ids[0].record;
+    app.compare_other_game = !ids.empty() && ids[0].game;
 }
 
-// A trace's identity for the caches, and its info. "" when the record has no trace.
-std::string trace_key(App& app, bts_record_id id, bts_trace_info& ti) {
-    ti = {};
-    bts_trace* t = app.trace(id);
-    if (!t || bts_trace_info_get(t, &ti) != BTS_OK) return "";
-    char buf[160];
-    std::snprintf(buf, sizeof buf, "%p:%d:%" PRIu64 ":%" PRId64 ":%d:%" PRIx64 ";", static_cast<void*>(app.session), id,
-                  ti.version, ti.valid_frames, ti.state, ti.trace_hash);
-    return buf;
+// A trace's identity for the caches, and its info. "" when there is no such trace.
+std::string trace_key(App& app, TraceRef id, bts_trace_info& ti) { return app.trace_key(id, ti); }
+
+// What a game trace's name says besides: stale once the record changed after the game played it.
+std::string label(App& app, TraceRef id) {
+    std::string n = app.trace_name(id);
+    if (id.game && app.game_run_stale(id.record)) n += ui::tr(" (stale)", "（已过期）");
+    return n;
 }
 
 // Recompute when the key moved, at most every 0.25 s while a trace is running (as App::comparison does).
@@ -123,7 +134,7 @@ bool due(const std::string& old_key, double made, const std::string& key, bool r
     return key != old_key && (made < 0 || !running || ImGui::GetTime() - made >= 0.25);
 }
 
-double headless_hs(bts_trace* t, int64_t valid) {
+double headless_hs(const bts_trace* t, int64_t valid) {
     // The core's "hs_total": points + lives x life_bonus + the level bonus, plus 20 for each small score ball in
     // flight, as the game counts the score at the level end.
     double hs = kNaN;
@@ -132,15 +143,15 @@ double headless_hs(bts_trace* t, int64_t valid) {
 }
 
 void update_reference(App& app, const std::string& key, const bts_trace_info& ti) {
-    if (app.compare_reference != g.ref) g.fit = true;
+    if (app.compare_reference_ref() != g.ref) g.fit = true;
     g.ref_running = ti.state == BTS_TRACE_RUNNING;
-    if (app.compare_reference == g.ref && !due(g.ref_key, g.ref_made, key, ti.state == BTS_TRACE_RUNNING)) return;
-    g.ref = app.compare_reference;
+    if (app.compare_reference_ref() == g.ref && !due(g.ref_key, g.ref_made, key, ti.state == BTS_TRACE_RUNNING)) return;
+    g.ref = app.compare_reference_ref();
     g.ref_key = key;
     g.ref_made = ImGui::GetTime();
     g.ref_version = ++g.versions;
-    g.level = ti.level ? ti.level : app.info(g.ref).level;
-    bts_trace* t = app.trace(g.ref);
+    g.level = ti.level ? ti.level : app.info(g.ref.record).level;
+    const bts_trace* t = app.trace_of(g.ref);
     int64_t n = t ? ti.valid_frames : 0;
     // The reference line's arc length at each reference frame is its "distance" channel: both add the ball's 3D steps
     // and skip jumps (docs/core.md). The core does not hand out the comparison's own per-frame s of the reference.
@@ -159,13 +170,13 @@ void update_reference(App& app, const std::string& key, const bts_trace_info& ti
 void update_line(App& app, Line& l) {
     uint64_t serial = 0;
     std::string error;
-    const bts_comparison* c = app.comparison(l.id, &serial, &error);
+    const bts_comparison* c = app.comparison(app.compare_reference_ref(), l.id, &serial, &error);
     if (serial == l.serial) return;
     Line fresh;
     fresh.id = l.id, fresh.serial = serial, fresh.error = error;
     l = std::move(fresh);
     bts_trace_info ti{};
-    bts_trace* b = app.trace(l.id);
+    const bts_trace* b = app.trace_of(l.id);
     if (!b || bts_trace_info_get(b, &ti) != BTS_OK) return;
     l.running = ti.state == BTS_TRACE_RUNNING;
     l.sr_ms = ti.sr_ms;
@@ -247,12 +258,12 @@ const Plotted& plot_points(Plotted& p, uint64_t version, const std::vector<doubl
 
 // The current record's frame at distance s, or -1 when the current record is not one of the compared ones.
 int64_t frame_at(bts_record_id id, double s) {
-    if (id && id == g.ref && !g.ref_s.empty()) {
+    if (id && id == g.ref.record && !g.ref_s.empty()) {
         size_t i = size_t(std::lower_bound(g.ref_s.begin(), g.ref_s.end(), s) - g.ref_s.begin());
         return int64_t(std::min(i, g.ref_s.size() - 1));
     }
     for (const Line& l : g.lines)
-        if (id && l.id == id && !l.s.empty()) {
+        if (id && l.id.record == id && !l.s.empty()) {
             size_t i = size_t(std::lower_bound(l.s.begin(), l.s.end(), s) - l.s.begin());
             return l.frame[std::min(i, l.s.size() - 1)];
         }
@@ -262,9 +273,9 @@ int64_t frame_at(bts_record_id id, double s) {
 // Distance s of frame f of a record, NaN if unknown.
 double s_at(bts_record_id id, int64_t f) {
     if (f < 0 || !id) return kNaN;
-    if (id == g.ref) return f < int64_t(g.ref_s.size()) ? g.ref_s[size_t(f)] : kNaN;
+    if (id == g.ref.record) return f < int64_t(g.ref_s.size()) ? g.ref_s[size_t(f)] : kNaN;
     for (const Line& l : g.lines)
-        if (l.id == id) {
+        if (l.id.record == id) {
             auto it = std::lower_bound(l.frame.begin(), l.frame.end(), f);
             return it != l.frame.end() && *it == f ? l.s[size_t(it - l.frame.begin())] : kNaN;
         }
@@ -379,44 +390,84 @@ uint32_t delta_colour(double d, bool more_is_better = false) {
     return (d < 0) != more_is_better ? ui::col::info : ui::col::warn;
 }
 
-void pickers(App& app, std::vector<bts_record_id>& ids) {
+// A tooltip wrapped to a readable width (the verify's lines are long).
+void wrapped_tip(const std::string& text) {
+    if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) return;
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
+// The traces a picker offers: each record's headless trace, and its game trace when it has one.
+std::vector<TraceRef> choices(App& app) {
+    std::vector<TraceRef> out;
+    for (int32_t i = 0, n = bts_project_record_count(app.project); i < n; ++i) {
+        bts_record_id id = bts_project_record_at(app.project, i);
+        out.push_back({id, false});
+        if (app.game_run(id)) out.push_back({id, true});
+    }
+    return out;
+}
+
+// A game trace's tooltip: what it is, and what may differ from a headless run without a fault.
+void game_tip(App& app, TraceRef id, const char* first = nullptr) {
+    if (!id.game) {
+        if (first) ui::tip(first);
+        return;
+    }
+    std::string t = first ? std::string(first) + "\n\n" : "";
+    t += tr("The original game's run of this record to its end.", "这个记录在原版游戏中玩到结束的那次运行。");
+    if (app.game_run_stale(id.record))
+        t += tr(" Stale: the record was changed after it; play it to the end in the original game again.",
+                "已过期：之后记录又被修改了；请在原版游戏中重新玩到结束。");
+    t += std::string("\n") + known_differences();
+    wrapped_tip(t);
+}
+
+void pickers(App& app, std::vector<TraceRef>& ids) {
     float em = ImGui::GetFontSize();
-    bts_record_info ref = app.info(app.compare_reference);
-    int32_t n = bts_project_record_count(app.project);
+    const TraceRef ref = app.compare_reference_ref();
+    const bts_record_info ref_info = app.info(ref.record);
+    const std::vector<TraceRef> all = choices(app);
 
     swatch(kRefColour);
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Reference", "参考"));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(em * 12);
-    if (ImGui::BeginCombo("##reference", ref.id ? ref.name : tr("choose…", "选择…"))) {
-        for (int32_t i = 0; i < n; ++i) {
-            bts_record_info r = app.info(bts_project_record_at(app.project, i));
-            if (ImGui::Selectable(r.name, r.id == ref.id)) {
-                app.compare_reference = r.id;
-                ids.erase(std::remove(ids.begin(), ids.end(), r.id), ids.end());
+    if (ImGui::BeginCombo("##reference", ref_info.id ? label(app, ref).c_str() : tr("choose…", "选择…"))) {
+        for (TraceRef r : all) {
+            ImGui::PushID(int(r.record) * 2 + int(r.game));
+            if (ImGui::Selectable(label(app, r).c_str(), r == ref)) {
+                app.compare_reference = r.record, app.compare_reference_game = r.game;
+                ids.erase(std::remove(ids.begin(), ids.end(), r), ids.end());
                 set_compared(app, ids);
             }
+            game_tip(app, r);
+            ImGui::PopID();
         }
         ImGui::EndCombo();
     }
+    game_tip(app, ref);
 
     flow(em * 10);
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Compared", "被比较"));
     for (size_t k = 0; k < ids.size(); ++k) {
-        std::string name = app.name(ids[k]);
+        std::string name = label(app, ids[k]);
         flow(ImGui::CalcTextSize(name.c_str()).x + em * 3);
-        ImGui::PushID(int(ids[k]));
+        ImGui::PushID(int(ids[k].record) * 2 + int(ids[k].game));
         swatch(colour_of(k));
         if (ImGui::Button(name.c_str()) && k > 0) {
             std::rotate(ids.begin(), ids.begin() + std::ptrdiff_t(k), ids.begin() + std::ptrdiff_t(k) + 1);
             set_compared(app, ids);
         }
-        ui::tip(k == 0 ? tr("The tiles, the split deltas and the Map show this record.",
-                            "汇总、分段差和地图显示这条记录。")
-                       : tr("Click to show this record in the tiles, the split deltas and the Map.",
-                            "点击让汇总、分段差和地图显示这条记录。"));
+        game_tip(app, ids[k],
+                 k == 0 ? tr("The tiles, the split deltas and the Map show this record.", "汇总、分段差和地图显示这条记录。")
+                        : tr("Click to show this record in the tiles, the split deltas and the Map.",
+                             "点击让汇总、分段差和地图显示这条记录。"));
         ImGui::SameLine(0, em * 0.15f);
         if (ImGui::Button("×")) {
             ids.erase(ids.begin() + std::ptrdiff_t(k));
@@ -430,39 +481,42 @@ void pickers(App& app, std::vector<bts_record_id>& ids) {
     flow(em * 6);
     ImGui::SetNextItemWidth(em * 6);
     if (ImGui::BeginCombo("##add", tr("Add…", "添加…"))) {
-        for (int32_t i = 0; i < n; ++i) {
-            bts_record_info r = app.info(bts_project_record_at(app.project, i));
-            if (r.id == ref.id || std::find(ids.begin(), ids.end(), r.id) != ids.end()) continue;
-            bool other_level = ref.id && ref.level && r.level && r.level != ref.level;
+        for (TraceRef r : all) {
+            if (r == ref || std::find(ids.begin(), ids.end(), r) != ids.end()) continue;
+            bts_record_info ri = app.info(r.record);
+            bool other_level = ref_info.id && ref_info.level && ri.level && ri.level != ref_info.level;
+            ImGui::PushID(int(r.record) * 2 + int(r.game));
             ImGui::BeginDisabled(other_level);
-            if (ImGui::Selectable(r.name)) {
-                ids.push_back(r.id);
+            if (ImGui::Selectable(label(app, r).c_str())) {
+                ids.push_back(r);
                 set_compared(app, ids);
             }
             ImGui::EndDisabled();
             if (other_level) ui::tip(tr("Another level", "其他关卡"));
+            else game_tip(app, r);
+            ImGui::PopID();
         }
         ImGui::EndCombo();
     }
 }
 
 // What keeps the charts empty: records not simulated (with a button to simulate them), runs still going, errors.
-bool waiting(App& app, const std::vector<bts_record_id>& ids) {
-    std::vector<bts_record_id> all{app.compare_reference};
+bool waiting(App& app, const std::vector<TraceRef>& ids) {
+    std::vector<TraceRef> all{app.compare_reference_ref()};
     all.insert(all.end(), ids.begin(), ids.end());
     std::vector<bts_record_id> idle;
     bool running = false;
-    for (bts_record_id id : all) {
+    for (TraceRef id : all) {
         bts_trace_info ti{};
         std::string key = trace_key(app, id, ti);
         if (ti.state == BTS_TRACE_RUNNING) running = true;
-        else if (key.empty() || ti.valid_frames <= 0) idle.push_back(id);
+        else if (!id.game && (key.empty() || ti.valid_frames <= 0)) idle.push_back(id.record);
         if (ti.error && *ti.error && ti.valid_frames <= 0)
-            ImGui::TextColored(ui::col::vec(ui::col::error), "%s: %s", app.name(id).c_str(), ti.error);
+            ImGui::TextColored(ui::col::vec(ui::col::error), "%s: %s", app.trace_name(id).c_str(), ti.error);
     }
     for (const Line& l : g.lines)
         if (!l.error.empty())
-            ImGui::TextColored(ui::col::vec(ui::col::error), "%s: %s", app.name(l.id).c_str(), l.error.c_str());
+            ImGui::TextColored(ui::col::vec(ui::col::error), "%s: %s", app.trace_name(l.id).c_str(), l.error.c_str());
     if (!idle.empty()) {
         std::string names;
         for (bts_record_id id : idle) names += (names.empty() ? "" : ", ") + app.name(id);
@@ -477,6 +531,36 @@ bool waiting(App& app, const std::vector<bts_record_id>& ids) {
     return !ready;
 }
 
+// With a record's headless and game traces as the pair: the verify of the game against the headless run (as
+// Records shows it). A click on it moves the playhead to the first frame where the ball differs.
+void verify_strip(App& app, const std::vector<TraceRef>& ids) {
+    const TraceRef ref = app.compare_reference_ref();
+    if (ids.empty() || ids[0].record != ref.record || ids[0].game == ref.game) return;
+    const App::GameVerify& v = app.game_verify(ref.record);
+    if (v.state == App::GameVerify::State::none) return;
+    using S = App::GameVerify::State;
+    const uint32_t colour = v.state == S::waiting ? ui::col::dim
+                            : v.state == S::stale  ? ui::col::warn
+                            : v.equal()            ? ui::col::ok
+                                                   : ui::col::error;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Verify:", "验证："));
+    ImGui::SameLine();
+    const std::vector<std::string> lines = verify_details(v);
+    std::string text = verify_line(v) + (v.frame() >= 0 ? tr(" · click to go there", " · 点击跳到那里") : "");
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(colour));
+    if (ImGui::Selectable((text + "##verify").c_str(), false, 0, ImVec2(ImGui::CalcTextSize(text.c_str()).x, 0)) &&
+        v.frame() >= 0) {
+        if (app.record != ref.record) app.select_record(ref.record);
+        app.seek(v.frame());
+    }
+    ImGui::PopStyleColor();
+    std::string tip;
+    for (const std::string& l : lines) tip += (tip.empty() ? "" : "\n") + l;
+    if (v.frame() >= 0) tip += tr("\nClick to move the playhead there.", "\n点击把播放头移到那里。");
+    wrapped_tip(tip);
+}
+
 void tile(const char* id, const char* label, const std::string& value, uint32_t colour, const std::string& sub,
           ImVec2 size) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::col::vec(ui::col::title));
@@ -488,6 +572,12 @@ void tile(const char* id, const char* label, const std::string& value, uint32_t 
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", sub.c_str());
     ImGui::EndChild();
     ImGui::PopStyleColor();
+}
+
+// The HS column's name: with the original game on a side its figure is the game's trace counted as the headless HS is,
+// not the headless run's HS (the game's own HS is in Records).
+const char* hs_label(bool game) {
+    return game ? tr("HS (headless count)", "HS（按无头算法）") : tr("HS (headless)", "HS（无头）");
 }
 
 // The first compared record against the reference (the mockup's tiles).
@@ -553,7 +643,7 @@ void tiles(const std::vector<Row>& rows, const Segments& seg) {
     // Headless HS
     auto hs = [](double v) { return std::isnan(v) ? std::string("-") : std::to_string(std::lround(v)); };
     next();
-    tile("##hs", tr("HS (headless)", "HS（无头）"), hs(g.ref_hs), ui::col::bright, "→ " + hs(l.hs), size);
+    tile("##hs", hs_label(g.ref.game || l.id.game), hs(g.ref_hs), ui::col::bright, "→ " + hs(l.hs), size);
 }
 
 // Tick labels of one width in the mono font, so the stacked charts' plot areas line up.
@@ -685,9 +775,9 @@ void charts(App& app, const std::vector<Row>& rows, float height, double& hover_
                     else axis_format(v, buf, sizeof buf, const_cast<char*>(d.format));
                     ImGui::TextColored(ui::col::vec(colour), "%s  %s", buf, name.c_str());
                 };
-                if (speed) row(kRefColour, app.name(g.ref), value_at(g.ref_s, g.ref_speed, s));
+                if (speed) row(kRefColour, app.trace_name(g.ref), value_at(g.ref_s, g.ref_speed, s));
                 for (size_t k = 0; k < g.lines.size(); ++k)
-                    row(colour_of(k), app.name(g.lines[k].id), value_at(g.lines[k].s, g.lines[k].*d.y, s));
+                    row(colour_of(k), app.trace_name(g.lines[k].id), value_at(g.lines[k].s, g.lines[k].*d.y, s));
                 ImGui::EndTooltip();
             }
             ImPlot::EndPlot();
@@ -715,7 +805,7 @@ void split_table(App& app, const std::vector<Row>& rows, const Segments& seg, bo
         ImGui::TableSetupColumn(tr("Split", "分段"), ImGuiTableColumnFlags_WidthFixed, em * 7.5f);
         ImGui::TableSetupColumn(tr("Ref", "参考"), ImGuiTableColumnFlags_WidthFixed, em * 4.2f);
         for (size_t k = 0; k < n; ++k) {
-            std::string name = app.name(g.lines[k].id);
+            std::string name = app.trace_name(g.lines[k].id);
             ImGui::TableSetupColumn(name.c_str(), ImGuiTableColumnFlags_WidthFixed, em * 4.2f);
             ImGui::TableSetupColumn(("Δ##" + std::to_string(k)).c_str(), ImGuiTableColumnFlags_WidthFixed, em * 3.8f);
         }
@@ -777,7 +867,16 @@ void split_table(App& app, const std::vector<Row>& rows, const Segments& seg, bo
         };
         auto sr = [](double ms) { return ms < 0 ? kNaN : ms; };
         total("SR", sr(g.ref_sr_ms), [&](const Line& l) { return sr(l.sr_ms); }, false);
-        total(tr("HS (headless)", "HS（无头）"), g.ref_hs, [](const Line& l) { return l.hs; }, true);
+        // A game trace's HS here is its records counted as the headless HS is (its score on a single frame may be one
+        // point off, a known difference); the game's own HS is in the Records window.
+        const bool game = g.ref.game || std::any_of(g.lines.begin(), g.lines.end(), [](const Line& l) { return l.id.game; });
+        total(hs_label(game), g.ref_hs, [](const Line& l) { return l.hs; }, true);
+        if (game)
+            wrapped_tip(tr("For the original game: its trace's points, lives and small score balls counted as the headless HS "
+                       "counts them. The game's own HS is in the Records window. On single frames the game's points are "
+                       "one higher (it takes a 500 ms point off one frame later), a known difference, not a fault.",
+                       "对原版游戏：按无头 HS 的算法，用它轨迹里的分数、生命和小分数球计算。游戏自己的 HS 在记录窗口里。"
+                       "个别帧上原版游戏的分数高一分（它每 500 毫秒扣的一分晚一帧扣），这是已知的不同，不是错误。"));
         ImGui::EndTable();
     }
     ui::note(tr("Time in each split; Δ = gain (blue) or loss (orange) of the compared record within it; green = the best "
@@ -788,17 +887,20 @@ void split_table(App& app, const std::vector<Row>& rows, const Segments& seg, bo
 }  // namespace
 
 void win::compare(App& app) {
-    if (bts_project_record_count(app.project) < 2) {
+    bool games = false;
+    for (int32_t i = 0, n = bts_project_record_count(app.project); i < n && !games; ++i)
+        games = app.game_run(bts_project_record_at(app.project, i)) != nullptr;
+    if (bts_project_record_count(app.project) < 2 && !games) {
         ui::note(tr("Open two or more records of one level to compare them (File menu, or drop .tas files on the window).",
                     "打开同一关卡的两条或更多记录来对比（文件菜单，或把 .tas 文件拖到窗口上）。"));
         return;
     }
-    std::vector<bts_record_id> ids = compared(app);
-    if (!app.compare_other && !ids.empty()) app.compare_other = ids[0];
+    std::vector<TraceRef> ids = compared(app);
+    if (!app.compare_other && !ids.empty()) app.compare_other = ids[0].record, app.compare_other_game = ids[0].game;
     pickers(app, ids);
 
     std::vector<Line> lines;
-    for (bts_record_id id : ids) {
+    for (TraceRef id : ids) {
         auto it = std::find_if(g.lines.begin(), g.lines.end(), [&](const Line& l) { return l.id == id; });
         if (it != g.lines.end()) lines.push_back(std::move(*it));
         else lines.emplace_back().id = id;
@@ -812,9 +914,10 @@ void win::compare(App& app) {
     }
 
     bts_trace_info ref_info{};
-    std::string ref_key = trace_key(app, app.compare_reference, ref_info);
+    std::string ref_key = trace_key(app, app.compare_reference_ref(), ref_info);
     update_reference(app, ref_key, ref_info);
     for (Line& l : g.lines) update_line(app, l);
+    verify_strip(app, ids);
     if (waiting(app, ids)) return;
 
     std::vector<Row> rows = merged_splits();
@@ -849,7 +952,7 @@ void win::compare(App& app) {
     if (!std::isnan(hover_s)) {
         if (int64_t f = frame_at(app.record, hover_s); f >= 0) app.hover(f);
         if (clicked) {
-            if (frame_at(app.record, hover_s) < 0) app.select_record(g.ref);
+            if (frame_at(app.record, hover_s) < 0) app.select_record(g.ref.record);
             app.seek(frame_at(app.record, hover_s));
         }
     }

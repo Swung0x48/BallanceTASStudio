@@ -32,12 +32,15 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
 - **Game View:** the game's picture at the playhead, drawn by the render engine flavour and checked against the
   session's trace ([docs/engine.md](docs/engine.md) 11). While a seek back replays from the load, a preview poses the
   ball and the camera only; moving bodies are another frame's.
-- **Playback in the original game (Windows, command line):** `btstudio retail check | install | play` starts a
+- **Playback in the original game (Windows):** `btstudio retail check | install | play` starts a
   development copy of the game hidden and muted, without taking the keyboard focus, and plays a record in it
   through the BML+ mod BTStudioIO (`mod/`, built from source). The run gives trace records, events and HS in the
   headless engines' format (a few fields differ by design), can be compared with a headless run (`--verify`), and
   can be played paced with the game's own pictures (`--at`, `--every`, `--pictures`);
-  [docs/retail.md](docs/retail.md). The GUI does not use it yet.
+  [docs/retail.md](docs/retail.md). In the GUI the Game View can show the original game's own pictures at the
+  playhead (source "Original game"); Settings and the set-up wizard check a game copy item by item and install
+  the mod; a record played to the end in the game keeps the game's trace, and Records, Compare and the Timeline
+  show whether it equals the headless one ([docs/gui.md](docs/gui.md)).
 - **Next:** savestates (today every run, and every seek back in the Game View, replays from frame 0); the engine
   side exists in batch mode behind a gate ([docs/savestates.md](docs/savestates.md)).
 - **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux.

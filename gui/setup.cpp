@@ -239,6 +239,117 @@ void Probe::poll() {
 
 // ---------------------------------------------------------------------------------------------------------------------
 
+namespace {
+
+template <class T> bool finished(const std::future<T>& f) {
+    return f.valid() && f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+template <class T> bool running(const std::future<T>& f) { return f.valid() && !finished(f); }
+
+const char* or_null(const std::string& s) { return s.empty() ? nullptr : s.c_str(); }
+
+// The core's strings are thread-local to the worker: copied here, before the thread ends.
+GameCopy::Check run_copy_check(std::string copy, std::string mod) {
+    GameCopy::Check c;
+    c.copy = copy;
+    c.mod = mod;
+    const bts_game_item* items = nullptr;
+    int32_t n = 0;
+    bts_retail_copy_info i{};
+    i.struct_size = sizeof i;
+    c.status = bts_retail_copy_check(copy.c_str(), or_null(mod), &items, &n, &i);
+    if (c.status != BTS_OK) {
+        c.error = bts_last_error();
+        return c;
+    }
+    c.ok = i.ok != 0;
+    for (int32_t k = 0; k < n; ++k)
+        c.items.push_back({items[k].id, items[k].path, items[k].detail, items[k].required != 0, items[k].state});
+    c.player_version = i.player_version ? i.player_version : "";
+    c.bml_version = i.bml_version ? i.bml_version : "";
+    c.mod_build = i.mod_build ? i.mod_build : "";
+    c.other_mods = i.other_mods ? i.other_mods : "";
+    c.conflicts = i.conflicts ? i.conflicts : "";
+    c.bml_supported = i.bml_supported != 0;
+    c.mod_state = i.mod_state;
+    c.width = i.width, c.height = i.height, c.fullscreen = i.fullscreen, c.skip_opening = i.skip_opening;
+    c.running_pid = i.running_pid;
+    return c;
+}
+
+}  // namespace
+
+const Engine& GameCopy::resolved_mod(const std::string& mod) {
+    if (!mod_known_ || mod_for_ != mod) mod_info_ = resolve(BTS_ENGINE_KIND_RETAIL, mod), mod_for_ = mod, mod_known_ = true;
+    return mod_info_;
+}
+
+const GameCopy::Check* GameCopy::get(const std::string& copy, const std::string& mod) {
+    if (finished(check_job_)) {
+        last_ = check_job_.get();
+        have_ = true;
+    }
+    if (copy.empty()) {
+        none_ = Check{};
+        return &none_;
+    }
+    if (have_ && last_.copy == copy && last_.mod == mod) return &last_;
+    // One check at a time: the newest copy asked for is checked when the running one has ended.
+    if (!check_job_.valid()) check_job_ = std::async(std::launch::async, run_copy_check, copy, mod);
+    return nullptr;
+}
+
+void GameCopy::ask(Action action, const std::string& copy, const std::string& mod) {
+    if (plan_job_.valid() || act_.valid()) return;  // the buttons are off while one runs
+    asked_ = action;
+    copy_ = copy;
+    mod_ = mod;
+    plan_ready_ = done_ready_ = false;
+    plan_job_ = std::async(std::launch::async, [action, copy, mod] {
+        Job j;
+        j.action = action;
+        if (action == Action::install) {
+            const char* text = nullptr;
+            j.status = bts_retail_install_plan(copy.c_str(), or_null(mod), &text);
+            j.text = j.status == BTS_OK && text ? text : bts_last_error();
+        } else {
+            // The core has no plan for a removal: the copy as it is now, which the dialog words.
+            j.check = run_copy_check(copy, mod);
+            j.status = j.check.status;
+            j.text = j.check.error;
+        }
+        return j;
+    });
+}
+
+void GameCopy::confirm() {
+    if (!plan_ready_ || act_.valid()) return;
+    const Action action = asked_;
+    asked_ = Action::none;
+    act_ = std::async(std::launch::async, [action, copy = copy_, mod = mod_] {
+        Job j;
+        j.action = action;
+        j.status = action == Action::install ? bts_retail_install(copy.c_str(), or_null(mod)) : bts_retail_uninstall(copy.c_str());
+        if (j.status != BTS_OK) j.text = bts_last_error();
+        return j;
+    });
+}
+
+bool GameCopy::busy() const { return running(check_job_) || running(plan_job_) || running(act_); }
+
+bool GameCopy::acting() const { return running(act_); }
+
+bool GameCopy::poll() {
+    if (finished(plan_job_)) plan_ = plan_job_.get(), plan_ready_ = true;
+    if (!finished(act_)) return false;
+    done_ = act_.get();
+    done_ready_ = true;
+    recheck();  // the copy changed (or was found in use): the next look checks it again
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
 std::string Wizard::engine_for(App& app, int kind) const {
     if (!pick_[kind].empty()) return absolute(pick_[kind]);
     if (kind == BTS_ENGINE_KIND_RENDER) return app.options().render_engine;
@@ -256,6 +367,9 @@ void Wizard::open(App& app, std::function<void()> then) {
     root2002_ = user_setting("game_root.phys2002");
     other2002_ = !root2002_.empty() && absolute(root2002_) != absolute(root_);
     use2002_ = touched2002_ = false;
+    copy_ = user_setting("retail.copy");
+    mod_.clear();
+    game_copy_.recheck();
     for (int k = 0; k < 3; ++k) {
         pick_[k].clear();
         probes_[k].stop();
@@ -268,11 +382,12 @@ void Wizard::open(App& app, std::function<void()> then) {
 #if defined(_WIN32)
     if (resolve(BTS_ENGINE_KIND_PHYS2002, engine_for(app, BTS_ENGINE_KIND_PHYS2002)).exists) pages_.push_back(Page::phys2002);
 #endif
+    pages_.push_back(Page::retail);  // optional; outside Windows it only says that the original game needs Windows
     pages_.push_back(Page::check);
 }
 
 bool Wizard::busy() const {
-    bool b = check_.busy() || check2002_.busy();
+    bool b = check_.busy() || check2002_.busy() || game_copy_.busy();
     for (const Probe& p : probes_) b = b || p.busy();
     return b;
 }
@@ -290,6 +405,8 @@ bool Wizard::can_go_on(App& app) {
             const FolderCheck::Result* r = check2002_.get(absolute(other2002_ ? root2002_ : root_), BTS_ENGINE_KIND_PHYS2002);
             return r && (!use2002_ || r->ok);
         }
+        // Optional: only an install or a removal on its way holds it.
+        case Page::retail: return !game_copy_.acting() && game_copy_.asked() == GameCopy::Action::none;
         // The 2002 probe, when there is one, has ended too: Finish writes the 2002 folder only if it passed.
         case Page::check:
             return probes_[BTS_ENGINE_KIND_X87SOFT].result().state == BTS_PROBE_OK &&
@@ -299,6 +416,7 @@ bool Wizard::can_go_on(App& app) {
 }
 
 void Wizard::go(App& app, int step) {
+    game_copy_.cancel();  // an install or removal dialog left open goes with its page
     if (pages_[page_] == Page::check)
         for (Probe& p : probes_) p.stop();
     page_ = size_t(std::clamp<int>(int(page_) + step, 0, int(pages_.size()) - 1));
@@ -324,6 +442,7 @@ void Wizard::start_probes(App& app) {
 
 void Wizard::close(App& app) {
     open_ = false;
+    game_copy_.cancel();
     for (Probe& p : probes_) p.stop();
     app.refresh_setup();
     if (then_) {
@@ -343,6 +462,12 @@ void Wizard::finish(App& app) {
         set("game_root.phys2002", absolute(other2002_ ? root2002_ : root_));
     for (int k : {BTS_ENGINE_KIND_X87SOFT, BTS_ENGINE_KIND_RENDER})
         if (!pick_[k].empty()) set(k == BTS_ENGINE_KIND_X87SOFT ? "engine.x87soft" : "engine.render", absolute(pick_[k]));
+#if defined(_WIN32)
+    // The original game's copy as typed (whatever its check says: the Game View says what it lacks), and the mod only
+    // when one was chosen here (empty: the bundled one).
+    if (!copy_.empty()) set("retail.copy", absolute(copy_));
+    if (!mod_.empty()) set("retail.mod", absolute(mod_));
+#endif
     app.check(bts_settings_save(), "save settings");
     // The values written replace the command-line options that would otherwise still override them in this run.
     app.drop_overrides(!pick_[BTS_ENGINE_KIND_X87SOFT].empty(), true, !pick_[BTS_ENGINE_KIND_RENDER].empty());
@@ -357,8 +482,8 @@ void Wizard::finish(App& app) {
 namespace {
 
 const char* page_name(int page) {
-    static const char* const en[] = {"Language", "Ballance game folder", "Engines", "2002 physics", "Check"};
-    static const char* const zh[] = {"语言", "Ballance 游戏目录", "引擎", "2002 物理", "检查"};
+    static const char* const en[] = {"Language", "Ballance game folder", "Engines", "2002 physics", "Original game", "Check"};
+    static const char* const zh[] = {"语言", "Ballance 游戏目录", "引擎", "2002 物理", "原版游戏", "检查"};
     return tr(en[page], zh[page]);
 }
 
@@ -534,6 +659,382 @@ void Wizard::page_phys2002(App& app) {
     ImGui::EndDisabled();
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The original game's game copy: shared by the wizard's page and Settings → Original game
+
+namespace {
+
+// What an item of the copy check is, in the user's words; "" for the game files the x87-soft check lists too (they
+// are summed up in a line, as on the game folder page). The labels name the requirement, which the mark says is met or
+// not; a conflicting mod is named by what was found, since "no other mod" under a cross reads as a double negative.
+const char* copy_item_label(const std::string& id, bool ok) {
+    if (id == "player_exe") return tr("The game's player (BallancePlayer)", "游戏播放器（BallancePlayer）");
+    if (id == "player_ini") return tr("The player's settings file", "播放器设置文件");
+    if (id == "fullscreen") return tr("The game runs in a window, not full screen", "游戏以窗口运行，不是全屏");
+    if (id == "picture_shape") return tr("Picture shape 4:3", "画面比例 4:3");
+    if (id == "skip_opening") return tr("The intro is skipped", "跳过片头");
+    if (id == "vxmath_dll") return tr("VxMath.dll, the original file", "VxMath.dll（原版文件）");
+    if (id == "physics_rt_dll") return tr("The physics of 2002 (physics_RT.dll)", "2002 年的物理（physics_RT.dll）");
+    if (id == "bmlplus_dll") return tr("The mod loader BML+", "模组加载器 BML+");
+    if (id == "bml_cfg") return tr("BML+ settings: Overclock off", "BML+ 设置：Overclock（超频）关闭");
+    if (id == "mod") return tr("The mod BTStudioIO", "BTStudioIO 模组");
+    if (id.rfind("conflict_", 0) == 0)
+        return ok ? tr("No other mod that drives the game", "没有其他控制游戏的模组")
+                  : tr("Another mod drives the game", "有其他控制游戏的模组");
+    return "";
+}
+
+// What to do about an item that is not OK, where the core's own text does not say it.
+const char* copy_item_todo(const FolderCheck::Item& i) {
+    if (i.id == "player_exe" || i.id == "player_ini")
+        return tr("This folder is not a game copy with BallancePlayer: choose another folder.",
+                  "这个目录不是装有 BallancePlayer 的原版游戏目录：请选择其他目录。");
+    if (i.id == "vxmath_dll" || i.id == "physics_rt_dll")
+        return tr("The copy needs the original file of the 2002 game: copy it from an original Ballance installation.",
+                  "原版游戏目录需要 2002 年原版游戏的这个文件：请从原版 Ballance 安装目录中复制。");
+    if (i.id == "bmlplus_dll" && i.state == BTS_GAME_ITEM_MISSING)
+        return tr("Install BML+ into the copy (the release the mod is made for).", "请在原版游戏目录中安装 BML+（模组所需的版本）。");
+    if (i.id == "bmlplus_dll")
+        return tr("Install that BML+ release into the copy, or choose the mod file made for this one.",
+                  "请在原版游戏目录中安装那个版本的 BML+，或者选择为这个版本制作的模组文件。");
+    if (i.id == "mod") return tr("Install the mod with the button below.", "请用下面的按钮安装模组。");
+    // The core's detail says what to do in English; in Chinese it is said again (no line in English).
+    if (i.id == "fullscreen") return tr("", "游戏必须以窗口运行：请在 Bin/Player.ini 中设置 FullScreen=0。");
+    if (i.id == "picture_shape") return tr("", "画面不是 4:3，会加上黑边：请在 Bin/Player.ini 中设置 4:3 的分辨率。");
+    if (i.id == "skip_opening") return tr("", "每次启动游戏都会播放片头：请在 Bin/Player.ini 中设置 SkipOpening=1。");
+    if (i.id == "bml_cfg" && i.state == BTS_GAME_ITEM_BAD)
+        return tr("", "Overclock（超频）会改变出生和重生的帧：请在 BML+ 的设置中把它关闭。");
+    if (i.id.rfind("conflict_", 0) == 0) return tr("", "它也控制游戏的输入：请把它从 ModLoader/Mods 中移走。");
+    return "";
+}
+
+// A tick, a red cross (required) or an amber cross (a warning), on the text line.
+void item_mark(int state, bool required) {
+    if (state == BTS_GAME_ITEM_OK || required) return ui::mark(state == BTS_GAME_ITEM_OK);
+    float em = ImGui::GetFontSize();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float h = ImGui::GetTextLineHeight();
+    ui::draw_icon(ImGui::GetWindowDrawList(), ui::Icon::cross, ImVec2(p.x + em * 0.5f, p.y + h * 0.5f), em * 0.7f,
+                  ui::col::rgb(ui::col::warn));
+    ImGui::Dummy(ImVec2(em, h));
+}
+
+// A failed install or removal, or a check that could not run: a heading by the core's status, then its text.
+std::string refusal_heading(bts_status s) {
+    switch (s) {
+        case BTS_E_BUSY: return tr("The game copy is in use: ", "原版游戏目录正在使用中：");
+        case BTS_E_NOT_FOUND: return tr("Not found: ", "没有找到：");
+        case BTS_E_NOT_READY: return tr("The mod cannot go into this copy: ", "模组不能装入这个原版游戏目录：");
+        case BTS_E_UNSUPPORTED: return tr("Not supported on this system: ", "这个系统不支持：");
+        default: return tr("Failed: ", "失败：");
+    }
+}
+
+std::string lines_to_list(const std::string& lines) {
+    std::string out;
+    size_t start = 0;
+    while (start < lines.size()) {
+        size_t end = lines.find('\n', start);
+        if (end == std::string::npos) end = lines.size();
+        if (end > start) out += (out.empty() ? "" : ", ") + lines.substr(start, end - start);
+        start = end + 1;
+    }
+    return out;
+}
+
+// The dialog of an install or a removal: the plan first (the core's for an install, word for word; for a removal the
+// one file, as the copy check found it), then the action or Cancel. Nothing else in the copy changes.
+void game_copy_dialog(App& app, GameCopy& gc) {
+    const char* id = "###game_copy_job";
+    const GameCopy::Action action = gc.asked();
+    if (action != GameCopy::Action::none && !ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    const bool install = action == GameCopy::Action::install;
+    std::string title = std::string(install ? tr("Install the mod BTStudioIO", "安装 BTStudioIO 模组")
+                                            : tr("Remove the mod BTStudioIO", "移除 BTStudioIO 模组")) + id;
+    if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (action == GameCopy::Action::none) {  // closed from elsewhere (the wizard went on)
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    const GameCopy::Job* plan = gc.plan();
+    // A game of the Studio that started while the dialog was open holds the action back, as the panel's buttons do.
+    const bool game = app.game_running();
+    bool can = plan && plan->status == BTS_OK && !game && !(install && copy_gate::plan_refused(plan->text));
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 40);
+    if (!plan) {
+        ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Checking the game copy…", "正在检查原版游戏目录…"));
+    } else if (plan->status != BTS_OK) {
+        ImGui::TextColored(ui::col::vec(ui::col::error), "%s", (refusal_heading(plan->status) + plan->text).c_str());
+    } else if (install) {
+        ImGui::TextUnformatted(plan->text.c_str());
+    } else {
+        const GameCopy::Check& c = plan->check;
+        // The paths as the install plan names them (the system's separators).
+        std::string copy = c.copy, file = c.copy + "/ModLoader/Mods/BTStudioIO.bmodp";
+#if defined(_WIN32)
+        std::replace(copy.begin(), copy.end(), '/', '\\');
+        std::replace(file.begin(), file.end(), '/', '\\');
+#endif
+        std::string t;
+        if (c.mod_state == 0) {
+            t = std::string(tr("The mod BTStudioIO is not installed in the game copy ", "原版游戏目录 ")) + copy +
+                tr(": there is nothing to remove.", " 中没有安装 BTStudioIO 模组：没有可移除的内容。");
+            can = false;
+        } else {
+            const std::string build = c.mod_build.empty() ? "" : std::string(tr(" (build ", "（版本 ")) + c.mod_build + tr(")", "）");
+            t = ui::chinese() ? "从原版游戏目录 " + copy + " 移除 BTStudioIO 模组" + build + "："
+                              : "Remove the mod BTStudioIO" + build + " from the game copy " + copy + ":";
+            t += std::string("\n  ") + tr("delete ", "删除 ") + file + "\n" +
+                 tr("Nothing else in the copy changes.", "原版游戏目录中的其他内容都不会改变。");
+            if (c.running_pid > 0)
+                t += std::string("\n") + tr("Refused now: the copy's Player.exe runs (process ", "现在会被拒绝：这个目录的 Player.exe 正在运行（进程 ") +
+                     std::to_string(c.running_pid) + tr("); close the game first.", "）；请先关闭游戏。");
+        }
+        ImGui::TextUnformatted(t.c_str());
+    }
+    if (game)
+        ImGui::TextColored(ui::col::vec(ui::col::warn), "%s",
+                           tr("The Studio plays in the original game now: this waits until that game is closed.",
+                              "本软件正在原版游戏中播放：要等这局游戏关闭之后。"));
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    ImVec2 bs(ImGui::GetFontSize() * 7, 0);
+    ImGui::BeginDisabled(!can);
+    if (ImGui::Button(install ? tr("Install", "安装") : tr("Remove", "移除"), bs)) {
+        gc.confirm();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Cancel", "取消"), bs)) {
+        gc.cancel();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+}  // namespace
+
+void game_copy_text() {
+    text(tr("The original game plays in a game copy: a separate Ballance folder, copied from your game, with BallancePlayer, "
+            "BML+ and the physics_RT.dll of 2002, which only this Studio uses. Your own game folder is never changed: "
+            "the Studio writes nothing but its mod BTStudioIO, only into the copy chosen here, and only after you confirm.",
+            "原版游戏在一个原版游戏目录中运行：它是从你的游戏复制出来的单独的 Ballance 目录，装有 BallancePlayer、BML+ 和 "
+            "2002 年的 physics_RT.dll，只供本软件使用。你自己的游戏目录不会被修改：本软件只会把它的 BTStudioIO 模组写入这里"
+            "选择的目录，而且要先经你确认。"));
+    // Each step is one the check below looks for, so the check then says which are still missing.
+    ui::note(tr("To make one: copy your whole Ballance folder to a new folder. Install BallancePlayer into the new folder, "
+                "then the BML+ release the mod is made for (the check below says which, if the copy has another). Put "
+                "the physics_RT.dll of the 2002 game into its BuildingBlocks folder. In its Bin/Player.ini set "
+                "FullScreen=0, a 4:3 size such as 1440 x 1080 and SkipOpening=1. Then choose the new folder here: the "
+                "check lists what is still missing, and Install puts the mod in.",
+                "制作方法：把你的整个 Ballance 目录复制到一个新目录。在新目录中安装 BallancePlayer，再安装模组所需版本的 "
+                "BML+（如果装的不是这个版本，下面的检查会写出需要的版本）。把 2002 年游戏的 physics_RT.dll 放进它的 "
+                "BuildingBlocks 目录。在它的 Bin/Player.ini 中设置 FullScreen=0、4:3 的分辨率（例如 1440 x 1080）和 "
+                "SkipOpening=1。然后在这里选择这个新目录：下面的检查会列出还缺少什么，模组用“安装”按钮装入。"));
+}
+
+void windows_only_text() {
+    check_line(false, tr("Playing in the original game needs Windows: the game's own player, Player.exe, is a Windows "
+                         "program. On this system the Studio simulates records with its own engines only.",
+                         "在原版游戏中播放需要 Windows：游戏自己的播放器 Player.exe 是 Windows 程序。在这个系统上，"
+                         "本软件只用自己的引擎模拟记录。"),
+               ui::col::dim);
+}
+
+void game_copy_view(App& app, GameCopy& gc, const std::string& copy_in, const std::string& mod_in) {
+    // The Game View's game opened or closed (or its own install ran): the copy may have changed, check it again.
+    gc.follow(app.retail().generation);
+    if (gc.poll()) {
+        const GameCopy::Job& d = *gc.done();
+        const bool install = d.action == GameCopy::Action::install;
+        // A Game View that refused the copy tries it again; a game that plays is left alone (a refused action
+        // changed nothing, and an install into another copy is not its business).
+        if (d.status == BTS_OK && app.retail_refused()) app.retry_retail();
+        if (d.status == BTS_OK)
+            app.log_line(1, install ? tr("original game: the mod BTStudioIO is installed", "原版游戏：BTStudioIO 模组已安装")
+                                    : tr("original game: the mod BTStudioIO is removed", "原版游戏：BTStudioIO 模组已移除"));
+        else
+            app.log_line(2, std::string(install ? tr("original game: the mod was not installed: ", "原版游戏：模组未安装：")
+                                                : tr("original game: the mod was not removed: ", "原版游戏：模组未移除：")) + d.text);
+    }
+    const std::string copy = absolute(copy_in), mod = absolute(mod_in);
+
+    // The mod the Studio installs and compares with.
+    const Engine& m = gc.resolved_mod(mod);
+    {
+        std::string t;
+        uint32_t c = ui::col::dim;
+        if (m.source == BTS_ENGINE_SOURCE_NONE)
+            t = std::string(tr("No mod file: none comes with this Studio at ", "没有模组文件：本软件在 ")) + m.bundled +
+                tr(". Choose BTStudioIO.bmodp above; BTStudioIO_start.exe and BTStudioIO_nofocus.dll must be in its folder.",
+                   " 没有附带模组。请在上面选择 BTStudioIO.bmodp；BTStudioIO_start.exe 和 BTStudioIO_nofocus.dll 必须和它在同一个文件夹中。"), c = ui::col::error;
+        else if (!m.exists)
+            t = std::string(tr("The mod file is not there: ", "模组文件不存在：")) + m.path, c = ui::col::error;
+        else
+            t = std::string(m.source == BTS_ENGINE_SOURCE_BUNDLED ? tr("The mod that comes with this Studio", "本软件附带的模组")
+                                                                  : tr("The mod file", "模组文件")) +
+                (m.build.empty() ? "" : " · " + m.build) + (m.source == BTS_ENGINE_SOURCE_BUNDLED ? "" : " · " + m.path);
+        check_line(m.exists, t, c);
+    }
+    ImGui::Spacing();
+
+    const GameCopy::Check* r = gc.get(copy, mod);
+    // The core refuses an install into a copy without the BML+ release the mod is made for, or with a mod that also
+    // drives the game (its plan says so); the button says it first, and the mod's line does not send the user to it.
+    // The plan stays the authority.
+    // (Only for a copy that was checked: no copy is not "no BML+".)
+    const bool checked = r && !copy.empty() && r->error.empty();
+    const bool no_bml = checked && (r->bml_version.empty() || !r->bml_supported);
+    const bool conflict = checked && !r->conflicts.empty();
+    if (copy.empty()) {
+        ui::note(tr("Type the game copy's folder, or choose it with Browse.", "输入原版游戏目录，或用“浏览”选择。"));
+    } else if (!r) {
+        ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Checking the game copy…", "正在检查原版游戏目录…"));
+    } else if (!r->error.empty()) {
+        check_line(false, refusal_heading(r->status) + r->error, ui::col::error);
+    } else {
+        int bad = 0;
+        for (const FolderCheck::Item& i : r->items) bad += i.required && i.state != BTS_GAME_ITEM_OK;
+        char head[200];
+        if (r->ok) std::snprintf(head, sizeof head, "%s", tr("This game copy is ready to play.", "这个原版游戏目录可以播放了。"));
+        else std::snprintf(head, sizeof head, tr("This game copy cannot play yet: %d item(s) below need attention.",
+                                                 "这个原版游戏目录还不能播放：下面有 %d 项需要处理。"), bad);
+        check_line(r->ok, head, r->ok ? ui::col::ok : ui::col::error);
+
+        // The versions and Player.ini as read; the Studio never edits Player.ini.
+        std::string facts = std::string("BallancePlayer ") + (r->player_version.empty() ? "?" : r->player_version) + " · BML+ " +
+                            (r->bml_version.empty() ? tr("not installed", "未安装") : r->bml_version) + " · ";
+        facts += r->mod_state == 1   ? std::string(tr("mod installed, build ", "模组已安装，版本 ")) + r->mod_build
+                 : r->mod_state == 2 ? std::string(tr("another build of the mod installed", "装有另一个版本的模组")) +
+                                           (r->mod_build.empty() ? "" : " (" + r->mod_build + ")")
+                                     : std::string(tr("mod not installed", "模组未安装"));
+        ui::note(facts.c_str());
+        if (r->width > 0 || r->fullscreen >= 0 || r->skip_opening >= 0) {
+            char ini[240];
+            std::snprintf(ini, sizeof ini,
+                          tr("Bin/Player.ini, as read (the Studio never edits it): %d x %d, FullScreen=%d, SkipOpening=%d",
+                             "Bin/Player.ini 的内容（本软件从不修改它）：%d x %d，FullScreen=%d，SkipOpening=%d"),
+                          r->width, r->height, r->fullscreen, r->skip_opening);
+            ui::note(ini);
+        }
+        if (!r->other_mods.empty())
+            ui::note((std::string(tr("Other mods in the copy (they stay): ", "目录中的其他模组（保持不变）：")) + lines_to_list(r->other_mods)).c_str());
+        if (r->running_pid > 0)
+            check_line(false, std::string(tr("The copy's game runs now (process ", "这个目录的游戏正在运行（进程 ")) +
+                                  std::to_string(r->running_pid) + tr("): install and remove wait until it is closed.",
+                                                                      "）：安装和移除要等它关闭之后。"),
+                       ui::col::warn);
+        ImGui::Spacing();
+
+        // The items of the original game, one by one; then the game files in a line.
+        std::string files_bad;
+        int levels = 0, levels_ok = 0;
+        for (const FolderCheck::Item& i : r->items) {
+            const char* label = copy_item_label(i.id, i.state == BTS_GAME_ITEM_OK);
+            if (!*label) {
+                if (i.id.rfind("level_", 0) == 0) ++levels, levels_ok += i.state == BTS_GAME_ITEM_OK;
+                else if (i.required && i.state != BTS_GAME_ITEM_OK) files_bad += (files_bad.empty() ? "" : ", ") + i.path;
+                continue;
+            }
+            const bool ok = i.state == BTS_GAME_ITEM_OK;
+            item_mark(i.state, i.required);
+            ImGui::SameLine(0, ImGui::GetFontSize() * 0.3f);
+            ImGui::TextColored(ui::col::vec(ok ? ui::col::soft : i.required ? ui::col::error : ui::col::warn), "%s", label);
+            ImGui::SameLine();
+            std::string d = i.path;
+            if (!i.detail.empty()) d += " · " + i.detail;
+            else if (i.state == BTS_GAME_ITEM_MISSING) d += tr(" · missing", " · 缺少");
+            if (i.state == BTS_GAME_ITEM_WRONG_HASH) d = i.path + tr(" · not the original file: ", " · 不是原版文件：") + i.detail;
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(ui::col::faint));
+            ImGui::TextWrapped("%s", d.c_str());
+            ImGui::PopStyleColor();
+            if (!ok && !(i.id == "mod" && (no_bml || conflict)))
+                if (const char* todo = copy_item_todo(i); *todo) {
+                    ImGui::Indent(ImGui::GetFontSize() * 1.3f);
+                    ui::note(todo);
+                    ImGui::Unindent(ImGui::GetFontSize() * 1.3f);
+                }
+        }
+        check_line(files_bad.empty(), files_bad.empty() ? std::string(tr("The game's files are all there.", "游戏文件齐全。"))
+                                                        : std::string(tr("Game files missing: ", "缺少游戏文件：")) + files_bad,
+                   files_bad.empty() ? ui::col::soft : ui::col::error);
+        char line[160];
+        std::snprintf(line, sizeof line, tr("Level files that are the retail ones: %d of %d.", "与原版相同的关卡文件：%d / %d。"),
+                      levels_ok, levels);
+        ui::note(line);
+    }
+
+    // Install, remove, check again; then what the last of these did.
+    ImGui::Spacing();
+    const bool idle = !gc.busy() && gc.asked() == GameCopy::Action::none;
+    // The Studio's own game plays from a copy, or is on its way or closing: the copy's files stay as they are until
+    // it has ended (the core refuses only once Player.exe runs).
+    const bool game = app.game_running();
+    ImGui::BeginDisabled(!idle || !r || copy.empty() || !r->error.empty() || !m.exists || no_bml || conflict || game);
+    if (ImGui::Button(tr("Install the mod…", "安装模组…"))) gc.ask(GameCopy::Action::install, copy, mod);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!idle || !r || copy.empty() || !r->error.empty() || r->mod_state == 0 || game);
+    if (ImGui::Button(tr("Remove the mod…", "移除模组…"))) gc.ask(GameCopy::Action::remove, copy, mod);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!idle || copy.empty());
+    if (ImGui::Button(tr("Check again", "重新检查"))) gc.recheck();
+    ImGui::EndDisabled();
+    if (game && idle && !(r && r->running_pid > 0))  // the copy's own running game is said above
+        ui::note(tr("The Studio plays in the original game now: install and remove wait until that game is closed (the "
+                    "Game View on another source, or the run to the end over).",
+                    "本软件正在原版游戏中播放：安装和移除要等这局游戏关闭（游戏画面切换到其他来源，或玩到结束的运行完成）。"));
+    else if (no_bml && idle)
+        ui::note(tr("The mod can be installed once the copy has the BML+ release it is made for (see BML+ above).",
+                    "原版游戏目录装有模组所需版本的 BML+ 之后才能安装模组（见上面的 BML+ 一项）。"));
+    else if (conflict && idle)
+        ui::note(tr("The mod can be installed once the other mods that drive the game are removed (see above).",
+                    "移走其他控制游戏的模组之后才能安装模组（见上面）。"));
+    if (gc.acting() && gc.plan()) {
+        ImGui::TextColored(ui::col::vec(ui::col::accent), "%s",
+                           gc.plan()->action == GameCopy::Action::install ? tr("Installing the mod BTStudioIO…", "正在安装 BTStudioIO 模组…")
+                                                                          : tr("Removing the mod BTStudioIO…", "正在移除 BTStudioIO 模组…"));
+    } else if (const GameCopy::Job* d = gc.done()) {
+        if (d->status == BTS_OK)
+            check_line(true, d->action == GameCopy::Action::install ? tr("The mod BTStudioIO is installed in the copy.", "BTStudioIO 模组已装入原版游戏目录。")
+                                                                    : tr("The mod BTStudioIO is removed from the copy.", "BTStudioIO 模组已从原版游戏目录移除。"),
+                       ui::col::ok);
+        else
+            check_line(false, std::string(d->status == BTS_E_BUSY ? refusal_heading(d->status)
+                                          : d->action == GameCopy::Action::install ? tr("The mod was not installed: ", "模组没有安装：")
+                                                                                   : tr("The mod was not removed: ", "模组没有移除：")) + d->text,
+                       ui::col::error);
+    }
+    game_copy_dialog(app, gc);
+}
+
+void Wizard::page_retail(App& app) {
+#if !defined(_WIN32)
+    (void)app;
+    windows_only_text();
+#else
+    text(tr("Optional: the Studio can also play a record in the original game, Ballance itself, hidden, and show the "
+            "game's own pictures in the Game View.",
+            "可选：本软件也可以在原版游戏（Ballance 本身）中隐藏地播放记录，并在游戏画面窗口中显示游戏自己的画面。"));
+    game_copy_text();
+    heading(tr("Game copy", "原版游戏目录"));
+    if (path_field(app, "wiz_copy", copy_, true, entered_) && can_go_on(app)) go(app, 1);
+    heading(tr("Mod file (BTStudioIO.bmodp)", "模组文件（BTStudioIO.bmodp）"));
+    path_field(app, "wiz_mod", mod_, false, false);
+    if (mod_.empty())
+        ui::note(tr("Empty: the mod file of the settings, else BTStudioIO.bmodp beside the Studio's program if it is there.",
+                    "留空：使用设置中的模组文件；没有的话，使用本软件程序旁边的 BTStudioIO.bmodp（如果有）。"));
+    ImGui::Spacing();
+    game_copy_view(app, game_copy_, copy_, mod_);
+    ImGui::Spacing();
+    ui::note(tr("Skip this page to set it up later in Settings → Original game.", "可以跳过这一页，以后在 设置 → 原版游戏 中设置。"));
+#endif
+}
+
 void Wizard::page_check(App& app) {
     text(tr("Each engine is now started with your game folder and loads level 1, to see that it really runs.",
             "现在用你的游戏目录启动每个引擎并载入第 1 关，确认它确实能运行。"));
@@ -597,6 +1098,10 @@ void Wizard::page_check(App& app) {
         }
         for (int k : {BTS_ENGINE_KIND_X87SOFT, BTS_ENGINE_KIND_RENDER})
             if (!pick_[k].empty()) saved += std::string(tr(", and the engine ", "，以及引擎 ")) + absolute(pick_[k]);
+#if defined(_WIN32)
+        if (!copy_.empty()) saved += std::string(tr(", the game copy for the original game ", "，原版游戏使用的原版游戏目录 ")) + absolute(copy_);
+        if (!mod_.empty()) saved += std::string(tr(", the mod file ", "，模组文件 ")) + absolute(mod_);
+#endif
         saved += tr(". Bundled engines are found by themselves and are not written into the settings.",
                     "。自带引擎会被自动找到，不写入设置。");
         ui::note(saved.c_str());
@@ -633,6 +1138,7 @@ void Wizard::draw(App& app) {
             case Page::game: page_game(app); break;
             case Page::engines: page_engines(app); break;
             case Page::phys2002: page_phys2002(app); break;
+            case Page::retail: page_retail(app); break;
             case Page::check: page_check(app); break;
         }
         ImGui::PopTextWrapPos();
@@ -656,7 +1162,8 @@ void Wizard::draw(App& app) {
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (primary(last ? tr("Finish", "完成") : tr("Next", "下一步"), ok, bw)) action = next;
-    if (ok && action == none && !moved && !ImGui::IsAnyItemActive() &&
+    // Enter is not Next while the install or removal dialog of the original game's page is up.
+    if (ok && action == none && !moved && !ImGui::IsAnyItemActive() && game_copy_.asked() == GameCopy::Action::none &&
         (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
         action = next;
     if (action == leave || (action == next && last)) ImGui::CloseCurrentPopup();

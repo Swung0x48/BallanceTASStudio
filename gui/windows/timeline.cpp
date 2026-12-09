@@ -1,5 +1,6 @@
 // Timeline (design 7 and 13): the record as a non-linear editor. Key tracks show each key's held runs as clips, the
-// rate track the runs of equal delta, the marker and event lanes the project's markers and the trace's events. The
+// rate track the runs of equal delta, the marker and event lanes the project's markers and the trace's events, and the
+// event lane the first frame where the original game's ball differs from the headless run (App::game_verify). The
 // ruler scrubs the playhead over the cached trace. Drags move clips and clip edges (overwrite or ripple), paint keys
 // or select frames x tracks; every edit goes through the C API, and a drag is one undo step. The mouse and keys are
 // listed in docs/gui.md ("Timeline").
@@ -1347,6 +1348,18 @@ void win::timeline(App& app) {
             dashed_vline(dl, G.x(double(d.ti.valid_frames)), G.ruler_y1, rows.back().y1, ui::col::rgb(ui::col::accent));
         }
     }
+    // The first frame where the original game's ball differs from the headless run (the verify of the record's game
+    // trace, App::game_verify): a mark across the lanes and a tag in the event lane. A click there moves the playhead
+    // to it, as anywhere in a lane.
+    const int64_t differs = app.game_verify(app.record).frame();
+    float differs_x = -1e9f;
+    if (differs >= 0) {
+        const Row& ev = rows[1];
+        differs_x = G.x(double(differs) + 0.5);
+        dashed_vline(dl, differs_x, G.ruler_y1, rows.back().y1, ui::col::rgb(ui::col::error, 200));
+        dl->AddLine(ImVec2(differs_x, ev.y0 + 1), ImVec2(differs_x, ev.y1 - 1), ui::col::rgb(ui::col::error), 3.0f);
+        tag(dl, differs_x + 3, ev.y0 + 2, ev.y1 - 2, tr("game ≠ headless", "原版 ≠ 无头"), ui::col::error);
+    }
     // The frame another window points at (the map, the inspector), then the playhead.
     if (app.hover_frame >= 0 && !hovered)
         dashed_vline(dl, G.x(double(app.hover_frame) + 0.5), G.ruler_y1, rows.back().y1, ui::col::rgb(ui::col::info, 150));
@@ -1372,8 +1385,19 @@ void win::timeline(App& app) {
     }
 
     // A drag that cannot go where the mouse is says why.
-    if (!g.drag.error.empty()) ImGui::SetTooltip("%s", g.drag.error.c_str());
-    else if (hovered && g.drag.kind == Gesture::none && !ImGui::IsPopupOpen("##timeline_menu")) tooltip(rows, d, h);
+    const bool on_differs = differs >= 0 && h.zone == Hit::lane && rows[size_t(h.row)].lane == Lane::events &&
+                            std::fabs(differs_x - ImGui::GetIO().MousePos.x) < 8;
+    if (!g.drag.error.empty()) {
+        ImGui::SetTooltip("%s", g.drag.error.c_str());
+    } else if (hovered && g.drag.kind == Gesture::none && !ImGui::IsPopupOpen("##timeline_menu") && on_differs) {
+        char buf[200];
+        std::snprintf(buf, sizeof buf, tr("Frame %s: the original game's ball differs from the headless run from here on.",
+                                          "第 %s 帧：从这里起，原版游戏的球与无头运行不同。"),
+                      ui::frames(differs).c_str());
+        ImGui::SetTooltip("%s", buf);
+    } else if (hovered && g.drag.kind == Gesture::none && !ImGui::IsPopupOpen("##timeline_menu")) {
+        tooltip(rows, d, h);
+    }
 
     context_menu(app, d, G);
     d = load(app);

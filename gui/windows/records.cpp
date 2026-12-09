@@ -1,5 +1,7 @@
-// Records (design 13): the project's records with their level, length, run status, SR, headless HS and colour.
-// Click a row to make it the current record; the context menu simulates, renames, exports and removes.
+// Records (design 13): the project's records with their level, length, run status, SR, headless HS and colour, and
+// once a record has run to its end in the original game, that run's end and its verify against the headless trace
+// (App::game_run, App::game_verify). Click a row to make it the current record; the context menu simulates, plays the
+// record to the end in the original game, sets the Compare pair, renames, exports and removes.
 #include "windows/windows.hpp"
 
 #include "app.hpp"
@@ -9,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 using ui::tr;
 
@@ -47,10 +50,38 @@ void context_menu(App& app, const bts_record_info& r) {
     if (ImGui::MenuItem(tr("Simulate", "模拟"))) app.simulate(r.id);
     if (ImGui::MenuItem(tr("Cancel run", "取消模拟"))) app.cancel(r.id);
     ImGui::Separator();
-    if (ImGui::MenuItem(tr("Compare: set as reference", "对比：设为参考"), nullptr, app.compare_reference == r.id))
-        app.compare_reference = r.id;
-    if (ImGui::MenuItem(tr("Compare: set as compared", "对比：设为被比较"), nullptr, app.compare_other == r.id))
-        app.compare_other = r.id;
+    // These two set the record's headless trace (the game's is the item below).
+    if (ImGui::MenuItem(tr("Compare: set as reference", "对比：设为参考"), nullptr,
+                        app.compare_reference == r.id && !app.compare_reference_game))
+        app.compare_reference = r.id, app.compare_reference_game = false;
+    if (ImGui::MenuItem(tr("Compare: set as compared", "对比：设为被比较"), nullptr,
+                        app.compare_other == r.id && !app.compare_other_game))
+        app.compare_other = r.id, app.compare_other_game = false;
+    // The usual check of the headless engine against the game: this record's two traces in Compare.
+    const bool game = app.game_run(r.id) != nullptr;
+    if (ImGui::MenuItem(tr("Compare: headless against the original game", "对比：无头对原版游戏"), nullptr, false, game)) {
+        app.compare_reference = r.id, app.compare_reference_game = false;
+        app.compare_other = r.id, app.compare_other_game = true;
+        app.focus.push_back("compare");
+    }
+    if (!game)
+        ui::tip(tr("Play the record to the end in the original game first.", "请先在原版游戏中把这个记录玩到结束。"));
+    ImGui::Separator();
+#if defined(_WIN32)
+    if (app.playing_to_end() == r.id) {
+        if (ImGui::MenuItem(tr("Stop playing in the original game", "停止在原版游戏中播放"))) app.cancel_play_to_end();
+    } else if (ImGui::MenuItem(tr("Play to the end in the original game", "在原版游戏中玩到结束"))) {
+        app.play_to_end(r.id);
+    }
+    ui::tip(tr("The game copy plays the whole record hidden, with no pictures, and its trace is kept beside the headless "
+               "one: Compare can take it, and this window verifies it against the headless run.",
+               "原版游戏目录在后台把整个记录玩一遍（不显示、不出画面），它的轨迹与无头轨迹并列保存：对比窗口可以使用它，"
+               "这个窗口会把它与无头运行作验证。"));
+#else
+    ImGui::MenuItem(tr("Play to the end in the original game", "在原版游戏中玩到结束"), nullptr, false, false);
+    ui::tip(tr("Playing in the original game needs Windows: the game's own player, Player.exe, is a Windows program.",
+               "在原版游戏中播放需要 Windows：游戏自己的播放器 Player.exe 是 Windows 程序。"));
+#endif
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Rename…", "重命名…"))) {
         g.rename = r.id;
@@ -65,6 +96,89 @@ void context_menu(App& app, const bts_record_info& r) {
     }
     if (ImGui::MenuItem(tr("Remove…", "移除…"))) g.remove = r.id;
     ImGui::EndPopup();
+}
+
+// A tooltip wrapped to a readable width (the verify's lines are long).
+void wrapped_tip(const std::string& text) {
+    if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) return;
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
+// The original game's run of the record to its end, and its verify against the headless trace. Nothing for a record
+// that never ran in the game.
+void game_cells(App& app, const bts_record_info& r) {
+    const App::GameRun* run = app.game_run(r.id);
+    const bool stale = app.game_run_stale(r.id);
+    ImGui::TableNextColumn();
+    if (app.playing_to_end() == r.id) {
+        char buf[64];
+        std::snprintf(buf, sizeof buf, tr("playing %d%%", "正在玩 %d%%"), app.end_progress() / 10);
+        ImGui::TextColored(ui::col::vec(ui::col::accent), "%s", buf);
+        ui::tip(tr("The original game plays the record to its end, hidden.", "原版游戏正在后台把记录玩到结束。"));
+    } else if (!run && !app.end_error(r.id).empty()) {
+        ImGui::TextColored(ui::col::vec(ui::col::error), "%s", tr("did not end", "没有结束"));
+        wrapped_tip(std::string(tr("The original game did not play the record to its end: ", "原版游戏没有把记录玩到结束：")) +
+                    app.end_error(r.id));
+    } else if (run) {
+        const bts_retail_run_result& res = run->result;
+        std::string text = stale ? tr("stale · ", "已过期 · ") : "";
+        if (res.end_reason == BTS_END_FINISH)
+            text += (res.sr_ms >= 0 ? "SR " + ui::sr(res.sr_ms) : std::string()) + (res.hs >= 0 ? " · HS " + std::to_string(res.hs) : "");
+        else if (res.end_reason == BTS_END_GAMEOVER) text += tr("game over", "游戏结束");
+        else text += tr("input ran out", "输入用完");
+        ImGui::TextColored(ui::col::vec(stale ? ui::col::warn : ui::col::text), "%s", text.c_str());
+        std::string tip = std::string(tr("Original game: ", "原版游戏：")) + game_end_text(*run);
+        char buf[256];
+        auto part = [&](const char* label, int32_t v) {
+            if (v >= 0) tip += std::string("\n") + label + std::to_string(v);
+        };
+        std::snprintf(buf, sizeof buf, tr("\n%s frames", "\n%s 帧"), ui::frames(res.frames).c_str());
+        tip += buf;
+        if (res.end_reason == BTS_END_FINISH && res.sr_at_finish >= 0)
+            tip += std::string(tr("\nSR at LevelFinish ", "\n通关时 SR ")) + ui::sr(res.sr_at_finish);
+        part(tr("Points ", "分数 "), res.points);
+        part(tr("Lives ", "生命 "), res.lives);
+        part(tr("Life bonus ", "生命奖励 "), res.life_bonus);
+        part(tr("Level bonus ", "关卡奖励 "), res.level_bonus);
+        part(tr("Small score balls in flight ", "飞行中的小分数球 "), res.followers);
+        if (res.end_reason == BTS_END_FINISH && res.hs < 0)
+            tip += tr("\nNo HS (the game did not give it).", "\n无 HS（游戏没有给出）。");
+        if (!run->build.empty()) tip += "\n" + run->build;
+        if (stale)
+            tip += tr("\nStale: the record was changed after this run. Play it to the end in the original game again.",
+                      "\n已过期：这次运行之后记录又被修改了。请在原版游戏中重新玩到结束。");
+        wrapped_tip(tip);
+    } else {
+        ImGui::TextDisabled("-");
+    }
+
+    // The verify. A click moves the playhead to the first frame where the ball differs.
+    ImGui::TableNextColumn();
+    const App::GameVerify& v = app.game_verify(r.id);
+    if (v.state == App::GameVerify::State::none) {
+        ImGui::TextDisabled("-");
+        return;
+    }
+    using S = App::GameVerify::State;
+    const uint32_t colour = v.state == S::waiting ? ui::col::dim
+                            : v.state == S::stale  ? ui::col::warn
+                            : v.equal()            ? ui::col::ok
+                                                   : ui::col::error;
+    std::string line = verify_line(v);
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(colour));
+    if (ImGui::Selectable((line + "##verify").c_str(), false, ImGuiSelectableFlags_None) && v.frame() >= 0) {
+        app.select_record(r.id);
+        app.seek(v.frame());
+    }
+    ImGui::PopStyleColor();
+    std::string tip;
+    for (const std::string& l : verify_details(v)) tip += (tip.empty() ? "" : "\n") + l;
+    if (v.frame() >= 0) tip += tr("\nClick to move the playhead there.", "\n点击把播放头移到那里。");
+    wrapped_tip(tip);
 }
 
 void row(App& app, const bts_record_info& r) {
@@ -187,6 +301,7 @@ void row(App& app, const bts_record_info& r) {
         }
         ui::tip(tip.c_str());
     }
+    if (app.any_game_run()) game_cells(app, r);
     ImGui::PopID();
 }
 
@@ -271,7 +386,7 @@ void win::records(App& app) {
     if (n == 0) {
         ui::note(tr("No records. Open or import a .tas (File menu), or drop one on the window.",
                     "没有记录。打开或导入一个 .tas（文件菜单），或把它拖到窗口上。"));
-    } else if (ImGui::BeginTable("records", 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+    } else if (ImGui::BeginTable("records", app.any_game_run() ? 10 : 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                                                    ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY |
                                                    ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupScrollFreeze(2, 1);
@@ -284,6 +399,10 @@ void win::records(App& app) {
         ImGui::TableSetupColumn(tr("Status", "状态"), ImGuiTableColumnFlags_WidthFixed, em * 6.5f);
         ImGui::TableSetupColumn("SR", ImGuiTableColumnFlags_WidthFixed, em * 4.0f);
         ImGui::TableSetupColumn(tr("HS (headless)", "HS（无头）"), ImGuiTableColumnFlags_WidthFixed, em * 6.0f);
+        if (app.any_game_run()) {
+            ImGui::TableSetupColumn(tr("Original game", "原版游戏"), ImGuiTableColumnFlags_WidthFixed, em * 13.0f);
+            ImGui::TableSetupColumn(tr("Game vs headless", "原版对无头"), ImGuiTableColumnFlags_WidthFixed, em * 10.0f);
+        }
         ImGui::TableHeadersRow();
         for (int32_t i = 0; i < n; ++i) {
             bts_record_info r = app.info(bts_project_record_at(app.project, i));

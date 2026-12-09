@@ -183,10 +183,13 @@ struct Paced : Retail {
 
 TEST_CASE("retail: the game starts hidden in Bin with the environment, plays the record and reports") {
     // An inheritable handle in this process: the game must not get it.
+    // Named, so the game can tell that very event from another object that has the same handle value there.
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
-    HANDLE ev = CreateEventW(&sa, TRUE, TRUE, nullptr);
+    const std::string ev_name = "bts-test-inherit-" + std::to_string(GetCurrentProcessId());
+    HANDLE ev = CreateEventW(&sa, TRUE, TRUE, std::wstring(ev_name.begin(), ev_name.end()).c_str());
     fs::path copy = make_copy("launch", {{"tail_frames", "3"}, {"hs", "1234"},
-                                         {"inherit", std::to_string(reinterpret_cast<uintptr_t>(ev))}});
+                                         {"inherit", std::to_string(reinterpret_cast<uintptr_t>(ev))},
+                                         {"inherit_name", ev_name}});
     fs::path mod = mod_file();
     install(copy, mod);
     // A stale view block name in this process's environment is not passed on (a batch run has none).
@@ -208,6 +211,9 @@ TEST_CASE("retail: the game starts hidden in Bin with the environment, plays the
         CHECK(s["kill_on_close"] == "1");
         CHECK(s["job_processes"] == "1");  // the game's own job, not one the test runner sits in
         CHECK(s["inherited"] == "0");
+        CHECK(s["inherit_selfcheck"] == "1");  // the probe could have said 1
+        // The bare value may name another signaled object of the game: reported, not a failure (the spawn inherits nothing).
+        if (s["inherited_raw"] != s["inherited"]) MESSAGE("inherit probe: the handle value names another object in the game");
         CHECK(s["env_BTS_RETAIL_PIPE"].rfind("bts-", 0) == 0);
         CHECK(s["env_BTS_RETAIL_SHM"].rfind("Local\\bts-", 0) == 0);
         CHECK(s["env_BTS_RETAIL_VIEW_SHM"] == "(unset)");
@@ -271,6 +277,79 @@ TEST_CASE("retail: the game starts hidden in Bin with the environment, plays the
     }
     CloseHandle(ev);
     CHECK(running_pid(copy) == 0);
+}
+
+TEST_CASE("retail: a copy of the game's trace keeps its run end after the handle closes and verifies as the trace") {
+    fs::path copy = make_copy("trace_copy", {{"tail_frames", "3"}});
+    fs::path mod = mod_file();
+    install(copy, mod);
+    bts_trace* kept = nullptr;
+    bts_trace* built = nullptr;
+    bts_trace_info want{};
+    int64_t events = 0;
+    {
+        Retail t(copy, mod);
+        REQUIRE_OK(t.play());
+        t.finish();
+        REQUIRE(t.st.state == BTS_RETAIL_ENDED);
+        const bts_trace* tr = nullptr;
+        REQUIRE_OK(bts_retail_trace(t.h, &tr));
+        REQUIRE_OK(bts_trace_info_get(tr, &want));
+        events = bts_trace_event_count(tr);
+        // The source's caches warm (the merged event list, a derived channel) before the copy.
+        bts_event_info first{};
+        REQUIRE_OK(bts_trace_event(tr, 0, &first));
+        std::vector<double> warm(size_t(want.valid_frames));
+        REQUIRE_OK(bts_trace_channel(tr, "speed", 0, want.valid_frames, warm.data()));
+        REQUIRE_OK(bts_trace_copy(tr, &kept));
+        // The records and events alone (all bts_trace_create can take) lose the run end: the verify then reads the SR
+        // and the hash as different from the game's own trace.
+        std::vector<bts_trace_record> recs(size_t(want.frames));
+        for (int64_t i = 0; i < want.frames; ++i) REQUIRE_OK(bts_trace_frame(tr, i, &recs[size_t(i)]));
+        REQUIRE_OK(bts_trace_create(want.level, recs.data(), want.frames, nullptr, &built));
+        for (int64_t i = 0; i < events; ++i) {
+            bts_event_info e{};
+            REQUIRE_OK(bts_trace_event(tr, i, &e));
+            REQUIRE_OK(bts_trace_add_event(built, e.kind, e.frame, e.a, e.b, e.text));
+        }
+        bts_retail_verify v{sizeof v};
+        REQUIRE_OK(bts_retail_verify_traces(tr, built, &v));
+        CHECK(v.first_ball_difference == -1);
+        CHECK(v.finish_equal == 1);  // from the LEVEL_FINISH event
+        CHECK(v.sr_equal == 0);
+        CHECK(v.hash_equal == 0);
+        REQUIRE_OK(bts_retail_verify_traces(tr, kept, &v));
+        CHECK(v.first_ball_difference == -1);
+        CHECK(v.sr_equal == 1);
+        CHECK(v.hash_equal == 1);
+    }
+    // The handle and its trace are gone; the copy keeps everything.
+    bts_trace_info ti{};
+    REQUIRE_OK(bts_trace_info_get(kept, &ti));
+    CHECK(ti.state == BTS_TRACE_COMPLETE);
+    CHECK(ti.version == want.version);
+    CHECK(ti.frames == want.frames);
+    CHECK(ti.valid_frames == want.valid_frames);
+    CHECK(ti.finish_frame == want.finish_frame);
+    CHECK(ti.finish_frame > 0);
+    CHECK(ti.sr_ms == want.sr_ms);
+    CHECK(ti.trace_hash == want.trace_hash);
+    CHECK(ti.end_reason == BTS_END_FINISH);
+    CHECK(std::string(ti.engine_build).find("BTStudioIO") == 0);
+    CHECK(bts_trace_event_count(kept) == events);
+    bts_event_info e{};
+    REQUIRE_OK(bts_trace_event(kept, events - 1, &e));
+    CHECK(e.frame >= 0);
+    std::vector<double> speed(size_t(ti.valid_frames));
+    REQUIRE_OK(bts_trace_channel(kept, "speed", 0, ti.valid_frames, speed.data()));
+    bts_retail_verify v{sizeof v};
+    REQUIRE_OK(bts_retail_verify_traces(kept, kept, &v));
+    CHECK(v.first_ball_difference == -1);
+    CHECK(v.first_other_difference == -1);
+    CHECK((v.finish_equal && v.sr_equal && v.hash_equal));
+    CHECK(running_pid(copy) == 0);
+    bts_trace_free(kept);
+    bts_trace_free(built);
 }
 
 TEST_CASE("retail: a HELLO without the retail flag or with another physics_RT.dll is refused") {
@@ -888,6 +967,103 @@ TEST_CASE("retail paced: a target past the run's end shows its last frame, drawn
     }
     CHECK(tail == 1);
     CHECK(starts == 1);
+}
+
+TEST_CASE("retail paced: records the game sends after an edit behind it are not taken for the new version") {
+    // The picture comes straight from the view block, the records through the engine's worker, so right after the
+    // target's picture the last records may still be on their way. An edit behind the game at that moment: what they
+    // bring is the old version's, and the new game must find the frames from the edit on not played (no difference
+    // reported against the old version's records). Several tries, as the window is short.
+    fs::path copy = make_copy("paced_late_records", {{"finish_z", "1e9"}, {"frame_sleep_us", "1000"}});
+    fs::path mod = mod_file();
+    install(copy, mod);
+    for (int run = 0; run < 3; ++run) {
+        CAPTURE(run);
+        Paced t(copy, mod);
+        REQUIRE_OK(bts_retail_set_target(t.h, t.p, t.r, 1500, 0));
+        // Polled without a pause, to edit as soon as the picture is there.
+        for (auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30); !t.picture_of(1500);) {
+            if (std::chrono::steady_clock::now() >= end) FAIL("no picture of 1500");
+            t.poll();
+        }
+        REQUIRE_OK(bts_edit_set_keys(t.p, t.r, 500, 100, BTS_KEY_LEFT, BTS_KEY_LEFT));
+        REQUIRE_OK(bts_retail_set_target(t.h, t.p, t.r, 1500, 0));
+        for (auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);; ) {
+            REQUIRE(std::chrono::steady_clock::now() < end);
+            const bts_status w = bts_retail_wait(t.h, 1000);
+            REQUIRE((w == BTS_OK || w == BTS_E_TIMEOUT));
+            t.poll();
+            if (t.st.launches == 2 && t.picture_of(1500) && w == BTS_OK) break;
+        }
+        CHECK(t.st.prefix_difference == -1);
+        CHECK((t.record(550).keys & BTS_KEY_LEFT) != 0);
+    }
+}
+
+TEST_CASE("retail paced: an edit of frames an ended run played takes its result away until the new game ends") {
+    // The run finishes at the fake's finish; an edit of 100..2899 (DOWN held) changes frames it played, and the new
+    // game does not finish. The ended run's result must not be given for the new version, neither while the new game
+    // is due (the settle time, then the old game's 1.5 s exit) nor once it plays.
+    fs::path copy = make_copy("paced_end_edit", {{"exit_ms", "1500"}});
+    fs::path mod = mod_file();
+    install(copy, mod);
+    Paced t(copy, mod);
+    REQUIRE_OK(bts_retail_set_target(t.h, t.p, t.r, 2999, 0));
+    for (auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);; ) {
+        REQUIRE(std::chrono::steady_clock::now() < end);
+        const bts_status w = bts_retail_wait(t.h, 1000);
+        REQUIRE((w == BTS_OK || w == BTS_E_TIMEOUT));
+        t.poll();
+        if (t.st.rgba && t.st.state == BTS_RETAIL_ENDED) break;
+    }
+    bts_retail_run_result res{sizeof res};
+    REQUIRE_OK(bts_retail_get_result(t.h, &res));
+    REQUIRE(res.end_reason == BTS_END_FINISH);
+    const int32_t games = t.st.launches;
+
+    REQUIRE_OK(bts_edit_set_keys(t.p, t.r, 100, 2800, BTS_KEY_DOWN, BTS_KEY_DOWN));
+    REQUIRE_OK(bts_retail_set_target(t.h, t.p, t.r, 2999, 0));
+    for (auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);; ) {
+        REQUIRE(std::chrono::steady_clock::now() < end);
+        t.poll();
+        res = bts_retail_run_result{sizeof res};
+        CHECK_MESSAGE(bts_retail_get_result(t.h, &res) == BTS_E_NOT_READY, t.st.state, " game ", t.st.launches);
+        if (t.st.state == BTS_RETAIL_PLAYING && t.st.launches > games && t.picture_of(2999)) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(t.st.launches == games + 1);
+}
+
+TEST_CASE("retail paced: a GameOver ends the run with no HS but its parts, and shows the last frame") {
+    // The fake ends the run in GameOver after frame 1500 (the GUI's ended state); its RESULT carries an hs, which the
+    // core drops because the level was not finished. With the digits knob the picture also shows its frame number
+    // (the GUI's screenshots), white in the upper part, the frame's colour below.
+    fs::path copy =
+        make_copy("paced_gameover", {{"gameover_at", "1500"}, {"finish_z", "1e9"}, {"hs", "999"}, {"digits", "1"}});
+    fs::path mod = mod_file();
+    install(copy, mod);
+    Paced t(copy, mod);
+    REQUIRE_OK(bts_retail_set_target(t.h, t.p, t.r, 2500, 0));
+    for (auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);; ) {
+        REQUIRE(std::chrono::steady_clock::now() < end);
+        const bts_status w = bts_retail_wait(t.h, 1000);
+        REQUIRE((w == BTS_OK || w == BTS_E_TIMEOUT));
+        t.poll();
+        if (t.st.rgba && t.st.state == BTS_RETAIL_ENDED) break;
+    }
+    bts_retail_run_result res{sizeof res};
+    REQUIRE_OK(bts_retail_get_result(t.h, &res));
+    CHECK(res.end_reason == BTS_END_GAMEOVER);
+    CHECK(res.frames == 1501);
+    CHECK(res.finish_frame == -1);
+    CHECK(res.hs == -1);
+    CHECK(t.st.engine_frame == 1500);
+    CHECK(t.st.frame == 1500);
+    CHECK(t.st.flags == (BTS_VIEW_EXACT | BTS_VIEW_OLD));
+    // 64 x 48: digit cells of 2 px from (5, 4); "1" lights its middle column in the top row.
+    auto px = [&](int x, int y) { return t.st.rgba + 4 * (y * 64 + x); };
+    CHECK((px(7, 4)[0] == 255 && px(7, 4)[1] == 255 && px(7, 4)[2] == 255));
+    CHECK((px(32, 40)[0] == uint8_t(1500) && px(32, 40)[1] == uint8_t(1500 >> 8) && px(32, 40)[2] == 0));
 }
 
 // Whether a window of a process running `exe` is visible, and whether one has the foreground (read only).

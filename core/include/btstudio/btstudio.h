@@ -871,7 +871,8 @@ typedef struct bts_retail_run_result {
     const char* error;           /* "" unless end_reason is BTS_END_ERROR */
 } bts_retail_run_result;
 /* The last run's result (set out->struct_size first; error valid until the next call on this handle).
- * BTS_E_NOT_READY until the run has ended or failed (a paced run ends at LevelFinish or GameOver). */
+ * BTS_E_NOT_READY until the run has ended or failed (a paced run ends at LevelFinish or GameOver); paced, also from
+ * an edit of frames the run played until the new game for it has ended. */
 BTS_API bts_status bts_retail_get_result(bts_retail* retail, bts_retail_run_result* out);
 
 typedef struct bts_retail_verify {   /* a retail trace against a headless trace of the same record */
@@ -935,6 +936,11 @@ BTS_API bts_status bts_trace_create(int32_t level, const bts_trace_record* recor
 BTS_API bts_status bts_trace_add_event(bts_trace* trace, int32_t kind, int64_t frame, int32_t a, int32_t b,
                                        const char* text);
 BTS_API void bts_trace_free(bts_trace* trace);  /* standalone traces only */
+/* A standalone copy of a trace with its run end (state, version, finish frame, SR, TraceHash, end reason, error, engine
+ * build), its records and its events, but without level data; free it with bts_trace_free. For keeping a trace beyond
+ * its owner: the original game's (bts_retail_trace) goes with its handle, and bts_trace_create carries no run end,
+ * which bts_retail_verify_traces compares. */
+BTS_API bts_status bts_trace_copy(const bts_trace* trace, bts_trace** out);
 
 BTS_API bts_status bts_trace_info_get(const bts_trace* trace, bts_trace_info* out);
 BTS_API int64_t bts_trace_frames_ready(const bts_trace* trace);  /* valid frames */

@@ -16,9 +16,11 @@ S5 fills the rest of the trace record (the IVP clock and PSIs, the ball's IVP co
 score balls in flight) and reads the game's own HS at the end of a run (section "Full trace fields and HS"). Step S6
 plays a record paced after a playhead with the game's own pictures: seeks, edits ahead of the game without a new
 game, a new game for an edit or a seek behind it with the replayed frames checked, and pictures read back from the
-game's device at 960 x 720 (section "Live playback and pictures"). The GUI does not play in the original game yet:
-its Retail menu item and workspace button are inactive. This file grows with each step; its sections below say which
-step fills them.
+game's device at 960 x 720 (section "Live playback and pictures"). Step S7 shows it in the GUI: the Game View's source
+"Original game" (also the menu Original game and the toolbar button) plays the record paced after the playhead with
+the game's own pictures, says in English and Chinese what the game is doing, offers the ways out of a refusal, and
+keeps the run's result and trace for the windows of S8b (docs/gui.md "Game View: the original game"; section "The
+Game View (S7)" below). This file grows with each step; its sections below say which step fills them.
 
 ## The wire
 
@@ -243,7 +245,9 @@ LevelFinish. A failed retail run leaves no folder in the scratch directory (the 
 
 Narrower than the copy check: the run's preflight refuses a missing `Player.exe`, a running game of the copy, a
 missing or other build of the mod, a conflicting mod and `FullScreen` other than 0, but not `Overclock` on, a BML+
-release the mod was not built for or wrong game files. `btstudio retail play` runs the copy check first (S3, below).
+release the mod was not built for or wrong game files. `btstudio retail play` runs the copy check first (S3, below), and
+so does the GUI before a game handle's first game and before a run to the end (docs/gui.md; the GUI's fix 1 after
+check 1, which found a GUI game playing with `Overclock` on).
 
 `bts_retail_open` refused a picture size until S6 (`BTS_E_UNSUPPORTED`; a size that is not 4:3 stays `BTS_E_ARG`); a
 batch run still draws no picture.
@@ -1143,6 +1147,56 @@ had no window in front, none visible, the foreground never empty (12 909 samples
 - the GUI; a full Linux build (the touched core, CLI and test files pass `g++ -fsyntax-only`);
 - a listening test: whether the exit sound was audible before is not known.
 
+## The Game View (S7)
+
+The GUI drives the paced handle of S6 through the C API only (`gui/app.cpp`, `gui/windows/game_view.cpp`); no mod
+change, and two core changes after the step's review (below). Its checks are in docs/gui.md ("Checks of the original game"). Live, hidden, in the step's own copy with
+`btsio-0314-c42b5261`: SR01 at frames 3, 400, 15 000 and 20 586, each the game's own picture at the playhead with its
+HUD (frame 3: the level's fade-in, black but for the BML+ banner); at 20 586 the run ends with the reference's
+LevelFinish, SR and HS. These ran here for the first time in the real game: an edit ahead of the game (no new game),
+an edit behind it (one new game, whose run then went to GameOver at n 9 853: the edit held Shift for 50 frames),
+a source switch that closed the game (1.29 s) and opened a new one, and FOLLOW: 3 s of playback from 15 000, the
+picture 5 frames behind the playhead. 11 game starts, no game window visible or in front in 10 424 window samples;
+once, 1.6 s after a game's start, the foreground was empty for one sample while the user switched to their own
+Studio window through the taskbar (docs/gui.md gives the sequence). The fake player gained two knobs (`digits`, `gameover_at`) and
+`tests/test_retail.cpp` a paced GameOver case.
+
+After S7's review: the App closes the handle on a thread of its own (`bts_retail_close` joins the game's exit, up to
+3 s) and opens the next only once it has finished; the copy check and the install run off the UI thread; the new
+game's reason is named from what started it. Two core changes: `bts_retail_get_result` is `BTS_E_NOT_READY` from an
+edit of frames the run played until the new game for it has ended, so a paced run's result is always the current
+version's (before, the ended run's result was given again until the new game started); and the records the running
+game still sends after an edit behind it, for frames from the edit on, are no longer taken into the trace (the
+picture can come before the last records; those records made the new game report DID NOT REPEAT at the edit's
+frame, offline in 3 of 4 runs of an edit made right after a picture). docs/gui.md "Checks after the
+review of the original game".
+
+## Setting up the original game in the GUI (S9)
+
+The setup wizard's page "Original game" and Settings → Original game choose the game copy and the mod, show the
+copy check (`bts_retail_copy_check`) item by item with what to do, and install or remove the mod with the plan shown
+first and a confirmation (docs/gui.md, "Setting up the original game"). They make no game copy (see "Development
+copies" above) and start no game, except the Settings button that hands the Game View the original game. Outside
+Windows both say that the original game needs Windows. No core change.
+
+## The game's trace beside the headless one in the GUI (S8b)
+
+A record played to its end in the original game (Records → "Play to the end in the original game", or the Game View's
+game once its run ended at LevelFinish or GameOver) keeps the game's trace beside its headless one in the GUI, and the
+GUI verifies it against the record's headless trace with `bts_retail_verify_traces` (Records, Compare, a Timeline
+mark; docs/gui.md "The original game's trace beside the headless one"). One core addition: `bts_trace_copy`, a
+standalone copy of a trace with its run end, so the GUI can keep the game's trace after the game's handle has closed
+(a copy made with `bts_trace_create` has no final SR or TraceHash, which the verify compares). No mod change.
+
+Live, hidden, in the step's own copy with `btsio-0314-c42b5261` (BML+ 0.3.14), the record a copy of
+`SR01_1_14_457_264`, four game starts with the window sampler running: played to the end from Records, the game's
+run ended at LevelFinish (frame 20 586, SR 1:14.446, HS 1552) and was equal to the headless run on the final5 x64soft
+engine and, after a backend switch in the same run, on the final5 x86p2002 engine: the ball bit for bit on all 20 587
+frames, LevelFinish, the SR, the TraceHash and the other fields the verify compares (twice, the second time on the
+final build); Compare with the headless trace against the game's (two clicks) gave a Δt of +0.000 at every split; the
+Game View's paced game at frame 20 586 ended at LevelFinish, its trace was taken and was equal too. The game was never
+in front and no game window was visible (1 434, 978, 1 033 and 1 889 samples); no game process was left. Checks: docs/gui.md "Checks of the original game's trace".
+
 ## Not yet written
 
-- The GUI and the GUI's verify (S7 to S9).
+- S10 (docs, skills, package), and the optional S5b and S5c.

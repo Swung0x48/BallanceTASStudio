@@ -60,6 +60,10 @@ struct Options {
     int exit_early = -1, tail_frames = 0;
     bool tail_event = false;  // the fake player's tail_event knob: an event in the last SR tail tick, as the mod's can be
     double ivp0 = 0;
+    long long gameover_at = -1;  // the fake player's gameover_at knob: GameOver after this frame
+    bool digits = false;         // the fake player's digits knob: the frame number written on each picture
+    long long nudge_at = -1;     // the fake player's nudge_at knob: this frame's ball x one float step further
+    long long point_late_at = -1;  // the fake player's point_late_at knob: this frame's points one higher
 } opt;
 
 [[noreturn]] void die(const char* msg) {
@@ -172,6 +176,25 @@ std::atomic_ref<T> at(T& v) {
     return std::atomic_ref<T>(v);
 }
 
+// The frame number in white 3 x 5 block digits in the picture's upper part, so a screenshot of the GUI shows which
+// frame it is (the fake player's digits knob). The rest of the picture keeps the frame's colour.
+void draw_digits(uint8_t* px, uint32_t width, uint32_t height, int64_t frame) {
+    static const char* const font[10] = {"111101101101111", "010110010010111", "111001111100111", "111001111001111",
+                                         "101101111001001", "111100111001111", "111100111101111", "111001001001001",
+                                         "111101111101111", "111101111001111"};
+    const std::string text = std::to_string(frame);
+    const uint32_t cell = std::max<uint32_t>(2, height / 24), x0 = width / 12, y0 = height / 10;
+    for (size_t d = 0; d < text.size(); ++d)
+        for (uint32_t r = 0; r < 5; ++r)
+            for (uint32_t c = 0; c < 3; ++c) {
+                if (font[text[d] - '0'][r * 3 + c] != '1') continue;
+                const uint32_t left = x0 + (uint32_t(d) * 4 + c) * cell;
+                for (uint32_t y = y0 + r * cell; y < y0 + (r + 1) * cell && y < height; ++y)
+                    for (uint32_t x = left; x < left + cell && x < width; ++x)
+                        std::memset(px + 4 * (size_t(y) * width + x), 255, 4);
+            }
+}
+
 // The render engine's view block (--view-shm): after frame i, its picture when i is the target.
 bts_view_header* g_view = nullptr;
 void (*g_on_draw)(int64_t) = nullptr;  // the fake player's list of the frames it drew
@@ -189,6 +212,7 @@ void view_frame(int64_t i) {
         uint8_t* px = reinterpret_cast<uint8_t*>(g_view) + s.offset;
         for (size_t k = 0; k < size_t(s.width) * s.height; ++k)
             px[4 * k] = uint8_t(i), px[4 * k + 1] = uint8_t(i >> 8), px[4 * k + 2] = 0, px[4 * k + 3] = 255;
+        if (opt.digits) draw_digits(px, s.width, s.height, i);
         at(s.seq).fetch_add(1);
         at(g_view->published).store(n + 1, std::memory_order_release);
         if (g_on_draw) g_on_draw(i);
@@ -388,6 +412,8 @@ bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
         rec.ball_name = 6;
         rec.ball_matrix[0] = rec.ball_matrix[4] = rec.ball_matrix[8] = 1;
         rec.ball_matrix[9] = float(x), rec.ball_matrix[10] = float(y), rec.ball_matrix[11] = float(z);
+        if (int64_t(i) == opt.nudge_at) rec.ball_matrix[9] = std::nextafter(rec.ball_matrix[9], 1e30f);
+        if (int64_t(i) == opt.point_late_at) ++rec.points;
         rec.ivp_pos[0] = x, rec.ivp_pos[1] = y, rec.ivp_pos[2] = z;
         rec.ivp_quat[3] = 1;
         rec.velocity[0] = float(vx), rec.velocity[2] = float(vz);
@@ -408,6 +434,13 @@ bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
         int64_t fi = int64_t(i);
         hash = fnv(fnv(hash, &fi, 8), rec.ball_matrix, sizeof rec.ball_matrix);
         done.frames_played = int64_t(i) + 1;
+        if (int64_t(i) == opt.gameover_at && !finished) {
+            write_event(BTS_EV_GAME_OVER, int64_t(i), 0);
+            if (r.run_flags & BTS_RUN_STOP_AT_GAMEOVER) {
+                done.end_reason = BTS_END_GAMEOVER;
+                goto out;
+            }
+        }
         if (finishing && (r.run_flags & BTS_RUN_STOP_AT_FINISH)) {
             for (int k = 1; k <= opt.tail_frames; ++k) {
                 if (opt.tail_event && k == opt.tail_frames) write_event(BTS_EV_BALLNAV, int64_t(i) + k, 0);
@@ -443,11 +476,20 @@ out:
 //   hang_before_done 1  after the run's last record, hang before RESULT and DONE (a game stuck in its SR tail or in a
 //                    dialog at the end; hang_at cannot reach that point, its check comes after the end-of-input one)
 //   inherit H        a handle value the test made inheritable: whether it is valid here is reported
+//   inherit_name N   the name of that event: "inherited" is then whether H here is that very event (the bare value
+//                    can name another signaled object of this process: inherited_raw keeps that reading;
+//                    inherit_selfcheck: the comparison said "same" for the event against itself)
 //   exit_ms N        after a BYE between runs, take N ms to exit (the real game takes about a second)
 //   jitter_from N    frames from N on depend on the process id (two games of one record differ from there)
 //   tail_event 1     with tail_frames, a BALLNAV event in the last tail tick (past the last record, as the mod's tail
 //                    events are)
 //   hs N             RESULT's hs (else -1), sent whether or not the level was finished
+//   gameover_at N    GameOver after frame N (a GAME_OVER event; the run ends there with STOP_AT_GAMEOVER)
+//   digits 1         each picture also shows its frame number in white block digits (GUI screenshots)
+//   headless_height 1  the ball's height as the fake engine gives it to a record with the default quirks (ORIG_RANDOM
+//                    off, screen modes 18), not from the retail LOAD, so its records equal a headless run's
+//   nudge_at N       frame N's ball x (ball_matrix only) one float step further: one frame differs from a headless run
+//   point_late_at N  frame N's points one higher, as the game's 500 ms point taken off one frame late
 // With BTS_RETAIL_VIEW_SHM it draws as the fake render engine: the target frame's synthetic picture, the frame played.
 // It writes fake_player_seen.txt beside them ("key value" lines): cwd_ok, hidden, in_job, kill_on_close, inherited, the
 // BTS_RETAIL_* variables, the LOAD it got, the run flags of each RUN (run_flags) and the frames it drew (drawn, a
@@ -522,8 +564,25 @@ int player_main() {
                                                              sizeof acct, nullptr)
                              ? std::to_string(acct.ActiveProcesses)
                              : "0");
-    if (std::string h = knob("inherit"); !h.empty())
-        see("inherited", WaitForSingleObject(reinterpret_cast<HANDLE>(std::strtoull(h.c_str(), nullptr, 10)), 0) == WAIT_OBJECT_0 ? "1" : "0");
+    if (std::string h = knob("inherit"); !h.empty()) {
+        HANDLE value = reinterpret_cast<HANDLE>(std::strtoull(h.c_str(), nullptr, 10));
+        const bool raw = WaitForSingleObject(value, 0) == WAIT_OBJECT_0;
+        bool same = raw;
+        if (std::string name = knob("inherit_name"); !name.empty()) {
+            // The same kernel object, opened by its name: a handle of this process that only shares the value is not.
+            using Compare = BOOL(WINAPI*)(HANDLE, HANDLE);
+            auto compare = reinterpret_cast<Compare>(
+                reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles")));
+            std::wstring wide(name.begin(), name.end());
+            HANDLE by_name = OpenEventW(SYNCHRONIZE, FALSE, wide.c_str());
+            same = raw && compare && by_name && compare(value, by_name);
+            // The comparison can say "same" at all: the event opened by name against itself.
+            see("inherit_selfcheck", compare && by_name && compare(by_name, by_name) ? "1" : "0");
+            if (by_name) CloseHandle(by_name);
+        }
+        see("inherited", same ? "1" : "0");
+        see("inherited_raw", raw ? "1" : "0");
+    }
     for (const char* v : {BTS_RETAIL_ENV_PIPE, BTS_RETAIL_ENV_SHM, BTS_RETAIL_ENV_VIEW_SHM, BTS_RETAIL_ENV_PARENT_PID,
                           BTS_RETAIL_ENV_OPTIONS})
         see(std::string("env_") + v, env_or(v, "(unset)"));
@@ -543,6 +602,10 @@ int player_main() {
     opt.tail_frames = std::atoi(knob("tail_frames", "0").c_str());
     opt.jitter_from = std::atoll(knob("jitter_from", "-1").c_str());
     opt.tail_event = knob("tail_event") == "1";
+    opt.gameover_at = std::atoll(knob("gameover_at", "-1").c_str());
+    opt.digits = knob("digits") == "1";
+    opt.nudge_at = std::atoll(knob("nudge_at", "-1").c_str());
+    opt.point_late_at = std::atoll(knob("point_late_at", "-1").c_str());
     connect_pipe();
     g_shm = map_shm();
     if (std::string view = env_or(BTS_RETAIL_ENV_VIEW_SHM, ""); !view.empty()) {
@@ -590,6 +653,12 @@ int player_main() {
             if (error.empty()) error = retail_load_error(load);
             level = load.level;
             height = quirk_height(load);
+            if (knob("headless_height") == "1") {
+                bts_msg_load as_headless = load;
+                as_headless.load_flags &= ~uint32_t{BTS_LOAD_ORIG_RANDOM};
+                as_headless.screen_modes = 18;
+                height = quirk_height(as_headless);
+            }
             bts_msg_loaded loaded{};
             loaded.ok = error.empty();
             refused = !error.empty();

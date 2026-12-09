@@ -31,13 +31,15 @@ void log(App& app);
 // before an undo or redo, so the group never blocks them.
 void timeline_end_paint(App& app);
 
-// The Game View's render engines: stopped when the window is closed (the shell) and at exit (main).
+// The Game View's render engines and picture: dropped when the window is closed (the shell) and at exit (main). The
+// original game is the App's: it closes it itself when the window is closed (App::game_view_open).
 void game_view_close();
 // Whether the Game View has nothing more coming for the playhead: its exact picture is shown (with checked: and
 // compared with the session's trace), or the view failed, the frame is past the run's end and its last frame is
-// shown, or there is no view or the window is not drawn. A screenshot script's "picture" line waits for it.
+// shown, or there is no view or the window is not drawn. With the original game as the source: App::retail_settled
+// and its picture uploaded. A screenshot script's "picture" line and a screenshot's capture wait for it.
 bool game_view_settled(App& app, bool checked = true);
-bool game_view_waiting(App& app);  // a view is open and not settled: keep drawing frames, do not sleep
-std::string game_view_report();    // the view's state, picture frame and flags in one line (screenshot scripts)
+bool game_view_waiting(App& app);      // a view or game is open and not settled: keep drawing frames, do not sleep
+std::string game_view_report(App& app);  // the source's state, picture frame and flags in one line (screenshot scripts)
 
 }  // namespace win

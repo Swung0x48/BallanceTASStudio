@@ -6,8 +6,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cinttypes>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <mutex>
 #include <utility>
@@ -82,6 +84,10 @@ App::App(AppOptions options) : opt_(std::move(options)) {
 }
 
 App::~App() {
+    close_retail();  // the games first: the handles read the project
+    cancel_play_to_end();
+    if (retail_closing_.valid()) retail_closing_.wait(), log_closed();
+    drop_game_runs(0);
     close_session();
     bts_project_close(project);
 }
@@ -109,11 +115,21 @@ void App::poll() {
 
     // The records a window points at may have gone (removed, another project).
     if (record && !info(record).id) select_record(bts_project_record_count(project) ? bts_project_record_at(project, 0) : 0);
+    std::vector<bts_record_id> gone;
+    for (const auto& [id, run] : game_runs_)
+        if (!info(id).id) gone.push_back(id);
+    for (bts_record_id id : gone) drop_game_runs(id);
+    std::erase_if(end_errors_, [this](const auto& e) { return !info(e.first).id; });
     if (compare_reference && !info(compare_reference).id) compare_reference = 0;
     if (compare_other && !info(compare_other).id) compare_other = 0;
+    // A game side whose game trace has gone is the record's headless trace again.
+    if (compare_reference_game && !game_run(compare_reference)) compare_reference_game = false;
+    if (compare_other_game && !game_run(compare_other)) compare_other_game = false;
+    std::erase_if(compare_games, [this](bts_record_id id) { return !game_run(id); });
     if (compare_reference != synced_reference_ || compare_other != synced_other_) {
-        if (compare_reference) set_project_setting("compare.reference", name(compare_reference));
-        if (compare_other) {
+        // The settings name records, and so the headless sides only.
+        if (compare_reference && !compare_reference_game) set_project_setting("compare.reference", name(compare_reference));
+        if (compare_other && !compare_other_game) {
             // compare_other goes first; the further records the Compare window lists after it stay.
             std::string first = name(compare_other), list = first, others = project_setting("compare.others");
             for (size_t a = 0; a < others.size();) {
@@ -128,6 +144,9 @@ void App::poll() {
     }
 
     drop_comparisons(false);
+    retail_jobs();
+    update_end_run();
+    update_retail();
     // A backend change (toolbar, Settings, undo) restarts the engines, also when none runs: the readiness and the
     // overrides are the other backend's now.
     if (backend() != setup_backend_ || (session && backend() != session_backend_)) restart_session();
@@ -285,27 +304,29 @@ int App::display_rate() const {
 void App::set_display_rate(int rate) { set_project_setting("view.display_rate", std::to_string(rate)); }
 
 const bts_comparison* App::comparison(bts_record_id other, uint64_t* serial, std::string* error) {
-    Comparison& e = comparisons_[other];
+    return comparison(TraceRef{compare_reference, false}, TraceRef{other, false}, serial, error);
+}
+
+const bts_comparison* App::comparison(TraceRef ref, TraceRef other, uint64_t* serial, std::string* error) {
+    Comparison& e = comparisons_[{ref, other}];
     double now = now_s();
     e.asked = now;
-    bts_trace* a = other && compare_reference != other ? trace(compare_reference) : nullptr;
-    bts_trace* b = a ? trace(other) : nullptr;
+    const bts_trace* a = ref.record && other.record && ref != other ? trace_of(ref) : nullptr;
+    const bts_trace* b = a ? trace_of(other) : nullptr;
     bts_trace_info ia{}, ib{};
-    bool ready = b && bts_trace_info_get(a, &ia) == BTS_OK && bts_trace_info_get(b, &ib) == BTS_OK && ia.valid_frames &&
-                 ib.valid_frames;
-    // The key: both traces (version, valid frames, state, hash) and the reference's markers.
+    // The key: both traces (version, valid frames, state, hash; a game trace's serial) and the reference's markers.
     std::string key;
     std::vector<int64_t> frames;
     std::vector<const char*> names;
+    if (b) {
+        std::string ka = trace_key(ref, ia), kb = trace_key(other, ib);
+        if (!ka.empty() && !kb.empty() && ia.valid_frames && ib.valid_frames) key = ka + "|" + kb + "|";
+    }
+    const bool ready = !key.empty();
     if (ready) {
-        char buf[200];
-        std::snprintf(buf, sizeof buf, "%d:%" PRIu64 ":%" PRId64 ":%d:%" PRIx64 "|%d:%" PRIu64 ":%" PRId64 ":%d:%" PRIx64 "|",
-                      compare_reference, ia.version, ia.valid_frames, ia.state, ia.trace_hash, other, ib.version,
-                      ib.valid_frames, ib.state, ib.trace_hash);
-        key = buf;
         const bts_marker* markers = nullptr;
         int32_t marker_count = 0;
-        bts_marker_list(project, compare_reference, &markers, &marker_count);
+        bts_marker_list(project, ref.record, &markers, &marker_count);
         for (int32_t i = 0; i < marker_count; ++i) {
             frames.push_back(markers[i].frame);
             names.push_back(markers[i].name);
@@ -332,6 +353,31 @@ const bts_comparison* App::comparison(bts_record_id other, uint64_t* serial, std
     if (serial) *serial = e.serial;
     if (error) *error = e.error;
     return e.result;
+}
+
+const bts_trace* App::trace_of(TraceRef t) {
+    if (!t.game) return trace(t.record);
+    const GameRun* g = game_run(t.record);
+    return g ? g->trace : nullptr;
+}
+
+std::string App::trace_key(TraceRef t, bts_trace_info& ti) {
+    ti = {};
+    const bts_trace* tr = trace_of(t);
+    if (!tr || bts_trace_info_get(tr, &ti) != BTS_OK) return "";
+    char buf[160];
+    if (t.game)  // a copy: it never changes, a new run is a new copy
+        std::snprintf(buf, sizeof buf, "g%d:%" PRIu64 ";", t.record, game_run(t.record)->serial);
+    else
+        std::snprintf(buf, sizeof buf, "%p:%d:%" PRIu64 ":%" PRId64 ":%d:%" PRIx64 ";", static_cast<void*>(session),
+                      t.record, ti.version, ti.valid_frames, ti.state, ti.trace_hash);
+    return buf;
+}
+
+std::string App::trace_name(TraceRef t) const {
+    std::string n = name(t.record);
+    if (t.game) n += tr(" · original game", " · 原版游戏");
+    return n;
 }
 
 void App::drop_comparisons(bool all) {
@@ -381,6 +427,7 @@ void App::clamp_playhead() {
 
 void App::select_record(bts_record_id id) {
     if (id == record) return;
+    close_retail();
     record = id;
     selection = {};
     playing = false;
@@ -391,8 +438,10 @@ void App::select_record(bts_record_id id) {
 
 void App::remove_record(bts_record_id id) {
     if (session) bts_session_cancel(session, id);
+    if (end_record_ == id) cancel_play_to_end();  // its game reads the record
     if (!check(bts_record_remove(project, id), "remove record")) return;
     followed_.erase(id);
+    drop_game_runs(id);
     ++changes;
 }
 
@@ -495,7 +544,7 @@ void App::restart_session() {
 
 bool App::blocked(bts_record_id id) const { return !run_setup_.ready && followed_.count(id); }
 
-bool App::busy() { return session && bts_session_busy(session); }
+bool App::busy() { return (session && bts_session_busy(session)) || end_record_; }
 
 void App::bind_overrides() {
     if (!override_backend_.empty() || (opt_.engine.empty() && opt_.game_root.empty())) return;
@@ -531,7 +580,7 @@ void App::refresh_setup() {
 }
 
 bool App::setup_busy() const {
-    bool b = wizard.busy();
+    bool b = wizard.busy() || game_copy.busy();
     for (const auto& [key, check] : folder_checks) b = b || check.busy();
     return b;
 }
@@ -543,6 +592,12 @@ void App::drop_overrides(bool engine, bool game_root, bool render_engine) {
 }
 
 std::string App::status() {
+    if (end_record_) {
+        char buf[200];
+        std::snprintf(buf, sizeof buf, tr("Original game: playing %s to the end · %d%%", "原版游戏：正在把 %s 玩到结束 · %d%%"),
+                      name(end_record_).c_str(), end_st_.progress / 10);
+        return buf;
+    }
     if (!session && !run_setup_.ready && !followed_.empty()) return tr("Not set up", "尚未设置完成");
     if (!session) return session_error.empty() ? "" : tr("No engine (see Log)", "没有引擎（见日志）");
     // The current record's run first, then any other running record.
@@ -569,6 +624,9 @@ std::string App::status() {
 // Files
 
 void App::new_project() {
+    close_retail();
+    cancel_play_to_end();
+    drop_game_runs(0);
     close_session();
     bts_project_close(project);
     project = nullptr;
@@ -589,6 +647,8 @@ void App::after_open() {
     bts_record_find(project, others.substr(0, others.find(',')).c_str(), &other);
     compare_reference = synced_reference_ = ref;
     compare_other = synced_other_ = other;
+    compare_reference_game = compare_other_game = false;
+    compare_games.clear();
     refresh_setup();  // the project's backend may be another one
     ++changes;
 }
@@ -603,6 +663,9 @@ bool App::open(const std::string& path, int32_t level) {
     }
     bts_project* p = nullptr;
     if (!check(bts_project_open(path.c_str(), &p), "open project")) return false;
+    close_retail();
+    cancel_play_to_end();
+    drop_game_runs(0);
     close_session();
     bts_project_close(project);
     project = p;
@@ -680,6 +743,664 @@ void App::dialog_folder(PathFn fn) {
 void App::after_saving(std::function<void()> fn) {
     if (bts_project_dirty(project)) unsaved_then = std::move(fn);
     else fn();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The original game
+
+const char* const kViewSizes[6] = {"640x480", "800x600", "960x720", "1024x768", "1280x960", "1440x1080"};
+
+std::string view_size() {
+    const char* v = nullptr;
+    std::string s = bts_settings_get("view.size", &v) == BTS_OK && v ? v : "";
+    for (const char* k : kViewSizes)
+        if (s == k) return s;
+    return "960x720";
+}
+
+void App::set_original_game(bool on) {
+    if (on == original_) return;
+    close_retail();
+    original_ = on;
+    log_line(1, on ? tr("Game View: playing in the original game", "游戏画面：在原版游戏中播放")
+                   : tr("Game View: the headless render engine", "游戏画面：无头渲染引擎"));
+}
+
+const bts_trace* App::retail_trace() {
+    const bts_trace* t = nullptr;
+    if (!retail_handle_ || bts_retail_trace(retail_handle_, &t) != BTS_OK) return nullptr;
+    return t;
+}
+
+void App::close_retail() {
+    if (!retail_handle_ && retail_key_.empty() && retail_.error.empty() && !retail_.active) return;
+    close_game(retail_handle_);
+    retail_handle_ = nullptr;
+    const uint64_t generation = retail_.generation + 1;
+    retail_ = Retail{};
+    retail_.generation = generation;
+    retail_.closing = retail_closing_.valid();
+    retail_check_for_.clear();  // a check still running is for the closed handle: its answer is not taken
+    gate_done_ = false;         // likewise the copy check before the first game (its serial is the old generation)
+    retail_key_.clear();
+    retail_record_ = 0;
+    retail_version_ = 0;
+    retail_target_ = -1;
+    retail_state_ = -1;
+    retail_logged_game_ = 0;
+}
+
+void App::close_game(bts_retail* h) {
+    if (!h) return;
+    // The game is asked to exit and is ended by its handle after 3 s: that wait is the closer's, not the UI's. There
+    // is never a second one running: the next handle opens only after this one has closed.
+    if (retail_closing_.valid()) retail_closing_.wait(), log_closed();
+    retail_closing_ = std::async(std::launch::async, [h] {
+        const double t0 = now_s();
+        bts_retail_close(h);
+        return now_s() - t0;
+    });
+    retail_.closing = true;
+}
+
+void App::retry_retail() {
+    close_retail();
+    retail_key_.clear();
+}
+
+bool App::game_running() const {
+    if (end_record_ || end_handle_ || retail_closing_.valid()) return true;
+    const int s = retail_.st.state;
+    return retail_handle_ && s != BTS_RETAIL_IDLE && s != BTS_RETAIL_FAILED;
+}
+
+bool App::copy_job() const { return installing() || game_copy.acting() || wizard.acting(); }
+
+namespace {
+template <class T> bool finished(const std::future<T>& f) {
+    return f.valid() && f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
+// The refusal of a copy the check found not ready: every item that refuses a run, then where to see them all.
+std::string copy_refusal(const copy_gate::Verdict& v) {
+    std::string s;
+    for (const std::string& b : v.blocking) s += (s.empty() ? "" : "; ") + b;
+    return s + tr(". Settings → Original game lists the copy item by item and what to do.",
+                  "。设置 → 原版游戏 中逐项列出了这个原版游戏目录的情况和处理方法。");
+}
+}  // namespace
+
+// The copy check before a game plays, on a worker thread: the copy and the mod as the caller read them from the
+// settings ("" mod: the engine rule), so the check is of what the game will use. The core's strings are thread-local to
+// the worker: read into the verdict here.
+App::CopyGate App::check_copy(std::string copy, std::string mod, uint64_t serial) {
+    App::CopyGate g;
+    g.serial = serial;
+    const bts_game_item* items = nullptr;
+    int32_t count = 0;
+    bts_retail_copy_info info{};
+    info.struct_size = sizeof info;
+    g.status = bts_retail_copy_check(copy.c_str(), mod.empty() ? nullptr : mod.c_str(), &items, &count, &info);
+    if (g.status == BTS_OK) g.verdict = copy_gate::read(items, count, info);
+    else g.error = bts_last_error();
+    return g;
+}
+
+void App::request_install_plan() {
+    plan_ready_ = false;
+    if (plan_job_.valid()) return;  // the one running gives it
+    // The copy and the mod are read here, once, and the install takes the same ones: a setting changed while the
+    // dialog is open does not send the mod elsewhere than the plan said.
+    const char* v = nullptr;
+    plan_copy_ = bts_settings_get("retail.copy", &v) == BTS_OK && v ? v : "";
+    // The mod by the engine rule (the setting retail.mod, else the bundled one), as the path it is now.
+    bts_engine_info found{};
+    found.struct_size = sizeof found;
+    plan_mod_ = bts_engine_resolve(BTS_ENGINE_KIND_RETAIL, nullptr, &found) == BTS_OK && found.path ? found.path : "";
+    plan_job_ = std::async(std::launch::async, [copy = plan_copy_, mod = plan_mod_] {
+        const char* text = nullptr;
+        ModJob j;
+        j.status = bts_retail_install_plan(copy.c_str(), mod.empty() ? nullptr : mod.c_str(), &text);
+        j.text = j.status == BTS_OK && text ? text : bts_last_error();
+        return j;
+    });
+}
+
+void App::install_mod() {
+    if (install_job_.valid()) return;
+    install_error_.clear();
+    install_job_ = std::async(std::launch::async, [copy = plan_copy_, mod = plan_mod_] {
+        ModJob j;
+        j.status = bts_retail_install(copy.c_str(), mod.empty() ? nullptr : mod.c_str());
+        if (j.status != BTS_OK) j.text = bts_last_error();
+        return j;
+    });
+}
+
+void App::log_closed() {
+    char t[96];
+    std::snprintf(t, sizeof t, tr("original game: closed in %.2f s", "原版游戏：已关闭，用时 %.2f 秒"), retail_closing_.get());
+    log_line(0, t);
+    retail_.closing = false;
+}
+
+void App::retail_jobs() {
+    if (finished(retail_closing_)) log_closed();
+    if (finished(plan_job_)) plan_ = plan_job_.get(), plan_ready_ = true;
+    if (finished(install_job_)) {
+        ModJob j = install_job_.get();
+        if (j.status == BTS_OK)
+            log_line(1, tr("original game: the mod BTStudioIO is installed", "原版游戏：BTStudioIO 模组已安装"));
+        else
+            log_line(2, tr("original game: the mod was not installed: ", "原版游戏：模组未安装：") + j.text);
+        retry_retail();
+        install_error_ = j.status == BTS_OK ? "" : j.text;  // the view says it under the refusal that comes again
+    }
+    if (finished(retail_check_)) {
+        const bool offer = retail_check_.get();
+        if (!retail_.error.empty() && retail_check_for_ == retail_.error) retail_.offer_install = offer;
+    }
+    // Whether installing the mod would help: the copy check says what the copy holds (it reads and hashes the copy's
+    // files, about 20 MB), once per refusal of the mod.
+    if (!retail_check_.valid() && retail_.refusal == BTS_E_NOT_READY && retail_check_for_ != retail_.error) {
+        retail_check_for_ = retail_.error;
+        retail_check_ = std::async(std::launch::async, [] {
+            bts_retail_copy_info info{};
+            info.struct_size = sizeof info;
+            const bts_game_item* items = nullptr;
+            int32_t count = 0;
+            return bts_retail_copy_check(nullptr, nullptr, &items, &count, &info) == BTS_OK &&
+                   copy_gate::read(items, count, info).install_helps;
+        });
+    }
+}
+
+void App::update_retail() {
+    if (!original_ || !record || !game_view_open) return close_retail();
+    // One game at a time: while a run to the end is on its way, the Game View's game is closed (the view says why,
+    // App::playing_to_end) and opens again after it.
+    if (end_record_) return close_retail();
+    const bts_record_info ri = current();
+    const char* v = nullptr;
+    std::string copy = bts_settings_get("retail.copy", &v) == BTS_OK && v ? v : "";
+    std::string mod = bts_settings_get("retail.mod", &v) == BTS_OK && v ? v : "";
+    std::string size = view_size(), key = copy + "|" + mod + "|" + size;
+    if (retail_record_ != record || (retail_handle_ && key != retail_key_)) close_retail();
+    if (!retail_handle_ && key != retail_key_) {
+        // The previous game exits first (one Player.exe per copy), and an install is not run beside a game.
+        if (retail_closing_.valid() || copy_job()) return;
+        // Opened once per copy, mod and size: a refusal stays until one of them changes (or retry_retail).
+        if (copy != plan_copy_) install_error_.clear();  // a failed install into another copy is not this one's
+        retail_key_ = key;
+        retail_record_ = record;
+        int w = 0, h = 0;
+        std::sscanf(size.c_str(), "%dx%d", &w, &h);
+        bts_retail_options o{};
+        o.struct_size = sizeof o;
+        o.width = w;  // copy, mod and scratch folder: the settings (retail.copy, retail.mod, scratch_dir)
+        o.height = h;
+        if (bts_status s = bts_retail_open(&o, &retail_handle_); s != BTS_OK) {
+            retail_handle_ = nullptr;
+            retail_.refusal = s;
+            retail_.error = bts_last_error();
+            // No mod file where the engine rule looks (the setting retail.mod, else the one bundled beside the core):
+            // the Game View then offers to choose one.
+            bts_engine_info found{};
+            found.struct_size = sizeof found;
+            retail_.offer_mod = s == BTS_E_NOT_FOUND &&
+                                bts_engine_resolve(BTS_ENGINE_KIND_RETAIL, nullptr, &found) == BTS_OK && !found.exists;
+            log_line(2, tr("original game: ", "原版游戏：") + retail_.error);
+            return;
+        }
+        retail_.active = true;
+        ++retail_.generation;
+    }
+    if (!retail_handle_) return;
+    // A refused or failed game is not started again while the mod is installed or removed (Settings' buttons wait for
+    // a game that runs); the next poll after it gives the target.
+    if (copy_job()) return;
+    Retail& r = retail_;
+    // The copy check before the first target: no game starts on a copy `btstudio retail play` refuses (Overclock on,
+    // another BML+ release, a game file missing...). Once per handle: the game's later starts do not check again.
+    if (!gate_done_) {
+        if (!gate_job_.valid()) {
+            gate_job_ = std::async(std::launch::async, &App::check_copy, copy, mod, r.generation);
+            return;
+        }
+        if (!finished(gate_job_)) return;
+        CopyGate c = gate_job_.get();
+        if (c.serial != r.generation) return;  // an earlier handle's: this one is checked from the next poll
+        gate_done_ = true;
+        if (c.status == BTS_OK && !c.verdict.blocking.empty()) {
+            r.refusal = BTS_E_NOT_READY;
+            r.error = copy_refusal(c.verdict);
+            r.copy_refused = true;
+            r.offer_install = c.verdict.install_helps;
+            retail_check_for_ = r.error;  // the offer is this check's: no second check for it
+            log_line(2, tr("original game: the game copy cannot play: ", "原版游戏：原版游戏目录还不能播放：") + r.error);
+        } else {
+            install_error_.clear();  // the copy passes now: an earlier failed install is not its problem
+        }
+    }
+    if (r.copy_refused) return;  // until the copy, the mod or the size changes, or Check again (retry_retail)
+    r.frames = ri.frames;
+
+    // What this target changes: an edit (a new version), a target behind the last one. The core decides whether a new
+    // game starts; if one does in this poll, these name the reason (below).
+    const bool edited = retail_version_ && ri.version != retail_version_;
+    const bool back = retail_target_ >= 0 && frame < retail_target_;
+    // The result was the earlier version's; the core gives it again if the edit left the run's frames as they were.
+    if (edited) r.have_result = false;
+    retail_version_ = ri.version;
+    retail_target_ = frame;
+    // The core returns a refusal once (later calls read FAILED with the same text); a record it cannot play at all
+    // (no level, empty, too long) is refused at every call: logged only when the text changes.
+    if (bts_status s = bts_retail_set_target(retail_handle_, project, record, frame, playing ? BTS_RETAIL_FOLLOW : 0);
+        s != BTS_OK) {
+        std::string e = bts_last_error();
+        if (e != r.error) {
+            log_line(2, tr("original game: ", "原版游戏：") + e);
+            r.offer_install = false;  // until the copy check says (retail_jobs)
+        }
+        r.refusal = s;
+        r.error = e;
+    }
+    r.st = Retail().st;
+    r.st.struct_size = sizeof r.st;
+    if (!check(bts_retail_poll(retail_handle_, session, &r.st), "original game")) return;
+    r.message = r.st.message ? r.st.message : "";
+    const int state = r.st.state;
+    // A refusal holds until a game gets going again (a seek after it, a new copy), or the game fails for another
+    // reason. A seek after it starts the game again (LAUNCHING, retail_refused() hides the refusal then): refused once
+    // more, the core fails with the same text.
+    if ((state != BTS_RETAIL_IDLE && state != BTS_RETAIL_FAILED && state != BTS_RETAIL_LAUNCHING) ||
+        (state == BTS_RETAIL_FAILED && r.message != r.error))
+        r.error.clear(), r.refusal = BTS_OK, r.offer_install = false;
+    if (state != BTS_RETAIL_IDLE && state != BTS_RETAIL_LAUNCHING && state != BTS_RETAIL_FAILED) r.started = true;
+    // A new game due in this poll: named by what this target changed. A step back first; an edit only when the core did
+    // not take it ahead of the game (its message then is empty: an edit written ahead starts no game, also while one is
+    // starting). One due for nothing of these (the run's last frame, drawn by one more game) has no reason to give.
+    // While it is due a later step back names it again, a later edit only one due for neither; once the game is there
+    // the reason is spent.
+    if (state == BTS_RETAIL_LAUNCHING && r.started) {
+        if (back) r.cause = Retail::Cause::back;
+        else if (edited && r.message.empty() && (retail_state_ != BTS_RETAIL_LAUNCHING || r.cause == Retail::Cause::none))
+            r.cause = Retail::Cause::edit;  // a game already due for a step back keeps that reason
+        else if (retail_state_ != BTS_RETAIL_LAUNCHING) r.cause = Retail::Cause::none;
+    } else if (state == BTS_RETAIL_PLAYING || state == BTS_RETAIL_ENDED || state == BTS_RETAIL_FAILED) {
+        r.cause = Retail::Cause::none;
+    }
+
+    if (state != retail_state_) {
+        char t[512];
+        t[0] = 0;
+        if (state == BTS_RETAIL_FAILED && r.error.empty())
+            log_line(3, tr("original game: ", "原版游戏：") + r.message);
+        else if (state == BTS_RETAIL_PLAYING && r.st.last_launch_ms >= 0 && r.st.launches != retail_logged_game_) {
+            int n = std::snprintf(t, sizeof t, tr("original game: at frame %lld · game %d · main menu after %.2f s",
+                                                  "原版游戏：到达第 %lld 帧 · 第 %d 局 · %.2f 秒到主菜单"),
+                                  static_cast<long long>(r.st.engine_frame), r.st.launches, r.st.last_launch_ms / 1000.0);
+            // -1: the core has no measure of the speed (seen at most first games): left out rather than shown as -1.
+            if (r.st.last_fast_forward_fps > 0 && n > 0 && n < int(sizeof t))
+                std::snprintf(t + n, sizeof t - size_t(n), tr(" · caught up at %.0f frames/s", " · 追赶速度 %.0f 帧/秒"),
+                              r.st.last_fast_forward_fps);
+        }
+        if (t[0]) log_line(0, t), retail_logged_game_ = r.st.launches;  // once per game: playback flips the state
+        retail_state_ = state;
+    }
+    if (!r.have_result) {
+        bts_retail_run_result res{};
+        res.struct_size = sizeof res;
+        // A failed game's "result" is its error, which the status already says.
+        if (bts_retail_get_result(retail_handle_, &res) == BTS_OK && res.end_reason != BTS_END_ERROR) {
+            r.result = res;
+            r.result_error = res.error ? res.error : "";
+            r.result.error = nullptr;  // the handle's string; result_error keeps it
+            r.have_result = true;
+            char t[256];
+            std::snprintf(t, sizeof t, tr("original game: the run ended (%s) after %lld frames", "原版游戏：运行结束（%s），共 %lld 帧"),
+                          end_reason(res.end_reason), static_cast<long long>(res.frames));
+            std::string line = t;
+            if (res.sr_ms >= 0) line += " · SR " + ui::sr(res.sr_ms);
+            if (res.hs >= 0) line += " · HS " + std::to_string(res.hs);
+            log_line(1, line);
+            // The run's end: its trace is the record's game trace from now on (Records, Compare, the verify).
+            if (const bts_trace* kept = retail_trace()) keep_game_run(record, kept, res);
+        }
+    }
+}
+
+bool App::retail_settled() const {
+    if (!original_ || !record || !game_view_open) return true;
+    if (end_record_) return true;  // the view waits for the run to the end, which App::busy() covers
+    const Retail& r = retail_;
+    if (copy_job() || r.closing) return false;  // a handle opens after these
+    // Whether to offer the install comes (the check starts in the poll after the refusal).
+    if (retail_check_.valid() || (r.refusal == BTS_E_NOT_READY && retail_check_for_ != r.error)) return false;
+    if (retail_refused()) return true;
+    if (!retail_handle_ || !gate_done_) return false;  // not opened yet, or its copy check runs
+    const bts_retail_status& s = r.st;
+    switch (s.state) {
+        case BTS_RETAIL_FAILED:
+        case BTS_RETAIL_ENDED: return true;  // a due game reads LAUNCHING, so ENDED stays
+        case BTS_RETAIL_PLAYING:
+            // The target's own picture (while playing, the core's current one, a few frames behind at most).
+            return s.rgba && (s.flags & BTS_VIEW_EXACT) && !(s.flags & BTS_VIEW_OLD) && (playing || s.frame == frame);
+        default: return false;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The original game's trace beside the headless one
+
+namespace {
+
+std::string fmt(const char* format, ...) {
+    char buf[512];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buf, sizeof buf, format, args);
+    va_end(args);
+    return buf;
+}
+
+}  // namespace
+
+const App::GameRun* App::game_run(bts_record_id id) const {
+    auto it = game_runs_.find(id);
+    return it == game_runs_.end() ? nullptr : &it->second;
+}
+
+bool App::game_run_stale(bts_record_id id) const {
+    const GameRun* g = game_run(id);
+    return g && verify::stale(g->version, info(id).version);
+}
+
+std::string App::end_error(bts_record_id id) const {
+    auto it = end_errors_.find(id);
+    return it == end_errors_.end() ? "" : it->second;
+}
+
+void App::drop_game_runs(bts_record_id id) {
+    for (auto it = game_runs_.begin(); it != game_runs_.end();) {
+        if (id && it->first != id) {
+            ++it;
+            continue;
+        }
+        bts_trace_free(it->second.trace);
+        verifies_.erase(it->first);
+        it = game_runs_.erase(it);
+        ++changes;
+    }
+    if (!id) end_errors_.clear();
+}
+
+void App::keep_game_run(bts_record_id id, const bts_trace* t, const bts_retail_run_result& res) {
+    bts_trace* copy = nullptr;
+    bts_trace_info ti{};
+    if (!check(bts_trace_copy(t, &copy), "original game: keep its trace")) return;
+    bts_trace_info_get(copy, &ti);
+    drop_game_runs(id);
+    GameRun& g = game_runs_[id];
+    g.trace = copy;
+    g.version = ti.version;
+    g.result = res;
+    g.error = res.error ? res.error : "";
+    g.result.error = nullptr;  // the handle's string; `error` keeps it
+    g.build = ti.engine_build ? ti.engine_build : "";
+    g.serial = ++game_serial_;
+    end_errors_.erase(id);
+    ++changes;
+}
+
+void App::play_to_end(bts_record_id id) {
+    if (!info(id).id || end_record_ == id) return;
+    cancel_play_to_end();
+    end_record_ = id;
+    ++end_serial_;  // a copy check of an earlier request still running is not taken
+    end_errors_.erase(id);
+}
+
+void App::cancel_play_to_end() {
+    if (end_handle_) {
+        close_game(end_handle_);
+        log_line(1, tr("original game: the run of ", "原版游戏：") + name(end_record_) +
+                        tr(" to the end was stopped", " 玩到结束的运行已停止"));
+    }
+    end_handle_ = nullptr;
+    end_record_ = 0;
+    end_checked_ = false;
+    end_st_ = bts_retail_status{};
+}
+
+void App::update_end_run() {
+    if (!end_record_) return;
+    const bts_record_info ri = info(end_record_);
+    if (!ri.id) return cancel_play_to_end();
+    const bts_record_id id = end_record_;
+    auto failed = [&](const std::string& why) {
+        end_errors_[id] = why;
+        log_line(2, tr("original game: ", "原版游戏：") + std::string(ri.name) + tr(" was not played to the end: ", " 没有玩到结束：") + why);
+        close_game(end_handle_);
+        end_handle_ = nullptr;
+        end_record_ = 0;
+        end_checked_ = false;
+        ++changes;
+    };
+    if (!end_handle_) {
+        // One Player.exe at a time: the Game View's game closes first (update_retail holds it back meanwhile), and an
+        // install is not run beside a game.
+        if (retail_handle_) close_retail();
+        if (retail_closing_.valid() || copy_job()) return;
+        const char* v = nullptr;
+        std::string copy = bts_settings_get("retail.copy", &v) == BTS_OK && v ? v : "";
+        std::string mod = bts_settings_get("retail.mod", &v) == BTS_OK && v ? v : "";
+        // The copy check first, as `btstudio retail play` runs it (a copy with no setting: the open below says so).
+        if (!end_checked_ && !copy.empty()) {
+            if (!end_gate_.valid()) {
+                end_gate_ = std::async(std::launch::async, &App::check_copy, copy, mod, end_serial_);
+                return;
+            }
+            if (!finished(end_gate_)) return;
+            CopyGate c = end_gate_.get();
+            if (c.serial != end_serial_) return;  // an earlier request's: this one is checked from the next poll
+            if (c.status == BTS_OK && !c.verdict.blocking.empty())
+                return failed(tr("the game copy cannot play: ", "原版游戏目录还不能播放：") + copy_refusal(c.verdict));
+        }
+        end_checked_ = true;
+        // No picture size: the whole record at once, hidden, as `btstudio retail play` (copy and mod: the settings).
+        bts_retail_options o{};
+        o.struct_size = sizeof o;
+        bts_status s = bts_retail_open(&o, &end_handle_);
+        if (s != BTS_OK) end_handle_ = nullptr;
+        else s = bts_retail_set_target(end_handle_, project, id, 0, BTS_RETAIL_TO_END);
+        if (s != BTS_OK) return failed(bts_last_error());
+        end_st_ = bts_retail_status{};
+        log_line(1, tr("original game: playing ", "原版游戏：正在把 ") + std::string(ri.name) + tr(" to the end", " 玩到结束"));
+    }
+    end_st_ = bts_retail_status{};
+    end_st_.struct_size = sizeof end_st_;
+    if (bts_retail_poll(end_handle_, nullptr, &end_st_) != BTS_OK) return failed(bts_last_error());
+    if (end_st_.state == BTS_RETAIL_FAILED) return failed(end_st_.message ? end_st_.message : "");
+    if (end_st_.state != BTS_RETAIL_ENDED) return;
+    bts_retail_run_result res{};
+    res.struct_size = sizeof res;
+    const bts_trace* t = nullptr;
+    if (bts_retail_get_result(end_handle_, &res) != BTS_OK || bts_retail_trace(end_handle_, &t) != BTS_OK)
+        return failed(bts_last_error());
+    keep_game_run(id, t, res);
+    if (const GameRun* g = game_run(id))
+        log_line(1, tr("original game: ", "原版游戏：") + std::string(ri.name) + tr(" played to the end: ", " 已玩到结束：") +
+                        game_end_text(*g));
+    close_game(end_handle_);
+    end_handle_ = nullptr;
+    end_record_ = 0;
+    end_checked_ = false;
+    end_st_ = bts_retail_status{};
+}
+
+const App::GameVerify& App::game_verify(bts_record_id id) {
+    const GameRun* g = game_run(id);
+    const bts_record_info ri = info(id);
+    if (!g || !ri.id) return no_verify_;
+    VerifyCache& c = verifies_[id];
+    if (verify::stale(g->version, ri.version)) {  // the game played another version: played again first
+        c = VerifyCache{};
+        c.out.state = GameVerify::State::stale;
+        return c.out;
+    }
+    // Only against a headless run of this version that ended normally: a running or stale one holds fewer frames,
+    // which the verify would read as a difference.
+    bts_trace_info hi{}, gi{};
+    std::string key = trace_key({id, false}, hi);
+    if (key.empty() || hi.state != BTS_TRACE_COMPLETE || hi.version != ri.version) {
+        c = VerifyCache{};
+        c.out.state = GameVerify::State::waiting;
+        return c.out;
+    }
+    key += trace_key({id, true}, gi);
+    if (key == c.key) return c.out;
+    c = VerifyCache{key, GameVerify{}};
+    bts_retail_verify v{};
+    v.struct_size = sizeof v;
+    if (!check(bts_retail_verify_traces(g->trace, trace(id), &v), "verify")) return c.out;
+    c.out.state = GameVerify::State::done;
+    c.out.v = v;
+    c.out.sr_game = gi.sr_ms, c.out.sr_headless = hi.sr_ms;
+    c.out.finish_game = gi.finish_frame, c.out.finish_headless = hi.finish_frame;
+    c.out.frames_game = gi.valid_frames, c.out.frames_headless = hi.valid_frames;
+    c.out.reading = verify::read(v, gi.valid_frames, hi.valid_frames);
+    // The ball, LevelFinish and the SR, then what the other fields and the TraceHash gave.
+    std::string other = c.out.reading.other_frame < 0
+                            ? tr("other fields equal", "其他字段相同")
+                            : fmt(c.out.reading.known_points ? tr("the known late point at frame %s", "第 %s 帧是已知的晚扣一分")
+                                                             : tr("other fields from frame %s", "其他字段自第 %s 帧起不同"),
+                                  ui::frames(c.out.reading.other_frame).c_str());
+    if (!c.out.reading.known_points && c.out.reading.other_frame >= 0) other += std::string(" (") + v.other_field + ")";
+    log_line(c.out.equal() ? 1 : 2, std::string(ri.name) + tr(": the original game against the headless run: ",
+                                                              "：原版游戏对比无头运行：") + verify_line(c.out) + " · " +
+                                         other + " · " +
+                                         (v.hash_equal ? tr("TraceHash equal", "TraceHash 相同") : tr("TraceHash differs", "TraceHash 不同")));
+    return c.out;
+}
+
+
+const char* known_differences() {
+    return tr("Known to differ between the original game and a headless run without a fault, and not compared: the "
+              "camera (by a few thousandths of a unit), frame 0's physics clock (in the game it already runs in the menu), the "
+              "fields the game does not fill (the ball's object name, the contacts' normal, point and partner), and on "
+              "single frames the points (the game takes a 500 ms point off one frame later).",
+              "原版游戏与无头运行之间已知会不同、但不是错误的地方，不作比较：摄像机（相差千分之几个单位）、第 0 帧的物理时钟"
+              "（游戏的物理时钟在菜单里就开始走）、游戏不填写的字段（球的物体名称，接触的法线、接触点和对方），以及个别帧上的"
+              "分数（游戏每 500 毫秒扣的一分晚一帧扣）。");
+}
+
+std::string verify_line(const App::GameVerify& v) {
+    using S = App::GameVerify::State;
+    switch (v.state) {
+        case S::stale: return tr("stale: play it again", "已过期：需重新玩");
+        case S::waiting: return tr("after the headless run", "等待无头运行");
+        case S::none: return "";
+        default: break;
+    }
+    using V = verify::Verdict;
+    switch (v.reading.verdict) {
+        case V::equal: return tr("equal to headless", "与无头一致");
+        case V::game_ended_first:  // the ball equal until one run ended
+            return fmt(tr("the game ended first, at frame %s", "原版先结束，在第 %s 帧"), ui::frames(v.v.frames_compared - 1).c_str());
+        case V::headless_ended_first:
+            return fmt(tr("headless ended first, at frame %s", "无头先结束，在第 %s 帧"), ui::frames(v.v.frames_compared - 1).c_str());
+        case V::ball: return fmt(tr("ball differs from frame %s", "球自第 %s 帧起不同"), ui::frames(v.reading.frame).c_str());
+        case V::finish: return tr("LevelFinish differs", "通关帧不同");
+        default: return tr("SR differs", "SR 不同");
+    }
+}
+
+std::vector<std::string> verify_details(const App::GameVerify& v) {
+    using S = App::GameVerify::State;
+    std::vector<std::string> out;
+    if (v.state == S::stale) {
+        out.push_back(tr("The record was changed after the original game played it. Play it to the end in the original "
+                         "game again to verify it.",
+                         "原版游戏玩过之后，这个记录又被修改了。请在原版游戏中重新玩到结束，再作验证。"));
+        return out;
+    }
+    if (v.state == S::waiting) {
+        out.push_back(tr("The verify runs once the headless run of this record has ended.", "这个记录的无头运行结束后才会验证。"));
+        return out;
+    }
+    if (v.state != S::done) return out;
+    const bts_retail_verify& r = v.v;
+    const verify::Verdict verdict = v.reading.verdict;
+    if (verdict == verify::Verdict::game_ended_first || verdict == verify::Verdict::headless_ended_first)
+        // One run ended earlier (LevelFinish, GameOver or the end of the input): the verify counts the frames only
+        // the other played as a difference.
+        out.push_back(fmt(verdict == verify::Verdict::game_ended_first
+                              ? tr("The ball is the same bit for bit on all %s frames both runs played; then the game's "
+                                   "run ended and the headless run played on to frame %s.",
+                                   "两次运行都玩过的全部 %s 帧上，球逐位相同；之后原版游戏的运行结束了，无头运行继续玩到第 %s 帧。")
+                              : tr("The ball is the same bit for bit on all %s frames both runs played; then the headless "
+                                   "run ended and the game played on to frame %s.",
+                                   "两次运行都玩过的全部 %s 帧上，球逐位相同；之后无头运行结束了，原版游戏继续玩到第 %s 帧。"),
+                          ui::frames(r.frames_compared).c_str(),
+                          ui::frames(std::max(v.frames_game, v.frames_headless) - 1).c_str()));
+    else if (verdict == verify::Verdict::ball)
+        out.push_back(fmt(tr("The ball first differs at frame %s: the frames before it are equal bit for bit. The largest "
+                             "distance between the balls over the %s frames compared is %.3g units.",
+                             "球在第 %s 帧第一次不同：之前的帧逐位相同。在比较的 %s 帧里，两球最大距离 %.3g 单位。"),
+                          ui::frames(v.reading.frame).c_str(), ui::frames(r.frames_compared).c_str(),
+                          r.max_position_error));
+    else
+        out.push_back(fmt(tr("The ball is the same bit for bit on all %s frames.", "球在全部 %s 帧上逐位相同。"),
+                          ui::frames(r.frames_compared).c_str()));
+    if (r.finish_equal)
+        out.push_back(v.finish_game > 0 ? fmt(tr("LevelFinish at the same frame, %s.", "通关在同一帧：第 %s 帧。"),
+                                              ui::frames(v.finish_game - 1).c_str())
+                                        : std::string(tr("Neither run finished the level.", "两次运行都没有通关。")));
+    else  // a clause per run: where it finished the level, or that it did not
+        out.push_back(
+            (v.finish_game > 0 ? fmt(tr("The game finished the level at frame %s; ", "原版游戏在第 %s 帧通关；"),
+                                     ui::frames(v.finish_game - 1).c_str())
+                               : std::string(tr("The game did not finish the level; ", "原版游戏没有通关；"))) +
+            (v.finish_headless > 0 ? fmt(tr("headless finished it at frame %s.", "无头在第 %s 帧通关。"),
+                                         ui::frames(v.finish_headless - 1).c_str())
+                                   : std::string(tr("headless did not finish it.", "无头没有通关。"))));
+    auto sr = [](double ms) { return ms >= 0 ? ui::sr(ms) : std::string("-"); };
+    if (r.sr_equal) out.push_back(fmt(tr("The SR is the same: %s.", "SR 相同：%s。"), sr(v.sr_game).c_str()));
+    else out.push_back(fmt(tr("SR: the game %s, headless %s.", "SR：原版游戏 %s，无头 %s。"), sr(v.sr_game).c_str(), sr(v.sr_headless).c_str()));
+    if (!r.hash_equal) out.push_back(tr("TraceHash differs.", "TraceHash 不同。"));
+    const std::string field = r.other_field ? r.other_field : "";
+    if (v.reading.known_points)
+        out.push_back(fmt(tr("Other fields: the first difference is a known one, the points at frame %s (the game takes a "
+                             "500 ms point off one frame later than the headless engine; not a fault). Later differences "
+                             "of the other fields are not looked for.",
+                             "其他字段：第一处不同是已知的，即第 %s 帧的分数（游戏每 500 毫秒扣的一分比无头引擎晚一帧扣，"
+                             "不是错误）。之后其他字段的不同不再查找。"),
+                          ui::frames(v.reading.other_frame).c_str()));
+    else if (v.reading.other_frame >= 0)
+        out.push_back(fmt(tr("Other fields: %s first differs at frame %s.", "其他字段：%s 在第 %s 帧第一次不同。"), field.c_str(),
+                          ui::frames(v.reading.other_frame).c_str()));
+    else
+        out.push_back(tr("Other fields (input, sector, points, lives, the physics state, the contacts): the same on every "
+                         "frame compared.",
+                         "其他字段（输入、小节、分数、生命、物理状态、接触）：比较的每一帧都相同。"));
+    out.push_back(known_differences());
+    return out;
+}
+
+std::string game_end_text(const App::GameRun& g) {
+    const bts_retail_run_result& r = g.result;
+    switch (r.end_reason) {
+        case BTS_END_FINISH: {
+            std::string s = tr("LevelFinish", "通关");
+            if (r.sr_ms >= 0) s += " · SR " + ui::sr(r.sr_ms);
+            s += r.hs >= 0 ? " · HS " + std::to_string(r.hs) : std::string(tr(" · no HS (the game did not give it)", " · 无 HS（游戏没有给出）"));
+            return s;
+        }
+        case BTS_END_GAMEOVER: return fmt(tr("game over at frame %s", "第 %s 帧游戏结束"), ui::frames(std::max<int64_t>(r.frames - 1, 0)).c_str());
+        case BTS_END_INPUT: return fmt(tr("the input ran out at frame %s", "输入在第 %s 帧用完"), ui::frames(std::max<int64_t>(r.frames - 1, 0)).c_str());
+        default: return end_reason(r.end_reason);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

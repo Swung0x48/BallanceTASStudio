@@ -2,13 +2,16 @@
 // the log, and the actions the menus and windows call. One App lives for the whole run (docs/gui.md, "Window contract").
 #pragma once
 
+#include "copy_gate.hpp"
 #include "reading.hpp"
 #include "setup.hpp"
+#include "verify.hpp"
 
 #include <btstudio/btstudio.h>
 
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <map>
 #include <set>
 #include <string>
@@ -39,6 +42,14 @@ struct AppOptions {
                                    // a level guessed from the name without asking)
 };
 
+// One trace of a record: the session's (the headless engine's), or the original game's run of it to its end
+// (App::game_run). Compare takes either as either side.
+struct TraceRef {
+    bts_record_id record = 0;
+    bool game = false;
+    auto operator<=>(const TraceRef&) const = default;
+};
+
 // Playback speeds at or above this are "unlimited" (the playhead jumps to the newest frame ready).
 constexpr double kUnlimitedSpeed = 1000.0;
 // The playback speeds offered (the toolbar, Settings).
@@ -66,6 +77,13 @@ struct App {
     int drag_mode = BTS_MOVE_OVERWRITE;  // timeline clip drags: BTS_MOVE_OVERWRITE or BTS_MOVE_RIPPLE
     bts_record_id compare_reference = 0;  // the Compare pair; kept in the project's compare.* settings
     bts_record_id compare_other = 0;
+    // Either side of the pair may be the record's original-game trace instead of its headless one, and Compare lists
+    // further game traces after compare.others. Not kept in the project, as the game's traces are not; the Map and the
+    // Dashboard always show the headless pair.
+    bool compare_reference_game = false, compare_other_game = false;
+    std::vector<bts_record_id> compare_games;
+    TraceRef compare_reference_ref() const { return {compare_reference, compare_reference_game}; }
+    TraceRef compare_other_ref() const { return {compare_other, compare_other_game}; }
 
     // ---- Results ----------------------------------------------------------------------------------------------------
     // Raised by every poll that brought notices and by every edit, undo and redo made through App. Windows that cache
@@ -103,7 +121,14 @@ struct App {
     // yet, or when the core could not compare (*error says why). *serial moves with every recomputation, so a window
     // that copies from it knows when to copy again. Valid until the next UI frame; it belongs to the App.
     const bts_comparison* comparison(bts_record_id other, uint64_t* serial = nullptr, std::string* error = nullptr);
-    const bts_comparison* comparison() { return comparison(compare_other); }  // the Compare pair
+    const bts_comparison* comparison() { return comparison(compare_other); }  // the headless Compare pair
+    // The same for any two traces (Compare: a side may be the original game's), with the reference record's markers.
+    const bts_comparison* comparison(TraceRef reference, TraceRef other, uint64_t* serial, std::string* error);
+    // Either kind of trace (null if none; fetch it every UI frame, never keep it), and its identity for caches ("" when
+    // there is none), with its info.
+    const bts_trace* trace_of(TraceRef t);
+    std::string trace_key(TraceRef t, bts_trace_info& info);
+    std::string trace_name(TraceRef t) const;  // "SR01", or "SR01 · original game"
     // The playhead's frame of the current record for the Dashboard and the Frame Inspector (reading.hpp). Read again
     // when the frame, the record or `changes` moved since; its derived channels at most four times a second while the
     // trace runs.
@@ -194,11 +219,120 @@ struct App {
     void drop_overrides(bool engine, bool game_root, bool render_engine);
     // Settings' game folder rows check their folder off the UI thread (by setting key).
     std::map<std::string, setup::FolderCheck> folder_checks;
-    bool setup_busy() const;         // a check or probe of the wizard or Settings is running
+    // Settings → Original game: the copy check and the mod's install and removal of the game copy in the settings.
+    setup::GameCopy game_copy;
+    bool setup_busy() const;         // a check, probe, install or removal of the wizard or Settings is running
     // Settings opens on this row (a setting key) once; the shell's open_settings sets it.
     std::string settings_row;
     double settings_row_shown = 0;   // when Settings scrolled to it (0 = not yet), for its highlight
     bool settings_seen = false;      // Settings was drawn in this run (its first opening selects the User tab)
+
+    // ---- The original game (docs/gui.md, "Game View: the original game") ---------------------------------------------
+    // The Game View's picture source: the headless render engine, or the original game (Player.exe of the game copy,
+    // the setting retail.copy, with the mod BTStudioIO, retail.mod), played paced after the playhead. The App holds the
+    // one game handle and drives it in poll(), so a hidden Game View tab does not stall it. The handle exists only while
+    // the source is the original game, a record is current and the Game View window is open; a source switch, another
+    // record, another project and exit close it, and with it the game. Nothing here waits for the game: the handle is
+    // closed on a thread of its own (the game takes up to 3 s to exit), and the next one opens once that has finished
+    // (one Player.exe per copy); the copy check and the mod's install, which read and hash the copy's files, run off the
+    // UI thread too.
+    bool original_game() const { return original_; }
+    void set_original_game(bool on);
+    bool game_view_open = true;      // the shell sets it every frame (a closed Game View plays nothing)
+    struct Retail {
+        bool active = false;         // a handle is open (retail_trace() then gives the game's trace)
+        bts_retail_status st{};      // the last poll (its strings and picture are valid until the next poll)
+        std::string error;           // why no game plays: the core's text ("" when nothing was refused)
+        bts_status refusal = BTS_OK; // its status, when the core gave one (bts_retail_open or set_target)
+        std::string message;         // st.message, kept
+        int64_t frames = 0;          // the record's frames (for "the input ran out")
+        // Why the new game that is due or on its way was started: an edit of frames the game had played, a target
+        // behind the game and its kept pictures, or none of these (the run's last frame drawn once more). none again
+        // once that game has reached its target, ended or failed.
+        enum class Cause { none, edit, back } cause = Cause::none;
+        bool started = false;        // a game of this handle got past its start (a later start is a new game)
+        bool closing = false;        // the previous handle's game still exits; this one opens when it has
+        bool offer_install = false;  // the refusal is the mod: not installed in the copy, or another build
+        bool offer_mod = false;      // no mod file is found (retail.mod, or beside the core)
+        bool copy_refused = false;   // the copy check refused the copy before the first game (the view: Check again)
+        bool have_result = false;    // the game's result of this record version (kept across its new games)
+        bts_retail_run_result result{};
+        std::string result_error;
+        uint64_t generation = 0;     // moves at every open and close: a window drops its picture then
+        Retail() {
+            st.target = st.engine_frame = st.fast_forward_to = st.frame = -1;
+            st.prefix_difference = st.headless_difference = -1;
+        }
+    };
+    const Retail& retail() const { return retail_; }
+    // The original game's trace of the current record (owned by the handle: fetch it every frame, never keep it), or
+    // null when no game handle is open.
+    const bts_trace* retail_trace();
+    // The game runs at the playhead's frame and has nothing more coming: the target's picture is there, or the run
+    // ended, or it failed or was refused. Playing counts as a new target each frame, so it is never settled then.
+    bool retail_settled() const;
+    // Closes the handle (and the game) and forgets the last refusal, so the next poll opens it again (after the copy
+    // or the mod changed, e.g. after an install).
+    void retry_retail();
+    // A refusal is on screen: not while a game the handle started again after it is on its way (a seek retries), and
+    // not after a failure of another kind.
+    bool retail_refused() const { return !retail_.error.empty() && retail_.st.state != BTS_RETAIL_LAUNCHING; }
+    // The mod's install for the Game View's dialog, off the UI thread: the plan (the dialog's text) is asked for, then
+    // read once it is there (null before); the install runs, then the handle is opened again.
+    struct ModJob {
+        bts_status status = BTS_OK;
+        std::string text;  // the plan, or why it failed
+    };
+    void request_install_plan();
+    const ModJob* install_plan() const { return plan_ready_ ? &plan_ : nullptr; }
+    void install_mod();
+    bool installing() const { return install_job_.valid(); }
+    // Why the last install from the Game View's dialog failed ("" when it did not; cleared by the next install and when
+    // the game copy changes).
+    const std::string& install_error() const { return install_error_; }
+    // A game of the Studio may run or be on its way: the Game View's (not one refused or failed), a run to the end, or
+    // one still closing. Settings and the wizard leave a copy's files alone meanwhile (the core refuses an install only
+    // once Player.exe runs, not while a game is between its checks and its start).
+    bool game_running() const;
+
+    // ---- The original game's trace (docs/gui.md, "The original game's trace beside the headless one") ----------------
+    // A record's run in the original game to its end, kept beside its headless trace: from play_to_end() (the whole
+    // record, hidden, no pictures) or from the Game View's game once its run ended at LevelFinish or GameOver. The App
+    // keeps a copy of the game's trace (bts_trace_copy), so it outlives the game, the Game View and the session (a
+    // backend switch keeps it); another project, the record's removal and exit drop it. It is not saved in the project.
+    // It is stale once the record's version moves (an edit, undo, a level or quirk change), as a headless trace is.
+    struct GameRun {
+        bts_trace* trace = nullptr;      // owned
+        uint64_t version = 0;            // the record version the game played
+        bts_retail_run_result result{};  // its error is in `error`
+        std::string error, build;
+        uint64_t serial = 0;             // moves with every new trace (cache keys)
+    };
+    const GameRun* game_run(bts_record_id id) const;  // null when the record has not run to its end in the game
+    bool game_run_stale(bts_record_id id) const;
+    bool any_game_run() const { return !game_runs_.empty() || end_record_ || !end_errors_.empty(); }
+    // The game's trace against the record's headless trace of the same version (bts_retail_verify_traces), recomputed
+    // when either changes. Refused while the game's trace is stale; waits for a complete headless run.
+    struct GameVerify {
+        enum class State { none, stale, waiting, done } state = State::none;
+        bts_retail_verify v{};
+        double sr_game = -1, sr_headless = -1;      // the final SRs, for the words
+        int64_t finish_game = -1, finish_headless = -1;  // n of LevelFinish, -1
+        int64_t frames_game = 0, frames_headless = 0;    // the frames each run played
+        verify::Reading reading;                         // the verdict (gui/verify.hpp)
+        // As `btstudio retail play --verify`: the ball on every frame, LevelFinish and the SR.
+        bool equal() const { return state == State::done && reading.verdict == verify::Verdict::equal; }
+        // The frame the playhead goes to (the first ball difference), -1.
+        int64_t frame() const { return state == State::done ? reading.frame : -1; }
+    };
+    const GameVerify& game_verify(bts_record_id id);
+    // "Play to the end in the original game". One game at a time: a game of the Game View is closed first, and the
+    // Game View waits until this run has ended. A second request replaces the first.
+    void play_to_end(bts_record_id id);
+    void cancel_play_to_end();
+    bts_record_id playing_to_end() const { return end_record_; }
+    int32_t end_progress() const { return end_st_.progress; }  // per mille
+    std::string end_error(bts_record_id id) const;  // why the last run to the end of this record did not end ("" if none)
 
 private:
     AppOptions opt_;
@@ -217,12 +351,70 @@ private:
         double made = 0, asked = 0;
         uint64_t serial = 0;
     };
-    std::map<bts_record_id, Comparison> comparisons_;  // per compared record
+    std::map<std::pair<TraceRef, TraceRef>, Comparison> comparisons_;  // per reference and compared trace
     uint64_t comparison_serial_ = 0;
     Reading reading_;
     bts_record_id synced_reference_ = 0, synced_other_ = 0;
     std::map<int, PathFn> dialogs_;
     int next_dialog_ = 1;
+    bool original_ = false;
+    bts_retail* retail_handle_ = nullptr;
+    Retail retail_;
+    std::string retail_key_;         // the copy, mod and picture size the handle was opened (or refused) with
+    bts_record_id retail_record_ = 0;
+    uint64_t retail_version_ = 0;    // of the record, at the last target
+    int64_t retail_target_ = -1;
+    int retail_state_ = -1;          // the last state logged
+    int32_t retail_logged_game_ = 0; // the game whose arrival at its target was logged
+    std::future<double> retail_closing_;  // bts_retail_close of the last handle, on its own thread: its seconds
+    std::future<bool> retail_check_;      // the copy check: whether installing the mod would help
+    std::string retail_check_for_;        // the refusal text it was started for
+    std::future<ModJob> plan_job_, install_job_;
+    ModJob plan_;
+    std::string plan_copy_, plan_mod_;    // the settings the plan was made for: the install goes to the same copy
+    GameVerify no_verify_;                // game_verify's answer for a record with no run in the game
+    std::string install_error_;
+    // The copy check before a game plays, as `btstudio retail play` runs it (gui/copy_gate.hpp): the game's own start
+    // does not look at Overclock, the BML+ release, the 2002 DLLs or the game files. Off the UI thread; a check of a
+    // handle or request that has gone meanwhile is not taken (a running future is never dropped: its destructor would
+    // wait for it).
+    struct CopyGate {
+        uint64_t serial = 0;              // whose check: the Game View's handle generation, or play_to_end's request
+        bts_status status = BTS_OK;       // of the check itself; not BTS_OK: the game's start says what is wrong
+        std::string error;
+        copy_gate::Verdict verdict;
+    };
+    static CopyGate check_copy(std::string copy, std::string mod, uint64_t serial);  // on a worker thread
+    std::future<CopyGate> gate_job_;      // the Game View's, after its handle opened and before its first target
+    bool gate_done_ = false;              // taken for the open handle (refused or not); reset with the handle
+    std::future<CopyGate> end_gate_;      // play_to_end's, before its game opens
+    uint64_t end_serial_ = 0;             // moves with every play_to_end request
+    bool end_checked_ = false;            // end_gate_ passed for the request on its way
+    bool plan_ready_ = false;
+
+    std::map<bts_record_id, GameRun> game_runs_;
+    struct VerifyCache {
+        std::string key;
+        GameVerify out;
+    };
+    std::map<bts_record_id, VerifyCache> verifies_;
+    uint64_t game_serial_ = 0;
+    bts_retail* end_handle_ = nullptr;   // play_to_end's game (no pictures)
+    bts_record_id end_record_ = 0;       // its record, asked for or on its way (0 = none)
+    bts_retail_status end_st_{};
+    std::map<bts_record_id, std::string> end_errors_;
+
+    void update_retail();            // poll(): open, target the playhead, poll, keep the result
+    // An install or removal of the mod runs (the Game View's, Settings' or the wizard's): no game opens or gets a new
+    // target meanwhile.
+    bool copy_job() const;
+    void retail_jobs();              // takes what the threads above have finished
+    void log_closed();               // retail_closing_ has finished: says so
+    void close_retail();
+    void close_game(bts_retail* h);  // bts_retail_close on retail_closing_'s thread (after the previous one)
+    void update_end_run();           // poll(): open, play and take play_to_end's game
+    void keep_game_run(bts_record_id id, const bts_trace* t, const bts_retail_run_result& res);
+    void drop_game_runs(bts_record_id id);  // 0 = all
 
     Setup ready(const std::string& backend) const;
     bool open_session();
@@ -234,5 +426,19 @@ private:
     void add_recent(const std::string& path);
 };
 
+// The verify of the game's trace against the headless one in the user's words: one line (the Records cell), and every
+// line (tooltips, Compare). A known difference of the game (docs/retail.md) is said as such, not as a difference.
+std::string verify_line(const App::GameVerify& v);
+std::vector<std::string> verify_details(const App::GameVerify& v);
+// What differs between the original game and a headless run without a fault, and is therefore not compared.
+const char* known_differences();
+// The end of the game's run: "LevelFinish · SR 1:14.457 · HS 9 876", "game over at frame 6 048", "the input ran out".
+std::string game_end_text(const App::GameRun& g);
+
 // 1..13 from a name like "SR01_1_14_457_264", "HS05", "level_3", "L12" (the file stem, then its folder); 0 if none.
 int32_t guess_level(const std::string& path);
+
+// The Game View's picture sizes, all 4:3 (the game's shape), and the one chosen: the user setting view.size, else
+// 960x720. The headless render engine and the original game both draw at it.
+extern const char* const kViewSizes[6];
+std::string view_size();

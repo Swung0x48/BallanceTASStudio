@@ -43,7 +43,8 @@ const char* kUsage =
     "  --focus ID[,ID...]   open these windows and bring them to the front (timeline, map, records, ...)\n"
     "  --frame K            move the playhead to frame K before the capture\n"
     "  --save-layout FILE   also write the layout ini there (load it again with --layout FILE)\n"
-    "  --timeout S          give up waiting for runs after S seconds (default 300)\n"
+    "  --timeout S          give up waiting for runs after S seconds (default 300); also the most a 'picture'\n"
+    "                       line and the capture wait for the original game's picture\n"
     "  --input FILE         after the runs, play this input script, one step per frame (docs/gui.md)\n"
     "  --ask-level 0|1      ask for the level of an imported .tas (default: 1, and 0 in a --screenshot run,\n"
     "                       which then takes a guessed level without asking)\n";
@@ -111,8 +112,11 @@ struct Script {
     std::vector<std::string> steps;
     size_t next = 0;
     int wait = 0;
-    bool idle = false;
-    bool picture = false;    // "picture": wait for the Game View (win::game_view_settled)
+    bool idle = false;       // "idle": wait until App::busy() is false, at most timeout_s
+    uint64_t idle_ns = 0;    // when that wait began
+    bool picture = false;    // "picture": wait for the Game View (win::game_view_settled), at most timeout_s
+    uint64_t picture_ns = 0; // when that wait began
+    double timeout_s = 300;  // --timeout, or the script's "timeout S"
     bool probe = false;      // "probe": wait for the setup wizard's and Settings' folder checks and probes
     uint64_t until_ns = 0;   // "sleep MS"
 };
@@ -139,10 +143,15 @@ bool load_script(const std::string& path, Script& s) {
 bool script_step(Script& s, App& app) {
     ImGuiIO& io = ImGui::GetIO();
     if (s.wait > 0) return --s.wait, true;
-    if (s.idle && app.busy()) return true;
+    // A run that never ends (a stalled engine) must not hold the script forever: at most timeout_s, then said.
+    if (s.idle && app.busy() && double(SDL_GetTicksNS() - s.idle_ns) * 1e-9 < s.timeout_s) return true;
+    if (s.idle && app.busy()) std::fprintf(stderr, "idle: still busy after --timeout: %s\n", app.status().c_str());
     s.idle = false;
-    if (s.picture && !win::game_view_settled(app)) return true;
-    if (s.picture) std::fprintf(stderr, "picture: %s\n", win::game_view_report().c_str());
+    if (s.picture && !win::game_view_settled(app) && double(SDL_GetTicksNS() - s.picture_ns) * 1e-9 < s.timeout_s)
+        return true;
+    if (s.picture)
+        std::fprintf(stderr, "picture: %s%s\n", win::game_view_settled(app) ? "" : "not settled within --timeout: ",
+                     win::game_view_report(app).c_str());
     s.picture = false;
     if (s.probe && app.setup_busy()) return true;
     s.probe = false;
@@ -183,8 +192,30 @@ bool script_step(Script& s, App& app) {
         s.wait = std::max(0, std::atoi(arg) - 1);
     } else if (w == "idle") {
         s.idle = true;
+        s.idle_ns = SDL_GetTicksNS();
     } else if (w == "picture") {
         s.picture = true;
+        s.picture_ns = SDL_GetTicksNS();
+    } else if (w == "timeout") {
+        s.timeout_s = std::max(0.0, std::atof(arg));  // from here: an idle or picture line's and the capture's wait
+    } else if (w == "source") {
+        app.set_original_game(std::strcmp(arg, "original") == 0);
+    } else if (w == "edit") {
+        // edit FRAME COUNT KEY on|off: a key set or released on frames of the current record, as a window's edit.
+        long long first = 0, count = 0;
+        char key[16] = {}, value[8] = {};
+        static const std::pair<const char*, uint32_t> keys[] = {{"up", BTS_KEY_UP},       {"down", BTS_KEY_DOWN},
+                                                                {"left", BTS_KEY_LEFT},   {"right", BTS_KEY_RIGHT},
+                                                                {"shift", BTS_KEY_SHIFT}, {"space", BTS_KEY_SPACE}};
+        uint32_t mask = 0;
+        if (std::sscanf(line.c_str(), "%*s %lld %lld %15s %7s", &first, &count, key, value) == 4)
+            for (auto [name, bit] : keys)
+                if (std::strcmp(key, name) == 0) mask = bit;
+        if (mask && app.record)
+            app.edited(bts_edit_set_keys(app.project, app.record, first, count, mask, std::strcmp(value, "on") == 0 ? mask : 0),
+                       "input script edit");
+        else
+            app.log_line(2, "input script: cannot read \"" + line + "\"");
     } else if (w == "probe") {
         s.probe = true;
     } else if (w == "wizard") {
@@ -246,6 +277,10 @@ int main(int argc, char** argv) {
     float scale = shot ? a.scale : 1.0f;
     int width = a.width, height = a.height;
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN;
+    // A screenshot run's window is never shown, and it must never take the foreground either (the user works beside
+    // it): WS_EX_NOACTIVATE keeps it out of the window Windows activates when the one in front closes or is minimized.
+    // Its input comes from --input, not from a focus.
+    if (shot) flags |= SDL_WINDOW_NOT_FOCUSABLE;
     if (!shot) {
         SDL_DisplayID display = SDL_GetPrimaryDisplay();
         scale = SDL_GetDisplayContentScale(display);
@@ -342,7 +377,9 @@ int main(int argc, char** argv) {
     // Screenshot: wait for the runs, play the input script (if any), then render a.frames more frames and capture the
     // last one.
     int settle = 0;
-    bool waited = false, script_ran = false;
+    bool waited = false, script_ran = false, capture_late = false;
+    uint64_t capture_wait_ns = 0;
+    script.timeout_s = a.timeout;
     double started = double(SDL_GetTicksNS()) * 1e-9;
     uint64_t last = SDL_GetTicksNS();
     std::string title;
@@ -378,6 +415,7 @@ int main(int argc, char** argv) {
 
         uint64_t now = SDL_GetTicksNS();
         app->poll();
+        const double poll_ms = double(SDL_GetTicksNS() - now) * 1e-6;
         app->advance(double(now - last) * 1e-9);
         last = now;
         apply_language();
@@ -397,6 +435,13 @@ int main(int argc, char** argv) {
         if (shot && waited) {
             double ms = double(SDL_GetTicksNS() - now) * 1e-6;
             frame_ms.push_back(ms);
+            // A slow frame goes to the log with its time and the share of App::poll (the session's notices, the
+            // games), so it can be matched with what happened around it.
+            if (ms > 30) {
+                char t[120];
+                std::snprintf(t, sizeof t, "screenshot: slow UI frame %.1f ms (App::poll %.1f ms)", ms, poll_ms);
+                app->log_line(0, t);
+            }
         }
         if (!shot) {
             SDL_GL_SwapWindow(window);
@@ -418,8 +463,23 @@ int main(int argc, char** argv) {
             script_ran = true;
             continue;
         }
+        // The original game never ends by itself (it waits at the playhead): the capture waits until its picture of
+        // the playhead is there, or the run ended, or it failed or was refused, at most --timeout from here; then it
+        // is taken as it is, with the status line saying where the game was. Not while playing (a new target each
+        // frame).
+        if (app->original_game() && !app->playing && !win::game_view_settled(*app)) {
+            if (!capture_wait_ns) capture_wait_ns = SDL_GetTicksNS();
+            if (double(SDL_GetTicksNS() - capture_wait_ns) * 1e-9 < script.timeout_s) {
+                settle = 0;
+                continue;
+            }
+            if (!capture_late)
+                app->log_line(2, "screenshot: the original game did not settle within --timeout; capturing anyway");
+            capture_late = true;
+        }
         // A script's last line may be a click, whose release reaches the windows a frame later: two frames after it.
         if (++settle < std::max(a.frames, script_ran ? 2 : 1)) continue;
+        if (app->original_game()) std::fprintf(stderr, "game view: %s\n", win::game_view_report(*app).c_str());
         if (!a.save_layout.empty()) ImGui::SaveIniSettingsToDisk(a.save_layout.c_str());
         std::vector<uint8_t> rgba;
         if (target.read(rgba) && write_png(a.screenshot, rgba, target.width(), target.height())) {
@@ -446,6 +506,7 @@ int main(int argc, char** argv) {
     // the Game View's, a setup probe's). The window goes at once, so closing the program does not look stalled.
     SDL_HideWindow(window);
     win::game_view_close();  // its render engines, and its texture while the GL context lives
+    app->set_original_game(false);  // the original game (~App closes it too): here, so a slow exit has no window
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImPlot::DestroyContext();

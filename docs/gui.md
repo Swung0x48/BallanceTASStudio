@@ -42,16 +42,20 @@ btstudio-gui [FILE] --screenshot OUT.png [--frames N] [--size WxH] [--scale S] [
              [--engine EXE --game-root DIR] [--input SCRIPT]
 ```
 
-The window stays hidden and the GUI draws into an off-screen framebuffer. It waits until no run is running or due
-(at most `--timeout`, default 300 s), moves the playhead to `--frame`, renders `--frames` more frames after the seek
-(default 3; at least two after an `--input` script, whose last click lands a frame later), writes the PNG, prints the
-log to stderr and exits (0 on success). It never reads or writes the user's layout file; `--layout FILE.ini` loads a
+The window stays hidden, cannot take the foreground (`SDL_WINDOW_NOT_FOCUSABLE`, Windows' `WS_EX_NOACTIVATE`), and the
+GUI draws into an off-screen framebuffer. It waits until no run is running or due (at most `--timeout`, default
+300 s), moves the playhead to `--frame`, renders `--frames` more frames after the seek (default 3; at least two after
+an `--input` script, whose last click lands a frame later), writes the PNG, prints the log to stderr and exits (0 on
+success). With the original game as the Game View's source the capture also waits for the game (see "Game View: the
+original game", "Screenshots"). It never reads or writes the user's layout file; `--layout FILE.ini` loads a
 saved layout instead of the default one, and `--save-layout FILE` writes the layout at the capture. `--focus` opens
 windows by id and brings their tabs to the front, one per frame, before the capture. The capture is at display scale
 1 unless `--scale S` (0.5 to 4) is given; the size stays `--size` pixels.
 
 Besides the log, stderr gets one line on the UI frames drawn after the runs ended: their count and the mean, median
-and largest time each took (CPU and GL submission). With a large `--frames` it measures a window's cost. On Windows
+and largest time each took (CPU and GL submission). Each of those frames over 30 ms is also logged (debug, "screenshot:
+slow UI frame N ms (App::poll M ms)"), so it can be matched with the log lines around it and split between `App::poll`
+(the session's notices, the games) and the windows' drawing. With a large `--frames` it measures a window's cost. On Windows
 the executable is a GUI program with no console of its own: read stderr through a pipe or a redirect (`2>&1 | ...`).
 
 Every automated run must pass `--screenshot` (a run without it shows a window on the desktop), and should use a
@@ -72,8 +76,11 @@ its last line. Coordinates are window pixels (the capture's pixels). Lines:
 | `hold CHORD`, `release CHORD` | a key, or `Ctrl`, `Shift` or `Alt` alone, held down or let go |
 | `text STRING` | the rest of the line typed into the focused text field |
 | `wait N` | N UI frames with no input |
-| `idle` | wait until no run is running or due (after an edit, for a re-simulated trace) |
-| `picture` | wait until the Game View shows the playhead's exact picture, compared with the session's trace (or failed, or, past the run's end, the run's last frame); at once when the Game View is not drawn (closed or a hidden tab). Prints a `picture:` line with the view's state, frame and flags to stderr (`not drawn ...` when the Game View was not drawn) |
+| `idle` | wait until no run is running or due (after an edit, for a re-simulated trace), at most `--timeout` (then stderr gets "idle: still busy after --timeout: <the run status>" and the script goes on) |
+| `picture` | wait until the Game View shows the playhead's exact picture, compared with the session's trace (or failed, or, past the run's end, the run's last frame); with the original game: until it has settled (see "Game View: the original game"); at once when the Game View is not drawn (closed or a hidden tab); at most `--timeout` (or the script's `timeout`). Prints a `picture:` line with the source's state, frame and flags to stderr (`not drawn ...` when the Game View was not drawn, `not settled within --timeout: ...` when it gave up) |
+| `source original\|headless` | the Game View's source, as the Original game menu does |
+| `edit F N KEY on\|off` | set or release KEY (`up`, `down`, `left`, `right`, `shift`, `space`) on frames F to F + N - 1 of the current record, one edit as a window makes it (an edit ahead of or behind the original game) |
+| `timeout S` | from here, a `picture` line and the capture wait at most S seconds (0: take the state as it is, e.g. while the game is still starting) |
 | `seek K` | move the playhead to frame K |
 | `sleep MS` | keep drawing frames for MS milliseconds of wall time (`wait N` counts frames, which in a screenshot run are not a time) |
 | `probe` | wait until no game folder check (the wizard's, Settings') and no engine probe of the wizard is running |
@@ -96,10 +103,11 @@ btstudio-gui <reference dir>/SR01_1_14_457_264/record.tas --engine <engine> --ga
 |---|---|
 | `gui/main.cpp` | arguments, SDL window, GL context, ImGui and ImPlot set-up, the main loop, `--screenshot` |
 | `gui/app.hpp`, `app.cpp` | `App`: the project, the session, the current record and playhead, the shared view state, the log, actions, the setup state |
-| `gui/setup.hpp`, `setup.cpp` | the setup wizard, the game folder check off the UI thread (`setup::FolderCheck`) and the engine probe (`setup::Probe`) it shares with Settings |
+| `gui/setup.hpp`, `setup.cpp` | the setup wizard, the game folder check off the UI thread (`setup::FolderCheck`) and the engine probe (`setup::Probe`) it shares with Settings, and the original game's game copy (`setup::GameCopy`: the copy check, the mod's install and removal; `setup::game_copy_view`, drawn by the wizard's page and Settings → Original game) |
 | `gui/shell.hpp`, `shell.cpp` | menu bar, toolbar, dock space and default layout, shortcuts, the import / unsaved / about dialogs, the window list |
 | `gui/ui.hpp`, `ui.cpp` | the mockups' colours, fonts, `tr()`, the names of balls, contacts and events, number formats, badges, vector icons, toggle buttons, the transport buttons |
 | `gui/reading.hpp`, `reading.cpp` | the playhead's frame as the Dashboard and the Frame Inspector read it (`App::reading()`), and the GUI's PSI phase rule |
+| `gui/verify.hpp` | how the GUI reads the verify of the original game's trace (the verdict, the frame of a difference, the known late point, the stale rule), without ImGui, so `tests/test_game_trace.cpp` checks it |
 | `gui/gl.hpp`, `gl.cpp` | RGBA textures for pictures (`gl::Texture`), the off-screen target |
 | `gui/windows/windows.hpp` | the window functions |
 | `gui/windows/<name>.cpp` | one window each: `timeline`, `frame_inspector`, `game_view`, `map`, `dashboard`, `compare`, `records`, `settings`, `accuracy`, `log` |
@@ -263,6 +271,189 @@ playing) and polls; neither call waits, and the main loop does not sleep while t
   opened at all: a bundled render engine would start and fail for want of a game folder. The picture area says
   "Not set up" with the same two buttons (Settings on the game folder row).
 
+### Game View: the original game
+
+The source combo's "Original game", the menu Original game → Play in the original game and the toolbar's Original
+game button make the Game View show the original game's own pictures: `Player.exe` of the user's game copy (the
+setting `retail.copy`) with the mod BTStudioIO (`retail.mod`, else the one bundled beside the core), started hidden and
+muted by the core and played paced after the playhead (docs/core.md "Retail", "Paced playback"). Show the headless
+render (menu) or the combo switches back. The source is not saved between runs. One source runs at a time: while the
+original game is the source the headless render engine is closed, and the other way round.
+
+**Who holds the game.** The `bts_retail` handle belongs to `App` (`App::update_retail`, called from `App::poll()`, so a
+Game View behind another tab keeps its game going). It exists only while the source is the original game, a record is
+current and the Game View window is open (`App::game_view_open`, set by the shell). It is closed, and with it the game,
+by a source switch, another record, a new or opened project, closing the Game View and exit (main closes it after
+hiding the window, `~App` again before the project). `bts_retail_close` waits for the game's exit (the game is asked
+to exit and ended by its handle after 3 s; a real game took 1.1-1.3 s at a source switch), so the App runs it on a
+thread of its own and the UI does not wait: the next handle opens only once that thread has finished (one
+`Player.exe` per copy; until then the window says "Waiting for the previous game to close…"), and `~App` waits for it
+before the project closes. Each UI frame the App sets the target to the playhead (`BTS_RETAIL_FOLLOW` while playing)
+and polls; neither waits. The copy check before the first game (which also decides "Install the mod…"), the install
+plan and the install read and hash the copy's files and run off the UI thread too. The picture is 4:3 at the Game View's size
+(`view.size`, default 960 x 720: the game draws at its `Player.ini` size and the mod scales it, letterboxed when that
+is not 4:3), drawn like the render engine's. The trace and score overlay of the headless picture is not drawn over it:
+the game's own score box is in the picture, and it shows the points of frame f - 1 on frame f, as the game draws it.
+
+**What the window says** (English and Chinese; the core's own messages, which are English, follow a heading in the
+user's language):
+- the first start: "Starting the game…", then "Loading level N…", then "Catching up to frame F: at frame G (P%)";
+- at the playhead: EXACT and "Frame F · the game's own picture · 960x720"; while playing, "Playing · the game's
+  picture of frame G" (the core counts a picture up to 64 frames behind the playhead as current);
+- a picture of another frame is never shown as current: it carries OTHER FRAME, "frame G · older" on the picture and
+  "The picture is of frame G, an older frame, until the game reaches frame F" in the status (F: the frame the game
+  will draw, the run's last frame for a target past the run's end). A step back to a frame among the core's 16 kept
+  pictures (frames the game drew as targets, not every frame it played) shows the kept one at once with no new game; a
+  step back to any other frame, even a few frames back, shows the old picture so marked while one new game starts ("Starting a new game: frame F is behind the game and not among its kept pictures.
+  It takes about 4 s, then the game catches up to it", then "This is a new game: …" while it catches up);
+- an edit ahead of the game: no new game, and the core's note ("The game took the edit without a new game: edit applied
+  ahead of the game at frame k"); an edit behind it: "Starting a new game: an edit changed frames the game had already
+  played" (the core drops the pictures from the edit on, so the area says so until the new one arrives). The reason is
+  named from what started the new game in that UI frame (a step back, else an edit the game did not take ahead of
+  it); a game already due for a step back keeps that reason through a later edit; a new game for neither (the run's
+  last frame, drawn once more for a target past the run's end) says so ("Starting a new game to draw the run's last
+  frame, G, which the game played but did not draw", then "This is a new game: it draws the run's last frame, …").
+  The reason is spent once that game reaches its target, ends or fails: a later catch-up in the same game (a seek
+  forward, playback) names none;
+- when a new game did not repeat the earlier one (`prefix_difference`): the DID NOT REPEAT badge and "The game did not
+  repeat itself: the new game differs from the earlier run from frame n, so the picture may not match the trace";
+- the run's end: past it, "Frame F is after the run's end: showing its last frame, G" (the last frame's picture, drawn
+  by one more game, marked older); at it, "The run ended at frame G"; a record whose input runs out before LevelFinish
+  or GameOver: "The run ended: the input ran out at frame G; the game waits there";
+- the result, kept on `App::retail()` (`have_result`, `result`, `result_error`) for later windows, with the game's
+  trace (`App::retail_trace()`): "Result: level finished at frame G · SR · HS · points, lives, life bonus, level bonus,
+  small balls in flight", or "game over at frame G · SR · no HS (the level was not finished) · …". The HS is the
+  core's, -1 unless the level was finished (a finished level whose HS the game did not give reads "no HS (the game did
+  not give it)"); the parts are shown either way. A failed game has no result; an edit drops the result, and the core
+  gives none (`BTS_E_NOT_READY`) from an edit of frames the run played until the new game for it has ended, so the
+  result is always the current version's;
+- a failure: "The game stopped: <the core's reason>" (a hang reads "the game made no progress for 60 s (at frame f)
+  and was ended") and "Click or drag on the scrub bar or the Timeline to start a new game";
+- the copy check before the first game: once the handle is open, the App runs `bts_retail_copy_check` for the copy and
+  the mod of the settings off the UI thread (about 20 MB read and hashed) and gives no target until it is in. A copy
+  that `btstudio retail play` refuses starts no game (`gui/copy_gate.hpp`, the CLI's rule: a required item missing or
+  not usable as it is, such as `Overclock` on, another BML+ release than the mod's, the mod missing or another build, a
+  mod that also drives the game, full screen, a game file missing; a required file with another hash is not refused,
+  as the CLI only warns). The game's own start looks only at the player, the mod, the conflicting mods and
+  `FullScreen`, so without this check a copy with `Overclock` on played and gave a wrong run. The view then says
+  "The game copy cannot play yet: <path: the core's detail>; … . Settings → Original game lists the copy item by item
+  and what to do." The check runs once per handle: a copy changed while its game runs is checked again only when the
+  handle opens again (another copy, mod or picture size, Check again, Install, or the source or record switched).
+  "Play to the end in the original game" runs the same check before its game opens, and a refused copy is that run's
+  error ("the game copy cannot play: …", in Records);
+- a refusal: a heading by the core's status, then its text: BTS_E_UNSUPPORTED "Not supported on this system"
+  (elsewhere than Windows: "playback in the original game is supported on Windows only"), BTS_E_NOT_FOUND "The original
+  game is not set up" (no game copy set, the copy is not a folder, no mod file), BTS_E_NOT_READY "The game copy cannot
+  play yet" (the copy check above; from the core's start: the mod not installed or another build, a mod that also
+  drives the input, full screen, the focus guard's files missing beside the mod), BTS_E_BUSY "Another program runs this
+  game copy", BTS_E_RANGE / BTS_E_ARG "This record cannot be played in the original game". Under it: "Choose the game
+  copy…" (a folder dialog that sets `retail.copy`) and a second button: "Install the mod…" when the copy check says
+  the mod is missing or another build and the install would be taken (the copy has the BML+ release the mod is made
+  for and no mod that also drives the game; `gui/copy_gate.hpp`); else "Choose the mod file…" (sets `retail.mod`)
+  when no mod file is found (`bts_engine_resolve` of kind 3; a package does not hold the mod; its tooltip says that
+  `BTStudioIO_start.exe` and `BTStudioIO_nofocus.dll` must be in the mod's folder); else "Try again" for a copy in
+  use, or "Check again" for a copy the copy check refused. The install dialog shows `bts_retail_install_plan`'s text
+  word for word ("Checking the game copy…" until it is there) with Install and Cancel; Install runs
+  `bts_retail_install` ("Installing the mod BTStudioIO…") and then opens the handle again, which checks the copy
+  again; an install that failed is said under the refusal ("The mod was not installed: <the core's reason>") until
+  the next install or another copy. The plan and the install take the same copy and mod: `retail.copy` and the mod as
+  `bts_engine_resolve` finds it, both read once when the dialog opens, so a setting changed while it is open does not
+  send the mod elsewhere than the plan said. A refusal of the open (no copy, no mod) or of the copy check stays until a
+  setting changes, the record changes or Check again; one from the core's start (in use, the mod, a conflict) is
+  tried again by a seek, as the core does it: while that game is on its way the refusal is not shown ("Starting the
+  game…"), and refused again it comes back with its buttons. Each is logged once per text.
+
+The log gets one line per refusal or failure, one when a game reaches its target ("at frame F · game N · main menu
+after s · caught up at n frames/s"; the speed is left out when the core has no measure of it, -1, which it gives for
+some first games), one per result and one per close (debug, with its time).
+
+**Screenshots.** A paced game never ends by itself, so a `--screenshot` run with the original game as the source waits
+before its capture (after the script, and for a `picture` line) until the game has settled (`App::retail_settled`): its
+picture of the playhead's frame is there and uploaded (not OLD), or the run ended (state ENDED, which the core reports
+only once no new game is due), or it failed, or it was refused; not while the previous game still exits, the copy
+check before the first game or an install runs, or the install dialog waits for its plan. Playback is not waited
+for. The wait lasts at most
+`--timeout` seconds (the script's `timeout S` changes it); then the capture is taken as it is, with the status line
+showing where the game was, and the log says "the original game did not settle within --timeout". stderr gets a
+`game view:` line with the state, target, frame played, picture frame and flags, games started, `prefix_difference`,
+the named reason of the new game on its way (`cause edit|back|none`; `none` once it is there), `closing` while the
+previous game exits, and the result. The handle is closed before the GUI exits on every path, and the core puts each game in a job object
+that ends it with the GUI's process.
+
+**Not run:** a GUI that is itself in front (a visible window) when it starts the game: the focus guard is built for
+that case (docs/retail.md "The focus guard"), but every run here was a hidden screenshot run. The Chinese words for the
+game copy (原版游戏目录) and a new game (新的一局) are this step's choice.
+
+### The original game's trace beside the headless one
+
+Once a record has run to its end in the original game, it has a second trace beside its headless one: the game's
+(`App::game_run`). It comes from two places:
+
+- **"Play to the end in the original game"** (Records, the record's context menu): the whole record at once
+  (`bts_retail_set_target(..., BTS_RETAIL_TO_END)`), hidden, no pictures, no sound, on the game copy and mod of the
+  settings `retail.copy` and `retail.mod`, as `btstudio retail play` does. The App holds this handle itself
+  (`App::play_to_end`, driven from `App::poll`) and closes it once the run ended or failed. One game at a time: a game
+  of the Game View is closed first, and while the run plays the Game View says "Waiting: the original game plays …
+  to the end" and starts its own game again afterwards. A second request replaces the first; "Stop playing in the
+  original game" in the same menu, the record's removal, another project and exit stop it. The toolbar's run status
+  says "Original game: playing <record> to the end · n%", and `App::busy()` counts the run, so a screenshot run's
+  wait and a script's `idle` line wait for it. Outside Windows the menu item is greyed out with "Playing in the
+  original game needs Windows".
+- **The Game View's game**, once its run ended at LevelFinish or GameOver (`bts_retail_get_result` gives the result).
+  A paced run whose input runs out has no result (the game waits at the last frame), so its trace is not taken: "Play
+  to the end" gives that case its end.
+
+The App keeps a copy of the game's trace (`bts_trace_copy`, which keeps the run's end: LevelFinish, SR, TraceHash),
+the run's result and the record version the game played. The copy outlives the game, the Game View and the session:
+a backend switch or a restart of the engines keeps it, and the verify runs again against the new headless trace.
+Another project, the record's removal and exit drop it. It is **not saved** in the project: docs/retail-design.md
+does not ask for it, and a saved game trace would need a file format the core does not have. Once the record's
+version moves (an edit, undo, redo, a level or quirk change), the game's trace is **stale**, as a headless trace is:
+it still shows (Records, Compare mark it), but it is not verified until the record is played to the end again.
+
+**Records** gets two columns, shown only once a record of the project has a game trace (or a run to the end is on its
+way or failed); a record that never ran in the game shows "-" there:
+
+- **Original game:** "playing n%" while it runs; the run's end: "SR 1:14.446 · HS 1552" after LevelFinish (no HS
+  when the game gave none), "game over", "input ran out"; "stale · " before it when the record changed after the run;
+  "did not end" (red) when the game refused or failed, with the core's text in the tooltip. The tooltip has the end,
+  the frames, the SR at LevelFinish, the HS's parts (points, lives, life bonus, level bonus, small score balls in
+  flight) and the mod's build.
+- **Game vs headless:** the verify. "equal to headless" (green), "ball differs from frame F" (red), "the game ended
+  first, at frame F" or "headless ended first, at frame F" (red: the ball equal until one run ended, at LevelFinish,
+  GameOver or the end of its input, and the other played on), "LevelFinish differs", "SR differs", "stale: play it
+  again" (amber) or "after the headless run" (grey, until the record's headless run of this version has ended). The tooltip says it in full; a click on a difference selects the record
+  and moves the playhead to frame F.
+
+**The verify** is the core's `bts_retail_verify_traces` on the game's trace and the record's headless trace, only when
+the headless trace is complete and of the record's current version (a running or stale one holds fewer frames, which
+the verify would count as a difference) and the game's trace is not stale. "Equal" is what `btstudio retail play
+--verify` calls equal: the ball (the BALL flag and its matrix, bit for bit, on every frame both played), the
+LevelFinish frame and the SR; a different TraceHash is said too. Frames are the GUI's frame numbers (the core's n
+minus 1). When one run ended earlier than the other (the core counts the frames only one played as a ball difference),
+the tooltip says so instead of "differs". The first difference of the other fields is named; when it is `points`, it
+is said as the known difference it is ("the game takes a 500 ms point off one frame later than the headless engine;
+not a fault"), and the tooltip says that later differences of the other fields are not looked for (the core reports
+only the first). Every verify tooltip ends with what is known to differ without a fault and is not compared
+(docs/retail.md, "Full trace fields and HS"): the camera by a few thousandths of a unit, frame 0's physics clock, the
+fields the game does not fill (the ball's object name, the contacts' normal, point and partner), and the points on
+single frames. Each new verify is logged once.
+
+**Compare** takes either trace as either side (`TraceRef`: a record and whether it is the game's). The pickers list
+each record's headless trace and, for a record with one, "<record> · original game" (" (stale)" when stale); its
+tooltip says what it is and lists the known differences. The usual check is two clicks: the record's context menu in
+Records → "Compare: headless against the original game" (reference: the headless trace; compared: the game's;
+Compare comes to the front). With a record's two traces as the pair, a "Verify:" line above the tiles shows the same
+verify, and a click on a difference moves the playhead there. The game sides are not kept in the project's
+`compare.*` settings (the game traces are not saved); further compared game traces are `App::compare_games`. The Map
+and the Dashboard keep showing the headless pair (`App::comparison()`). A game trace's HS row in the split table is
+its records counted as the headless HS is; its tooltip says that the game's own HS is in Records and that its points
+are one higher on single frames. Compare opens with one record when that record has a game trace.
+
+**Timeline**: when the verify found a ball difference, the event lane has a red "game ≠ headless" tag at its frame and
+a dashed red line across the lanes; its tooltip names the frame. A click there moves the playhead, as anywhere in a
+lane.
+
 ### Dashboard and Frame Inspector
 
 Both show the frame at the playhead from one shared reading, `app.reading()` (`gui/reading.cpp`), so they always show
@@ -308,7 +499,9 @@ the same frame, and the Frame Inspector's header and editors show the frame its 
   number and its glow. The Game View's playback picture is a few frames behind the playhead, so while playing the
   tile can lead the picture by those frames.
 - The Records window's HS cell and Compare's HS tile and split-table total show `hs_total` at the last valid frame
-  (the score as the game counts it at the level end); the Records tooltip gives the parts. The log line of a finished
+  (the score as the game counts it at the level end); the Records tooltip gives the parts. In Compare the tile and the
+  total are named "HS (headless)", or "HS (headless count)" when either side is the original game's trace (its records
+  counted as the headless HS is, not the headless run's HS; the game's own HS is in Records). The log line of a finished
   run ends with "HS total (collected + pending in flight)", or "HS total" when nothing is in flight.
 
 ### Compare
@@ -521,7 +714,10 @@ the bottom; Enter is Next when Next is enabled):
    backend in words: whether `BuildingBlocks/physics_RT.dll` is the original 2002 file (its sha256) and `Bin/VxMath.dll`
    the retail one, with the digests when not. The checkbox is ticked by default only when the folder passes; Next waits
    for the check's answer.
-5. Check: starts a probe (`bts_probe_start`) for x87-soft, for the render engine when it resolves, and for the 2002
+5. Original game (optional): on Windows the game copy and the mod for playing in the original game, the copy check
+   and Install / Remove (see "Setting up the original game"); elsewhere one line saying that it needs Windows. Next
+   is always enabled but while an install or removal runs.
+6. Check: starts a probe (`bts_probe_start`) for x87-soft, for the render engine when it resolves, and for the 2002
    backend when it is ticked, all at once, polled once per UI frame (`setup::Probe`), so the window never freezes. Each
    shows the engine (bundled with its build id, from the settings, given on the command line, or chosen here), then
    "Loading level 1… N s", then a tick with the time to LOADED and the engine's build string, or a cross with the error,
@@ -537,7 +733,8 @@ window on screen.
 
 **What Finish writes** (`bts_settings_set`, then `bts_settings_save`): `language`, `game_root.x87soft` (absolute,
 `/` separators), `game_root.phys2002` when the 2002 backend was ticked and its probe passed, and `engine.x87soft` / `engine.render` only
-when the user chose an engine on the Engines page. It never writes a bundled engine's path: an empty engine setting
+when the user chose an engine on the Engines page, and on Windows `retail.copy` when the original game's page has a
+copy and `retail.mod` when a mod file was chosen there. It never writes a bundled engine's path: an empty engine setting
 means the bundled one. The command-line options the written values replace (`--game-root`, and `--engine` /
 `--render-engine` for a chosen engine) stop overriding them for the rest of the run, the engines restart, and the
 command-line file opens.
@@ -577,7 +774,11 @@ the whole setup with the bundled engines, then a record:
 wait 2
 key Enter
 wait 3
-text <game copy>
+text <game folder>
+probe
+wait 2
+key Enter
+wait 3
 probe
 wait 2
 key Enter
@@ -596,7 +797,92 @@ wait 2
 picture
 ```
 
-(The third Enter leaves the 2002 page, which shows only on Windows with the x86 engine; the fourth is Finish.)
+(The third Enter leaves the 2002 page, which shows only on Windows with the x86 engine; the fourth leaves the
+original game's page, skipped; the fifth is Finish.)
+
+## Setting up the original game
+
+`gui/setup.cpp` (`setup::GameCopy`, `setup::game_copy_view`), `gui/windows/settings.cpp` (the Original game tab). The
+original game (docs/retail.md) plays in a **game copy**: a Ballance folder of its own, with BallancePlayer, BML+ and
+the 2002 `physics_RT.dll`, made from the user's game for the Studio. The GUI does not make copies; it says what one
+is and how to make one (the steps the copy check looks for, in the user's terms: a package ships no other
+instructions), and checks, fills and empties the one chosen. Everything it decides comes from the core: `bts_retail_copy_check`, `bts_engine_resolve` of
+`BTS_ENGINE_KIND_RETAIL` (the mod), `bts_retail_install_plan`, `bts_retail_install` and `bts_retail_uninstall`. It
+starts no game: the only way to a game from here is the Play button, which hands the Game View the original game
+("Game View: the original game"). There is no test start: `btstudio check --probe` is the start to the main menu.
+
+**Where.** The setup wizard's page "Original game" (optional, after the 2002 page, before Check; it can be skipped
+with Next) and the tab Settings → Original game (the third tab, after Project and User). Outside Windows both show
+one line instead: playing in the original game needs Windows, its player being a Windows program; the Studio then
+simulates with its own engines only.
+
+**What they show** (English and Chinese; the core's own texts, which are English, are shown as they are):
+- two sentences on what a game copy is (a separate folder copied from the user's game, used only by the Studio) and
+  that the user's own game folder is never changed (the Studio writes only its mod, only into the copy chosen, only
+  after a confirmation); then how to make one: copy the whole Ballance folder, install BallancePlayer and the BML+
+  release the mod is made for, put the 2002 `physics_RT.dll` into `BuildingBlocks`, set `FullScreen=0`, a 4:3 size and
+  `SkipOpening=1` in `Bin/Player.ini`, choose the folder, and Install puts the mod in;
+- the game copy (a path field with Browse…; in Settings the setting `retail.copy`, in the wizard a field saved at
+  Finish) and the mod file (`retail.mod`; empty means the setting's, else the one bundled beside the core: the line
+  under it says which file is used and its build id, or that none is found, which is the default of a package: it
+  does not contain the mod);
+- the copy check, run on a worker thread whenever the copy or the mod changes (`setup::GameCopy::get`; it reads and
+  hashes about 20 MB): a headline from the core's `ok` ("This game copy is ready to play", or how many items need
+  attention), the versions (BallancePlayer, BML+, the mod installed with its build, another build, or none),
+  `Bin/Player.ini` as read ("the Studio never edits it": size, `FullScreen`, `SkipOpening`), the other mods (they
+  stay), a running game of the copy with its process id, then one line per item of the original game: the player,
+  `Player.ini`, windowed (`FullScreen=0`), the 4:3 shape and the skipped intro (warnings, amber), `VxMath.dll` and
+  the 2002 `physics_RT.dll` (their sha256), BML+ (the release the mod build is made for), BML+'s settings
+  (`Overclock` off), the mod, and the three mods that also drive the game (BallrainIO, TASSupport, BallanceTAS), each
+  with a tick or a cross, the file and the core's detail (what is wrong and, for most, what to do); for the items
+  whose detail does not say what to do, a line of the GUI's own (choose another folder; copy the original file of the
+  2002 game; install BML+, or that release of it, or choose the mod made for this one; install the mod with the button
+  below); in Chinese also for the items whose English detail says it (full screen, the shape, the intro, `Overclock`,
+  a conflicting mod), so the action is in Chinese too. A conflicting mod's label names what was found ("Another mod
+  drives the game") rather than "No other mod …" under a cross. Then one line for the game files the x87-soft check wants and one for the level files that are the retail
+  ones;
+- Install the mod…, Remove the mod… and Check again. Install is greyed out, with a line saying why, while the copy has
+  no BML+ or not the release the mod is made for, or has a mod that also drives the game (the core's plan would refuse
+  it; the plan stays the authority; with no copy chosen it is greyed out with no such line). The dialog's Install is
+  also held back when the plan itself names a refusal (a line beginning "Refused", e.g. a copy without its
+  ModLoader/Mods folder; the Game View's dialog does the same). Install and Remove are greyed out, with a line, while a game of the Studio plays,
+  is on its way or is closing (`App::game_running`: the Game View's game unless refused or failed, a run to the end;
+  whichever copy that game uses, one game at a time being the rule);
+  the dialog's Install / Remove is held back the same way if such a game started while it was open. The other way
+  round, no game handle opens and the Game View's game gets no new target while an install or removal runs, the
+  Game View's own, Settings' or the wizard's (`App::copy_job`). The core refuses only once the copy's `Player.exe`
+  runs, not while a game is between its checks and its start; this closes that gap for the Studio's own games. Each
+  action shows its plan first in a dialog and does nothing
+  until it is confirmed: Install shows `bts_retail_install_plan`'s text word for word (the file copied, its target,
+  "Nothing else in the copy changes", and the core's "Refused: …" line when the install would be refused); Remove
+  shows the one file it deletes, worded by the GUI from the copy check (the core has no plan call for a removal; the
+  CLI words it the same way), "nothing to remove" when the mod is not there, and "Refused now" while the copy's game
+  runs. The plan and the action run off the UI thread. The outcome stays under the buttons ("The mod BTStudioIO is
+  installed in the copy", or the core's refusal after "The game copy is in use: " or "The mod was not installed: " /
+  "The mod was not removed: "), goes to the log, and the copy is checked again. After an action that succeeded, a Game
+  View that shows a refusal tries the copy again (`App::retry_retail`), so the refusal goes away by itself; a game
+  that plays is left alone (a refused action changed nothing). The check also runs again whenever the Game View's
+  game opens or closes (`App::Retail::generation`), so "runs now" and the Game View's own install show up;
+- Settings only: Play in the original game (the Game View's source := the original game, the Game View to the front;
+  disabled with a tooltip while no record is open) and which source the Game View shows, then what playback in the
+  original game does (hidden and muted, up to the playhead, edits ahead of the game apply as it plays, an edit of
+  frames it played or a step back past its kept pictures starts a new game that catches up without drawing).
+
+**The wizard and Finish.** The page opens with the setting `retail.copy` in its field (the field takes the keyboard,
+so a script types the path), checks it as it is typed, and offers Install and Remove into that copy at once (an
+install changes the copy, not the settings). Finish writes `retail.copy` (absolute) when the field is not empty,
+whatever the check said (the Game View then says what the copy lacks), and `retail.mod` only when a mod file was
+chosen on the page. Next is held only while an install or a removal or its dialog is open; Enter in the copy field
+is Next.
+
+**State.** The wizard owns its `setup::GameCopy`, and `App::game_copy` is the Settings tab's: the two may look at
+different copies (the wizard is drawn over Settings), and one check at a time runs per object. `App::setup_busy`
+(the screenshot script's `probe` line) also waits for them, the check, a plan and an action. A job still running at
+exit is waited for by its future, so an install is never left half done.
+
+**Not run:** Browse… in these rows (a native dialog on the desktop), an install or removal refused because the real
+game runs (the refusal was shown with the fake player running), the Linux page in a screenshot (the Linux build and
+its tests ran), the 1280 × 800 size. Checks: "Checks of the original game's set-up" below.
 
 ## Default layout and toolbar
 
@@ -604,7 +890,8 @@ The Main mockup: Game View (with Compare, Settings and Accuracy as tabs), Map an
 Log as tabs) and Frame Inspector below. View → Reset layout restores it.
 
 - The toolbar's Edit and Compare buttons bring those windows to the front; Compare is lit while the Compare window
-  is in view. Retail is disabled until phase 3.
+  is in view. Original game makes the original game the Game View's source and brings the Game View to the front; it
+  is lit while the Game View is in view with that source (Edit is lit otherwise).
 - The frame and game time sit in a slot as wide as the record's last frame needs, so nothing moves with the playhead.
   The run status ("Simulating · 44% · 9 216 / 20 590 · 0.12 s", with the record's name only when it is not the
   current one) is right-aligned after it, as in the mockup, when the toolbar has room for a whole line (about 24 em);
@@ -686,13 +973,317 @@ The smoke check is a set of screenshot runs on reference records with the real e
   the English wizard; a 2002 probe that fails (an x87-soft engine set as `engine.phys2002`) and Finish (no
   `game_root.phys2002` written); the Game View's long status line at 1000 × 800 (wrapped);
 - the change-rate dialog: the engines stay idle behind it (no STALE badge, no run status); after Cancel the project
-  is not modified and there is nothing to undo.
+  is not modified and there is nothing to undo;
+- the original game (results below).
+
+### Checks of the original game (2026-12-08)
+
+Offline, against the fake player (`bts_fake_player` as `Bin/Player.exe` of a synthetic copy, its new knobs `digits 1`,
+which writes the frame number on each picture, and `gameover_at N`), SR01_1_14_457_264 (a copy of the reference
+record), the fake engine as the headless engine, a fresh `--config-dir` per run with `retail.copy` and `retail.mod`
+set by `btstudio settings`, every screenshot looked at and the frame read from a picture pixel (the fake's colour is
+(f & 255, f >> 8)). The `game view:` line is quoted as "state, games started":
+- the playhead at 3 000: PLAYING, 1 game, the picture of 3 000, EXACT; the toolbar button and the menu item do the
+  same as the `source` line;
+- a seek forward to 8 000: 1 game, picture 8 000; an edit ahead (Shift on 6 000-6 199): 1 game and the core's note;
+  then a seek to 8 000: 1 game;
+- an edit behind (Shift on 500-599 at 3 000): 2 games, picture 3 000; caught at 150 ms (the fake slowed to 250
+  frames/s): "Starting a new game: an edit changed …", no picture; at 2.5 s: catching up at frame 490 with "This is a
+  new game: …";
+- a step back within the kept pictures (1 000 → 5 000 → 1 000): 1 game, picture 1 000 at once; past them (5 000 →
+  4 000): 2 games, picture 4 000; caught at 150 ms and 2.5 s (3 000 → 2 000): the picture of 3 000 marked older, the
+  new game's status;
+- a new game that differs (the fake's `jitter_from 200`, 5 000 → 4 000): DID NOT REPEAT and "from frame 200";
+- the ends: LevelFinish (the fake at 2 726, playhead 3 000): ENDED, 2 games, the last frame's picture marked older,
+  "Result: level finished at frame 2726 · SR 0:10.329 · HS 4321"; GameOver after 1 500: "game over at frame 1500 · …
+  no HS"; the input's end (playhead 20 589): "the input ran out at frame 20589"; a hang (the fake stops before 2 000,
+  playhead 3 000): FAILED after 60 s, "the game made no progress for 60 s (at frame 1999) and was ended";
+- the refusals: no copy, no mod file ("Choose the mod file…"), the mod not installed, another build, a conflicting
+  mod (`TASSupport.bmodp`, no Install button), the focus guard's files missing (a folder holding only the real
+  `.bmodp`, with the step's real copy: refused before any start), the copy in use (the fake started hidden by hand,
+  inert, then stopped by its PID), each with its buttons; the install dialog, and Install clicked: the mod installed,
+  the game started, picture 3 000;
+- closing: a new project (File → New project → Don't save) and closing the Game View's tab each closed the game
+  (0.01 and 0.02 s); playback (`key K`, 1.5 s): "Playing · the game's picture of frame 3393", the pixel 3 393, and one
+  log line for the game (not one per frame);
+- Chinese (`--lang zh`): every case above but the clicks (the new game's start and catch-up, the older picture, the
+  hang's "game stopped", every refusal);
+- the whole set (52 screenshots) was run again on the final binary (`runtime/<step>/off/batch.sh`, not tracked), every
+  shot looked at, with the same states, game counts and picture frames as listed;
+- Linux (the build image, `SDL_VIDEO_DRIVER=offscreen`): "Not supported on this system: playback in the original game
+  is supported on Windows only".
+
+After every run neither `btstudio-gui.exe` nor a `Player.exe` under the step's folder was left (a process list read
+by path), except the fake started by hand for the in-use case, which was then stopped by its PID.
+
+Live, hidden, in a development copy of the step's own (`scripts/retail_copy.py` from the game folder with BML+ 0.3.14,
+mod `btsio-0314-c42b5261` installed with `btstudio retail install --yes`; `retail check` ok), x64soft final5 as the
+headless engine, the read-only window sampler of retail-fix-b0 during every run. 7 runs, 11 game starts:
+
+| Run | Playhead | Shown | Games | Sampler: samples (with the game) | Game in front | Foreground empty | Visible game |
+|---|---|---|---|---|---|---|---|
+| SR01 | 3 | EXACT: black (the level's fade-in) and the BML+ banner | 1 (main menu after 6.31 s) | 1 248 (659) | 0 | 0 | 0 |
+| SR01 | 400 | EXACT: the start platform, its four flames, HUD 1000 | 1 (3.09 s) | 993 (432) | 0 | 0 | 0 |
+| SR01, Chinese | 15 000 | EXACT: the ball on the wooden bridge, HUD 894 | 1 | 1 138 (577) | 0 | 0 | 0 |
+| SR01 | 20 586 | EXACT: the finish cage, HUD 852; ENDED, "Result: level finished at frame 20586 · SR 1:14.446 · HS 1552 · points 852, lives 3, life bonus 200, level bonus 100, small balls in flight 0" (the reference's `meta.json`: LevelFinish n 20 587, SR 74 446.97 ms, HS 1552) | 1 (3.34 s, 5 858 frames/s) | 1 244 (668) | 0 | 0 | 0 |
+| SR01, a later build (after the window change below) | 400 | EXACT, as the second row | 1 | 928 (373) | 0 | 0 | 0 |
+| SR01, playback, the final build | 15 000, then `key K` and 3 s of playback at 1x | "Playing · the game's picture of frame 15787" with the playhead at 15 792 (792 frames in 3 s), EXACT, the ball on the wooden bridge, HUD 888 | 1 | 1 309 (725) | 0 | 0 | 0 |
+| SR01, edits | 15 000, Shift on 16 000-16 099 (ahead), 17 000, Shift on 5 000-5 049 (behind), source switched away and back | the edit ahead: no new game; the edit behind: a new game, which ran into GameOver at frame 9 852 (n 9 853, SR 0:21.666): "game over at frame 9852 · no HS", the last frame drawn by one more game, the ball falling, HUD 957 | 5 (3.62-3.86 s, 5 514-6 524 frames/s); the close at the switch 1.29 s | 3 564 (2 885) | 0 | **1** | 0 |
+
+After each run no `Player.exe` of the copy ran (`retail check`: `running_pid` none) and no `btstudio-gui.exe` was
+left. **One empty foreground sample** (the edits run, so the sampler's "empty foreground" count is 1 there, 0 in the
+other six). The sampler's sequence, times from the start of that run's fifth game (the one after the source switch):
+the focus guard's DLL was mapped at +1.47 s; the foreground had gone from another program to the desktop app that ran
+this step at +1.25 s with no user input, then to no window at +1.58 s with the user's input since the last sample, to
+the taskbar at +1.59 s, and to a `btstudio-gui.exe` window at +1.67 s. That GUI is not this step's: its process (by
+its id in the sample) is a Studio the user runs from another folder of the working tree, still running after the
+step's runs. So the user switched to their own Studio through the taskbar, and the empty foreground is the moment of
+that switch. No game window was in front or visible. Assumption: the switch is the whole cause; a focus fault of the
+game's start at the same moment is not ruled out by the samples, but the sequence needs none. Independently of it,
+the screenshot run's window is now created with `SDL_WINDOW_NOT_FOCUSABLE` (WS_EX_NOACTIVATE: Windows does not pick a
+hidden screenshot window when the window in front closes or is minimized); the offline scripts' clicks still work with
+it, and the two live runs after it (one start each) had no foreground change at all.
+
+### Checks after the review of the original game (2026-12-08)
+
+The review found three faults, each fixed and checked with the fake player (`runtime/<step>/off/batch.sh`, not
+tracked; 54 runs, English and Chinese, every screenshot looked at):
+- **The reason of a new game.** An edit taken ahead of the game, then a seek past the run's end (the run ends at 2 726;
+  the playhead 1 000, Left on 1 500-1 509, then 5 000): the new game that draws the run's last frame is named as that
+  ("This is a new game: it draws the run's last frame, which the earlier game did not draw"), `cause none`, 2 games,
+  the same as the control without the edit. Before, it read "an edit changed frames the game had already played".
+  Still named: an edit behind (`cause edit`, 2 games), a step back past the kept pictures (`cause back`, 2 games),
+  each also caught mid-game. The reason is spent once the game is there: after the edit behind's game reached 3 000,
+  a seek to 3 500 and playback catch up with no "new game" line (`cause none`); a step back to 1 000, then 100 ms
+  later an edit at 6 000 (taken ahead) or at 2 500 (not taken): the game on its way still reads `cause back`.
+- **A false DID NOT REPEAT** (found in this round): an edit behind the game right after its picture of the target
+  made the new game report a difference at the edit's frame (3 of 4 such runs), because records the old game sent
+  after the edit were taken for the new version. Fixed in the core (docs/core.md, "The trace"; test "records the game
+  sends after an edit behind it are not taken for the new version", which failed 3 of 3 tries before).
+- **The result after an edit.** The run finished at 2 726 (playhead 5 000), then Down on 100-499: 3 games, the new
+  game plays to 5 000 and the Result line is gone (`result none`); without the edit the result stays (`result
+  finish`). The core now answers `BTS_E_NOT_READY` there (docs/core.md "Result"; test "an edit of frames an ended run
+  played takes its result away").
+- **Closing the game.** With the fake set to take 2.5 s to exit (`exit_ms 2500`), a source switch away and back: the
+  close took 2.52 s on its thread, the slowest UI frame 34 ms (27 ms in Chinese), the new game started after the old one
+  had exited (1 game on the new handle, no "in use" refusal). The S7 build on the same script: 2 529 ms. Closing the
+  tab and a new project: 31 and 27 ms.
+- The review's smaller points: a finished level without an HS reads "no HS (the game did not give it)"; the older
+  picture names the frame the game will draw (2 726 above, not 5 000); the Chinese for "behind the game" says
+  在游戏已玩到的帧之前; a copy in use (the fake started hidden by hand), then a seek: "Starting the game…" while the new
+  start is on its way (150 ms in), then the refusal and Try again again when it is refused; the install dialog shows
+  "Checking the game copy…" until the plan is there, and Install, clicked, installs the mod and starts the game
+  (picture 3 000).
+
+Live, hidden, in the step's own copy (`btsio-0314-c42b5261`), SR01, with the sampler: (1) 4 000, an edit ahead at
+6 000, 6 000, the source switched away and back: one game for the edit, the close 1.29 s on its thread, the slowest
+UI frame 43 ms, the second game started 0.11 s after the first exited, EXACT at 6 000 (HUD 962); (2) Chinese, 20 586,
+then Shift on 1 000-1 049: the new game ran into GameOver at 6 048 (SR 0:07.257), its last frame drawn by one more game
+and its result shown, no HS; the slowest UI frame 146 ms (the sampler had a 337 ms gap at the same time: the machine,
+not the GUI, by assumption). 5 game starts; the game in front 0, an empty foreground 0, a visible game window 0, and
+no foreground change after any start.
+
+### Checks of the original game's set-up (2026-12-08)
+
+Offline, every screenshot looked at, English and `--lang zh`, a fresh `--config-dir` per run, the fake engine as the
+headless engine and a copy of SR01_1_14_457_264: synthetic game copies (the fake player as `Bin/Player.exe` and as
+`BuildingBlocks/BMLPlus.dll`, version `0.3.14+fake`; made-up game files; the real 2002 `physics_RT.dll` and
+`VxMath.dll` copied in, so a copy with nothing wrong reads all green) and fake mod files with build ids:
+- Settings → Original game in eight states, both languages: ready (every item ticked, "This game copy is ready to
+  play"); the mod missing; another build of the mod ("not the Studio's file … install it again" and the GUI's "Install
+  the mod with the button below"); no BML+ (BML+ and BML.cfg missing, "Install BML+ into the copy"); a mod made for
+  BML+ 0.3.12 in a 0.3.14 copy (BML+ crossed, "the mod is built for BML+ 0.3.12", "Install that BML+ release … or choose
+  the mod file made for this one"); BallrainIO in `ModLoader/Mods` (crossed, the core's "remove it from
+  ModLoader/Mods", CameraUtilities listed as another mod that stays); Overclock on; `FullScreen=1` at 1600 x 900 with
+  the intro on (full screen crossed in red, the shape and the intro in amber);
+- the install plan in its dialog (the core's text, word for word), Install, then "The mod BTStudioIO is installed in
+  the copy", a log line, the copy checked again and all green, the copy's mod file byte-equal to the mod file; the
+  removal plan (the one file, in both languages), Remove, "… is removed from the copy"; with the copy's (fake) game
+  running, "The copy's game runs now (process n)", the removal plan's "Refused now" line, and Remove giving the core's
+  refusal under the heading "The game copy is in use"; the same with the game started by Play and Settings brought
+  back to the front: the refusal, and the game left playing (one game, no close); Install into a copy without BML+:
+  the plan's "Refused:" line, then "The mod was not installed: the game copy has no BuildingBlocks/BMLPlus.dll …";
+- the Play button: the Game View in front with the original game, the (fake) game's picture of the playhead, EXACT,
+  one game;
+- the wizard's page in both languages (typed copy, the mod line, the check), the install from the page (its dialog over
+  the wizard), and Finish writing `retail.copy`.
+
+Live, hidden, in a fresh development copy made for this check with `scripts/retail_copy.py` (BML+ 0.3.14, no mod) and
+the mod build `btsio-0314-c42b5261`, with the read-only window sampler running: the Settings tab read the copy all
+green but the mod; Install wrote `ModLoader/Mods/BTStudioIO.bmodp` and nothing else (a sha256 listing of the 434 files
+before and after differs in that file only), byte-equal to the mod file, and `btstudio retail check` then read `ok`
+with the same versions, Player.ini values and items as the tab; `btstudio check --probe` reached the main menu in
+3.43 s (4.79 s in all); Play in the original game on SR01 at frame 4 000 showed the game's own picture of 4 000 (HUD
+977), EXACT, one game, caught up at 7 459 frames/s; Remove deleted the file again and `retail check` read the mod
+missing, as the tab did. Two game starts, the game never in front and no game window visible in 1 475 samples, no
+process left. The game's own start rewrote `ModLoader/Configs/BML.cfg` and wrote its logs and `ImGui.ini` in the copy
+(docs/retail.md, "Game copies"); the Studio wrote only the mod file.
+
+### Checks of the original game's trace (2026-12-09)
+
+Offline, screenshot mode, English and Chinese: the fake player (`bts_fake_player`) as the game in synthetic copies, the
+fake engine as the headless engine, a copy of SR01 as the record. The fake player gained three knobs: `headless_height
+1` gives its ball the height the fake engine gives a record with the default quirks, so its records equal the headless
+run's; `nudge_at N` moves frame N's ball x one float step (one frame differs); `point_late_at N` makes frame N's points
+one higher (the game's late 500 ms point). The last batch on the final binary: 37 runs, all ending with code 0 (`off/batch.sh` in the step's
+folder; in the batch before it one run ended with exit code 127 and no output and passed when run again), no
+process left after any. The shots were looked at except en_points, en_paced, en_raw, en_remove and the Chinese equal,
+compare, stale and game-reference shots, whose statements below rest on their log lines. Unit tests: `tests/test_game_trace.cpp` (the reading of
+the verify, the stale rule, `bts_trace_copy` with the source's caches warm and the source changed and freed; with the
+copy's cache reset taken out of `bts_trace_copy` it fails on the events) and the retail test of `bts_trace_copy`.
+
+- Play to the end from Records' context menu: the run's end in Records ("SR 0:10.329 · HS 1234"), "equal to
+  headless" with its tooltip; with `nudge_at 1000`: "ball differs from frame 1 000" (largest distance 2.38e-07 units,
+  TraceHash differs); a click on it moved the playhead to 1 000 and the Timeline showed the "game ≠ headless" tag
+  there.
+- Compare by the two clicks (headless reference, game compared): the "Verify:" line, tiles, charts and splits; the
+  game's trace as the reference through the pickers, with the headless one added as compared (its tooltip lists the
+  known differences). The Map and the Dashboard kept the headless pair.
+- An edit after the run (keys on frames 100 to 109): "stale · SR …" and "stale: play it again".
+- The Game View on the original game, then Play to the end with a slow fake (1 ms a frame): the Game View said
+  "Waiting: the original game plays … to the end", Records "playing 4%", the toolbar "Original game: playing … to the
+  end · 4%"; once the run ended the Game View started its own game again and showed frame 0.
+- The Game View's own game sought to the record's last frame: its run ended at LevelFinish and its trace was kept and
+  verified ("equal to headless").
+- A backend switch to the 2002 DLL (not set up there): the game's trace stayed, the verify said "after the headless
+  run"; back to x87-soft: verified again, equal.
+- No mod installed: "did not end" with the core's refusal in the tooltip and the log; a GameOver at frame 2 000 ("the
+  game ended first, at frame 2 000"); a fake that never finishes ("input ran out"; "headless ended first, at frame
+  2 726"); a fake whose ball height differs everywhere ("ball differs from frame 0").
+- `point_late_at 1500`: "equal to headless"; the tooltip names the points at frame 1 500 as the known late point, in
+  English and Chinese; the log line "· the known late point at frame 1 500 · TraceHash equal".
+- Two records with no game trace (SR01 and a new empty record): Compare as before, `compare.others` written. Then SR01
+  played to the end and its game trace added through "Add…" as the second compared line, clicked to the first place
+  (the "Verify:" line appeared), removed with × (back to the two records); a click on the "Verify:" line selected SR01
+  and moved the playhead to 1 000.
+- While a slow run to the end played: "Stop playing in the original game", the record's removal, and a second
+  request for another record each stopped it ("the run of … to the end was stopped"); the second record then played
+  and verified equal.
+- Records' "Compare: set as reference / set as compared" set the record's headless trace, also when the pair was a
+  game trace before (two records, both played to the end: "headless against the original game" on the first, then
+  "set as compared" on the second compares the second's headless trace).
+- The Game View's game ended at LevelFinish, its trace kept; an edit behind it made Records "stale" while the new game
+  started; once that game had ended (LevelFinish at 2 704) Records read "equal to headless" again.
+
+Live, hidden, in the step's own copy (BML+ 0.3.14, `btsio-0314-c42b5261`), the engines final5 x64soft (x87-soft) and
+x86p2002 (2002 DLL), with the read-only window sampler: four game starts, game never in front, no game window visible
+(1 434, 978, 1 033 and 1 889 samples), no game process left (docs/retail.md, "The game's trace beside the headless one
+in the GUI (S8b)"). Runs 1 to 3 used a build before the last changes of the verify's words and log line; run 4 is run
+1 again on the final binary:
+
+| Run | What | Result |
+|---|---|---|
+| 1 | SR01 played to the end from Records (7.5 s), verified on x87-soft, then the backend switched to the 2002 DLL | LevelFinish at 20 586, SR 1:14.446, HS 1552; equal to headless on both engines: the ball on all 20 587 frames, LevelFinish, SR, TraceHash and the other fields |
+| 2 | the same, then Compare by the two clicks, in Chinese | Δt +0.000 at every split, SR and HS equal |
+| 3 | the Game View's own game sought to frame 20 586 | the run ended at LevelFinish, its trace was kept: equal to headless |
+| 4 | run 1 on the final binary | equal on both engines; the log: "equal to headless · other fields equal · TraceHash equal" for x87-soft and for the 2002 DLL |
+
+### Checks after check 0 of the original game's GUI (2026-12-09)
+
+Offline, screenshot mode, English and Chinese, on the final binary, every shot looked at: the Settings tab and the
+wizard's page in the eight copy states of the set-up checks (32 runs, all code 0), the wizard's page from its top, and
+the Game View, Compare and Settings shots below (fake player, synthetic copies).
+
+- The page and the tab say how to make a game copy in the user's terms and name no document.
+- A copy without BML+ (and one with BML+ 0.3.14 but a mod made for 0.3.12): Install greyed out with "The mod can be
+  installed once the copy has the BML+ release it is made for"; the mod's own line no longer says to use the button. A
+  copy with BallrainIO: Install greyed out with the conflict line, the item reads "Another mod drives the game" (有其他
+  控制游戏的模组) and, in Chinese, what to do. Full screen, 16:9 and the intro: a Chinese line under each.
+- Settings → Original game while the Game View's fake game played at 3 000: Install and Remove greyed out under the
+  core's "The copy's game runs now" line (the GUI's own line is then left out). The wizard's page with another copy
+  typed while that game played: both buttons greyed out with the GUI's line, English and Chinese. A game on its way
+  whose Player.exe does not run yet (the gap itself) was not captured.
+- Remove confirmed in Settings, then the Game View brought to the front (Settings hidden) and its source set to the
+  original game: the mod was gone and the Game View showed the "not installed" refusal at once (a finished removal
+  does not hold the Game View back while Settings is out of sight; its log line comes when Settings is drawn again).
+- The Game View's install, English and Chinese: the plan named the copy and the mod file read when the dialog opened;
+  Install, then the game played to 3 000 (EXACT).
+- Compare with SR01's game trace as the compared side: the tile and the total read "HS (headless count)" (HS（按无头算法）).
+- The edit-ahead line in Chinese: "游戏已接受编辑，无需开始新的一局：…".
+- The log's "at frame" line leaves the speed out when the core gives -1 (some first games, offline and live); a game
+  with a measure keeps it (offline 826 198 frames/s, live 5 466 and 6 145).
+- The retail test of the hidden start: the fake player now compares the event it got by value with the test's named
+  event (`CompareObjectHandles`), and checks that the comparison says "same" for the event against itself; in 100
+  runs of that case (60, then 40 with the self-check) three read the bare value as a signaled object of the game
+  while the comparison read 0, which is consistent with check 0's single failure being such a value (the game's spawn
+  passes no handles), and all 100 passed; ctest passed three times in a row after it.
+
+Headless only (no game), SR11 with final5 x64soft: while the trace re-simulates after an edit, every fourth of a second
+one UI frame takes 35 to 45 ms in the drawing (App::poll under 1 ms); after a run single frames of 55 to 120 ms; a backend
+switch 511 ms in App::poll (the engines restart). One run of three had an 18.9 s frame in App::poll with nothing
+running (not seen again, cause not found).
+
+Live, hidden, in the step's own copy (made with `retail_copy.py`, BML+ 0.3.14, no mod), with the read-only sampler,
+three game starts: the Game View's refusal and the install plan (no start); Install from the Game View (the copy's
+listing changed only by the mod file, byte-equal to `btsio-0314-c42b5261`, besides the game's own logs, `ImGui.ini`
+and `BML.cfg` from its start), then SR11 at 3 027: EXACT, HUD 962; SR11 at 9 026, then Space on 2 000 to 2 049 (behind
+the game): a second game, EXACT, HUD 1194, the log "caught up at 6145 frames/s" for it and no speed for the first.
+Game in front 0, empty foreground 0, game window visible 0 (879, 1 619 and 2 059 samples); every peak of the game's
+audio session at session volume 0 (no audible sound); no process left. The slow frames of the edit run (18 frames,
+36 to 56 ms) all had App::poll at most 0.6 ms and came every quarter second while the headless trace re-simulated, as
+in the headless-only run: the windows' drawing, not the game. Once a frame spent 43 ms in App::poll as the handle
+opened after the install and the game started (assumption: the core's launch on the polling thread, which creates
+the shared memory). Two single frames, 1.1 s in the drawing as the install dialog first appeared (before any game) and
+0.64 s as the first game picture appeared, are not explained; the sampler's own largest gap during that game was
+1.26 s, which points to load on the machine (assumption).
+
+### Checks after check 1 of the original game's GUI (2026-12-09)
+
+Check 1 found a Game View game playing a copy with `Overclock` on: the game's start does not look at it, the run went
+to GameOver and its ball differed from frame 122. Offline, screenshot mode, English and Chinese, fake player and
+synthetic copies (with the real 2002 DLLs, so `btstudio retail check` reads `ok` true for the clean copy); the
+refusals, Check again, the buttons, the install dialog, the wizard and the live picture were looked at, the rest is
+read from the runs' `game view:` lines and logs:
+
+- Refused before any game (the fake player's `fake_player_seen.txt` never written): `Overclock` on ("The game copy
+  cannot play yet: ModLoader/Configs/BML.cfg: Overclock 1, … set it off in BML+'s settings. Settings → Original game
+  lists the copy item by item and what to do.", Check again); `Overclock` on with the mod missing (both lines,
+  Install the mod…); a mod made for BML+ 0.3.12 (the BML+ line and the mod's, no Install); no BML+ (Check again, no
+  Install); `base.cmo` missing; the mod missing or another build (Install the mod…); a conflicting mod (Check
+  again). A copy whose two 2002 DLLs have another hash plays (EXACT at 3 000 and 6 000, 1 game), as the CLI only
+  warns there.
+- Check again: `Overclock` set back to 0 three seconds into the run (as BML+'s settings would), then Check again:
+  the game started and showed EXACT 3 000 (English and Chinese).
+- No copy and no mod file: "Choose the game copy…" and "Choose the mod file…" side by side; the mod file's tooltip
+  names the two files of the focus guard that must be beside it.
+- Install: a copy without `ModLoader/Mods`: the plan ends "Refused: the game copy has no ModLoader/Mods folder" and
+  Install is greyed out; clicked on an earlier build (Install not greyed out), the failure showed under the refusal
+  ("The mod was not installed: …", English and Chinese). Install on a copy without the mod: the game played to 3 000.
+- Play to the end on a copy with `Overclock` on: no game, Records "did not end", the log "was not played to the end:
+  the game copy cannot play: …".
+- The record removed (Records → Remove… → Remove) and a new project (File → New project → Don't save) while a game
+  with a 2.5 s exit played: the game closed in 2.53 and 2.52 s on its own thread, the slowest UI frame 24.8 and
+  24.4 ms.
+- The Game View's paths behind the check, on the final binary: edit ahead and behind (also caught mid-start and while
+  catching up), step back past and within the kept pictures, past the end, at the end, GameOver, the input's end, an
+  edit after the end, a source switch and closing the tab gave the same `game view:` lines (state, games, cause,
+  result) as check 1's runs; a copy in use (the fake started hidden by hand, stopped by its PID) still reads "Another
+  program runs this game copy" with Try again. The new wording: "The game did not finish the level; headless finished
+  it at frame 2 726." (Records' verify tooltip), and in Chinese 现在显示的是较早的第 6000 帧的画面；游戏到达第 1000 帧后会换成新画面
+  and 新的一局与之前的运行不一致：从第 2000 帧起不同…. A script `idle` with `timeout 0` printed "idle: still busy after
+  --timeout: Starting engines…" and went on.
+- The wizard's page with no copy typed: Install, Remove and Check again greyed out, no BML+ line (English and
+  Chinese). (The Chinese wizard scripts' typing does not reach the copy field, whose place differs; that is why check
+  1 saw the empty copy there.)
+
+Live, hidden, in the step's own copy (`retail_copy.py`, BML+ 0.3.14, `btsio-0314-c42b5261` installed with `btstudio
+retail install`), SR11, with the read-only sampler: with `Overclock 1` the Game View and Play to the end were both
+refused and no game started; with `Overclock 0` again (`retail check` ok) the Game View at 3 027: EXACT, HUD 962
+(main menu after 5.83 s); Play to the end: LevelFinish, SR 2:00.371, HS 2979, "equal to headless · other fields equal
+· TraceHash equal" against final5 x64soft. Two game starts; game in front 0, empty foreground 0, game window visible 0
+(6 519 samples); all 68 audio peaks at session volume 0; no process left.
 
 ## Not done yet
 
-- The Game View's retail source (phase 3). A seek back replays the record from the load (no savestates): about
-  1-2 s in SR01, 6 s near the end of HS04 (47 818 frames). The playback picture is the engine's newest, a few
-  frames behind the playhead.
+- A seek back replays the record from the load (no savestates): about 1-2 s in SR01, 6 s near the end of HS04
+  (47 818 frames) with the render engine; with the original game one new game, about 4 s plus the frames at about
+  5 500-6 500 frames/s. The playback picture is the newest, a few frames behind the playhead.
+- The original game: the copy check runs before a handle's first game, not before each later game of the same handle
+  (a copy changed while its game runs is checked again when the handle opens again); no comparison with the headless trace in the view itself (`headless_difference` is not filled by the core;
+  the verify is in Records, Compare and the Timeline once the record ran to its end); the Settings tab has no "Last
+  verify" table and no Verify button; the GUI makes no game copy (it says how to make one); sound stays
+  muted, with no option. The game's traces are not saved in the project, and the verify names only the first
+  difference of the other fields (the core reports one).
 - Playback speed "unlimited" jumps to the newest simulated frame; the picture does not pace it.
 - Compare aligns by distance only (the mockup's "Align by: game time" is not built). At the default size its split
   table sits below the charts and needs the window's scroll. Reference lines (design 12.3: a route imported from a

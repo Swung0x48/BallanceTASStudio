@@ -1,8 +1,12 @@
 // Game View (design 10, 13): the game's picture at the playhead, with the source choice, the exact / preview badge,
-// the picture size and the playback controls. The headless source is the core's view (bts_view_*): the render engine
-// replays the record and draws the playhead's frame; while it replays, a posed preview may stand in. The view is
-// opened when this window is first drawn and closed when the window is closed (game_view_close). Nothing here waits:
-// the view is polled once per UI frame.
+// the picture size and the playback controls. Two sources:
+// - headless: the core's view (bts_view_*): the render engine replays the record and draws the playhead's frame; while
+//   it replays, a posed preview may stand in. The view is opened when this window is first drawn and closed when the
+//   window is closed (game_view_close).
+// - the original game: Player.exe of the user's game copy, played paced after the playhead by the App's retail handle
+//   (App::retail(), docs/gui.md "Game View: the original game"). This window only shows its picture and says what the
+//   game is doing; the App opens, drives and closes the game.
+// Nothing here waits: the view is polled once per UI frame.
 #include "windows/windows.hpp"
 
 #include "app.hpp"
@@ -15,30 +19,28 @@
 #include <algorithm>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 using ui::tr;
 
 namespace {
 
-enum class Source { headless, retail };
-
-// The picture sizes offered: the game's 4:3 modes and two larger ones. The Game View is 4:3 only (the game's shape).
-const char* const kSizes[] = {"640x480", "800x600", "960x720", "1024x768", "1280x960", "1440x1080"};
-constexpr const char* kDefaultSize = "960x720";
-
 struct State {
-    Source source = Source::headless;
     gl::Texture texture;
     uint64_t serial = ~0ull;  // of the picture in the texture
     uint32_t flags = 0;       // its bts_view_picture_flags
     int64_t shown = -1;       // its frame
     uint64_t uploaded_ns = 0;
+    bool original = false;    // the source the texture's picture came from
+    uint64_t generation = 0;  // the App's retail handle it came from (App::Retail::generation)
 
     bts_view* view = nullptr;
     std::string opened;       // engine | game root | size the view was opened with
     std::string open_error;   // why it could not open (for `opened`)
     bts_view_status st{};
     int drawn_frame = -2;     // the UI frame (ImGui frame count) the window was last drawn in
+
+    bool install = false;     // the install dialog is asked for (its text: App::install_plan)
 } g;
 
 std::string user_setting(const char* key) {
@@ -46,18 +48,18 @@ std::string user_setting(const char* key) {
     return bts_settings_get(key, &v) == BTS_OK && v ? v : "";
 }
 
-std::string picture_size() {
-    std::string s = user_setting("view.size");
-    for (const char* k : kSizes)
-        if (s == k) return s;
-    return kDefaultSize;
-}
-
 void close_view() {
     if (g.view) bts_view_close(g.view);
     g.view = nullptr;
     g.st = bts_view_status{};
     g.st.frame = -1;
+}
+
+void drop_picture() {
+    g.texture.reset();
+    g.serial = ~0ull;
+    g.shown = -1;
+    g.flags = 0;
 }
 
 // No Ballance game folder that passes the check: the render engine would start and fail, so the view stays closed
@@ -68,16 +70,16 @@ bool no_game_folder(const App& app) {
 }
 
 // Opens the view when it is not open (or reopens it after a change of the engine, the game folder or the size), sets
-// the target to the playhead and polls.
+// the target to the playhead and polls. Closed while the source is the original game: one source runs at a time.
 void update_view(App& app) {
-    if (g.source != Source::headless || no_game_folder(app)) {
+    if (app.original_game() || no_game_folder(app)) {
         close_view();
         g.opened.clear();  // opened again once the setup is done, even with the same settings
         return;
     }
     std::string exe = app.options().render_engine.empty() ? user_setting("engine.render") : app.options().render_engine;
     std::string root = app.options().game_root.empty() ? user_setting("game_root.x87soft") : app.options().game_root;
-    std::string size = picture_size(), key = exe + "|" + root + "|" + size;
+    std::string size = view_size(), key = exe + "|" + root + "|" + size;
     if (g.view && key != g.opened) close_view();
     if (!g.view && key != g.opened) {
         g.opened = key;
@@ -112,18 +114,258 @@ void update_view(App& app) {
     }
 }
 
+// The picture of the current source into the texture, when its serial changes; while playing at most display_rate
+// pictures per second of wall time (design 13), the rest skipped. A source switch, or another game handle, drops the
+// old picture first, so one source's picture never shows under the other's badges.
+void update_picture(App& app) {
+    const bool original = app.original_game();
+    const App::Retail& r = app.retail();
+    if (original != g.original || (original && r.generation != g.generation)) {
+        drop_picture();
+        g.original = original;
+        g.generation = r.generation;
+    }
+    const uint8_t* rgba = original ? r.st.rgba : g.view ? g.st.rgba : nullptr;
+    const bool live = original ? r.active : g.view != nullptr;
+    const uint64_t serial = original ? r.st.serial : g.st.serial;
+    if (rgba && serial != g.serial) {
+        uint64_t now = SDL_GetTicksNS();
+        bool due = !app.playing || app.display_rate() <= 0 || now - g.uploaded_ns >= 1000000000ull / uint64_t(app.display_rate());
+        if (due) {
+            if (original) g.texture.upload(rgba, r.st.width, r.st.height, r.st.stride);
+            else g.texture.upload(rgba, g.st.width, g.st.height, g.st.stride);
+            g.serial = serial;
+            g.flags = original ? r.st.flags : g.st.flags;
+            g.shown = original ? r.st.frame : g.st.frame;
+            g.uploaded_ns = now;
+        }
+    } else if (live && !rgba && g.serial != ~0ull) {
+        g.serial = ~0ull;  // the source dropped its picture (another record, or an edit before it)
+    }
+}
+
+// ---- The original game's words ------------------------------------------------------------------------------------
+
+struct Line {
+    std::string text;
+    uint32_t colour;
+};
+
+std::string format(const char* fmt, long long a, long long b = 0, long long c = 0) {
+    char t[512];
+    std::snprintf(t, sizeof t, fmt, a, b, c);
+    return t;
+}
+
+// What the core's refusal is about, in the user's words in both languages; the core's own text follows it.
+const char* refusal_head(bts_status s) {
+    switch (s) {
+        case BTS_E_UNSUPPORTED: return tr("Not supported on this system", "此系统不支持");
+        case BTS_E_NOT_FOUND: return tr("The original game is not set up", "原版游戏尚未设置");
+        case BTS_E_BUSY: return tr("Another program runs this game copy", "另一个程序正在运行这个原版游戏目录");
+        case BTS_E_NOT_READY: return tr("The game copy cannot play yet", "原版游戏目录还不能播放");
+        case BTS_E_RANGE:
+        case BTS_E_ARG: return tr("This record cannot be played in the original game", "这个记录不能在原版游戏中播放");
+        default: return tr("The original game cannot start", "原版游戏无法启动");
+    }
+}
+
+std::string result_line(const App::Retail& r) {
+    const bts_retail_run_result& res = r.result;
+    std::string s = tr("Result: ", "结果：");
+    if (res.end_reason == BTS_END_FINISH)
+        s += format(tr("level finished at frame %lld", "第 %lld 帧通关"), res.finish_frame - 1);
+    else if (res.end_reason == BTS_END_GAMEOVER)
+        s += format(tr("game over at frame %lld", "第 %lld 帧游戏结束"), res.frames - 1);
+    else
+        s += format(tr("ended after %lld frames", "共 %lld 帧后结束"), res.frames);
+    if (res.sr_ms >= 0) s += " · SR " + ui::sr(res.sr_ms);
+    // The HS is the game's only at a level's end (the level bonus comes then); its parts are there either way.
+    if (res.hs >= 0) s += " · HS " + std::to_string(res.hs);
+    else if (res.end_reason == BTS_END_FINISH) s += tr(" · no HS (the game did not give it)", " · 无 HS（游戏没有给出）");
+    else s += tr(" · no HS (the level was not finished)", " · 无 HS（未通关）");
+    std::string parts;
+    auto part = [&](const char* name, int32_t v) {
+        if (v >= 0) parts += (parts.empty() ? "" : ", ") + std::string(name) + " " + std::to_string(v);
+    };
+    part(tr("points", "分数"), res.points);
+    part(tr("lives", "生命"), res.lives);
+    part(tr("life bonus", "生命奖励"), res.life_bonus);
+    part(tr("level bonus", "关卡奖励"), res.level_bonus);
+    part(tr("small balls in flight", "飞行中的小分数球"), res.followers);
+    if (!parts.empty()) s += " · " + parts;
+    return s;
+}
+
+// The frame of the picture on screen: while playing at most display_rate pictures a second are uploaded, so the
+// newest polled one may not be shown yet.
+long long shown_frame(const bts_retail_status& s) { return g.serial != ~0ull ? g.shown : s.frame; }
+
+// The input ran out: a paced game stops at the record's last frame with no LevelFinish or GameOver and waits there.
+bool input_ran_out(const App& app) {
+    const App::Retail& r = app.retail();
+    return r.st.state == BTS_RETAIL_PLAYING && !r.have_result && r.frames > 0 && r.st.engine_frame == r.frames - 1 &&
+           r.st.target == r.frames - 1;
+}
+
+std::vector<Line> original_lines(App& app) {
+    std::vector<Line> out;
+    const App::Retail& r = app.retail();
+    const bts_retail_status& s = r.st;
+    if (!app.record) return {{tr("No record.", "没有记录。"), ui::col::dim}};
+    if (app.installing()) return {{tr("Installing the mod BTStudioIO…", "正在安装 BTStudioIO 模组…"), ui::col::dim}};
+    if (r.closing)
+        return {{tr("Waiting for the previous game to close…", "正在等待上一局游戏关闭…"), ui::col::dim}};
+    // One game at a time: a record played to the end in the original game (Records) holds this view's game back.
+    if (bts_record_id id = app.playing_to_end())
+        return {{tr("Waiting: the original game plays ", "等待中：原版游戏正在把 ") + app.name(id) +
+                     tr(" to the end (Play to the end in the original game). This view starts its game once that run "
+                        "has ended.",
+                        " 玩到结束（“在原版游戏中玩到结束”）。该运行结束后，这里再启动它的游戏。"),
+                 ui::col::dim}};
+    if (app.retail_refused()) {
+        out.push_back({std::string(refusal_head(r.refusal)) + tr(": ", "：") + r.error, ui::col::error});
+        // An install from this view that failed: why, under the refusal that came again.
+        if (!app.install_error().empty())
+            out.push_back({tr("The mod was not installed: ", "模组没有安装：") + app.install_error(), ui::col::error});
+        return out;
+    }
+    const long long target = s.target, at = s.engine_frame;
+    const bool old = s.rgba && (s.flags & BTS_VIEW_OLD);
+    switch (s.state) {
+        case BTS_RETAIL_IDLE:
+        case BTS_RETAIL_LAUNCHING:
+            if (!r.started) out.push_back({tr("Starting the game…", "正在启动游戏…"), ui::col::dim});
+            else if (r.cause == App::Retail::Cause::edit)
+                out.push_back({format(tr("Starting a new game: an edit changed frames the game had already played. It "
+                                         "takes about 4 s, then the game catches up to frame %lld.",
+                                         "正在启动新的一局：编辑改动了游戏已经玩过的帧。约需 4 秒，然后游戏追赶到第 %lld 帧。"),
+                                      target),
+                               ui::col::warn});
+            else if (r.cause == App::Retail::Cause::back)
+                out.push_back({format(tr("Starting a new game: frame %lld is behind the game and not among its kept "
+                                         "pictures. It takes about 4 s, then the game catches up to it.",
+                                         "正在启动新的一局：第 %lld 帧在游戏已玩到的帧之前，也不在保留的画面里。约需 4 秒，然后游戏追赶到这一帧。"),
+                                      target),
+                               ui::col::warn});
+            else if (s.fast_forward_to >= 0 && s.fast_forward_to < target)
+                out.push_back({format(tr("Starting a new game to draw the run's last frame, %lld, which the game "
+                                         "played but did not draw. It takes about 4 s.",
+                                         "正在启动新的一局，以绘制运行的最后一帧（第 %lld 帧）：游戏玩到了这一帧，但没有绘制它。约需 4 秒。"),
+                                      s.fast_forward_to),
+                               ui::col::warn});
+            else
+                out.push_back({format(tr("Starting a new game for frame %lld…", "正在为第 %lld 帧启动新的一局…"), target),
+                               ui::col::warn});
+            break;
+        case BTS_RETAIL_MENU:
+            out.push_back({format(tr("Loading level %lld…", "正在加载第 %lld 关…"), app.current().level), ui::col::dim});
+            break;
+        case BTS_RETAIL_FAST_FORWARD:
+            // Playing: the game plays each new target, a few frames behind it, and its picture counts as current.
+            if (app.playing && s.rgba && (s.flags & BTS_VIEW_EXACT) && !old) {
+                out.push_back({format(tr("Playing · the game's picture of frame %lld · %lldx%lld", "播放中 · 游戏第 %lld 帧的画面 · %lldx%lld"),
+                                      shown_frame(s), s.width, s.height),
+                               ui::col::dim});
+                break;
+            }
+            out.push_back({format(tr("Catching up to frame %lld: at frame %lld (%lld%%)", "正在追赶到第 %lld 帧：已到第 %lld 帧（%lld%%）"),
+                                  s.fast_forward_to, std::max(at, -1LL), s.progress / 10),
+                           ui::col::dim});
+            break;
+        default: break;
+    }
+    // A new game (not the first) is still on its way: why it was needed.
+    if (r.started && s.launches > 1 && (s.state == BTS_RETAIL_MENU || s.state == BTS_RETAIL_FAST_FORWARD)) {
+        if (r.cause == App::Retail::Cause::edit)
+            out.push_back({tr("This is a new game: an edit changed frames the game had already played.",
+                              "这是新的一局：编辑改动了游戏已经玩过的帧。"),
+                           ui::col::warn});
+        else if (r.cause == App::Retail::Cause::back)
+            out.push_back({tr("This is a new game: the playhead went back behind the game, past its kept pictures.",
+                              "这是新的一局：播放头退回到游戏已玩到的帧之前，超出了保留的画面。"),
+                           ui::col::warn});
+        else if (s.fast_forward_to >= 0 && s.fast_forward_to < target)
+            out.push_back({tr("This is a new game: it draws the run's last frame, which the earlier game did not draw.",
+                              "这是新的一局：它绘制运行的最后一帧，之前的那一局没有绘制这一帧。"),
+                           ui::col::warn});
+    }
+    switch (s.state) {
+        case BTS_RETAIL_PLAYING:
+            if (input_ran_out(app))
+                out.push_back({format(tr("The run ended: the input ran out at frame %lld; the game waits there.",
+                                         "运行结束：输入在第 %lld 帧用完，游戏停在那里。"),
+                                      at),
+                               ui::col::dim});
+            else if (app.playing)
+                out.push_back({format(tr("Playing · the game's picture of frame %lld · %lldx%lld", "播放中 · 游戏第 %lld 帧的画面 · %lldx%lld"),
+                                      shown_frame(s), s.width, s.height),
+                               ui::col::dim});
+            else
+                out.push_back({format(tr("Frame %lld · the game's own picture · %lldx%lld", "第 %lld 帧 · 游戏自己的画面 · %lldx%lld"),
+                                      target, s.width, s.height),
+                               ui::col::dim});
+            break;
+        case BTS_RETAIL_ENDED:
+            if (target > at && at >= 0)
+                out.push_back({format(tr("Frame %lld is after the run's end: showing its last frame, %lld.",
+                                         "第 %lld 帧在运行结束之后：显示最后一帧，第 %lld 帧。"),
+                                      target, at),
+                               ui::col::dim});
+            else
+                out.push_back({format(tr("The run ended at frame %lld.", "运行在第 %lld 帧结束。"), at), ui::col::dim});
+            break;
+        case BTS_RETAIL_FAILED:
+            out.push_back({std::string(tr("The game stopped: ", "游戏已停止：")) + r.message, ui::col::error});
+            out.push_back({tr("Click or drag on the scrub bar or the Timeline to start a new game.",
+                              "在进度条或时间轴上点击或拖动，即可启动新的一局。"),
+                           ui::col::dim});
+            break;
+        default: break;
+    }
+    // A picture of another frame while the game gets there: said, never shown as current. The frame it gets to is the
+    // one it draws (the run's last frame for a target past the run's end).
+    if (old && s.state != BTS_RETAIL_ENDED && s.state != BTS_RETAIL_FAILED)
+        out.push_back({format(tr("The picture is of frame %lld, an older frame, until the game reaches frame %lld.",
+                                 "现在显示的是较早的第 %lld 帧的画面；游戏到达第 %lld 帧后会换成新画面。"),
+                              s.frame, s.fast_forward_to),
+                       ui::col::warn});
+    if (s.prefix_difference >= 0)
+        out.push_back({format(tr("The game did not repeat itself: the new game differs from the earlier run from frame "
+                                 "%lld, so the picture may not match the trace.",
+                                 "新的一局与之前的运行不一致：从第 %lld 帧起不同，画面可能与轨迹不符。"),
+                              s.prefix_difference),
+                       ui::col::warn});
+    // The core's note on an edit the running game took (its own words).
+    if (s.state != BTS_RETAIL_FAILED && !r.message.empty())
+        out.push_back({std::string(tr("The game took the edit without a new game: ", "游戏已接受编辑，无需开始新的一局：")) +
+                           r.message,
+                       ui::col::dim});
+    if (r.have_result) out.push_back({result_line(r), ui::col::soft});
+    return out;
+}
+
+// ---- Header, status, picture --------------------------------------------------------------------------------------
+
 void header(App& app) {
     const bool have = g.texture && g.serial != ~0ull;
+    const bool original = app.original_game();
     if (!have) ui::badge(tr("NO PICTURE", "无画面"), ui::col::dim, ui::col::field);
     else if (g.flags & BTS_VIEW_OLD) ui::badge(tr("OTHER FRAME", "其他帧"), ui::col::dim, ui::col::field);
     else if (g.flags & BTS_VIEW_EXACT) ui::badge(tr("EXACT", "精确"), ui::col::ok, ui::col::ok_bg);
     else ui::badge(tr("PREVIEW", "预览"), ui::col::warn, ui::col::warn_bg);
-    ui::tip(tr("Exact: the render engine simulated and drew this frame. Preview: the ball and the camera were set from "
-               "the trace on another frame's level while the engine replays; moving bodies, the HUD and effects are "
-               "that frame's. Other frame: the last picture, until this frame's arrives.",
-               "精确：渲染引擎模拟并绘制了这一帧。预览：引擎重放期间，在另一帧的关卡状态上按轨迹放置球和视角；"
-               "移动物体、HUD 和特效属于那一帧。其他帧：在这一帧的画面到达之前显示上一张画面。"));
-    if (have && (g.flags & BTS_VIEW_MISMATCH)) {
+    if (original)
+        ui::tip(tr("Exact: the original game played and drew this frame; its score box shows the points of the frame "
+                   "before, as the game draws it. Other frame: the last picture, until this frame's arrives.",
+                   "精确：原版游戏玩到并绘制了这一帧；分数框显示的是前一帧的分数，游戏本身就是这样绘制的。"
+                   "其他帧：在这一帧的画面到达之前显示上一张画面。"));
+    else
+        ui::tip(tr("Exact: the render engine simulated and drew this frame. Preview: the ball and the camera were set from "
+                   "the trace on another frame's level while the engine replays; moving bodies, the HUD and effects are "
+                   "that frame's. Other frame: the last picture, until this frame's arrives.",
+                   "精确：渲染引擎模拟并绘制了这一帧。预览：引擎重放期间，在另一帧的关卡状态上按轨迹放置球和视角；"
+                   "移动物体、HUD 和特效属于那一帧。其他帧：在这一帧的画面到达之前显示上一张画面。"));
+    if (!original && have && (g.flags & BTS_VIEW_MISMATCH)) {
         ImGui::SameLine();
         ui::badge(tr("DIFFERS FROM TRACE", "与轨迹不符"), ui::col::error, ui::col::error_bg);
         char t[256];
@@ -132,23 +374,30 @@ void header(App& app) {
                       static_cast<long long>(g.st.mismatch_frame), g.st.mismatch_field ? g.st.mismatch_field : "");
         ui::tip(t);
     }
-    ImGui::SameLine();
-    const char* names[] = {tr("Headless render", "无头渲染"), tr("Retail game", "原版游戏")};
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.5f);
-    if (ImGui::BeginCombo("##source", names[int(g.source)])) {
-        if (ImGui::Selectable(names[0], g.source == Source::headless)) g.source = Source::headless;
-#if defined(_WIN32)
-        if (ImGui::Selectable(names[1], g.source == Source::retail)) g.source = Source::retail;
-#else
-        ImGui::Selectable(names[1], false, ImGuiSelectableFlags_Disabled);
-#endif
-        ImGui::EndCombo();
+    if (original && app.retail().st.prefix_difference >= 0) {
+        ImGui::SameLine();
+        ui::badge(tr("DID NOT REPEAT", "未重复"), ui::col::warn, ui::col::warn_bg);
+        ui::tip(tr("A new game of this record played the frames before the playhead again and differed from the earlier "
+                   "run (the status line names the frame). The original game is not always single-valued.",
+                   "这个记录的新一局重放了播放头之前的帧，与之前的运行不同（状态行给出帧号）。原版游戏并不总是只有一种结果。"));
     }
     ImGui::SameLine();
-    std::string size = picture_size();
+    const char* names[] = {tr("Headless render", "无头渲染"), tr("Original game", "原版游戏")};
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.5f);
+    if (ImGui::BeginCombo("##source", names[original ? 1 : 0])) {
+        if (ImGui::Selectable(names[0], !original)) app.set_original_game(false);
+        // Offered everywhere: off Windows the view gives the core's answer (supported on Windows only).
+        if (ImGui::Selectable(names[1], original)) app.set_original_game(true);
+        ImGui::EndCombo();
+    }
+    ui::tip(tr("The picture's source: the headless render engine, or the original game (your game copy with the mod "
+               "BTStudioIO, started hidden and muted).",
+               "画面来源：无头渲染引擎，或原版游戏（你的原版游戏目录加 BTStudioIO 模组，隐藏并静音启动）。"));
+    ImGui::SameLine();
+    std::string size = view_size();
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
     if (ImGui::BeginCombo("##size", size.c_str())) {
-        for (const char* k : kSizes)
+        for (const char* k : kViewSizes)
             if (ImGui::Selectable(k, size == k) && size != k)
                 app.check(bts_settings_set("view.size", k), "view.size") && app.check(bts_settings_save(), "save settings");
         ImGui::EndCombo();
@@ -163,28 +412,25 @@ void header(App& app) {
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", rate);
 }
 
-// One line on the render engine's state; its colour.
-std::string status_line(App& app, uint32_t* colour) {
+// The lines on the render engine's or the game's state, with their colours.
+std::vector<Line> status_lines(App& app) {
+    if (app.original_game()) return original_lines(app);
     char t[512];
-    *colour = ui::col::dim;
-    if (g.source == Source::retail) return tr("Playback in the original game is not available yet.", "在原版游戏中播放尚未提供。");
-    if (no_game_folder(app)) {
-        *colour = ui::col::error;
-        return tr("Not set up: no Ballance game folder that passes the check.", "尚未设置：没有通过检查的 Ballance 游戏目录。");
-    }
+    if (no_game_folder(app))
+        return {{tr("Not set up: no Ballance game folder that passes the check.", "尚未设置：没有通过检查的 Ballance 游戏目录。"),
+                 ui::col::error}};
     if (!g.view) {
-        *colour = ui::col::error;
         std::snprintf(t, sizeof t, tr("The Game View cannot start: %s", "游戏画面无法启动：%s"), g.open_error.c_str());
-        return t;
+        return {{t, ui::col::error}};
     }
-    if (!app.record) return tr("No record.", "没有记录。");
+    if (!app.record) return {{tr("No record.", "没有记录。"), ui::col::dim}};
     const long long target = static_cast<long long>(g.st.target);
     switch (g.st.state) {
-        case BTS_VIEW_STARTING: return tr("Starting the render engine…", "正在启动渲染引擎…");
+        case BTS_VIEW_STARTING: return {{tr("Starting the render engine…", "正在启动渲染引擎…"), ui::col::dim}};
         case BTS_VIEW_SEEKING:
             std::snprintf(t, sizeof t, tr("Replaying to frame %lld: %d%%", "正在重放到第 %lld 帧：%d%%"), target,
                           g.st.progress / 10);
-            return t;
+            return {{t, ui::col::dim}};
         case BTS_VIEW_PAST_END:
             if (g.st.rgba)
                 std::snprintf(t, sizeof t, tr("Frame %lld is after the run's end (level finished or game over): showing "
@@ -194,12 +440,11 @@ std::string status_line(App& app, uint32_t* colour) {
             else
                 std::snprintf(t, sizeof t, tr("Frame %lld is after the run's end (level finished or game over): no picture.",
                                               "第 %lld 帧在重放结束（通关或游戏结束）之后：没有画面。"), target);
-            return t;
+            return {{t, ui::col::dim}};
         case BTS_VIEW_FAILED:
-            *colour = ui::col::error;
             std::snprintf(t, sizeof t, tr("The render engine failed: %s", "渲染引擎失败：%s"), g.st.message ? g.st.message : "");
-            return t;
-        case BTS_VIEW_READY:
+            return {{t, ui::col::error}};
+        case BTS_VIEW_READY: {
             if (app.playing)
                 std::snprintf(t, sizeof t, tr("Playing · picture of frame %lld · %dx%d", "播放中 · 第 %lld 帧的画面 · %dx%d"),
                               static_cast<long long>(g.st.frame), g.st.width, g.st.height);
@@ -208,21 +453,109 @@ std::string status_line(App& app, uint32_t* colour) {
                                               "第 %lld 帧 · 上一张画面用时 %.2f 秒 · %dx%d"),
                               target, g.st.last_seek_ms / 1000.0, g.st.width, g.st.height);
             else std::snprintf(t, sizeof t, tr("Frame %lld · %dx%d", "第 %lld 帧 · %dx%d"), target, g.st.width, g.st.height);
-            if (g.st.flags & BTS_VIEW_UNCHECKED) {
-                std::string s = t;
-                return s + tr(" · not checked against the trace yet", " · 尚未与轨迹核对");
-            }
-            return t;
-        default: return "";
+            std::string s = t;
+            if (g.st.flags & BTS_VIEW_UNCHECKED) s += tr(" · not checked against the trace yet", " · 尚未与轨迹核对");
+            return {{s, ui::col::dim}};
+        }
+        default: return {};
     }
 }
 
-// The picture, letterboxed, or the placeholder; with the score and SR of the trace drawn over it.
+// The ways out of a refusal of the original game, under its message: choose another game copy (the setting
+// retail.copy), install the mod into it (the install dialog), or try the same again (a copy that was in use).
+void original_buttons(App& app, ImVec2 p, ImVec2 size, float y) {
+    const App::Retail& r = app.retail();
+    if (!app.retail_refused() || app.installing() || r.refusal == BTS_E_UNSUPPORTED || r.refusal == BTS_E_RANGE ||
+        r.refusal == BTS_E_ARG)
+        return;
+    // The second button: the install (the copy check says it would help), the mod file (none is found; the refusal
+    // may still be about the copy, so the copy's button stays), or the same again (a copy in use, or one the copy check
+    // refused, once the user has changed it).
+    const bool install = r.offer_install;
+    const char* a = tr("Choose the game copy…", "选择原版游戏目录…");
+    const char* b = install                    ? tr("Install the mod…", "安装模组…")
+                    : r.offer_mod              ? tr("Choose the mod file…", "选择模组文件…")
+                    : r.refusal == BTS_E_BUSY  ? tr("Try again", "重试")
+                    : r.copy_refused           ? tr("Check again", "重新检查")
+                                               : nullptr;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    float bw = ImGui::CalcTextSize(a).x + st.FramePadding.x * 2;
+    if (b) bw += ImGui::CalcTextSize(b).x + st.FramePadding.x * 2 + st.ItemSpacing.x;
+    ImGui::SetCursorScreenPos(ImVec2(p.x + (size.x - bw) * 0.5f, y));
+    if (ImGui::Button(a))
+        app.dialog_folder([&app](const std::string& path) {
+            if (app.check(bts_settings_set("retail.copy", path.c_str()), "retail.copy") &&
+                app.check(bts_settings_save(), "save settings"))
+                app.log_line(1, tr("original game: the game copy is ", "原版游戏：原版游戏目录为 ") + path);
+        });
+    ui::tip(tr("The folder of your own Ballance copy with BML+ that the Studio plays in (the setting retail.copy).",
+               "本软件用来播放的、装有 BML+ 的你自己的 Ballance 目录（设置项 retail.copy）。"));
+    if (b) {
+        ImGui::SameLine();
+        if (ImGui::Button(b)) {
+            if (install) {
+                app.request_install_plan();
+                g.install = true;
+            } else if (r.offer_mod) {
+                app.dialog_open(App::Files::any, [&app](const std::string& path) {
+                    if (app.check(bts_settings_set("retail.mod", path.c_str()), "retail.mod") &&
+                        app.check(bts_settings_save(), "save settings"))
+                        app.log_line(1, tr("original game: the mod file is ", "原版游戏：模组文件为 ") + path);
+                });
+            } else {
+                app.retry_retail();
+            }
+        }
+        if (r.offer_mod && !install)
+            ui::tip(tr("BTStudioIO.bmodp, the Studio's mod for the original game (the setting retail.mod). "
+                       "BTStudioIO_start.exe and BTStudioIO_nofocus.dll must be in the same folder.",
+                       "BTStudioIO.bmodp，即本软件用于原版游戏的模组（设置项 retail.mod）。"
+                       "BTStudioIO_start.exe 和 BTStudioIO_nofocus.dll 必须放在同一个文件夹中。"));
+        else if (r.copy_refused && !install)
+            ui::tip(tr("Checks the game copy again, after you changed it.", "在你修改原版游戏目录之后重新检查它。"));
+    }
+    ImGui::SetCursorScreenPos(p);
+}
+
+// The install dialog: the core's plan, word for word, then Install or Cancel. Nothing but the mod file changes. The plan
+// and the install run off the UI thread (App::install_plan, App::install_mod).
+void install_dialog(App& app) {
+    const char* id = "###install_mod";
+    if (g.install && !ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
+    // Centred every frame: the dialog grows when the plan arrives.
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    std::string title = std::string(tr("Install the mod BTStudioIO", "安装 BTStudioIO 模组")) + id;
+    if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    const App::ModJob* plan = app.install_plan();
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 40);
+    if (plan) ImGui::TextUnformatted(plan->text.c_str());
+    else ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Checking the game copy…", "正在检查原版游戏目录…"));
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    ImVec2 bs(ImGui::GetFontSize() * 7, 0);
+    ImGui::BeginDisabled(!plan || plan->status != BTS_OK || copy_gate::plan_refused(plan->text));
+    if (ImGui::Button(tr("Install", "安装"), bs)) {
+        app.install_mod();  // then the game is started again (App::retail_jobs)
+        g.install = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Cancel", "取消"), bs)) {
+        g.install = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// The picture, letterboxed, or the placeholder; with the score and SR of the trace drawn over it (headless only: the
+// original game's picture has the game's own score box).
 void picture_area(App& app, ImVec2 size) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), ui::col::rgb(ui::col::picture), 3.0f);
     const bool have = g.texture && g.serial != ~0ull;
+    const bool original = app.original_game();
     if (have) {
         float s = std::min(size.x / float(g.texture.width()), size.y / float(g.texture.height()));
         ImVec2 img(float(g.texture.width()) * s, float(g.texture.height()) * s);
@@ -231,7 +564,9 @@ void picture_area(App& app, ImVec2 size) {
         if (!(g.flags & BTS_VIEW_EXACT) || (g.flags & BTS_VIEW_OLD)) {
             // Not this frame's exact picture: say so on the picture itself.
             char label[96];
-            if (g.flags & BTS_VIEW_OLD) std::snprintf(label, sizeof label, tr("frame %lld", "第 %lld 帧"), static_cast<long long>(g.shown));
+            if (g.flags & BTS_VIEW_OLD)
+                std::snprintf(label, sizeof label, original ? tr("frame %lld · older", "第 %lld 帧 · 较早") : tr("frame %lld", "第 %lld 帧"),
+                              static_cast<long long>(g.shown));
             else std::snprintf(label, sizeof label, "%s", tr("PREVIEW", "预览"));
             ImFont* mono = ui::font_mono();
             float fs = ImGui::GetFontSize() * 1.6f, pad = ImGui::GetFontSize() * 0.5f;
@@ -243,27 +578,29 @@ void picture_area(App& app, ImVec2 size) {
         }
     } else {
         const char* line1 = tr("No game picture yet", "暂无游戏画面");
-        uint32_t c2 = ui::col::dim;
-        std::string line2 = status_line(app, &c2);
+        std::vector<Line> lines = status_lines(app);
+        Line first = lines.empty() ? Line{"", ui::col::dim} : lines.front();
         ImVec2 s1 = ImGui::CalcTextSize(line1);
         float wrap = std::max(size.x - ImGui::GetFontSize() * 2, 50.0f);
-        ImVec2 s2 = ImGui::CalcTextSize(line2.c_str(), nullptr, false, wrap);
+        ImVec2 s2 = ImGui::CalcTextSize(first.text.c_str(), nullptr, false, wrap);
         float cy = p.y + size.y * 0.5f, gap = ImGui::GetFontSize() * 0.15f;
         dl->AddText(ImVec2(p.x + (size.x - s1.x) * 0.5f, cy - s1.y - gap), ui::col::rgb(ui::col::soft), line1);
         dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x + (size.x - s2.x) * 0.5f, cy + gap),
-                    ui::col::rgb(c2), line2.c_str(), nullptr, wrap);
+                    ui::col::rgb(first.colour), first.text.c_str(), nullptr, wrap);
+        float below = cy + gap + s2.y + ImGui::GetFontSize() * 0.8f;
         // A missing game folder or render engine: the ways to set it, under the message.
-        if (g.source == Source::headless && (no_game_folder(app) || !g.view)) {
+        if (!original && (no_game_folder(app) || !g.view)) {
             const ImGuiStyle& st = ImGui::GetStyle();
             float bw = ImGui::CalcTextSize(tr("Setup wizard…", "设置向导…")).x + ImGui::CalcTextSize(tr("Settings…", "设置…")).x +
                        st.FramePadding.x * 4 + st.ItemSpacing.x;
-            ImGui::SetCursorScreenPos(ImVec2(p.x + (size.x - bw) * 0.5f, cy + gap + s2.y + ImGui::GetFontSize() * 0.8f));
+            ImGui::SetCursorScreenPos(ImVec2(p.x + (size.x - bw) * 0.5f, below));
             shell::setup_buttons(app, no_game_folder(app) ? "game_root.x87soft" : "engine.render");
             ImGui::SetCursorScreenPos(p);
         }
+        if (original) original_buttons(app, p, size, below);
     }
 
-    bts_trace* t = app.trace(app.record);
+    bts_trace* t = original ? nullptr : app.trace(app.record);
     bts_trace_info ti{};
     bts_trace_record r{};
     if (t && bts_trace_info_get(t, &ti) == BTS_OK && app.frame < ti.frames && bts_trace_frame(t, app.frame, &r) == BTS_OK) {
@@ -299,46 +636,44 @@ void controls(App& app) {
 void win::game_view(App& app) {
     g.drawn_frame = ImGui::GetFrameCount();
     update_view(app);
-    if (g.view && g.st.rgba && g.st.serial != g.serial) {
-        // While playing, at most display_rate pictures per second of wall time (design 13); the rest are skipped.
-        uint64_t now = SDL_GetTicksNS();
-        bool due = !app.playing || app.display_rate() <= 0 || now - g.uploaded_ns >= 1000000000ull / uint64_t(app.display_rate());
-        if (due) {
-            g.texture.upload(g.st.rgba, g.st.width, g.st.height, g.st.stride);
-            g.serial = g.st.serial;
-            g.flags = g.st.flags;
-            g.shown = g.st.frame;
-            g.uploaded_ns = now;
-        }
-    } else if (g.view && !g.st.rgba && g.serial != ~0ull) {
-        g.serial = ~0ull;  // the view dropped its picture (another record, or an edit before it)
-    }
+    update_picture(app);
     header(app);
     float controls_h = ImGui::GetFrameHeightWithSpacing() + ImGui::GetFontSize() * 0.15f;
     ImVec2 avail = ImGui::GetContentRegionAvail();
-    uint32_t colour = ui::col::dim;
-    std::string status = status_line(app, &colour);
-    // The status line wraps (a long message names a path); the picture gets what its lines leave.
-    float line = ImGui::CalcTextSize(status.c_str(), nullptr, false, avail.x).y + ImGui::GetStyle().ItemSpacing.y;
-    picture_area(app, ImVec2(avail.x, std::max(avail.y - controls_h - line, ImGui::GetFontSize() * 3)));
+    std::vector<Line> lines = status_lines(app);
+    // The status lines wrap (a long message names a path); the picture gets what they leave.
+    float height = 0;
+    for (const Line& l : lines)
+        height += ImGui::CalcTextSize(l.text.c_str(), nullptr, false, avail.x).y + ImGui::GetStyle().ItemSpacing.y;
+    picture_area(app, ImVec2(avail.x, std::max(avail.y - controls_h - height, ImGui::GetFontSize() * 3)));
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(ui::col::vec(colour), "%s", status.c_str());
+    for (const Line& l : lines) {
+        ImGui::TextColored(ui::col::vec(l.colour), "%s", l.text.c_str());
+        const char* build = app.original_game() ? app.retail().st.engine_build : g.view ? g.st.engine_build : nullptr;
+        if (&l == &lines.front() && ImGui::IsItemHovered() && build && *build) ui::tip(build);
+    }
     ImGui::PopTextWrapPos();
-    if (ImGui::IsItemHovered() && g.view && *g.st.engine_build) ui::tip(g.st.engine_build);
     controls(app);
+    install_dialog(app);
 }
 
 void win::game_view_close() {
     close_view();
-    g.texture.reset();
-    g.serial = ~0ull;
+    drop_picture();
     g.opened.clear();
 }
 
 bool win::game_view_settled(App& app, bool checked) {
-    // A window not drawn in the last UI frame (closed, or a hidden tab) polls nothing: nothing to wait for.
+    // A window not drawn in the last UI frame (closed, or a hidden tab) shows nothing: nothing to wait for.
     const bool shown = g.drawn_frame >= ImGui::GetFrameCount() - 1;
-    if (!shown || g.source != Source::headless || !g.view || !app.record) return true;
+    if (!shown || !app.record) return true;
+    if (app.original_game()) {
+        // The App's rule (App::retail_settled), and the picture it settled on uploaded; with the install dialog open,
+        // its plan there too.
+        const App::Retail& r = app.retail();
+        return app.retail_settled() && (!r.st.rgba || g.serial == r.st.serial) && !(g.install && !app.install_plan());
+    }
+    if (!g.view) return true;
     // A check needs a trace that can still reach the frame: none without a session (the backend is not set up) or
     // after a failed run, so the picture is not waited for past its arrival then.
     bts_trace* t = app.trace(app.record);
@@ -355,15 +690,41 @@ bool win::game_view_settled(App& app, bool checked) {
 }
 
 // The picture has arrived: the loop may sleep again even when the session has no trace to check it against yet (no
-// engine, or its run failed).
-bool win::game_view_waiting(App& app) { return g.view && !game_view_settled(app, false); }
+// engine, or its run failed). With the original game: until the game has settled at the playhead (its due new games
+// and settle times need polls).
+bool win::game_view_waiting(App& app) {
+    if (app.original_game()) return !game_view_settled(app, false);
+    return g.view && !game_view_settled(app, false);
+}
 
-std::string win::game_view_report() {
-    static const char* const states[] = {"IDLE", "STARTING", "SEEKING", "READY", "PAST_END", "FAILED"};
+std::string win::game_view_report(App& app) {
     // Not drawn: the view was not polled, so its state would be an old one (game_view_settled did not wait).
     if (g.drawn_frame < ImGui::GetFrameCount() - 1) return "not drawn (closed or a hidden tab): no picture waited for";
+    char t[1024];
+    if (app.original_game()) {
+        static const char* const states[] = {"IDLE", "LAUNCHING", "MENU", "FAST_FORWARD", "PLAYING", "ENDED", "FAILED"};
+        const App::Retail& r = app.retail();
+        const bts_retail_status& s = r.st;
+        std::snprintf(t, sizeof t,
+                      "source original state %s target %lld engine frame %lld picture frame %lld %dx%d flags%s%s "
+                      "uploaded %d launches %d prefix_difference %lld cause %s%s result %s%s%s%s%s",
+                      s.state >= 0 && s.state <= 6 ? states[s.state] : "?", static_cast<long long>(s.target),
+                      static_cast<long long>(s.engine_frame), static_cast<long long>(s.frame), s.width, s.height,
+                      (s.flags & BTS_VIEW_EXACT) ? " EXACT" : "", (s.flags & BTS_VIEW_OLD) ? " OLD" : "",
+                      s.rgba && g.serial == s.serial ? 1 : 0, s.launches, static_cast<long long>(s.prefix_difference),
+                      r.cause == App::Retail::Cause::edit ? "edit" : r.cause == App::Retail::Cause::back ? "back" : "none",
+                      r.closing ? " closing" : "",
+                      !r.have_result                                ? "none"
+                      : r.result.end_reason == BTS_END_FINISH       ? "finish"
+                      : r.result.end_reason == BTS_END_GAMEOVER     ? "gameover"
+                                                                    : "other",
+                      !app.retail_refused() ? "" : " refused ", !app.retail_refused() ? "" : bts_status_name(r.refusal),
+                      !app.retail_refused() && s.state != BTS_RETAIL_FAILED ? "" : " message ",
+                      app.retail_refused() ? r.error.c_str() : s.state == BTS_RETAIL_FAILED ? r.message.c_str() : "");
+        return t;
+    }
+    static const char* const states[] = {"IDLE", "STARTING", "SEEKING", "READY", "PAST_END", "FAILED"};
     if (!g.view) return "no view: " + g.open_error;
-    char t[512];
     std::snprintf(t, sizeof t, "state %s target %lld picture frame %lld %dx%d flags%s%s%s%s%s mismatch %lld%s%s",
                   g.st.state >= 0 && g.st.state <= 5 ? states[g.st.state] : "?", static_cast<long long>(g.st.target),
                   static_cast<long long>(g.st.frame), g.st.width, g.st.height,

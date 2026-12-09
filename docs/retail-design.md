@@ -13,7 +13,8 @@ gate"); its corrections say "S4:". Step S5 (the rest of the trace record's field
 is built and was gated on 2026-12-08 (`docs/retail.md`, "Full trace fields and HS"); its corrections say "S5:". Step
 S6 (live playback and the picture: pacing, write-ahead, relaunch, the prefix check, the hang rule in the core; the
 render decision, the picture read-back and the FPU words in the mod) is built and was run live (`docs/retail.md`,
-"Live playback and pictures"); its corrections say "S6". The rest is not built. Read-only
+"Live playback and pictures"); its corrections say "S6". Steps S7 (the Game View) and S9 (the setup wizard's page and the Settings panel) are built; their notes say
+"S7 as built" and "S9 as built". The rest is not built. Read-only
 inputs: `docs/design.md` (8, 10, 11, 17, 18, 19), `docs/engine.md`,
 `proto/bts_proto.h`, `core/src/{engine,view,os_win,setup}.cpp`, `engine/host/studio_host.cpp`,
 `engine/host/x86p2002/*`, `engine/build/build_engine.py`, `scripts/package.py`, `scripts/gate_reference.py`,
@@ -1070,6 +1071,100 @@ S3 as built (`cli/commands.cpp`, `docs/cli.md` "retail"; the code wins):
 - **`btstudio check`:** a `retail` entry (check only; `--probe` launches the game to LOADED and BYE). It does not
   count toward the exit status.
 - Every user-visible string is English and Chinese, through the GUI's existing string tables.
+
+S7 as built (`gui/app.cpp`, `gui/windows/game_view.cpp`, `gui/shell.cpp`, `gui/main.cpp`; `docs/gui.md` "Game View:
+the original game"; the code wins):
+- The menu is "Original game" with "Play in the original game" (the Game View's source := the original game, and the
+  Game View to the front) and "Show the headless render"; the toolbar's third workspace button is "Original game" and
+  does the same. "Verify against headless" (S8b) and a menu item "Install the mod…" are not there: the install dialog
+  (the plan text, Install, Cancel) opens from the Game View's refusal when the copy check says the mod is missing or
+  another build, beside "Choose the game copy…" (sets `retail.copy`) and, for a copy in use, "Try again".
+- The `bts_retail*` belongs to `App`, which drives it from `App::poll()` (not from the window, so a hidden tab does not
+  stall it); it exists only while the source is the original game, a record is current and the Game View is open.
+- Badges: no RETAIL badge (the source combo says it); EXACT, OTHER FRAME (the GUI's word for `OLD`, with "frame n ·
+  older" on the picture) and NO PICTURE as for the render engine, and DID NOT REPEAT for `prefix_difference`. `≠
+  HEADLESS` is not built: `bts_retail_poll` does not fill `headless_difference` (docs/core.md "Not done yet").
+- The status lines are the user's words, not the mockup's: "Starting the game…", "Loading level N…", "Catching up to
+  frame F: at frame G (P%)", "Frame F · the game's own picture", "Playing · the game's picture of frame G", the new
+  game's reason (an edit behind the game, or a step back past the kept pictures), the run's end and a "Result:" line
+  (end, SR, HS only when the level was finished, the parts), "The game stopped: <reason>", and a refusal as a heading by
+  the core's status followed by the core's own text.
+- Screenshot mode got a rule to end on (a paced game never ends): the capture and a script's `picture` line wait until
+  the game's picture of the playhead is there, or the run ended, failed or was refused, at most `--timeout`; script
+  lines `source`, `edit` and `timeout` were added, and the hidden window is not activatable.
+- S7's live gate "the maintainer plays SR01 in the Game View" needs a visible window and was not run by the step; it ran
+  hidden screenshot runs of SR01 in the real game instead (docs/gui.md "Checks of the original game").
+- After S7's review: `bts_retail_close` joins the game's exit (up to 3 s), so the App closes the handle on a thread of
+  its own and opens the next one only once that has finished (the UI never waits for the game); the copy check, the
+  install plan and the install run off the UI thread too. The new game's reason is named from what started it in that
+  UI frame, not kept from an earlier edit. Two core changes (`core/src/retail.cpp`, `retail.hpp`):
+  `bts_retail_get_result` is `BTS_E_NOT_READY` from an edit of frames the run played until the new game for it has
+  ended, and the records and events the running game still sends after an edit behind it, for frames from the edit
+  on, are not taken into the trace (they made the new game report a difference at the edit's frame).
+- Fix 1 (after check 1 of the GUI work, which played a copy with `Overclock` on in the Game View: the game's start
+  does not look at it, and the run went to GameOver with the ball differing from frame 122): the App runs the copy
+  check off the UI thread before a game handle's first game and before a run to the end, and refuses a copy as
+  `btstudio retail play` does (`gui/copy_gate.hpp`: a required item missing or `bad`; another hash only warns in the
+  CLI and is not refused). Install is offered only where the install would be taken (the BML+ release of the mod, no
+  conflicting mod); a refusal of the check has "Check again"; a failed install is said in the view. No core change.
+
+S9 as built (`gui/setup.cpp`, `gui/setup.hpp`, `gui/windows/settings.cpp`, `tests/test_setup.cpp`; docs/gui.md
+"Setting up the original game"; the code wins):
+- The wizard's page is "Original game", after the 2002 page and before Check, on every platform: outside Windows it is
+  one line saying that playing in the original game needs Windows (the design had a Windows-only page). It has the
+  copy field (prefilled from `retail.copy`, saved at Finish), a mod file field (saved only when chosen), the copy check
+  item by item and Install / Remove, each with its plan in a dialog first. It has no test start: the page of 8.2 has
+  none, and the start to the main menu is `btstudio check --probe` (built in S3).
+- The Settings panel is a third tab, "Original game": the copy and the mod (the settings), the same check and buttons,
+  and "Play in the original game" (S7's path: the Game View's source, then the Game View to the front). Not built
+  there: the badges row of the mockup (the item lines say the same), the Verify button and the "Last verify" table
+  (no verify in the GUI before S8b), and the "retail ignores" line on quirks.
+- The removal has no core plan call; the GUI words its plan from the copy check, as the CLI does (S3). The install
+  plan is the core's text, word for word.
+- The GUI makes no game copy. It says in the user's terms how to make one (copy the game folder, BallancePlayer and
+  the BML+ release the mod is made for, the 2002 `physics_RT.dll` in `BuildingBlocks`, a windowed 4:3 `Player.ini` with the
+  intro skipped, then Install), each step one the copy check looks for; it names no document (S9 first pointed to
+  docs/retail.md "Development copies", which no package ships and which describes a repository script; check 0 of
+  the GUI work found that, and fix 0 replaced it).
+- Fix 0 (after check 0): Install is greyed out, with a line saying why, where the core's install would refuse (no
+  BML+, not the mod's release, a conflicting mod); Install and Remove wait while a game of the Studio runs, starts or
+  closes (`App::game_running`), and no game opens or gets a target while any install or removal runs
+  (`App::copy_job`), since the core refuses only once `Player.exe` runs. The Game View's install dialog reads the copy
+  and the mod once, for the plan and the install.
+- `btstudio check`'s retail entry was already complete (S3); the CLI is unchanged.
+- One App member is new: `App::game_copy` (the Settings tab's `setup::GameCopy`); `App::setup_busy` also waits for it.
+
+S8b as built (`gui/app.cpp/.hpp`, `gui/windows/records.cpp`, `compare.cpp`, `timeline.cpp`; docs/gui.md "The original
+game's trace beside the headless one"; the code wins):
+- The second trace identity is `TraceRef` (record + whether it is the original game's). The game's trace is kept by
+  the App as a copy (`App::game_run`), not as the handle's: the handle's trace goes with the handle, which closes on a
+  record or source switch, and one game runs at a time. The copy needs a core call that keeps the run's end (finish
+  frame, SR, TraceHash), which `bts_retail_verify_traces` compares and `bts_trace_create` cannot carry: S8b adds
+  `bts_trace_copy` (`btstudio.h`, `api.cpp`; test "retail: a copy of the game's trace keeps its run end after the
+  handle closes and verifies as the trace"). It is an addition to the API, not a fix of a fault.
+- The game's trace comes from "Play to the end in the original game" (Records' context menu; a batch handle of the
+  App's own, `BTS_RETAIL_TO_END`, no pictures, hidden) or from the Game View's paced game once its run ended at
+  LevelFinish or GameOver. A paced run whose input ran out has no run end and is not taken. One game at a time: the
+  run to the end closes the Game View's game, which waits ("Waiting: the original game plays … to the end", a line
+  added to `gui/windows/game_view.cpp`, outside the step's file list) and starts again afterwards.
+- Not saved in the project (this design does not ask for it); kept across a backend switch and an engine restart;
+  dropped with the record, another project and exit. Stale, and not verified, once the record's version moves.
+- "Verify against headless" is not a menu item or a button: the verify runs by itself whenever the game's trace is not
+  stale and the record's headless trace of the same version is complete, cached until either changes, and is shown in
+  Records ("Game vs headless", a click moves the playhead to the first ball difference), in Compare (a "Verify:" line
+  when the pair is a record's two traces) and in the Timeline (a "game ≠ headless" tag in the event lane). Equal means
+  what `retail play --verify` means: the ball, LevelFinish and the SR.
+- 8.3's divergence places: the Game View badge `≠ HEADLESS` is not built (`headless_difference` is still not filled);
+  the Records flag is the "Game vs headless" column; the Timeline marker reads "game ≠ headless"; Compare puts the
+  game's run against the headless run (the delta curve and splits of `bts_compare`). The hints of 8.3 (prop balls
+  touching, the record's quirks, a known second outcome) are not built. The known differences that are not faults are
+  said in the verify's tooltip and in Compare's tooltips for a game side, from docs/retail.md; a first secondary
+  difference in `points` is said as the known one-frame-late point.
+- The Settings panel's "Last verify" table and Verify button (S9's open item) are not built; the verify lives in
+  Records and Compare.
+- Tests: the GUI's reading of the verify is `gui/verify.hpp` (no ImGui), checked by the new `tests/test_game_trace.cpp`
+  (one line in `tests/CMakeLists.txt`), which also checks `bts_trace_copy` on any platform; the fake player gained
+  `headless_height`, `nudge_at` and `point_late_at`.
 
 ### 8.3 When retail and headless differ
 

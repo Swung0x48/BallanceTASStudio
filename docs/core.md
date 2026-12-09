@@ -38,7 +38,7 @@ threading and ownership rules, the scheduler's behaviour and the file formats. T
   `bts_view_*`) came without a bump; the first release fixes the API, and from then on a change that breaks a caller
   raises it. A struct that grows keeps working through `struct_size`.
 - **Handles**: `bts_project`, `bts_session`, `bts_trace`, `bts_level`, `bts_comparison`, `bts_view`. Projects, sessions, standalone
-  traces (`bts_trace_create`), parsed levels (`bts_level_parse`) and comparisons are freed by their `_close` / `_free`
+  traces (`bts_trace_create`, `bts_trace_copy`), parsed levels (`bts_level_parse`) and comparisons are freed by their `_close` / `_free`
   call. A session's traces and levels belong to the session.
 - **Records** have an integer id (`bts_record_id`, stable for the life of the project object) and a unique name (the
   `id` string of the project file).
@@ -168,6 +168,12 @@ reads in the host's order.
 - Events are kept in two lists: current events, and stale ones at frames past `valid_frames`.
   `bts_trace_event` lists both sorted by frame and flags the stale ones.
 - Derived channels are computed over the whole trace on first use and cached until the trace changes.
+- `bts_trace_copy` makes a standalone copy of any trace: its records, events and run end (state, version,
+  `finish_frame`, `sr_ms`, `trace_hash`, end reason, error, engine build), without level data (the copy may outlive the
+  session whose levels the source points at). It keeps a trace beyond its owner: the GUI keeps the original game's
+  trace this way after the game's handle has closed (docs/gui.md, "The original game's trace beside the headless one").
+  `bts_trace_create` cannot stand in for it: it takes records and events but no run end, and
+  `bts_retail_verify_traces` compares the final SR and the TraceHash.
 
 ## Derived channels (design 12.1)
 
@@ -658,6 +664,7 @@ LOADED, `last_fast_forward_fps` the frames over the mod's `ms_run`. `bts_retail_
 ENDED or FAILED. `bts_retail_trace` is the run's trace (owned by the handle; `engine_build`, `finish_frame`, `sr_ms`,
 `trace_hash` and `end_reason` from DONE). `bts_retail_get_result` merges DONE and RESULT; it is `BTS_E_NOT_READY`
 until the run ended. (The design called it `bts_retail_result`, which is the wire struct's name in `bts_retail.h`.)
+The trace goes with the handle (another record, a new batch run, close); `bts_trace_copy` keeps it.
 Its `hs` is -1 unless the level was finished: the mod's sum adds the level bonus, which the game awards only at a
 level's end, and the references' `meta.json` `hs` is null after a GameOver; the parts are given either way.
 
@@ -722,9 +729,14 @@ is the model; `docs/retail-design.md` 7):
   record is in the trace and, with pictures, its picture is there. A game that is due (a new one after an edit or a
   target behind the game, or the one that draws the last frame) is not an end: `bts_retail_wait` keeps waiting while
   `bts_retail_poll` says LAUNCHING, also while the old game still exits (retail-fix-b1; it returned there before).
-- **The trace** stays the handle's across the new games of one record.
+- **The trace** stays the handle's across the new games of one record. After an edit behind the running game, the
+  records and events it still sends for frames from the edit on (the target's picture comes straight from the view
+  block and can arrive before its last records) are the old version's and are not taken; the new game plays them (S7
+  fix; before, they were taken and marked valid, and the new game reported a difference at the edit's frame).
 - **Result.** `bts_retail_get_result` is ready once a game of the record ended (DONE); a paced run that stops at its
-  last frame without LevelFinish or GameOver has none. `frames_per_second` is the frames over the mod's `ms_run`,
+  last frame without LevelFinish or GameOver has none. An edit of frames the ended (or still running) game played
+  takes the result away (`BTS_E_NOT_READY`) until the new game for it has ended: that run's result is the earlier
+  version's (S7 fix; before, the ended run's result was given again until the new game started). `frames_per_second` is the frames over the mod's `ms_run`,
   which includes the waits.
 - `BTS_RETAIL_DRAW_ALL` (tests and diagnosis) makes the mod draw and read back every frame of a paced run with
   pictures (its option `draw_every=1` in `BTS_RETAIL_OPTIONS`).
