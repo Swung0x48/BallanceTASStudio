@@ -336,9 +336,10 @@ bool savestate_rows(App& app) {
     const double kDefaultInterval = 2.0, kMinInterval = 0.5, kMaxInterval = 600;
     const int kDefaultBudget = 1024, kMinBudget = 64, kMaxBudget = 1 << 20;
     const std::string value = user_setting("savestates");
+    const bool by_default = value.empty() || value == "on";  // unset or "on": on, every kDefaultInterval seconds
     char* end = nullptr;
-    double secs = std::strtod(value.c_str(), &end);
-    const bool on = !value.empty() && end && *end == 0 && secs > 0 && secs < 1e9;
+    double secs = by_default ? kDefaultInterval : std::strtod(value.c_str(), &end);
+    const bool on = by_default || (end && *end == 0 && secs > 0 && secs < 1e9);
     if (on) interval = secs;
     auto seconds_text = [](double s) {
         char buf[32];
@@ -349,9 +350,9 @@ bool savestate_rows(App& app) {
     bool restart = false;
 
     const char* switch_tip = tr("After an edit the simulation continues from a stored moment of the game near the edit "
-                                "instead of replaying the record from its start. Uses memory. Off by default. The 2002 DLL "
+                                "instead of replaying the record from its start. Uses memory. On by default. The 2002 DLL "
                                 "backend does not keep savestates.",
-                                "修改输入后，从修改处附近保存的时刻继续模拟，不必从头重放整个记录。会占用内存。默认关闭。"
+                                "修改输入后，从修改处附近保存的时刻继续模拟，不必从头重放整个记录。会占用内存。默认开启。"
                                 "2002 DLL 后端不保存即时存档。");
     row_label(tr("Savestates", "即时存档"));
     long_tip(switch_tip);

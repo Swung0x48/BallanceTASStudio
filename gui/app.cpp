@@ -162,10 +162,12 @@ std::string state_size(uint64_t bytes) {
     return buf;
 }
 
-// The setting "savestates": seconds of game time, or "off" (the core's rule: a positive number is on).
+// The setting "savestates": seconds of game time, or "off" (the core's rule: a positive number is on; unset and
+// "on" are on).
 bool savestates_setting_on() {
     const char* v = nullptr;
-    if (bts_settings_get("savestates", &v) != BTS_OK || !v) return false;
+    if (bts_settings_get("savestates", &v) != BTS_OK) return false;
+    if (!v || !*v || !std::strcmp(v, "on")) return true;
     char* end = nullptr;
     double s = std::strtod(v, &end);
     return *v && end && *end == 0 && s > 0 && s < 1e9;

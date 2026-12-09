@@ -592,11 +592,12 @@ yyjson_mut_val* quirks_json(Context& ctx, Out& out, bts_record_id id) {
 }
 
 // The game time between savestates the session asks for in ms: --savestates, else the user setting savestates
-// (seconds, or off); -1 when off.
+// (seconds, or off; unset or on: 2 s); -1 when off.
 int64_t savestate_interval(Context& ctx) {
     if (ctx.savestate_ms != 0) return ctx.savestate_ms > 0 ? ctx.savestate_ms : -1;
     const char* v = nullptr;
-    if (bts_settings_get("savestates", &v) != BTS_OK || !v || !*v) return -1;
+    if (bts_settings_get("savestates", &v) != BTS_OK) return -1;
+    if (!v || !*v || !std::strcmp(v, "on")) return 2000;
     char* end = nullptr;
     double x = std::strtod(v, &end);
     return *end == 0 && std::isfinite(x) && x > 0 ? std::max<int64_t>(1, std::llround(x * 1000)) : -1;
@@ -2536,7 +2537,7 @@ const char* help_text() {
 Ranges A:B are frames A to B-1. Global options: --json, --engine EXE, --game-root DIR,
 --backend x87soft|phys2002, --timeout SECONDS, --config-dir DIR,
 --savestates off|on|SECONDS (on = a state every 2 s of game time; default: the setting savestates,
-else off): after an edit the run continues from the newest savestate at or before it instead of
+else on): after an edit the run continues from the newest savestate at or before it instead of
 from frame 0, and wait, status and sim say which it did and why,
 --savestate-budget MB (all savestates of the session together; default: the setting
 savestate_budget_mb, else 1024).

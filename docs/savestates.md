@@ -2,8 +2,8 @@
 
 Status: design of 2026-12-08, built through step S6 (2026-12-09): the engine side in batch mode and over the
 protocol, the core, the CLI, the GUI and the Game View, gated on the engines `bts-x64soft-ba5ba279-41699a95`,
-`bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b` (section "Built"). Savestates are off by default;
-switching the default on is a separate decision (step S7). Where the first version of this design and the code
+`bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b` (section "Built"). Savestates are on by default
+(a state every 2 s of game time; step S7). Where the first version of this design and the code
 disagreed, the text below follows the code. It replaces
 the plan in `docs/design.md` 8.5 and 10.3, whose premise ("the x87-soft tree already captures and restores the whole
 world") does not describe the code: BallanceMMO's savestate captures the physics fully and the scripts only for its
@@ -31,7 +31,7 @@ engine** is the engine process that holds a record's states.
 | Fail closed | A restore is (1) checked without touching the world, (2) applied, (3) verified by capturing again and comparing with the stored state. A refusal at (1) changes no world state; a failure at (2) or (3) makes the engine unusable. In both cases the core retires the engine and replays from frame 0 | Salvage after a failed physics restore runs on but is not exact (`physics_savestate_restore.cpp`, salvage); the spike saw crashes and heap corruption at (2). |
 | Interval | One state per 2 s of game time (264, 480 or 528 frames at 132, 240, 264 fps); none before the level is built | The maintainer's default; section 5.6 for the first state. |
 | Budget | Per engine 256 MB of states by default, lowered by the core so that all engines together stay under the session budget (7); over the budget the state whose removal leaves the smallest gap goes first. The numbers are fixed after S1 measures a complete state | 0.66-0.79 MB per state measured for the spike's subset; the complete state is larger (7). |
-| Default | Off, behind a switch (the user setting `savestates`, the CLI's `--savestates`, Settings in the GUI). The full gate (13) passed on the engines that ship (section "Built"); the default switch is its own commit, decided by the maintainer | The maintainer's rule (design 8.5). With savestates off the core sends no savestate message and every behaviour is as before. |
+| Default | On (a state every 2 s of game time), behind a switch (the user setting `savestates`, the CLI's `--savestates`, Settings in the GUI) that turns them off | The maintainer's rule (design 8.5): off until the full gate (13) passed on the engines that ship (section "Built"), then on in its own commit (step S7). With savestates off the core sends no savestate message and every behaviour is as before. |
 | Flavours | x64soft and render get savestates; the Game View uses them for seeks (the picture gate G6 passed in step S2). x86p2002 has none: it does not advertise them and answers a restore with a refusal, and a refused restore forward stays refused (the caller plays forward or replays) | The 2002 DLL's state is not reachable. |
 | Protocol | No change of `BTS_PROTO_VERSION`. The savestate messages live in a new header `proto/bts_savestate.h` (the maintainer's answer to question 1), versioned on its own like `bts_retail.h` and the view block, and are used only with an engine that advertises them in HELLO | The retail mod checks the protocol version in the shared block and in HELLO (`mod/src/channel.cpp`, `mod/src/player.cpp`) and its build id hashes `proto/bts_proto.h` (`mod/build/build_mod.py`); a bump or an edit of that file would force the mod's rebuild and re-gate in the middle of the retail work. |
 | One engine change | One host and header change, one rebuild of all three flavours, one re-gate | Every engine build id hashes the patches, `engine/host/*` and the proto headers the host compiles (`engine/build/build_engine.py`, `host_files`); doing it twice re-gates twice. |
@@ -827,7 +827,7 @@ restores, not the re-check. The details are in `docs/core.md` ("Savestates in th
 ## 11. The Game View
 
 The render engine keeps states like a compute engine; the Game View uses them for seeks back and far seeks forward (the
-picture gate G6 passed in step S2). With savestates off (the default) the view sends no CONFIG and seeks back by replay
+picture gate G6 passed in step S2). With savestates off the view sends no CONFIG and seeks back by replay
 as before. The view reads the settings `savestates`, `savestate_budget_mb`, `savestate_homes` and `pool_size` when it
 opens (`bts_view_open`) and gives its render engine one engine's share of the budget, as a session does (7); the GUI
 reopens the Game View when one of these settings changes. In `core/src/view.cpp`:
@@ -901,8 +901,8 @@ reopens the Game View when one of these settings changes. In `core/src/view.cpp`
   = s, code = restore µs), `BTS_NOTICE_RESTORE_REFUSED` (first = the frame asked for, code = `bts_restore_failure`:
   refused 1, lost 2, no answer 3; text = the reason; a replay from 0 follows). A savestate fault is
   `BTS_NOTICE_DETERMINISM` with code 1. RUN_STARTED's `first` is documented as the start frame.
-- **Settings** (`core/src/settings.cpp`, flat keys): `savestates` (seconds of game time between states, or `off`, the
-  default; a value that is not a positive number is off), `savestate_budget_mb` (default 1024, the session's state
+- **Settings** (`core/src/settings.cpp`, flat keys): `savestates` (seconds of game time between states, or `off`;
+  unset, empty and `on` are 2; any other value that is not a positive number is off), `savestate_budget_mb` (default 1024, the session's state
   budget), `savestate_homes` (default 2).
 - **CLI** (`cli/commands.cpp`, `docs/cli.md`): global `--savestates off|on|SECONDS` (on = 2 s; 0.001 to 3600) and
   `--savestate-budget MB` (1 to 1048576); the run summary gains `run_start` (where the record's last run started and,
@@ -1041,11 +1041,11 @@ them is not proven by the gate; G1's per-state report names what each window con
 ## 14. Steps
 
 No package and no gated engine build between S1 and S3: S1 and S2 commits change the tree's engine id without a gate.
-Built (section "Built"): S1 to S6, and S7's documents; S1's gate also ran on SR11_2_00_382_132. S3a's one rebuild gave
+Built (section "Built"): S1 to S7; S1's gate also ran on SR11_2_00_382_132. S3a's one rebuild gave
 the engines `bts-x64soft-ba5ba279-41699a95`, `bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b`,
 gated as the product's engines (`docs/engine.md` 5.1). S3b to S6 were built side by side in separate tree copies,
-plus a sixth track for the Timeline's savestate bar, and merged without a conflict. The default switch of S7 is not
-part of that work: it is its own commit.
+plus a sixth track for the Timeline's savestate bar, and merged without a conflict. The default switch of S7 came in its
+own commit after that work.
 
 | Step | Deliverable | Files owned | Gate | Needs |
 |---|---|---|---|---|
@@ -1056,7 +1056,7 @@ part of that work: it is its own commit.
 | S4 (built) | Core: home engines, restore, fallback, checks, pool, API, settings | `core/src/engine.*`, `core/src/session.*`, `core/src/api.cpp`, `core/include/btstudio/btstudio.h`, `core/src/settings.*`, `tests/test_session.cpp` | offline tests against the fake engine (edit at k with a state, without one, REFUSED, LOST, a timeout, death while idle, capacity exceeded, debounced edits, user cancel keeps the home); a CLI script on 8 records: edits at seeded frames, results equal to replays from 0 | S3b; after the retail job's S2 (same core files) |
 | S5 (built) | CLI and GUI surface | `cli/commands.cpp`, `cli/main.cpp`, `tests/test_cli.cpp`, `docs/cli.md` (with S7); `gui/app.cpp`, `gui/shell.cpp`, `gui/windows/settings.cpp` | `tests/test_cli.cpp`; GUI screenshot runs | S4; CLI after the retail job's `cli/commands.cpp` steps in flight; GUI after the GUI repair |
 | S6 (built) | Game View seek back | `core/src/view.*`, `tests/test_view.cpp` | the view checks of `docs/engine.md` 11.4 plus seeks back measured and checked against the straight pictures | S3a, S4 |
-| S7 (documents built; the default switch is its own commit) | Docs and the default switch | `docs/savestates.md` (this), `docs/design.md` 8.5, 10.3, 10.4, 19; `docs/engine.md` (new section), `docs/core.md`, `docs/cli.md`, `docs/gui.md` | the full gate's results recorded; the default flips in its own commit | S1-S6 |
+| S7 (built) | Docs and the default switch | `docs/savestates.md` (this), `docs/design.md` 8.5, 10.3, 10.4, 19; `docs/engine.md` (new section), `docs/core.md`, `docs/cli.md`, `docs/gui.md` | the full gate's results recorded; the default flips in its own commit | S1-S6 |
 
 Parallel work: S1 splits into the CK half (`studio_ck_state.*`, patch 0009's friend hunks and accessor hunks), the
 physics and host half (`studio_savestate.*`, `studio_rand.*`, the CMake hunk) and the gate script, joined in
@@ -1102,7 +1102,7 @@ others are marked with what the work did (**As built**), which is not a decision
 2. **`rand()` on Linux and macOS.** The redirect reproduces MSVC's generator everywhere, which changes the decoration
    randomness of the non-Windows engines (the ball does not use it, `docs/engine.md` 2.1). Recommendation and default:
    the same generator on every platform. **As built**: the same generator on every platform (the rand self-test
-   passed on x64, x86 and Linux in step S2, and on the x64 and x86 engines that ship); savestates are off by
+   passed on x64, x86 and Linux in step S2, and on the x64 and x86 engines that ship); savestates are on by
    default everywhere.
 3. **Budgets and interval.** Defaults: 2 s, 1 GB of states per session (about 93 MB per engine at pool 8 with 2 idle homes), 2 idle home
    engines. Recommendation: keep, and revisit after S1's size measurement. **Answer**: keep (2 s, 1 GB, 2 idle home
@@ -1123,7 +1123,7 @@ others are marked with what the work did (**As built**), which is not a decision
 8. **Platforms.** Turn savestates on per platform only after that platform's own G1 run. Recommendation and default:
    yes; Windows first. **As built**: the engines that ship are gated on Windows; on Linux the x64soft engine's
    savestate gates ran on six records and the product's edits on two (section "Built");
-   savestates are off by default on every platform and no switch is per platform.
+   savestates are on by default on every platform and no switch is per platform.
 9. **Refusals the gate finds.** When G1 shows a class of object destroyed inside windows other than array cells and
    the shadow material, handle it (for example a chunk kept at destruction time) or accept the refusal and its replay
    from 0. Recommendation: decide on G1's counts. Counts (step S2, section "Built"): on the 37 references no restore
@@ -1493,10 +1493,10 @@ After an edit behind the playhead the core continues the record from the newest 
 instead of replaying it from frame 0, and the Game View seeks back by restoring its render engine. Built: the
 protocol (`proto/bts_savestate.h`, section 9) in the engine and the core, the session's home engines, restores and
 checks (10), the Game View's restores (11), the CLI and GUI surface with the Timeline's savestate bar (12), and the
-scripts `scripts/gate_edits.py` and `scripts/check_restore_reasons.py`. Savestates are off by default: with them off
-the core sends no savestate message and every behaviour and every earlier test is as before. The work ran in six
-tracks on copies of one tree (the engine, the core, the CLI, the GUI, the Game View, the Timeline's bar), merged
-without a conflict (every merge a clean three-way merge), then built and gated as one.
+scripts `scripts/gate_edits.py` and `scripts/check_restore_reasons.py`. Savestates were off by default in this step
+(on since step S7): with them off the core sends no savestate message and every behaviour and every earlier test is
+as before. The work ran in six tracks on copies of one tree (the engine, the core, the CLI, the GUI, the Game View,
+the Timeline's bar), merged without a conflict (every merge a clean three-way merge), then built and gated as one.
 
 **Engines** (2026-12-09, one rebuild of the three flavours from the merged tree): `bts-x64soft-ba5ba279-41699a95`,
 `bts-render-ba5ba279-a2aef565`, `bts-x86p2002-ba5ba279-c4f70c2b`. The patches did not change; every id moved because
@@ -1766,6 +1766,17 @@ SR03_1_36_884_264, HS04_6925_2_27_295, SR06_1_29_838_264, SR08_1_59_626_264, SR0
 SR11_2_00_382_132 and HS12_9670_4_24_849: PASS 10/10, 30 of 30 edits equal to their replay from frame 0, each continued
 from a savestate and each passing the check from frame 0. Not run: Linux, the engine gates (no engine file changed), the
 GUI with the real engines.
+
+### Step S7: savestates on by default
+
+The user setting `savestates` reads as a state every 2 s of game time when it is not set (`core/src/settings.cpp`);
+the GUI's Settings switch and run status and the CLI's `--savestates` default follow the same rule (`gui/app.cpp`,
+`gui/windows/settings.cpp`, `cli/commands.cpp`); `off` (the switch, `btstudio settings savestates off`,
+`--savestates off`) turns them off, and with them off every behaviour is as before. The setting's values `on` and
+empty read as the default too, in all four readers. Tests that assumed the old default set it now: the cases of
+`tests/test_session.cpp` run with savestates off, and the default cases of `tests/test_savestate.cpp` and
+`tests/test_cli.cpp` check that no setting, `on` and an empty value mean on and the setting `off` means off.
+Nothing of the engines changed; their gates are those of the step above.
 
 ## Review points not taken
 

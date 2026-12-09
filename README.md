@@ -41,9 +41,9 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
   playhead (source "Original game"); Settings and the set-up wizard check a game copy item by item and install
   the mod; a record played to the end in the game keeps the game's trace, and Records, Compare and the Timeline
   show whether it equals the headless one ([docs/gui.md](docs/gui.md)).
-- **Savestates** (off by default; Settings or `--savestates`): after an edit the simulation continues from a stored
-  moment of the game near the edit instead of replaying the record from frame 0, and the Game View seeks back the
-  same way ([docs/savestates.md](docs/savestates.md)).
+- **Savestates** (on by default, a state every 2 s of game time; Settings or `--savestates`): after an edit the
+  simulation continues from a stored moment of the game near the edit instead of replaying the record from frame 0,
+  and the Game View seeks back the same way ([docs/savestates.md](docs/savestates.md)).
 - **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux.
   The render engine was tried on Linux only in WSL2 (WSLg, X11, a CPU renderer): the Game View picture works there.
   macOS is untested.

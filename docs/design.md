@@ -18,7 +18,7 @@ shown inside the Studio.
 | Simulation rate | The rate is the TAS frame rate: the delta written into each `.tas` frame, given as a multiple of the 132 Hz physics tick (66 = 0.5x, 132 = 1x, 264 = 2x, 396 = 3x, 528 = 4x). It changes the trajectory. Playback speed (how fast the result is shown) is a separate setting and never changes the result. |
 | Physics backends | x87-soft source physics on every platform. The original 2002 `physics_RT.dll` only on Windows, in an x86 engine process. |
 | Engine placement | The core library runs engines as child processes (one level run per process, about 460 MB each); it never links an engine in. |
-| Timeline performance | Scrubbing reads a per-frame cache and never re-simulates. An edit re-simulates from the edit point, cancelling the run it replaces, and results stream in as they are computed. A run replays from frame 0, or with savestates on continues from the newest savestate at or before the edit (docs/savestates.md; off by default). |
+| Timeline performance | Scrubbing reads a per-frame cache and never re-simulates. An edit re-simulates from the edit point, cancelling the run it replaces, and results stream in as they are computed. A run replays from frame 0, or with savestates on continues from the newest savestate at or before the edit (docs/savestates.md; on by default). |
 | Engine source | BallanceMMO as a git submodule pinned to an x87-soft commit. This repository holds only patches and build scripts, applied to a copy. |
 | Retail mod | A new BML+ mod in this repository, written for the latest BML+. |
 | GUI | Cross-platform (Windows, macOS, Linux): SDL3, OpenGL 3, Dear ImGui (docking branch), ImPlot. |
@@ -370,7 +370,7 @@ The 2002 backend has no savestates. It always replays from frame 0.
 Built differently: the premise above does not describe BallanceMMO's code (its savestate captures the physics fully and
 the scripts only for its own short rollback). `docs/savestates.md` replaces this plan: the design, its gates and what
 was built. Savestates are in the engine, the core, the CLI, the GUI and the Game View, gated on the product's engines,
-and off by default (the user setting `savestates`).
+and on by default (the user setting `savestates`, a state every 2 s of game time).
 
 ### 8.6 Determinism and verification
 
@@ -762,7 +762,7 @@ undoable edit. This document only points there.
 | Timeline, Frame Inspector, Map, Dashboard, Compare, Records, Settings, Log | built (Timeline's snap is one toggle; some Compare and Map details listed there) | gui.md; gui.md "Not done yet" |
 | Game View | built: the render engine's exact picture at the playhead, posed previews while it replays, 4:3, checked against the trace; no retail source | gui.md; core.md "Game view" |
 | Compare: align by game time, reference lines imported from a file | not built | gui.md "Not done yet" |
-| Savestates (8.5) | built, off by default: after an edit a run continues from the newest savestate at or before it, and the Game View seeks back by restoring; gated on the product's engines | savestates.md; core.md "Scheduler", "Game view"; cli.md; gui.md "Savestates" |
+| Savestates (8.5) | built, on by default: after an edit a run continues from the newest savestate at or before it, and the Game View seeks back by restoring; gated on the product's engines | savestates.md; core.md "Scheduler", "Game view"; cli.md; gui.md "Savestates" |
 | Posed and exact frames, render-build gate in the product (10) | partial: exact frames and posed previews are built (ball and camera only: moving bodies are not in the trace, so a preview's bodies are another frame's); a seek back replays from the load, or with savestates on restores the render engine; the product check is the view's comparison of the render run with the session's trace | design 10.4; engine.md 11 |
 | Retail playback and BTStudioIO (11) | phase 3, not started (`btstudio retail` is a stub) | cli.md |
 | CLI `info`, `sim`, `trace`, `events`, `edit`, `compare`, `map`, `project`, `channels`, `quirks`, `settings`, `check`, `repl` | built; `render` and `retail` print "not available yet" | cli.md |

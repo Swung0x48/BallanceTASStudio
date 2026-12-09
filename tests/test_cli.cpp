@@ -439,15 +439,22 @@ TEST_CASE("savestates: wait, status and states say how a run started; verify re-
     CHECK(r.at(11).str("/result/run_start/reason") == "no_state");
 }
 
-TEST_CASE("savestates: off by default; the options and the setting switch them on; bad values are usage errors") {
+TEST_CASE("savestates: on by default; the setting off, the options and the setting switch them; bad values are usage errors") {
     std::string a = make_tas("cli_ss_off", 132, BTS_KEY_UP);
-    // Off (no option, no setting): the run summary is as before, and verify has nothing to check against.
+    // No option, no setting: on.
+    CHECK(one({"sim", a, "--level", "1"}, 0).str("/result/run_start/reason") == "first_run");
+    // Off (the setting off, no option): the run summary is as before, and verify has nothing to check against.
+    REQUIRE(cli({"settings", "savestates", "off"}).exit == 0);
     Doc plain = one({"sim", a, "--level", "1"}, 0);
     CHECK(plain["/result/run_start"] == nullptr);
     CHECK(plain["/result/savestates"] == nullptr);
     Doc no = one({"verify", a, "--level", "1"}, 1);
     CHECK(no.str("/error/code") == "BTS_E_UNSUPPORTED");
     CHECK(no.str("/error/message").find("--savestates on") != std::string::npos);
+    // The setting on: as no setting.
+    REQUIRE(cli({"settings", "savestates", "on"}).exit == 0);
+    CHECK(one({"sim", a, "--level", "1"}, 0).str("/result/run_start/reason") == "first_run");
+    REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
 
     Doc on = one({"sim", a, "--level", "1", "--savestates", "on"}, 0);
     CHECK(on.str("/result/run_start/reason") == "first_run");

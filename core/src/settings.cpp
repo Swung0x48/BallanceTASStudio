@@ -13,7 +13,7 @@ const char* const kKeys[] = {"game_root.x87soft", "game_root.phys2002", "engine.
                              "scratch_dir",       "language",
                              "engine.render",     "view.size",   // the Game View's render engine and picture size
                              "retail.copy",       "retail.mod",  // the game copy for retail runs; the mod ("" = bundled)
-                             // Savestates: seconds of game time between states or "off" (the default); the states of a
+                             // Savestates: seconds of game time between states (default 2) or "off"; the states of a
                              // session's engines together in MB (default 1024); idle home engines kept (default 2).
                              "savestates",        "savestate_budget_mb", "savestate_homes"};
 
@@ -111,14 +111,17 @@ void load_user_settings(const fs::path& config_dir) { instance().load(config_dir
 
 SavestateSettings savestate_settings(const UserSettings& s) {
     SavestateSettings out;
-    // A value that does not read as a positive number is the default: off, 1024 MB, 2 homes.
+    // Unset: a state every 2 s, 1024 MB, 2 homes. savestates: an empty value or "on" is the default too, and any
+    // other value that does not read as a positive number is off.
     auto number = [](const std::string& text, double& v) {
         char* end = nullptr;
         v = std::strtod(text.c_str(), &end);
         return !text.empty() && end && *end == 0 && v > 0 && v < 1e9;
     };
     double v;
-    if (number(s.get("savestates", "off"), v)) out.interval_ms = static_cast<uint32_t>(std::max(1.0, v * 1000 + 0.5));
+    std::string every = s.get("savestates");
+    if (every.empty() || every == "on") every = "2";
+    if (number(every, v)) out.interval_ms = static_cast<uint32_t>(std::max(1.0, v * 1000 + 0.5));
     if (number(s.get("savestate_budget_mb"), v)) out.budget_mb = static_cast<uint64_t>(v);
     if (std::string h = s.get("savestate_homes"); h == "0") out.homes = 0;
     else if (number(h, v)) out.homes = static_cast<int>(std::min(v, 64.0));

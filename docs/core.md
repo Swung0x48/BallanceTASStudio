@@ -186,7 +186,7 @@ reads in the host's order.
 - **End of a run**: INPUT, FINISH, GAMEOVER or END_FRAME for the current version gives `COMPLETE`, and stale frames
   past the end are dropped. An ERROR gives `FAILED`; the partial trace is kept and the run is not retried
   automatically. A CANCELLED run that had played every frame (a released live run) counts as `COMPLETE`.
-- **Savestates** (docs/savestates.md 7, 10; off by default, settings below). A session with savestates on configures
+- **Savestates** (docs/savestates.md 7, 10; on by default, settings below). A session with savestates on configures
   every engine it starts for a record (`savestate_interval_ms`, else the setting `savestates`), with a budget of
   `min(256 MB, session budget / (pool + 1 + homes))` per engine. The 2002-physics backend and an engine without the
   capability get no savestate message. With savestates off the core sends no savestate message at all.
@@ -372,8 +372,8 @@ never flipped).
   or `$XDG_CONFIG_HOME` (or `~/.config`)`/BallanceTASStudio`, or the directory given to `bts_init`. It is a flat JSON
   object of strings. Keys: `game_root.<backend>`, `engine.<backend>`, `pool_size`, `scratch_dir`,
   `language`, `engine.render` and `view.size` (the game view's render engine and the GUI's picture size),
-  `key.<action>`, and the savestate keys `savestates` (seconds of game time between states, or `off`, the default; a
-  value that is not a positive number is off), `savestate_budget_mb` (the states of a session's engines together,
+  `key.<action>`, and the savestate keys `savestates` (seconds of game time between states, or `off`; unset, empty
+  and `on` are 2; any other value that is not a positive number is off), `savestate_budget_mb` (the states of a session's engines together,
   default 1024) and `savestate_homes` (idle home engines kept, default 2). `bts_session_options.savestate_interval_ms`
   (milliseconds; -1 off) and `savestate_budget_mb` override the first two; 0 means the setting. A file that does not
   parse is never written over: every settings call fails with
@@ -485,7 +485,7 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   change retries, playback included (a retry can fail again only after another 60 s). The failed engine is retired,
   not turned into the poser.
   `last_seek_ms` is the wall time from the last target change to its exact picture.
-- **Savestates** (docs/savestates.md 11; off by default). `bts_view_open` reads the settings `savestates`,
+- **Savestates** (docs/savestates.md 11; on by default). `bts_view_open` reads the settings `savestates`,
   `savestate_budget_mb`, `savestate_homes` and `pool_size`: with savestates on, every render engine it starts is
   configured with that interval and one engine's share of the budget, `min(256 MB, budget / (pool + 1 + homes))`, as a
   session's engines are. A changed setting takes effect at the next `bts_view_open` (the GUI reopens the Game View when
@@ -893,6 +893,5 @@ variables; see the file).
 - Retail playback (§11): the comparison with the headless session in `bts_retail_poll` (`headless_difference`), and a
   spare game on a second copy. Retail has no savestates, so a seek back replays from the level's start, as the game
   view does without them (§8.5).
-- Savestates (docs/savestates.md): off by default; the default switch is a separate decision.
 - Reference lines from Ballrain benchmarks or Ballistics route files: `bts_trace_create` can carry a line, but no
   importer exists.

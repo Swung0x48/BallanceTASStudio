@@ -31,6 +31,7 @@ struct Harness {
         o.pool_size = 2;
         o.stall_timeout_ms = stall_ms;
         o.load_timeout_ms = 20000;
+        o.savestate_interval_ms = -1;  // these cases are about runs from frame 0 (test_savestate.cpp has the others)
         REQUIRE_OK(bts_session_open(p, &o, &s));
     }
     ~Harness() {

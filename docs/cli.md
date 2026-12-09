@@ -41,7 +41,7 @@ btstudio help
   - `--config-dir DIR` sets the directory of the user settings file (command line only, not on a REPL line);
   - `--savestates off|on|SECONDS` keeps savestates while a record plays: the whole world every SECONDS of game time
     (`on` = 2 s; 0.001 to 3600). After an edit behind the playhead the run continues from the newest savestate at or
-    before the edit instead of from frame 0 (docs/savestates.md). Default: the user setting `savestates`, else off.
+    before the edit instead of from frame 0 (docs/savestates.md). Default: the user setting `savestates`, else on (2 s).
     Only the x87soft backend keeps savestates; `phys2002` always plays from frame 0;
   - `--savestate-budget MB` bounds the savestates of the session's engines together (1 to 1048576; default: the
     setting `savestate_budget_mb`, else 1024).
@@ -79,8 +79,8 @@ btstudio help
   compared with the cached trace, and the engine checks its own restore. A difference, or a restore the engine
   refused, lost or did not answer, makes the record play again from frame 0 by itself; a difference also turns
   savestates off for that record for the rest of the session and shows as a `determinism` notice. Nothing is needed
-  from the user. With savestates off (the default), the commands' results are as without this option: the run
-  summary has no `run_start` or `savestates` field.
+  from the user. With savestates off (`--savestates off`, or the setting `off`), the commands' results are as
+  without this option: the run summary has no `run_start` or `savestates` field.
 - **Headless HS.** `hs_headless` is the score as the game counts it at the level end, at the last frame of a
   headless run: `hs_collected` (Points + Lives × LifeBonus + the level bonus, 100 × the level number) plus
   `hs_pending` (20 for each small score ball still flying to the ball). It is the game's final HS when the run
@@ -430,7 +430,7 @@ The user settings (per machine, never in a project; docs/core.md). `btstudio set
 shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` removes one. Keys: `game_root.x87soft`,
 `game_root.phys2002`, `engine.x87soft`, `engine.phys2002`, `pool_size`, `scratch_dir`, `language`,
 `engine.render` and `view.size` (the GUI's Game View), `key.*`, `savestates` (seconds of game time between
-savestates, or `off`), `savestate_budget_mb`, `savestate_homes` (idle engines that keep a record's savestates,
+savestates, or `off`; unset or `on`: 2), `savestate_budget_mb`, `savestate_homes` (idle engines that keep a record's savestates,
 default 2). Result: `path` (the settings file), `values`.
 
 ### check
@@ -588,10 +588,10 @@ python scripts/gate_reference.py --cli build/x64/bin/btstudio --engine ENGINE --
     --reference "$BTS_REFERENCE_DIR" --out runtime/gate/cli-x64 [--backend phys2002] [-j 3] [--savestates 2]
 ```
 
-`--savestates off|on|SECONDS` is given to every `btstudio repl` the gate starts, so the CLI's runs keep savestates
-while they play (without it each REPL runs with its own empty settings folder: savestates off). The checks are the
-same: a run that keeps savestates must still equal the batch run. Each record's entry in `summary.json` keeps the run
-summary's `savestates` block, so a reader can see that states were kept.
+`--savestates off|on|SECONDS` is given to every `btstudio repl` the gate starts, so the CLI's runs keep savestates while
+they play (without it each REPL runs with its own empty settings folder, so with the default: savestates on). The checks
+are the same: a run that keeps savestates must still equal the batch run. Each record's entry in `summary.json` keeps
+the run summary's `savestates` block, so a reader can see that states were kept.
 
 - **CLI = batch** (every record): every trace record byte for byte and the same count, the run summary (end reason, frames, finish frame, SR, TraceHash), the events, and the ball trace
   written as SimTool `--tas-trace` lines byte for byte against the batch `trace.txt`.

@@ -19,7 +19,7 @@ Judged and not judged as in engine/tools/gate_simtool.py. CLI = batch is require
 Headless HS is shown, never judged, in two parts: the collected score (points + lives x life_bonus + 100 x level)
 against meta's hs_mod, and the total with the small score balls still in flight (20 each) against meta's hs, the
 game's final score.
---savestates is given to every `btstudio repl` (default: not given, so the CLI's own default, off with the fresh
+--savestates is given to every `btstudio repl` (default: not given, so the CLI's own default, on with the fresh
 config folder each record gets): the CLI run then keeps savestates while it plays and must still equal the batch run;
 the run summary's savestates block is kept in the record's summary entry (`savestates`).
 Writes OUT/<record>/ and OUT/summary.json, prints one row per record; exit 0 only when every required check passes.

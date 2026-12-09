@@ -555,9 +555,10 @@ TEST_CASE("savestates: a small budget thins the states and restores still work")
     check_equal(h, r, kFar);
 }
 
-TEST_CASE("savestates: off, nothing is sent; the settings switch them on") {
-    for (int32_t interval : {-1, 0}) {  // off by the option, and by the setting's default
+TEST_CASE("savestates: off, nothing is sent; on by default; the settings switch them") {
+    for (int32_t interval : {-1, 0}) {  // off by the option, and by the setting "off"
         CAPTURE(interval);
+        if (interval == 0) REQUIRE_OK(bts_settings_set("savestates", "off"));
         Harness::Options o{kFar};
         o.interval_ms = interval;
         Harness h(o);
@@ -574,6 +575,19 @@ TEST_CASE("savestates: off, nothing is sent; the settings switch them on") {
         CHECK(ss.states == 0);
         CHECK(std::string(ss.last_refusal).empty());
         CHECK(bts_session_verify(h.s, r) == BTS_E_UNSUPPORTED);
+    }
+    // No setting, an empty one and "on": on, a state every 2 s of game time.
+    for (const char* value : {static_cast<const char*>(nullptr), "", "on"}) {
+        CAPTURE(value ? value : "(unset)");
+        REQUIRE_OK(bts_settings_set("savestates", value));
+        Harness::Options o{kFar};
+        o.interval_ms = 0;
+        Harness h(o);
+        bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
+        REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+        h.settle(r);
+        CHECK(h.logs("fake engine: savestate CONFIG interval 2000 ") == 1);
+        CHECK(h.states(r).enabled == 1);
     }
     // The settings: seconds of game time, or off.
     REQUIRE_OK(bts_settings_set("savestates", "0.5"));

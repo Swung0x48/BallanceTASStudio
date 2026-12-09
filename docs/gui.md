@@ -934,17 +934,17 @@ Log as tabs) and Frame Inspector below. View → Reset layout restores it.
 
 With savestates on, an edit behind the playhead continues the record from a stored moment of the game near the edit
 instead of replaying it from frame 0 (docs/savestates.md 10). The core does the work; the GUI sets it up, says what
-happened and warns when a check found a difference. With savestates off (the default) the GUI shows nothing of it,
-and every line and status is as before.
+happened and warns when a check found a difference. With savestates off (they are on by default; the switch is in
+Settings) the GUI shows nothing of it, and every line and status is as before.
 
-- **Settings → User**, after "Engine processes": *Savestates* (a switch, the user setting `savestates`: seconds of
-  game time, or `off`), *Savestate interval* (seconds of game time, 0.5 to 600, default 2; greyed while off; the
-  value the switch writes when it goes on), *Savestate memory* (MB for the states of all records together, 64 MB and
-  up, default 1024, the setting `savestate_budget_mb`; greyed while off). Each has a tooltip on its label and its
-  control saying what it does and what it costs; the switch's adds that the 2002 DLL backend keeps no savestates.
-  The session reads these settings when it opens, so a change restarts the engines, as the engine and process rows
-  do: the switch at once, a number when its field is left. `savestate_homes` has no row. The setup wizard does not
-  ask about savestates.
+- **Settings → User**, after "Engine processes": *Savestates* (a switch, on by default, the user setting `savestates`:
+  seconds of game time, or `off`; unset is on at 2 s), *Savestate interval* (seconds of game time, 0.5 to 600, default
+  2; greyed while off; the value the switch writes when it goes on), *Savestate memory* (MB for the states of all
+  records together, 64 MB and up, default 1024, the setting `savestate_budget_mb`; greyed while off). Each has a tooltip
+  on its label and its control saying what it does and what it costs; the switch's adds that the 2002 DLL backend keeps
+  no savestates. The session reads these settings when it opens, so a change restarts the engines, as the engine and
+  process rows do: the switch at once, a number when its field is left. `savestate_homes` has no row. The setup wizard
+  does not ask about savestates.
 - **The run status** (toolbar or menu bar, `App::status`). While a run that continued from a savestate plays:
   "Simulating · 44% · … · continued from frame 5 809"; a run that replays after an edit: "… · replayed from frame 0:
   <why>". When idle it no longer goes blank while savestates are on: it shows the current record's last run after
@@ -1453,7 +1453,7 @@ starts on the bar.
 
 ## Not done yet
 
-- With savestates off (the default), a seek back replays the record from the load: about 1-2 s in SR01, 6 s near
+- With savestates off, a seek back replays the record from the load: about 1-2 s in SR01, 6 s near
   the end of HS04 (47 818 frames) with the render engine (with savestates on, 0.1-0.2 s median, docs/core.md "Game
   view"); with the original game one new game, about 4 s plus the frames at about
   5 500-6 500 frames/s. The playback picture is the newest, a few frames behind the playhead.

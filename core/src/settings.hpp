@@ -28,7 +28,7 @@ std::mutex& settings_mutex();
 
 // The savestate settings (docs/savestates.md 12), read under settings_mutex(). interval_ms 0: off.
 struct SavestateSettings {
-    uint32_t interval_ms = 0;      // savestates: seconds of game time, or "off" (default)
+    uint32_t interval_ms = 0;      // savestates: seconds of game time (default 2), or "off"
     uint64_t budget_mb = 1024;     // savestate_budget_mb
     int homes = 2;                 // savestate_homes
 };
