@@ -320,7 +320,7 @@ void App::handle(const bts_notice& n) {
                                                             "修改处在第一个即时存档（第 ")) +
                                                  ui::frames(first) + tr(".", " 帧）之前。");
                 } else {
-                    r.why = tr("its savestates were no longer held", "它的即时存档已不在");
+                    r.why = tr("its savestates were no longer held", "它的即时存档已不存在");
                     r.why_long = tr("The engine that held this record's savestates had ended or was needed for another "
                                     "record, or the record had grown past what that engine could take.",
                                     "保存这个记录即时存档的引擎已经结束或被别的记录占用，或者记录变长，超出了该引擎的容量。");
@@ -888,8 +888,10 @@ std::string App::status_tip() {
         const std::string who = name(record);
         if (it->second.fault)
             out += who + tr(": savestates are off for this record until the engines restart (Restart engines, a change "
-                            "of the settings or the backend, opening a project, or the next start of the program).",
-                            "：在引擎重启之前（重启引擎、更改设置或后端、打开工程，或下次启动程序），这个记录不再使用即时存档。");
+                            "of the engine settings, the savestate settings or the backend, opening a project, or the "
+                            "next start of the program).",
+                            "：在引擎重启之前（重启引擎、更改引擎设置、即时存档设置或后端、打开工程，或下次启动程序），"
+                            "这个记录不再使用即时存档。");
         else if (!h.enabled)
             out += who + tr(": this engine keeps no savestates.", "：这个引擎不保存即时存档。");
         else if (h.states > 0) {

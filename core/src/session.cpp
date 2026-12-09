@@ -491,9 +491,12 @@ void bts_session::merge(Tracked& t) {
         if (ev.kind == BTS_EV_WARNING) notify(BTS_NOTICE_LOG, t.record, ev.frame, 0, 2, text);
         tr.add_event(ev, std::move(text));
     }
-    // Once the run has played past the edit point every cached event before it must have come again.
+    // Once the run has played past the edit point every cached event before it must have come again. The engine
+    // publishes a frame's record before that frame's events, so a batch that ends with the record of the frame before
+    // the edit point may not hold its events yet: decide on DONE, or once a later record shows they were published.
     const int64_t played = out.done ? out.done_msg.frames_played : out.first_frame + n;
-    if (from_state && event_fault.empty() && !run.events_checked && played >= run.check_limit) {
+    const bool past_edit = out.done ? played >= run.check_limit : played > run.check_limit;
+    if (from_state && event_fault.empty() && !run.events_checked && past_edit) {
         run.events_checked = true;
         if (run.expect_next < run.expect.size()) {
             const bts_trace::Event& missing = run.expect[run.expect_next];

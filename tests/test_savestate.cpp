@@ -250,6 +250,25 @@ TEST_CASE("savestates: an edit behind the playhead continues from the newest sta
     check_equal(h, r, kFar);
 }
 
+TEST_CASE("savestates: an event published after the record of the frame before the edit is no fault") {
+    // The engine publishes a frame's record before its events. Here frame 999's event comes 300 ms after its record,
+    // so the continued run's batch that ends at the edit point's frame 1000 does not hold it yet: the check of the
+    // events before the edit point must wait for them instead of reporting the event as missing.
+    const auto args = far_with({"--late-event-at", "999", "300"});
+    Harness h({args});
+    bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
+    REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+    h.settle(r);
+    REQUIRE_OK(bts_edit_set_keys(h.p, r, 1000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
+    h.settle(r);
+    REQUIRE(h.count(BTS_NOTICE_RESTORED) == 1);
+    CHECK(h.last(BTS_NOTICE_RESTORED)->first < 999);
+    CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
+    CHECK(h.info(r).determinism_errors == 0);
+    CHECK(h.states(r).enabled == 1);
+    check_equal(h, r, args);
+}
+
 TEST_CASE("savestates: a run that finished the level restores too, and an edit before every state replays from 0") {
     Harness h({{}});  // the fake's LevelFinish at z = 150
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);

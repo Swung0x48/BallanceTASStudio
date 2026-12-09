@@ -266,8 +266,11 @@ void apply_globals(Context& ctx, const Args& a) {
         } else if (*v == "on") {
             ctx.savestate_ms = 2000;
         } else {
-            double seconds = parse_double(*v, "--savestates");
-            if (seconds < 0.001 || seconds > 3600) usage("--savestates is off, on or SECONDS (0.001 to 3600)");
+            char* end = nullptr;
+            const double seconds = std::strtod(v->c_str(), &end);
+            if (v->empty() || end != v->c_str() + v->size() || !std::isfinite(seconds) || seconds < 0.001 ||
+                seconds > 3600)
+                usage("--savestates is off, on or SECONDS (0.001 to 3600)");
             ctx.savestate_ms = int32_t(std::max(1.0, std::round(seconds * 1000)));
         }
     }
@@ -2375,7 +2378,11 @@ yyjson_mut_val* cmd_verify(Context& ctx, const Args& a, Out& out) {
     run_records(ctx, {id}, notes);
     require_complete(ctx, id, summary(ctx, out, id, notes, -1));
     if (bts_status st = bts_session_verify(ctx.session, id); st != BTS_OK) {
-        std::string hint = st == BTS_E_UNSUPPORTED ? " (turn them on with --savestates on)" : "";
+        std::string hint;
+        if (st == BTS_E_UNSUPPORTED)
+            hint = backend_of(ctx) == "phys2002" ? " (the 2002 physics keeps no savestates)"
+                   : !savestates_asked(ctx)     ? " (turn them on with --savestates on)"
+                                                : "";
         throw Error{bts_status_name(st), bts_last_error() + hint};
     }
     const size_t first_note = notes.size();

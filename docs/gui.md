@@ -979,9 +979,10 @@ and every line and status is as before.
   warning bar under the toolbar (under the setup banner when both show) that stays until **Dismiss**: "SR01: a run
   that continued from a savestate did not equal its replay from frame 0 (first difference at frame 1 057). The
   replay's result is the one shown. Savestates are off for this record until the engines restart (Restart engines, a
-  change of the settings or the backend, opening a project, or the next start of the program)." (a lost restore: "a
-  savestate could not be put back exactly (frame 1 500)"; Chinese "…在引擎重启之前（重启引擎、更改设置或后端、打开工程，
-  或下次启动程序），这个记录不再使用即时存档。"). The text wraps to more lines instead of being cut. **Show frame** (only
+  change of the engine settings, the savestate settings or the backend, opening a project, or the next start of the
+  program)." (a lost restore: "a savestate could not be put back exactly (frame 1 500)"; Chinese "…在引擎重启之前（重启
+  引擎、更改引擎设置、即时存档设置或后端、打开工程，或下次启动程序），这个记录不再使用即时存档。"). A language or key
+  binding change does not restart the engines. The text wraps to more lines instead of being cut. **Show frame** (only
   while that record is current) moves the playhead there. Several faults stack: the newest shows with "(and N
   earlier)", Dismiss takes it away and the next shows. Nothing blocks or asks; the core has already replayed the
   record.
@@ -1398,18 +1399,18 @@ On the GUI's own tree (34 pictures, every one looked at whole):
   from frame 0: a continued run differed from its replay" with no states; Show frame moved the playhead to 1 057 and
   Dismiss removed the bar.
 
-On the merged tree (the integrator, 30 shots, every run exited 0, 15 looked at): Settings with the status "States 38 ·
-54 MB"; an edit at 6 000 continued from 5 809 with the TraceHash of the same edit with savestates off; an edit at 100
-replayed with "no savestate before the edit"; savestates off with no savestate text; the Timeline's bar (below); the
-Game View with savestates on at frames 9 000, 4 000, 2 000 and 7 000, each EXACT with no mismatch; the fault bar at
-display scale 1.5 on two lines in English and Chinese with the final sentence ("until the engines restart (Restart
-engines, a change of the settings or the backend, opening a project, or the next start of the program)"); a real lost
-restore (the engine's test switch `--ss-test lose`): the bar "即时存档无法准确恢复（第 6 000 帧）", the status "replayed from
-frame 0: the savestate could not be put back", the replay equal to the same edit with savestates off. On the tree the
-product gate checked (12 shots, all looked at): Settings ("On" / 开启, 2 s, 1024 MB), the status tooltip "38
-savestates, 54 MB, from frame 529 to 20 065." / "38 个即时存档，54 MB，从第 529 帧到第 20 065 帧。", a continued run
-("Continued from frame 5 809 · states 21 · 30 MB"), the Timeline's bar after the edit, and the Game View after seeks
-9 000 → 7 000 → 4 000 → 2 000, frame 2 000 EXACT; "savestate" / "即时存档" throughout.
+On the merged tree (the integrator, 30 shots, 22 with the real engines and 8 with the fake engine, every run exited 0,
+14 looked at): Settings with the status "States 38 · 54 MB"; an edit at 6 000 continued from 5 809 with the TraceHash of
+the same edit with savestates off; an edit at 100 replayed with "no savestate before the edit"; savestates off with no
+savestate text; the Timeline's bar (below); the Game View with savestates on at frames 9 000, 4 000, 2 000 and 7 000,
+each EXACT with no mismatch; the fault bar at display scale 1.5 on two lines in English and Chinese with the sentence as
+it was then ("until the engines restart (Restart engines, a change of the settings or the backend, opening a project, or
+the next start of the program)"); a real lost restore (the engine's test switch `--ss-test lose`): the bar "即时存档无法准确恢复（第
+6 000 帧）", the status "replayed from frame 0: the savestate could not be put back", the replay equal to the same edit
+with savestates off. On the tree the product gate checked (12 shots, all looked at): Settings ("On" / 开启, 2 s, 1024 MB),
+the status tooltip "38 savestates, 54 MB, from frame 529 to 20 065." / "38 个即时存档，54 MB，从第 529 帧到第 20 065 帧。", a
+continued run ("Continued from frame 5 809 · states 21 · 30 MB"), the Timeline's bar after the edit, and the Game View
+after seeks 9 000 → 7 000 → 4 000 → 2 000, frame 2 000 EXACT; "savestate" / "即时存档" throughout.
 
 Not run: the 2002 DLL backend's real engine in the GUI (the no-capability path ran with the fake engine's
 `--no-savestates`); two faults stacked ("and N earlier"); the warning bar together with the setup banner; a fault

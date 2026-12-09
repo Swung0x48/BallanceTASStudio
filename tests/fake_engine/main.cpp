@@ -11,7 +11,9 @@
 // --exit-early N (exit with code N before connecting, after a line on stderr), --no-hello (connect, never send HELLO),
 // --phys2002 (HELLO as the 2002 backend, with the 2002 physics_RT.dll's sha256), --ivp0 X (add X to frame 0's
 // ivp_time: the clock before the reset, which differs between the backends), --tail-frames N (after LevelFinish with
-// STOP_AT_FINISH, N more ticks with no trace record whose frames can still be the view's target: the host's SR tail).
+// STOP_AT_FINISH, N more ticks with no trace record whose frames can still be the view's target: the host's SR tail),
+// --late-event-at F MS (a BALLNAV event at frame F, published MS ms after F's record, as the engine publishes a
+// frame's record before its events).
 // The environment variable BTS_FAKE_NO_HELLO=1 acts as --no-hello (for a child process whose arguments a test cannot
 // give, such as the CLI's probe), and BTS_FAKE_ENGINE_ARGS adds knobs (blank-separated) after the command line's.
 //
@@ -84,6 +86,8 @@ struct Options {
     long long nudge_at = -1;     // the fake player's nudge_at knob: this frame's ball x one float step further
     long long point_late_at = -1;  // the fake player's point_late_at knob: this frame's points one higher
     int die_idle_ms = 0;           // --die-idle-ms: after a run, exit when no message comes for this long
+    long long late_event_at = -1;  // --late-event-at F MS
+    int late_event_ms = 0;
 } opt;
 
 [[noreturn]] void die(const char* msg) {
@@ -548,6 +552,10 @@ bts_msg_done run_sim(const bts_msg_run& r, int32_t level, Sim& sim, bool fresh, 
             }
             std::memcpy(g_shm + hdr()->trace_offset + i * sizeof rec, &rec, sizeof rec);
             at(hdr()->trace_count).store(i + 1, std::memory_order_release);
+            if (int64_t(i) == opt.late_event_at) {
+                sleep_us(opt.late_event_ms * 1000);
+                write_event(BTS_EV_BALLNAV, int64_t(i), 0);
+            }
             view_frame(int64_t(i));
             int64_t fi = int64_t(i);
             sim.hash = fnv(fnv(sim.hash, &fi, 8), rec.ball_matrix, sizeof rec.ball_matrix);
@@ -964,6 +972,8 @@ int main(int argc, char** argv) {
         else if (a == "--wrong-hash-after-restore") g_ss.wrong_hash = true;
         else if (a == "--wrong-event-after-restore") g_ss.wrong_event = true;
         else if (a == "--die-idle-ms") opt.die_idle_ms = std::atoi(v), ++i;
+        else if (a == "--late-event-at" && i + 2 < argc)
+            opt.late_event_at = std::atoll(v), opt.late_event_ms = std::atoi(args[size_t(i) + 2].c_str()), i += 2;
         else die(("unknown argument " + a).c_str());
     }
     if (opt.pipe.empty() || opt.shm.empty()) die("--pipe and --shm are required");

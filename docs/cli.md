@@ -483,7 +483,8 @@ backends:
 
 ### states
 
-`btstudio states <file.tas> --level N` simulates the record with savestates and lists what its engine holds; in the
+`btstudio states <file.tas> --level N` simulates the record and lists the savestates its engine holds (none unless
+`--savestates` or the `savestates` setting turns them on); in the
 REPL, `states [RECORD]` reports the session's record as it is now, without running anything. Result: `record`,
 `interval_s` (the game time between savestates, `null` when off), then the fields of the summary's `savestates`
 object, `frames` (the frames of the states an edit could continue from now, ascending: the states the record's engine
@@ -508,7 +509,7 @@ savestate; `verify` asks for it at once and waits for it (`--timeout` bounds the
 Exit 0 when the check passed. A difference fails the command (exit 1, `error.code` `mismatch`, the result as above):
 the record was then played again from frame 0, its savestates are off for the rest of the session, and the trace the
 result reports is that replay's. A check that could not run (its engine failed) fails with `BTS_E_ENGINE`. With
-savestates off the command fails with `BTS_E_UNSUPPORTED`.
+savestates off, or on the `phys2002` backend (which keeps no savestates), the command fails with `BTS_E_UNSUPPORTED`.
 
 ## The REPL
 
@@ -560,15 +561,18 @@ wait
 quit
 ```
 
-With savestates:
+With savestates (the REPL reads a line whose first word starts with `#` as a comment, so a comment takes a line of its
+own):
 
 ```
 $ btstudio repl --json --savestates on --engine ENGINE --game-root GAME
 open run.tas --level 1
 sim
 edit --set-keys 20000:20100 right=1
-wait          # run_start: the savestate's frame and the restore's time, or frame 0 and why
-verify        # the check from frame 0: passed
+# run_start: the savestate's frame and the restore's time, or frame 0 and why
+wait
+# the check from frame 0: passed
+verify
 quit
 ```
 

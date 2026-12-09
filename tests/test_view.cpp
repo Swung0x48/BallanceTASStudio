@@ -177,8 +177,10 @@ TEST_CASE("view: a render run that differs from the trace is marked") {
     CHECK((h.st.flags & BTS_VIEW_MISMATCH) != 0);
 }
 
-TEST_CASE("view: a target past the run's end shows the run's last frame") {
-    ViewHarness h({}, 0);
+// savestates: the setting while each view opens ("off" or an interval in seconds); with them on the replay of the last
+// frame after a run that found the end restores the render engine.
+static void past_end_shows_last_frame(const char* savestates) {
+    ViewHarness h({}, 0, 0, savestates);
     h.until([&] { return bts_session_busy(h.s) == 0; });
     bts_trace* t = nullptr;
     REQUIRE_OK(bts_trace_get(h.s, h.r, &t));
@@ -207,13 +209,21 @@ TEST_CASE("view: a target past the run's end shows the run's last frame") {
     vo.width = 64;
     vo.height = 48;
     vo.preview = -1;
-    REQUIRE_OK(bts_view_open(&vo, &h.v));
+    REQUIRE_OK(bts_settings_set("savestates", savestates));
+    const bts_status opened = bts_view_open(&vo, &h.v);
+    REQUIRE_OK(bts_settings_set("savestates", nullptr));
+    REQUIRE_OK(opened);
     REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, 2999, 0));
     h.until([&] { return h.st.state == BTS_VIEW_PAST_END || h.st.state == BTS_VIEW_FAILED; });
     REQUIRE(h.st.rgba);
     CHECK(h.st.frame == last);
     CHECK(h.st.rgba[0] == uint8_t(last));
     CHECK(h.st.mismatch_frame == -1);  // checked against the session's trace, camera_dir included
+}
+
+TEST_CASE("view: a target past the run's end shows the run's last frame") {
+    SUBCASE("savestates off") { past_end_shows_last_frame("off"); }
+    SUBCASE("savestates on") { past_end_shows_last_frame("0.5"); }
 }
 
 // The GUI's fault: an engine that waits at its target owes nothing, so a pause longer than the hang timeout followed
@@ -311,8 +321,8 @@ TEST_CASE("view: under a 2002 session every other field is still compared") {
 
 // The host plays the SR tail after LevelFinish (ticks with no trace record) and draws a target among them: such a
 // target got an exact picture that could never be checked, and never came to PAST_END (SR01 at 20588).
-TEST_CASE("view: a target in the SR tail after LevelFinish is past the run's end") {
-    ViewHarness h({"--tail-frames", "5"}, 0);
+static void sr_tail_is_past_end(const char* savestates) {
+    ViewHarness h({"--tail-frames", "5"}, 0, 0, savestates);
     h.until([&] { return bts_session_busy(h.s) == 0; });
     bts_trace* t = nullptr;
     REQUIRE_OK(bts_trace_get(h.s, h.r, &t));
@@ -333,6 +343,11 @@ TEST_CASE("view: a target in the SR tail after LevelFinish is past the run's end
     }
     h.exact(last);
     CHECK((h.st.flags & BTS_VIEW_UNCHECKED) == 0);
+}
+
+TEST_CASE("view: a target in the SR tail after LevelFinish is past the run's end") {
+    SUBCASE("savestates off") { sr_tail_is_past_end("off"); }
+    SUBCASE("savestates on") { sr_tail_is_past_end("0.5"); }
 }
 
 // ---- Savestates (docs/savestates.md 11): the fake render engine keeps a state every 0.5 s of game time (every 132

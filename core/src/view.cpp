@@ -703,8 +703,11 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
     if (failed_) s.state = BTS_VIEW_FAILED;
     else if (!exact_ || target_ < 0) s.state = BTS_VIEW_IDLE;
     else if ((flags & BTS_VIEW_EXACT) && !(flags & BTS_VIEW_OLD)) s.state = BTS_VIEW_READY;
-    else if (end_ >= 0 && target_ > end_ && (exact_picture(end_) || (end_tried_ && exact_->done)))
-        s.state = BTS_VIEW_PAST_END;  // with the last frame's picture, or none when its replay gave none
+    // Past the end with the last frame's picture, or with none when its replay gave none. A restore for that frame
+    // keeps the done of the run that found the end until the run from the state starts: that replay has not ended.
+    else if (end_ >= 0 && target_ > end_ &&
+             (exact_picture(end_) || (end_tried_ && exact_->done && exact_->phase == ViewProc::Phase::run)))
+        s.state = BTS_VIEW_PAST_END;
     else if (s.engine_frame < 0) s.state = BTS_VIEW_STARTING;
     else s.state = BTS_VIEW_SEEKING;
     s.progress = want > 0 ? static_cast<int32_t>(std::clamp<int64_t>((s.engine_frame + 1) * 1000 / (want + 1), 0, 1000)) : 0;

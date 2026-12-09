@@ -482,16 +482,18 @@ default.
   computed, resident only where touched). So a kept idle home engine costs about 90-120 MB before any state.
 - **Session budget** (core, the setting `savestate_budget_mb`, default 1 GB for states): the core sends each engine
   `min(256 MB, session budget / (pool size + 1 + max_home))` (`bts_session`'s `engine_budget_`; the Game View's render
-  engine gets the same share), so 8 compute engines, the render engine and 2 idle homes get about 93 MB each by
-  default; the per-engine thinning keeps every engine inside it, so the sum stays under the session budget. Idle home engines are kept up to `max_home` (default 2) and retired least
-  recently used first; at the defaults the worst case is 8 running engines + 2 idle homes + the render engine, about
-  11 × 120 MB fixed + 1 GB of states ≈ 2.3 GB (computed). Measured (the product gate, HS12_9670_4_24_849, pool 1, the
-  1 024 MB default, so a share of 256 MB): the home engine held 115 states, 255.9 MB as the budget counts them, and
-  committed 427.7 MB (private bytes), about 362 MB above the 65.5 MB of the running engine of a run without states,
-  so an engine's commit grows by about 1.4 times the state bytes the budget counts (why is not measured). By that
-  factor four engines
-  at their full share would commit about 1.7 GB of states against a 1 024 MB setting (a calculation; memory with more
-  than one engine at its full share was not measured). The budget rule is unchanged.
+  engine gets the same share), so 8 compute engines, the render engine and 2 idle homes get about 93 MB each by default;
+  the per-engine thinning keeps each engine inside its share, except that an engine never drops its oldest or its newest
+  state, so with a very small budget the states can hold more than it (and the commit is more than the states, below).
+  Idle home engines are kept up to `max_home` (default 2) and retired least recently used first; at the defaults the
+  worst case is 8 running engines + 2 idle homes + the render engine, about 11 × 120 MB fixed + 1 GB of states ≈ 2.3 GB
+  (computed). Measured (the product gate, HS12_9670_4_24_849, pool 1, the 1 024 MB default, so a share of 256 MB): the
+  home engine held 115 states, 255.9 MB as the budget counts them, and committed 427.7 MB (private bytes), about 362 MB
+  above the 65.5 MB of the running engine of a run without states, so an engine's commit grows by about 1.4 times the
+  state bytes the budget counts (why is not measured). By that factor four engines at their full share would commit
+  about 1.44 GB more than without states (4 × 256 MB × 1.41), about 1.7 GB in all with their base, against a 1 024 MB
+  setting (a calculation; memory with more than one engine at its full share was not measured). The budget rule is
+  unchanged.
 - **Cost.** Capture 5.8 ms (SR01) to 8.1 ms (HS12) per complete state with one engine running: about 7 % of HS12's
   throughput at one state per 2 s; SR01's runs vary more than the difference (section "Built", step S1). With the
   named collision surfaces (4b) 7.5-7.9 ms (SR01) and 11.1-11.3 ms (HS12), about 12 % of HS12's throughput (step S2;
@@ -499,8 +501,10 @@ default.
   comparison with the bytes the name had at the last capture, hashing only new bytes: on the engines that ship
   (`41699a95`), with no other engine on the machine, a capture costs SR01 5.50-5.68 ms and HS12 7.55-7.71 ms mean (one
   first HS12 run 9.62 ms), against 7.52-7.67 and 10.92-11.01 ms on step S2's engine in the same window, about 27 % and
-  30 % less; the speed with savestates off is unchanged within the noise and the baseline too (6.30 MB on SR01, 8.49 MB
-  on HS12: the surfaces' bytes are still kept once per engine).
+  30 % less; in batch mode (the timing runs), the speed with savestates off is unchanged within the noise and the
+  baseline too (6.30 MB on SR01, 8.49 MB on HS12: the surfaces' bytes are still kept once per engine). In IPC mode (the
+  product) the engine keeps its store's birth log from the load and reads its event log every frame also with
+  savestates off; that cost was not measured.
 
 ## 8. Engine-side changes
 
@@ -665,7 +669,8 @@ exits at BYE without tearing the level down.
 | `BTS_MSG_SAVESTATE_CONFIG` | 0x0381 | core → engine, between runs | `bts_msg_savestate_config` |
 | `BTS_MSG_RESTORE` | 0x0382 | core → engine, between runs | `bts_msg_restore` |
 
-- **Layouts** (naturally aligned, padding explicit, sizes by `static_assert`):
+- **Layouts** (naturally aligned, padding explicit, sizes checked by array typedefs whose size is negative when a
+  size is wrong, in C and in C++):
 
 ```c
 typedef struct bts_msg_savestate_config {   /* 24 bytes */
@@ -706,19 +711,19 @@ typedef struct bts_msg_restored {           /* 288 bytes */
 } bts_msg_restored;
 ```
 
-- **Meanings under the capability.** `drop_after` is applied whatever the outcome, before the state is chosen.
-  REFUSED from an engine with the capability: no world state changed (the engine is still at the frame its last run
-  stopped at, on input the core may since have rewritten), so the engine refuses every RUN until a RESTORE succeeds;
-  the core does not send one and retires it (10). An engine without the capability (x86p2002, or a RESTORE sent by
-  mistake) answers REFUSED with the reason "this engine keeps no savestates", changes nothing and locks nothing: its
-  next RUN proceeds as today. LOST: the engine refuses
-  every RUN and RESTORE. OK: the engine is at s; `trace_count` = `frames_consumed` = s and `event_bytes` = RESTORED's
-  `event_bytes` (the events up to frame s - 1; the host truncates its own buffer and lowers its publication offset to
-  it); a RUN after OK is allowed after FINISH and GAMEOVER ends; DONE's `frames_played`, `trace_hash`, `sr_ms` and
-  `finish_frame` cover the whole run from frame 0 (the host half restores them). Between DONE and the next RUN the
-  input area belongs to the core, which may rewrite any frame and lower `input_count` (still under the page seqlock).
-  In the render engine, `engine_frame` in the view block may go down after an OK restore; the view block's own version
-  does not change, because only a core that sent the RESTORE can see it.
+- **Meanings under the capability.** `drop_after` is applied whatever the outcome, before the state is chosen. REFUSED
+  from an engine with the capability: no world state changed (the engine is still at the frame its last run stopped at,
+  on input the core may since have rewritten), so the engine refuses every RUN until a RESTORE succeeds; the session
+  does not send one and retires it (10); the Game View asks once more after a refused restore forward (11). An engine
+  without the capability (x86p2002, or a RESTORE sent by mistake) answers REFUSED with the reason "this engine keeps no
+  savestates", changes nothing and locks nothing: its next RUN proceeds as today. LOST: the engine refuses every RUN and
+  RESTORE. OK: the engine is at s; `trace_count` = `frames_consumed` = s and `event_bytes` = RESTORED's `event_bytes`
+  (the events up to frame s - 1; the host puts back its events from the state and writes the whole event area again); a
+  RUN after OK is allowed after FINISH and GAMEOVER ends; DONE's `frames_played`, `trace_hash`, `sr_ms` and
+  `finish_frame` cover the whole run from frame 0 (the host half restores them). Between DONE and the next RUN the input
+  area belongs to the core, which may rewrite any frame and lower `input_count` (still under the page seqlock). In the
+  render engine, `engine_frame` in the view block may go down after an OK restore; the view block's own version does not
+  change, because only a core that sent the RESTORE can see it.
 - **Built, engine side** (step S3a; `engine/host/studio_host.cpp` `run_ipc`). The x64soft and render engines set
   `BTS_ENGINE_SAVESTATES` in HELLO and create the store at LOAD, with the birth log listening before the level's
   bodies are made, but take no state until a CONFIG with `interval_ms` > 0 (a CONFIG that comes before LOAD is applied
@@ -1659,9 +1664,10 @@ from frame 0; 12 of 12 phys2002 edits replayed from frame 0 (reason `off`) and e
 16 of 16 pictures after seeks back and forward byte-equal to runs from the load (HS12's seek forward ended on the
 state at 481 through the retry); a home engine killed while idle (2 of 2) gave a silent replay with the right result.
 One fault was found and fixed there: after a home engine ended while idle the CLI gave the reason `no_state` although
-states had been held; it now says `no_engine`. 30 GUI screenshots with the real engines in both languages exited 0,
-a real lost restore included (`--ss-test lose`: the warning bar, the status "the savestate could not be put back", the
-replay from frame 0 equal to the same edit with savestates off); 15 were looked at.
+states had been held; it now says `no_engine`. 30 GUI screenshots in both languages exited 0, 22 with the real
+engines, a real lost restore included (`--ss-test lose`: the warning bar, the status "the savestate could not be put
+back", the replay from frame 0 equal to the same edit with savestates off), and 8 with the fake engine (the warning
+bars); 14 were looked at.
 
 **The gate's savestates option**: `scripts/gate_reference.py --savestates 2` on SR01_1_14_457_264 and HS09_6170_2_04_662
 with the x64soft engine that ships: PASS 2/2 (38 and 28 states kept), and PASS 2/2 without the option.
@@ -1707,17 +1713,59 @@ the warning bar beside the setup banner, the Game View together with a session f
 run: a CONFIG before LOAD, a CONFIG with a bad version or flags, a short RESTORE, a RESTORE with flags, a RESTORE after
 a run that ended with ERROR, the rewind's refusal of a state whose events do not fit, a restore refused for a body
 without a known birth while a surface changed. Known: the two past-end cases of `tests/test_view.cpp` (a fresh view
-whose run finds the level's end before the target, then replays the last frame) give no picture when they run with
-savestates on, every time in 5 runs with the fake engine (found by running the suite with savestates on by default; as
-the suite stands they run with savestates off). The same case with the real render engine gave the last frame's picture
-with savestates on and off (SR01_1_14_457_264 at 20 588 and 20 589, HS04_6925_2_27_295 at 45 000, 3 of 3 each); whether
-the fake engine or the view is at fault is not established. A refused far seek forward costs about as much as a replay
-from the load; an engine's commit is about 1.4 times the state bytes the budget counts; a savestate fault holds only
-until the engines restart (the warning says so); an idle engine that ends less than 50 ms before an edit gets a RESTORE
-and the replay that follows shows a notice instead of staying silent (the result is right); the repair's test holds its
-window open by timing, so a much faster machine could let it miss the race (it cannot fail falsely); the batch negative
-control that leaves out the data arrays (`--ss-omit arrays`, SR12_2_12_823_240) still ends its process with heap
-corruption after its first restore; 81 restores forward stay refused.
+whose run finds the level's end before the target, then replays the last frame) gave no picture when they ran with
+savestates on (2 of 2 suite runs with savestates on by default); the same case with the real render engine gave the last
+frame's picture with savestates on and off (SR01_1_14_457_264 at 20 588 and 20 589, HS04_6925_2_27_295 at 45 000, 3 of 3
+each); that check waited up to 10 s for the picture after PAST_END (seen by reading it). The view was at fault; the
+follow-up below corrects it. A refused far seek forward costs about as much as a replay from the load; an engine's
+commit is about 1.4 times the state bytes the budget counts; a savestate fault holds only until the engines restart (the
+warning says so); an idle engine that ends less than 50 ms before an edit gets a RESTORE and the replay that follows
+shows a notice instead of staying silent (the result is right); the repair's test holds its window open by timing, so a
+much faster machine could let it miss the race (it cannot fail falsely); the batch negative control that leaves out the
+data arrays (`--ss-omit arrays`, SR12_2_12_823_240) still ends its process with heap corruption after its first restore;
+81 restores forward stay refused.
+
+### Follow-up: corrections after the independent checks
+
+Four independent checks (data, engine code, core code, text) read and ran the landed tree. This follow-up fixes the
+three blockers they found and the Game View's past-end status, takes the cheap text points and corrects the text (the
+rest is listed in its commit message). No engine or protocol file changed, so the engine ids stay
+`bts-x64soft-ba5ba279-41699a95`, `bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b` (`--print-id` on
+this tree) and the gated engines are unchanged.
+
+- **A false savestate fault (core).** The engine publishes a frame's trace record before that frame's events. A
+  continued run's batch could end with the record of the frame just before the edit point while that frame's event
+  was not published yet, and the session then reported the event as "did not come again": a fault, savestates off for
+  the record, the warning bar, although the run was right. The session now decides that check on DONE, or once a
+  later record shows the events were published (`core/src/session.cpp`). The fake engine gained `--late-event-at F
+  MS` (an event published MS ms after its frame's record), and the test "an event published after the record of the
+  frame before the edit is no fault" failed 3 of 3 runs without the change and passed 30 of 30 with it.
+- **The Game View past the run's end (view).** With savestates on, a fresh view whose run found the level's end before
+  the target replays the last frame by a restore. Until the run from the state began, the status already said PAST_END
+  with no picture, because the finished run's `done` still stood (shown with the fake engine; on the real engine by
+  reading, since the probe below ran only after the change). PAST_END without a picture now waits for that run
+  (`core/src/view.cpp`). The two past-end cases of `tests/test_view.cpp` run with savestates off and on: with savestates
+  on both failed in the one run made before the change, and the suite with savestates on by default (the default switch
+  applied to this tree) passed 2 of 2 runs. With the real render engine, a probe that records whether the first PAST_END
+  already carries the picture gave yes in 6 of 6 (SR01_1_14_457_264 at 20 588 and 20 589, HS04_6925_2_27_295 at 45 000,
+  savestates off and on).
+- **Text.** The REPL example of `docs/cli.md` put comments after commands, which the REPL reads as arguments; run as
+  printed now (SR03_1_36_884_264, the x64soft engine), `wait` reported the run continued from the savestate of frame
+  19 537 and `verify` passed. The CLI's `verify` on the `phys2002` backend no longer tells the user to turn savestates
+  on, and `--savestates abc` names the allowed values. The warning bar names the restarts as a change of the engine
+  settings, the savestate settings or the backend; screenshots with the fake engine in English and Chinese (the bar at
+  display scale 1.5, two lines, nothing cut; the Chinese reason "它的即时存档已不存在") were looked at. Section 7's
+  budget sentences, section 9's layout and restore wording, and the count of the integration's screenshots are
+  corrected.
+
+Checked on this tree (Windows x64, MSVC, the GUI and the tests on): the build with no warning outside third_party (the
+full build with the default switch applied), the suite 3 of 3 runs (btstudio_tests 108 cases, 15 skipped; the CLI's 13;
+`restore_reasons`), the three changed cases 30 of 30 runs more (logs kept), and `scripts/gate_edits.py` (seed 11, 3
+edits each, a state every 2 s, the core's default pool, -j 2) on SR01_1_14_457_264, HS02_5885_1_57_481,
+SR03_1_36_884_264, HS04_6925_2_27_295, SR06_1_29_838_264, SR08_1_59_626_264, SR09_1_29_321_264, HS10_5523_2_48_443,
+SR11_2_00_382_132 and HS12_9670_4_24_849: PASS 10/10, 30 of 30 edits equal to their replay from frame 0, each continued
+from a savestate and each passing the check from frame 0. Not run: Linux, the engine gates (no engine file changed), the
+GUI with the real engines.
 
 ## Review points not taken
 
