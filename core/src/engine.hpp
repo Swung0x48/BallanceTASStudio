@@ -49,6 +49,7 @@ struct EngineSpec {
     fs::path cwd;                                          // retail: <copy>/Bin
     std::vector<std::pair<std::string, std::string>> env;  // retail: added to the environment
     bool hidden = true;                                    // retail
+    fs::path focus_start, focus_hook;                      // retail, hidden: os::SpawnOptions' focus guard
 };
 
 // What an engine is loaded with; a spare engine serves a run only with the same key.

@@ -23,10 +23,24 @@
 namespace btsio {
 namespace {
 constexpr int kLoadWaitMs = 30000;
+constexpr int kExitSilenceMs = 250;   // the wait between silencing the game and closing it
 
 std::string env(const char *name) {
     const char *v = std::getenv(name);
     return v ? v : "";
+}
+
+// bts_end_reason in the log's words.
+const char *end_reason_text(int32_t reason) {
+    switch (reason) {
+        case BTS_END_INPUT: return "the input ran out";
+        case BTS_END_FINISH: return "level finished";
+        case BTS_END_GAMEOVER: return "game over";
+        case BTS_END_END_FRAME: return "end frame reached";
+        case BTS_END_CANCELLED: return "cancelled";
+        case BTS_END_ERROR: return "error";
+        default: return "unknown reason";
+    }
 }
 
 // Ballrain BallrainIO.cpp Sha256File.
@@ -119,10 +133,34 @@ template <class F> void Player::guarded(const char *where, F &&f) {
 
 void Player::exit_game(const char *why) {
     if (state_ == State::exiting) return;
-    say(1, "exit: %s", why);
+    const int stopped = stop_sounds();
+    say(1, "exit: %s%s", why, stopped > 0 ? ("; " + std::to_string(stopped) + " sounds stopped").c_str() : "");
+    // What the game had already handed to Windows plays out at volume 0 meanwhile (measured: silent within 0.15 s).
+    if (muted_) Sleep(kExitSilenceMs);
     state_ = State::exiting;
     t_exit_ = std::chrono::steady_clock::now();
     shell_.exit_game();
+}
+
+// The listener gain of 0 is the game's audio session volume (the Windows session meter shows it at 0 during a run),
+// and the game puts that volume back to full as it closes, while its sounds still play: a short burst at every exit.
+// So a muted game silences itself at its exit, and again in each frame it runs before it closes (a script may start a
+// sound). Stopping every sound is not enough: the sound manager also plays copies of a sound (two hits of one sound
+// at once) that belong to no CKWaveSound, and a decaying tail of them still showed on the meter 1.7 s later. Pausing
+// the manager, as a paused context does, stops those too. Returns the number of CKWaveSounds that were playing.
+int Player::stop_sounds() {
+    CKContext *ctx = shell_.context();
+    if (!muted_ || !ctx) return 0;
+    int stopped = 0;
+    const XObjectPointerArray &sounds = ctx->GetObjectListByType(CKCID_WAVESOUND, TRUE);
+    for (CKObject *const *it = sounds.Begin(); it != sounds.End(); ++it) {
+        auto *sound = static_cast<CKWaveSound *>(*it);
+        if (!sound->IsPlaying()) continue;
+        sound->Stop();
+        ++stopped;
+    }
+    if (auto *sm = static_cast<CKSoundManager *>(ctx->GetManagerByGuid(SOUND_MANAGER_GUID))) sm->OnCKPause();
+    return stopped;
 }
 
 // BallrainIO SetKeyboardState with the other 247 entries zeroed (design 10), into the original state buffer.
@@ -154,6 +192,10 @@ void Player::start() {
         keep_focus_ |= word == BTS_RETAIL_OPT_KEEP_FOCUS;
         sound_ |= word == BTS_RETAIL_OPT_SOUND;
         bound_read_ &= word != BTS_RETAIL_OPT_NO_BOUND_READ;
+        // Diagnosis (docs/retail.md, "Live playback and pictures"): the game also draws and reads back every N-th
+        // frame, to show that drawing leaves the records as they are. No macro in bts_retail.h: the core and the mod
+        // name it here and in core/src/retail.cpp.
+        if (word.rfind("draw_every=", 0) == 0) draw_every_ = std::strtoll(word.c_str() + 11, nullptr, 10);
     }
     std::string error;
     if (!pipe_.connect(pipe, error)) {
@@ -161,11 +203,22 @@ void Player::start() {
         return;
     }
     state_ = State::refused;   // until LOAD is taken
+    // Muted from here, before the LOAD is known: a game that refuses it still reaches its menu, whose music would play
+    // until BYE. Design 5.1: the listener gain has no effect on the game (the gates' records show none).
+    if (!sound_)
+        if (auto *sm = static_cast<CKSoundManager *>(shell_.context()->GetManagerByGuid(SOUND_MANAGER_GUID))) {
+            CKListenerSettings s;
+            s.m_GlobalGain = 0;
+            sm->UpdateListenerSettings(CK_LISTENERSETTINGS_GAIN, s, TRUE);
+            muted_ = true;
+        }
     std::string shm_error;     // answered at LOAD: the core then gets the reason instead of a load timeout
     const bool shm_ok = shm_.open(env(BTS_RETAIL_ENV_SHM), shm_error);
     if (const unsigned long pid = std::strtoul(env(BTS_RETAIL_ENV_PARENT_PID).c_str(), nullptr, 10))
         if (!parent_.open(static_cast<uint32_t>(pid))) say(2, "cannot watch the parent process %lu", pid);
     if (!sha256_file(physics_file().c_str(), physics_sha256_)) physics_sha256_.clear();
+    // Pictures only when the core made a view block; without one nothing is mapped, registered or allocated for them.
+    if (const std::string view = env(BTS_RETAIL_ENV_VIEW_SHM); !view.empty()) view_.open(view, view_error_);
 
     bts_msg_hello hello{};
     hello.proto_version = BTS_PROTO_VERSION;
@@ -211,6 +264,10 @@ void Player::start() {
             loaded(false, shm_error);
             return;
         }
+        if (!view_error_.empty()) {
+            loaded(false, view_error_);
+            return;
+        }
         if (!take_load(msg, error)) {
             loaded(false, error);
             return;
@@ -223,20 +280,16 @@ void Player::start() {
     lookup_.set_context(ctx);
     CKTimeManager *tm = shell_.time_manager();
     tm->ChangeLimitOptions(CK_FRAMERATE_FREE);   // speed only: the injected delta wins over the real one
-    if (!sound_)
-        if (auto *sm = static_cast<CKSoundManager *>(ctx->GetManagerByGuid(SOUND_MANAGER_GUID))) {
-            CKListenerSettings s;
-            s.m_GlobalGain = 0;   // assumption (design 5.1): the listener gain has no effect on the game
-            sm->UpdateListenerSettings(CK_LISTENERSETTINGS_GAIN, s, TRUE);
-        }
     std::string info;
     if (!install_preprocess_hooks(tm, ctx->GetManagerByGuid(INPUT_MANAGER_GUID), this, info, error)) {
         loaded(false, "PreProcess hooks: " + error);
         return;
     }
     hooks_ = true;
-    say(1, "level %d, legacy edit %s, SR tail %u, bound read %s, sound %s; hooks: %s", level_, legacy_edit_ ? "on" : "off",
-        sr_tail_max_, bound_read_ ? "on" : "off", sound_ ? "on" : "muted", info.c_str());
+    say(1, "level %d, legacy edit %s, SR tail %u, bound read %s, sound %s, pictures %s; hooks: %s", level_,
+        legacy_edit_ ? "on" : "off", sr_tail_max_, bound_read_ ? "on" : "off", sound_ ? "on" : "muted",
+        !view_.mapped() ? "none" : draw_every_ > 0 ? ("targets and every " + std::to_string(draw_every_)).c_str() : "targets",
+        info.c_str());
     state_ = State::menu;
     if (!keep_focus_) {
         const std::string line = return_foreground();
@@ -355,6 +408,15 @@ void Player::autoload() {
     if (load_error_.empty() && !keyboard_) load_error_ = "the Keyboard array was not found";
     if (load_error_.empty() && !exit_main_) load_error_ = "the Menu_Main \"Exit\" block was not found";
     if (load_error_.empty() && !shell_.entity_2d("M_BlackScreen")) load_error_ = "M_BlackScreen was not found";
+    // The picture's read-back buffer and callback, before the level loads: nothing is allocated while it plays.
+    if (load_error_.empty() && view_.mapped()) {
+        std::string error;
+        if (!view_.prepare(shell_.render_context(), error)) load_error_ = error;
+        else {
+            render_context_ = shell_.render_context();
+            render_context_->AddPostSpriteRenderCallBack(&Player::post_sprite, this, FALSE);
+        }
+    }
     if (!load_error_.empty()) {
         loaded(false, load_error_);
         return;
@@ -412,8 +474,12 @@ bool Player::stop_requested() {
 }
 
 // The waits of M1 and 5.5: blocks the game thread until a RUN that may play (true) or BYE, a closed pipe or a gone
-// parent (false, the game exits). A RUN after the level ended is answered with DONE ERROR and the wait goes on.
+// parent (false, the game exits). A RUN after the level ended is answered with DONE ERROR and the wait goes on. After
+// a paced run (S6) the wait delivers the messages sent to the game every 100 ms, as the paced input wait does: the
+// Studio may hold a game here for as long as the user looks at its last frame, and a thread that never pumps blocks
+// other programs' broadcasts. A batch run's wait (and M1's, before any run) never peeks, as in the references.
 bool Player::wait_for_run() {
+    uint64_t peek_ms = GetTickCount64();
     for (;;) {
         if (parent_.gone()) {
             exit_game("the Studio's process is gone");
@@ -427,6 +493,11 @@ bool Player::wait_for_run() {
             return false;
         }
         if (got == 0) {
+            if (paced() && GetTickCount64() - peek_ms >= 100) {
+                MSG m;
+                PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE);
+                peek_ms = GetTickCount64();
+            }
             Sleep(1);
             continue;
         }
@@ -478,10 +549,23 @@ void Player::end_run(int32_t reason, const std::string &error_in) {
     result_.level_finished = events_.finished() ? 1 : 0;
     result_.sr_at_finish = sr_at_finish_;
     result_.bml_sr_ms = shell_.sr_score();
-    result_.points = result_.lives = result_.life_bonus = result_.level_bonus = result_.followers = result_.hs = -1;
+    // The game's own HS at the end (the end of the SR tail after a LevelFinish). Plain reads, no wait: DONE follows at
+    // once, well inside the core's stall timeout, which runs from the last record published.
+    const auto t_hs = std::chrono::steady_clock::now();
+    const HsReadout hs = read_hs(lookup_, followers_, level_);
+    const double hs_ms = ms_since(t_hs);
+    result_.points = hs.points;
+    result_.lives = hs.lives;
+    result_.life_bonus = hs.life_bonus;
+    result_.level_bonus = hs.level_bonus;
+    result_.followers = hs.followers;
+    result_.hs = hs.hs;
     result_.bml_hs = shell_.hs_score();
     result_.ms_load = t_frame0_ > t_run_ ? std::chrono::duration<double, std::milli>(t_frame0_ - t_run_).count() : 0;
     result_.ms_run = t_frame0_ > t0_ ? ms_since(t_frame0_) : 0;
+    if (view_.mapped())
+        say(picture_error_.empty() ? 1 : 3, "pictures: %u frames drawn, %u FPU restores%s%s", result_.frames_drawn,
+            result_.fpu_restores, picture_error_.empty() ? "" : "; ", picture_error_.c_str());
     pipe_.send(BTS_MSG_RETAIL_RESULT, &result_, sizeof(result_));
 
     bts_msg_done d{};
@@ -493,9 +577,12 @@ void Player::end_run(int32_t reason, const std::string &error_in) {
     d.trace_hash = events_.hash();
     std::snprintf(d.error, sizeof(d.error), "%s", error.c_str());
     pipe_.send(BTS_MSG_DONE, &d, sizeof(d));
-    say(reason == BTS_END_ERROR ? 3 : 1, "run %u ended (reason %d) after %lld records, finish %lld, SR %.17g%s%s",
-        run_.run_id, reason, static_cast<long long>(records_), static_cast<long long>(d.finish_frame), d.sr_ms,
-        error.empty() ? "" : ": ", error.c_str());
+    say(reason == BTS_END_ERROR ? 3 : 1, "run %u ended (%s) after %lld records, finish %lld, SR %.17g%s%s",
+        run_.run_id, end_reason_text(reason), static_cast<long long>(records_),
+        static_cast<long long>(d.finish_frame), d.sr_ms, error.empty() ? "" : ": ", error.c_str());
+    say(1, "HS %d: points %d, lives %d, life bonus %d, level bonus %d, %d small balls flying (read in %.2f ms); DONE "
+        "%.1f ms after the last record", hs.hs, hs.points, hs.lives, hs.life_bonus, hs.level_bonus, hs.followers, hs_ms,
+        records_ > 0 ? ms_since(t_published_) : 0.0);
     const bool level_over = reason == BTS_END_FINISH || reason == BTS_END_GAMEOVER || reason == BTS_END_ERROR;
     state_ = level_over ? State::over : State::stopped;
     if (bye_) exit_game("BYE during the run");
@@ -510,6 +597,7 @@ void Player::publish_record() {
         return;
     }
     records_ = rec_.frame + 1;
+    t_published_ = std::chrono::steady_clock::now();
     if (events_.finished() && !finish_handled_) {
         finish_handled_ = true;
         if (run_.run_flags & BTS_RUN_STOP_AT_FINISH) {
@@ -530,6 +618,17 @@ void Player::publish_record() {
 // F1: the time manager's PreProcess, before the original.
 void Player::time_before() {
     guarded("time hook", [&] {
+        // F1 begins with the words a drawn frame's render may have changed (before the record and the SR sum).
+        if (fpu_saved_) {
+            fpu_saved_ = false;
+            if (fpu_restore(fpu_)) ++result_.fpu_restores;
+        }
+        if (draw_frame_ >= 0) {   // the render did not reach the post-sprite callback: no picture of that frame
+            if (picture_error_.empty()) picture_error_ = "the game did not draw frame " + std::to_string(draw_frame_);
+            view_.fail(picture_error_);
+            view_.set_frame(draw_frame_);
+            draw_frame_ = -1;
+        }
         if (state_ != State::armed && state_ != State::playing && state_ != State::tail && state_ != State::stopped &&
             state_ != State::over)
             return;
@@ -537,6 +636,7 @@ void Player::time_before() {
         if ((tm->GetLimitOptions() & CK_FRAMERATE_MASK) != CK_FRAMERATE_FREE) tm->ChangeLimitOptions(CK_FRAMERATE_FREE);
         if (state_ == State::armed) {   // step 0: the baseline; frame 0 starts
             events_.baseline();
+            ivp_.baseline(shell_.context());
             events_.set_event_frame(0);
             state_ = State::playing;
             i_ = 0;
@@ -655,6 +755,7 @@ void Player::on_process() {
     }
     if (state_ == State::exiting) {   // 5.5: ExitGame did not end the process in 2 s
         if (ms_since(t_exit_) > 2000) TerminateProcess(GetCurrentProcess(), 0);
+        if (const int stopped = stop_sounds()) say(1, "exit: %d sounds stopped", stopped);
         return;
     }
     if (state_ == State::refused) {   // inert until BYE
@@ -688,6 +789,8 @@ void Player::on_process() {
         CKContext *ctx = shell_.context();
         game_time_ += cur_.delta_ms;
         fill_basic(lookup_, i_, cur_, game_time_, rec_);
+        ivp_.fill(lookup_, rec_);
+        rec_.followers = followers_.count(ctx);
         have_record_ = true;
         d_ = shell_.time_manager()->GetLastDeltaTime();
         if (bits_of(d_) != bits_of(cur_.delta_ms)) ++result_.delta_mismatches;
@@ -696,18 +799,45 @@ void Player::on_process() {
             // The reset after frame 0's physics step (fact 6): BallrainIO's 1-tick timer ran in this same
             // ModManager::PostProcess before OnProcess, and nothing in between steps or reads the IVP clock.
             ivp2002_read::read_cold_values(ctx, result_.movement_check_0, result_.rand_seed_0);
-            if (!ivp2002_read::reset_clock(ctx, shell_.time_manager()->GetLastDeltaTime()))
-                say(3, "frame 0: the physics clock could not be reset (no IVP environment)");
+            if (ivp2002_read::reset_clock(ctx, shell_.time_manager()->GetLastDeltaTime())) ivp_.clock_was_reset();
+            else say(3, "frame 0: the physics clock could not be reset (no IVP environment)");
             say(1, "frame 0: clock reset; cold values: movement check %u, IVP seed %u", result_.movement_check_0,
                 result_.rand_seed_0);
         }
-        shell_.skip_render_next_tick();   // S1 draws nothing (S6 adds the view block's target frame)
+        // The render decision: only the frame the core asks for (and, as a diagnosis, every draw_every-th) is drawn,
+        // with the FPU words read before its render; every other frame skips it, as the references did.
+        if (view_.mapped() && (view_.target() == i_ || (draw_every_ > 0 && i_ % draw_every_ == 0))) {
+            fpu_ = fpu_read();
+            fpu_saved_ = true;
+            draw_frame_ = i_;
+            draw_started_ms_ = std::chrono::duration<double, std::milli>(
+                                   std::chrono::steady_clock::now().time_since_epoch()).count();
+            ++result_.frames_drawn;
+        } else {
+            shell_.skip_render_next_tick();
+            view_.set_frame(i_);
+        }
         ++i_;
         time_ran_ = input_ran_ = frame_blocked_ = false;
     });
 }
 
+// The post-sprite callback: the picture of the frame drawn, then that frame as the one played (the core reads the
+// frame first, so it never sees it without its picture). Not guarded: it reports through the block, never throws.
+void Player::after_render(CKRenderContext *rc) {
+    if (draw_frame_ < 0) return;
+    std::string error;
+    if (!view_.capture(rc, draw_frame_, draw_started_ms_, error)) {
+        if (picture_error_.empty()) picture_error_ = error;
+        view_.fail(picture_error_);
+    }
+    view_.set_frame(draw_frame_);
+    draw_frame_ = -1;
+}
+
 void Player::on_unload() {
+    if (render_context_) render_context_->RemovePostSpriteRenderCallBack(&Player::post_sprite, this);
+    render_context_ = nullptr;
     if (hooks_) remove_preprocess_hooks();
     hooks_ = false;
 }

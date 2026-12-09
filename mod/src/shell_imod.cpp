@@ -47,6 +47,7 @@ public:
         return input && input->IsBlocked(CK_INPUT_DEVICE_KEYBOARD) != 0;
     }
     void skip_render_next_tick() override { m_BML->SkipRenderForNextTick(); }
+    CKRenderContext *render_context() override { return m_BML->GetRenderContext(); }
     void add_timer(unsigned ticks, std::function<void()> fn) override {
         m_BML->AddTimer(static_cast<CKDWORD>(ticks), std::move(fn));
     }

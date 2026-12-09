@@ -17,6 +17,7 @@ public:
     virtual unsigned char *keyboard_state() = 0;
     virtual bool keyboard_blocked() = 0;
     virtual void skip_render_next_tick() = 0;
+    virtual CKRenderContext *render_context() = 0;
     // A BML tick timer: fn runs in the ModManager PostProcess of the tick `ticks` after this one.
     virtual void add_timer(unsigned ticks, std::function<void()> fn) = 0;
     virtual void exit_game() = 0;

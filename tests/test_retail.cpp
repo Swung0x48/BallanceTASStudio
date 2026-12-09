@@ -9,9 +9,11 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <thread>
 #include <tuple>
@@ -146,13 +148,45 @@ struct Retail {
 
 bool contains(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
+// A paced handle with pictures (64 x 48) on a copy whose fake player never finishes the level unless asked to.
+struct Paced : Retail {
+    explicit Paced(const fs::path& copy, const fs::path& mod, int hang_ms = 0)
+        : Retail(copy, mod, 3000, [hang_ms](bts_retail_options& o) {
+              o.width = 64, o.height = 48;
+              o.hang_timeout_ms = hang_ms;
+          }) {}
+    // Seek (flags 0) or follow, then wait until the target's picture is there.
+    void seek(int64_t frame, uint32_t flags = 0) {
+        REQUIRE_OK(bts_retail_set_target(h, p, r, frame, flags));
+        REQUIRE_OK(bts_retail_wait(h, 30000));
+        poll();
+    }
+    bts_trace_record record(int64_t frame) {
+        const bts_trace* tr = nullptr;
+        REQUIRE_OK(bts_retail_trace(h, &tr));
+        bts_trace_record rec{};
+        REQUIRE_OK(bts_trace_frame(tr, frame, &rec));
+        return rec;
+    }
+    // The fake player's synthetic picture of frame f: every pixel (f & 255, f >> 8 & 255, 0, 255).
+    bool picture_of(int64_t f) const {
+        if (!st.rgba || st.frame != f || st.width != 64 || st.height != 48 || st.stride != 64 * 4) return false;
+        for (int i = 0; i < 64 * 48; ++i)
+            if (st.rgba[4 * i] != uint8_t(f) || st.rgba[4 * i + 1] != uint8_t(f >> 8) || st.rgba[4 * i + 2] != 0 ||
+                st.rgba[4 * i + 3] != 255)
+                return false;
+        return true;
+    }
+};
+
 }  // namespace
 
 TEST_CASE("retail: the game starts hidden in Bin with the environment, plays the record and reports") {
     // An inheritable handle in this process: the game must not get it.
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE ev = CreateEventW(&sa, TRUE, TRUE, nullptr);
-    fs::path copy = make_copy("launch", {{"tail_frames", "3"}, {"inherit", std::to_string(reinterpret_cast<uintptr_t>(ev))}});
+    fs::path copy = make_copy("launch", {{"tail_frames", "3"}, {"hs", "1234"},
+                                         {"inherit", std::to_string(reinterpret_cast<uintptr_t>(ev))}});
     fs::path mod = mod_file();
     install(copy, mod);
     // A stale view block name in this process's environment is not passed on (a batch run has none).
@@ -194,7 +228,7 @@ TEST_CASE("retail: the game starts hidden in Bin with the environment, plays the
         CHECK(res.sr_at_finish == res.sr_ms);
         CHECK(res.movement_check_0 == 4);
         CHECK(res.rand_seed_0 == 3560118427u);
-        CHECK(res.hs == -1);
+        CHECK(res.hs == 1234);  // the level was finished
         CHECK(res.ms_run == 4);
         CHECK(res.trace_hash != 0);
         CHECK(std::string(res.error).empty());
@@ -219,10 +253,15 @@ TEST_CASE("retail: the game starts hidden in Bin with the environment, plays the
         REQUIRE_OK(bts_record_create(t.p, "r2", 1, 3000, 264, &r2));
         REQUIRE_OK(bts_edit_set_keys(t.p, r2, 0, 3000, BTS_KEY_UP, BTS_KEY_UP));
         REQUIRE_OK(bts_record_quirk_set(t.p, r2, "legacy_edit", 0));
+        write_knobs(copy, {{"hs", "1234"}, {"finish_z", "1e9"}});  // this game does not finish the level
         REQUIRE_OK(t.play(r2));
         t.finish();
         CHECK_MESSAGE(t.st.state == BTS_RETAIL_ENDED, t.message());
         CHECK(t.st.launches == 2);
+        bts_retail_run_result res2{sizeof res2};
+        REQUIRE_OK(bts_retail_get_result(t.h, &res2));
+        CHECK(res2.end_reason == BTS_END_INPUT);
+        CHECK(res2.hs == -1);  // the mod's sum adds a level bonus the game awards only at a level's end
         CHECK(seen(copy)["load"] == "1 " + std::to_string(flags & ~uint32_t{BTS_LOAD_LEGACY_EDIT}) + " -1 -1 -1 -1 0 -1 0 []");
         // The same record again changes nothing.
         REQUIRE_OK(t.play(r2));
@@ -276,6 +315,34 @@ TEST_CASE("retail: the mod's refusal (LOADED ok 0) is the error text") {
     t.finish();
     CHECK_MESSAGE(contains(t.message(), "the window was not started hidden"), t.message());
     CHECK(seen(copy2)["env_BTS_RETAIL_OPTIONS"] == "keep_focus");
+}
+
+TEST_CASE("retail: a hidden start of the 32-bit game needs the focus guard beside the mod; a visible one does not") {
+    // The fake player is 64-bit, so the cases above start it without the guard. Here Bin/Player.exe is only the
+    // header of a 32-bit executable: the rule is decided before anything starts.
+    fs::path mod = mod_file("btsio-0314-0000beef");
+    fs::path copy = make_copy("guard");
+    std::string pe(0x48, '\0');
+    pe[0] = 'M', pe[1] = 'Z', pe[0x3C] = 0x40;
+    pe.replace(0x40, 6, std::string("PE\0\0\x4C\x01", 6));  // IMAGE_FILE_MACHINE_I386
+    touch(copy / "Bin" / "Player.exe", pe);
+    install(copy, mod);
+    {
+        Retail t(copy, mod);
+        CHECK(t.play() == BTS_E_NOT_READY);
+        CHECK_MESSAGE(contains(bts_last_error(), "has no BTStudioIO_start.exe"), bts_last_error());
+        CHECK(contains(bts_last_error(), "start the game visible"));
+        touch(mod.parent_path() / "BTStudioIO_start.exe");
+        CHECK(t.play() == BTS_E_NOT_READY);
+        CHECK_MESSAGE(contains(bts_last_error(), "has no BTStudioIO_nofocus.dll"), bts_last_error());
+    }
+    // Visible: no guard is asked for; the start itself then fails (the header is no program).
+    Retail t(copy, mod, 3000, [](bts_retail_options& o) { o.flags = BTS_RETAIL_VISIBLE; });
+    REQUIRE_OK(t.play());
+    t.finish();
+    CHECK(t.st.state == BTS_RETAIL_FAILED);
+    CHECK_MESSAGE(contains(t.message(), "cannot start"), t.message());
+    CHECK_MESSAGE(!contains(t.message(), "BTStudioIO_nofocus.dll"), t.message());
 }
 
 TEST_CASE("retail: a crash during the run names the exit code, the dump and the log, and keeps the records") {
@@ -379,7 +446,8 @@ TEST_CASE("retail: a copy whose game runs is refused and left alone") {
     {
         Retail t(copy, mod);
         auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (running_pid(copy) == 0) {
+        // Running, and done writing what it saw ("pid" is its last line before it idles).
+        while (running_pid(copy) == 0 || !seen(copy).count("pid")) {
             REQUIRE(std::chrono::steady_clock::now() < end);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
@@ -583,6 +651,11 @@ TEST_CASE("retail: the copy check") {
     CHECK(state("bml_cfg") == BTS_GAME_ITEM_BAD);
     fs::remove(copy / "ModLoader" / "Configs" / "BML.cfg");
     CHECK(state("bml_cfg") == BTS_GAME_ITEM_OK);
+    // ... but not where BML+ itself is missing: then there is no loader whose default could apply.
+    fs::rename(copy / "BuildingBlocks" / "BMLPlus.dll", copy / "BuildingBlocks" / "BMLPlus.dll.off");
+    CHECK(state("bmlplus_dll") == BTS_GAME_ITEM_MISSING);
+    CHECK(state("bml_cfg") == BTS_GAME_ITEM_MISSING);
+    fs::rename(copy / "BuildingBlocks" / "BMLPlus.dll.off", copy / "BuildingBlocks" / "BMLPlus.dll");
 
     // Mods: one that drives the game is refused (and so is a run), others are listed.
     touch(copy / "ModLoader" / "Mods" / "BallrainIO.bmodp");
@@ -621,17 +694,18 @@ TEST_CASE("retail: the mod resolves as engine kind 3; what is not supported says
 
     fs::path copy = make_copy("unsupported");
     Retail t(copy, mod_file(), 10);
-    CHECK(bts_retail_set_target(t.h, t.p, t.r, 5, BTS_RETAIL_FOLLOW) == BTS_E_UNSUPPORTED);
     {
         bts_retail_options o{sizeof o};
         o.copy = t.copy_text.c_str();
         o.mod_path = t.mod_text.c_str();
         o.width = 640, o.height = 480;
         bts_retail* pictures = nullptr;
-        CHECK(bts_retail_open(&o, &pictures) == BTS_E_UNSUPPORTED);
-        CHECK(pictures == nullptr);
+        CHECK_OK(bts_retail_open(&o, &pictures));  // pictures of a paced run (the paced cases below)
+        bts_retail_close(pictures);
+        pictures = nullptr;
         o.height = 400;
-        CHECK(bts_retail_open(&o, &pictures) == BTS_E_ARG);
+        CHECK(bts_retail_open(&o, &pictures) == BTS_E_ARG);  // only 4:3
+        CHECK(pictures == nullptr);
     }
     bts_retail_verify v{sizeof v};
     const bts_trace* tr = nullptr;
@@ -648,6 +722,172 @@ TEST_CASE("retail: the mod resolves as engine kind 3; what is not supported says
     bts_record_id big = 0;
     REQUIRE_OK(bts_record_create(t.p, "big", 1, 131073, 264, &big));
     CHECK(bts_retail_set_target(t.h, t.p, big, 0, BTS_RETAIL_TO_END) == BTS_E_RANGE);
+}
+
+TEST_CASE("retail paced: a seek forward and an edit ahead of the game keep one game; pictures only at the targets") {
+    fs::path copy = make_copy("paced_ahead", {{"finish_z", "1e9"}});
+    fs::path mod = mod_file();
+    install(copy, mod);
+    Paced t(copy, mod);
+    t.seek(100);
+    CHECK_MESSAGE(t.st.state == BTS_RETAIL_PLAYING, t.message());
+    CHECK(t.st.engine_frame == 100);
+    CHECK(t.st.target == 100);
+    CHECK(t.st.flags == BTS_VIEW_EXACT);
+    CHECK(t.picture_of(100));
+    auto s = seen(copy);
+    CHECK(s["env_BTS_RETAIL_VIEW_SHM"].rfind("Local\\bts-", 0) == 0);
+    CHECK(s["run_flags"] == std::to_string(BTS_RUN_WAIT_FOR_INPUT | BTS_RUN_STOP_AT_FINISH | BTS_RUN_STOP_AT_GAMEOVER));
+    // The game waits at its target: no frame past it is played or recorded.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    t.poll();
+    CHECK(t.st.engine_frame == 100);
+
+    t.seek(400);  // forward: released to, not started again
+    CHECK(t.st.launches == 1);
+    CHECK(t.picture_of(400));
+    const uint64_t serial = t.st.serial;
+    t.poll();
+    CHECK(t.st.serial == serial);  // the same picture
+
+    // An edit ahead of the game is written into its input: the frames from 1000 on are played with LEFT.
+    REQUIRE_OK(bts_edit_set_keys(t.p, t.r, 1000, 200, BTS_KEY_LEFT, BTS_KEY_LEFT));
+    t.seek(1200);
+    CHECK(t.st.launches == 1);
+    CHECK(contains(t.message(), "ahead of the game at frame 1000"));
+    CHECK(t.picture_of(1200));
+    CHECK((t.record(999).keys & BTS_KEY_LEFT) == 0);
+    CHECK((t.record(1000).keys & BTS_KEY_LEFT) != 0);
+    CHECK(seen(copy)["drawn"] == "100,400,1200");  // only the targets were drawn
+    // FOLLOW: playback moves the target with the playhead in the same game.
+    for (int64_t f = 1201; f <= 1240; f += 13) t.seek(f, BTS_RETAIL_FOLLOW);
+    CHECK(t.st.launches == 1);
+    CHECK(t.picture_of(1240));
+}
+
+TEST_CASE("retail paced: an edit behind the game starts one new game, which plays to the target and checks the prefix") {
+    fs::path copy = make_copy("paced_behind", {{"finish_z", "1e9"}});
+    fs::path mod = mod_file();
+    install(copy, mod);
+    Paced t(copy, mod);
+    t.seek(100);
+    t.seek(1200);
+    REQUIRE(t.st.launches == 1);
+    const bts_trace_record before = t.record(150);
+
+    // A short step back within the pictures kept needs no game; an edit ahead of the game, taken with it, is noted.
+    REQUIRE_OK(bts_edit_set_keys(t.p, t.r, 1300, 10, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
+    REQUIRE_OK(bts_retail_set_target(t.h, t.p, t.r, 100, 0));
+    t.poll();
+    CHECK(t.picture_of(100));
+    CHECK(t.st.state == BTS_RETAIL_PLAYING);
+    CHECK_MESSAGE(t.message() == "edit applied ahead of the game at frame 1300", t.message());
+
+    REQUIRE_OK(bts_edit_set_keys(t.p, t.r, 200, 100, BTS_KEY_LEFT, BTS_KEY_LEFT));
+    const auto asked = std::chrono::steady_clock::now();
+    t.seek(1500);
+    CHECK_MESSAGE(t.st.state == BTS_RETAIL_PLAYING, t.message());
+    CHECK(t.st.launches == 2);
+    CHECK_MESSAGE(t.message().empty(), t.message());  // the note was the replaced game's
+    CHECK(std::chrono::steady_clock::now() - asked >= std::chrono::milliseconds(400));  // the settle time
+    CHECK(t.picture_of(1500));
+    CHECK(seen(copy)["drawn"] == "1500");  // the new game drew the target only: frames before it were skipped
+    CHECK(t.st.prefix_difference == -1);   // its frames 0..199 equal the earlier game's
+    const bts_trace_record after = t.record(150);
+    CHECK(std::memcmp(&before, &after, sizeof before) == 0);
+    CHECK((t.record(250).keys & BTS_KEY_LEFT) != 0);
+    // A picture of the old version past the edit is not shown as this version's.
+    REQUIRE_OK(bts_retail_set_target(t.h, t.p, t.r, 400, 0));
+    t.poll();
+    CHECK((t.st.flags & BTS_VIEW_OLD) != 0);
+    CHECK(t.st.frame != 400);
+    REQUIRE_OK(bts_retail_wait(t.h, 30000));
+    t.poll();
+    CHECK(t.st.launches == 3);  // behind the game and not kept: a new game
+    CHECK(t.picture_of(400));
+}
+
+TEST_CASE("retail paced: a new game that differs from the earlier one says where") {
+    fs::path copy = make_copy("paced_prefix", {{"finish_z", "1e9"}, {"jitter_from", "500"}});
+    fs::path mod = mod_file();
+    install(copy, mod);
+    Paced t(copy, mod);
+    t.seek(1000);
+    REQUIRE_OK(bts_edit_set_keys(t.p, t.r, 800, 10, BTS_KEY_LEFT, BTS_KEY_LEFT));
+    t.seek(900);
+    CHECK(t.st.launches == 2);
+    CHECK(t.st.prefix_difference == 500);  // the fake's frames from 500 on depend on its process
+    CHECK(t.picture_of(900));
+}
+
+TEST_CASE("retail paced: a pause longer than the hang timeout is not a hang; a game that stops while it owes frames is ended") {
+    fs::path copy = make_copy("paced_hang", {{"finish_z", "1e9"}, {"hang_at", "300"}});
+    fs::path mod = mod_file();
+    install(copy, mod);
+    Paced t(copy, mod, 1000);
+    t.seek(100);
+    for (auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(2500); std::chrono::steady_clock::now() < end;) {
+        t.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK_MESSAGE(t.st.state == BTS_RETAIL_PLAYING, t.message());
+    CHECK(t.st.launches == 1);
+
+    REQUIRE_OK(bts_retail_set_target(t.h, t.p, t.r, 500, 0));
+    for (auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+         t.st.state != BTS_RETAIL_FAILED && std::chrono::steady_clock::now() < end;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        t.poll();
+    }
+    REQUIRE(t.st.state == BTS_RETAIL_FAILED);
+    CHECK(contains(t.message(), "made no progress for 1 s"));
+    CHECK(contains(t.message(), "at frame 299"));
+    // Ended by its handle: BYE is not answered by a hung game.
+    for (auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+         running_pid(copy) != 0 && std::chrono::steady_clock::now() < end;)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(running_pid(copy) == 0);
+}
+
+TEST_CASE("retail paced: a target past the run's end shows its last frame, drawn by one more game") {
+    // The fake finishes the level (up held), then plays 3 SR tail ticks with an event in the last. It takes 1.5 s to
+    // exit, longer than the settle time, so the game that draws the end is due while the first one still exits.
+    fs::path copy = make_copy("paced_end", {{"tail_frames", "3"}, {"tail_event", "1"}, {"exit_ms", "1500"}});
+    fs::path mod = mod_file();
+    install(copy, mod);
+    Paced t(copy, mod);
+    REQUIRE_OK(bts_retail_set_target(t.h, t.p, t.r, 2999, 0));
+    for (auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);; ) {
+        REQUIRE(std::chrono::steady_clock::now() < end);
+        const bts_status w = bts_retail_wait(t.h, 1000);
+        REQUIRE((w == BTS_OK || w == BTS_E_TIMEOUT));
+        t.poll();
+        if (w == BTS_OK) CHECK(t.st.state != BTS_RETAIL_LAUNCHING);  // a due game is no end to wait for
+        if (t.st.rgba && t.st.state == BTS_RETAIL_ENDED) break;
+    }
+    bts_retail_run_result res{sizeof res};
+    REQUIRE_OK(bts_retail_get_result(t.h, &res));
+    CHECK(res.end_reason == BTS_END_FINISH);
+    const int64_t last = res.finish_frame - 1;
+    CHECK(t.st.launches == 2);
+    CHECK(t.st.engine_frame == last);
+    CHECK(t.st.flags == (BTS_VIEW_EXACT | BTS_VIEW_OLD));  // not the target's: the run's last frame
+    CHECK(t.picture_of(last));
+    CHECK(t.st.state == BTS_RETAIL_ENDED);
+    // The second game played the whole run again: its events, the tail's past the last record included, are not added
+    // a second time.
+    const bts_trace* tr = nullptr;
+    REQUIRE_OK(bts_retail_trace(t.h, &tr));
+    int tail = 0, starts = 0;
+    for (int64_t e = 0; e < bts_trace_event_count(tr); ++e) {
+        bts_event_info ev{};
+        REQUIRE_OK(bts_trace_event(tr, e, &ev));
+        if (ev.stale) continue;
+        tail += ev.kind == BTS_EV_BALLNAV && ev.frame == last + 3;
+        starts += ev.kind == BTS_EV_LEVEL_START;
+    }
+    CHECK(tail == 1);
+    CHECK(starts == 1);
 }
 
 // Whether a window of a process running `exe` is visible, and whether one has the foreground (read only).
@@ -809,3 +1049,98 @@ TEST_CASE("retail live: the copy check of a real copy" * doctest::skip()) {
 }
 
 #endif  // _WIN32
+
+// The mod's check of the shared block's layout before its first access (mod/src/shm_layout.hpp, header-only, so it is
+// tested here on every platform): the core's own layout passes, an area past the mapped bytes does not.
+#include "../mod/src/shm_layout.hpp"
+
+// The mod's picture conversion (mod/src/picture.hpp, header-only): the game's back buffer into the view block's RGBA,
+// row 0 at the top, scaled to the block's size with the source's shape kept and black bars around it.
+#include "../mod/src/picture.hpp"
+
+TEST_CASE("retail: the mod's picture is the back buffer scaled to the view block, RGBA, letterboxed") {
+    auto box = std::make_unique<btsio::Letterbox>();
+    // A 4:3 source of 32-bit pixels (B, G, R, X in memory: masks 0xFF0000, 0xFF00, 0xFF), twice the target's size:
+    // each target pixel is the average of 2 x 2 source pixels. Row y of the source has red y, column x has green x.
+    const int sw = 8, sh = 6, dw = 4, dh = 3;
+    std::vector<uint8_t> src(size_t(sw) * sh * 4), dst(size_t(dw) * dh * 4, 7);
+    for (int y = 0; y < sh; ++y)
+        for (int x = 0; x < sw; ++x) {
+            uint8_t* p = &src[(size_t(y) * sw + x) * 4];
+            p[0] = 9, p[1] = uint8_t(10 * x), p[2] = uint8_t(10 * y), p[3] = 0x55;
+        }
+    REQUIRE(box->plan(sw, sh, dw, dh));
+    CHECK(box->image_width() == dw);
+    CHECK(box->image_height() == dh);
+    box->draw(src.data(), sw * 4, btsio::PixelFormat{}, dst.data());
+    for (int y = 0; y < dh; ++y)
+        for (int x = 0; x < dw; ++x) {
+            const uint8_t* p = &dst[(size_t(y) * dw + x) * 4];
+            CHECK(p[0] == 10 * (2 * y) + 5);   // red: the average of rows 2y and 2y + 1 (row 0 at the top)
+            CHECK(p[1] == 10 * (2 * x) + 5);   // green
+            CHECK(p[2] == 9);                  // blue
+            CHECK(p[3] == 255);                // alpha: always opaque
+        }
+    // A 16:9 source in a 4:3 block: full width, bars above and below, black and opaque.
+    REQUIRE(box->plan(16, 9, 8, 6));
+    CHECK(box->image_width() == 8);
+    CHECK(box->image_height() == 5);   // 8 * 9 / 16 = 4.5, rounded
+    CHECK(box->image_y() == 0);
+    std::vector<uint8_t> wide(16 * 9 * 4, 200), out(8 * 6 * 4, 7);
+    box->draw(wide.data(), 16 * 4, btsio::PixelFormat{}, out.data());
+    const uint8_t* bar = &out[size_t(5 * 8) * 4];  // the last row
+    CHECK((bar[0] == 0 && bar[1] == 0 && bar[2] == 0 && bar[3] == 255));
+    CHECK((out[0] == 200 && out[3] == 255));
+    // A 5:4 source (1280 x 1024) in 4:3: full height, bars left and right.
+    REQUIRE(box->plan(1280, 1024, 960, 720));
+    CHECK(box->image_height() == 720);
+    CHECK(box->image_width() == 900);
+    CHECK(box->image_x() == 30);
+    // 16-bit 565 pixels widen to 8 bits (31 -> 255), and a smaller source repeats pixels.
+    const uint16_t px = uint16_t((31u << 11) | (0u << 5) | 16u);
+    std::vector<uint8_t> small(2 * 2 * 2), big(4 * 3 * 4);
+    for (int i = 0; i < 4; ++i) std::memcpy(&small[size_t(i) * 2], &px, 2);
+    REQUIRE(box->plan(2, 2, 4, 3));
+    box->draw(small.data(), 4, btsio::PixelFormat{2, 0xF800, 0x07E0, 0x001F}, big.data());
+    const uint8_t* q = &big[(1 * 4 + 1) * 4];
+    CHECK((q[0] == 255 && q[1] == 0 && q[2] == 131 && q[3] == 255));
+    CHECK_FALSE(box->plan(0, 10, 4, 3));
+    CHECK_FALSE(box->plan(5000, 10, 4, 3));
+}
+
+TEST_CASE("retail: the mod refuses a shared block whose areas lie outside it") {
+    constexpr uint64_t kFrames = 2 * BTS_INPUT_PAGE_FRAMES;
+    auto align64 = [](uint64_t v) { return (v + 63) / 64 * 64; };
+    bts_shm_header h{};   // as core/src/engine.cpp lays it out
+    h.input_offset = align64(sizeof(bts_shm_header));
+    h.input_capacity = kFrames;
+    h.pagegen_offset = align64(h.input_offset + kFrames * sizeof(bts_input_frame));
+    h.trace_offset = align64(h.pagegen_offset + kFrames / BTS_INPUT_PAGE_FRAMES * 4);
+    h.trace_capacity = kFrames;
+    h.event_offset = align64(h.trace_offset + kFrames * sizeof(bts_trace_record));
+    h.event_capacity = 1 << 20;
+    h.total_size = h.event_offset + h.event_capacity;
+    const uint64_t mapped = (h.total_size + 4095) / 4096 * 4096;
+    auto contains = [](const std::string& text, const char* part) { return text.find(part) != std::string::npos; };
+    CHECK(btsio::shm_layout_error(h, mapped).empty());
+    CHECK(btsio::shm_layout_error(h, h.total_size).empty());
+
+    CHECK(contains(btsio::shm_layout_error(h, h.total_size - 1), "are mapped"));
+    CHECK(contains(btsio::shm_layout_error(h, 16), "smaller than its header"));
+    auto bad = [&](auto edit) {
+        bts_shm_header b = h;
+        edit(b);
+        return btsio::shm_layout_error(b, mapped);
+    };
+    CHECK(contains(bad([](bts_shm_header& b) { b.trace_capacity = (b.total_size - b.trace_offset) / sizeof(bts_trace_record) + 1; }),
+                   "trace area"));
+    CHECK(contains(bad([](bts_shm_header& b) { b.event_capacity += 1; }), "event area"));
+    CHECK(contains(bad([](bts_shm_header& b) { b.input_capacity = b.total_size; }), "input area"));
+    CHECK(contains(bad([](bts_shm_header& b) { b.pagegen_offset = b.total_size - 4; }), "page generations"));
+    CHECK(contains(bad([](bts_shm_header& b) { b.pagegen_offset += 2; }), "page generations"));
+    CHECK(contains(bad([](bts_shm_header& b) { b.input_offset = 0; }), "input area"));
+    // Values that would wrap a 64-bit sum (or a 32-bit size_t) are refused, not wrapped.
+    CHECK(contains(bad([](bts_shm_header& b) { b.trace_offset = ~0ull - 8; }), "trace area"));
+    CHECK(contains(bad([](bts_shm_header& b) { b.event_capacity = ~0ull; }), "event area"));
+    CHECK(contains(bad([](bts_shm_header& b) { b.input_capacity = ~0ull / 4; }), "input area"));
+}

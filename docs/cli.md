@@ -13,9 +13,10 @@ btstudio edit <file.tas> [--set-keys A:B up=1,shift=0] [--insert AT:COUNT] [--de
               [--rate A:B 264 [--keep-time]] [-o out.tas]
 btstudio compare <ref.tas> <other.tas> --level N [--splits] [--delta-curve OUT.csv]
 btstudio map <file.tas> --level N --png OUT [--colour CHANNEL] [--width PX]
-btstudio render ...        not available yet
+btstudio render ...        not available (frames: retail play --at FRAME --pictures DIR)
 btstudio retail check|install|uninstall [--copy DIR] [--mod FILE] [--yes]
 btstudio retail play <file.tas> --level N [--copy DIR] [--verify] [--raw OUT] [--trace-text OUT] [--events OUT]
+                     [--at LIST | --every N] [--pictures DIR] [--pause-ms N] [--size WxH] [--draw-all]
 btstudio project <sub> FILE.btsproj ...
 btstudio channels
 btstudio quirks
@@ -80,7 +81,7 @@ btstudio help
 | 0 | the command succeeded |
 | 1 | the command failed: a file, format or core error, a run that did not complete (engine error, crash, stall, cancel), or a timeout |
 | 2 | usage error: unknown command or option, missing or malformed argument |
-| 3 | not available yet (`render`) |
+| 3 | not available (`render`) |
 
 The REPL itself exits 0 at end of input or `quit`; each command's own outcome is in its `ok` field.
 
@@ -221,7 +222,8 @@ split's `delta_ms` equals `sr_delta_ms` when both runs finished (docs/core.md, C
 
 ### render
 
-Not available yet: `render` comes in phase 2. It fails with exit code 3 and `error.code` = `not_available`.
+Not available: `render` fails with exit code 3 and `error.code` = `not_available`; its message points to
+`retail play --at FRAME --pictures DIR`, which saves the original game's picture of a frame.
 
 ### retail
 
@@ -235,6 +237,7 @@ btstudio retail install [--copy DIR] [--mod FILE] [--yes]
 btstudio retail uninstall [--copy DIR] [--yes]
 btstudio retail play <file.tas> --level N [--copy DIR] [--mod FILE] [--verify] [--raw OUT] [--trace-text OUT]
                      [--events OUT] [--visible] [--keep-focus] [--run-delay-ms N]
+                     [--at LIST | --every N] [--pictures DIR] [--pause-ms N] [--size WxH] [--draw-all]
 ```
 
 - **The game copy** is `--copy DIR`, else the user setting `retail.copy`. It is a Ballance folder the user prepared:
@@ -285,7 +288,7 @@ the other quirk options act on the headless run of `--verify`.
 | `sr_ms`, `sr` | the SR timer at the end (tail frames included), as a double and as `m:ss.mmm` (truncated) |
 | `sr_at_finish` | the SR timer after the LevelFinish frame |
 | `sr_tail_frames` | frames the SR timer ran after LevelFinish |
-| `points`, `lives`, `life_bonus`, `level_bonus`, `followers`, `hs` | the game's own final HS and its parts; `null` while the mod does not read them |
+| `points`, `lives`, `life_bonus`, `level_bonus`, `followers`, `hs` | the game's own HS at the end of the run and its parts: `hs` = points + 20 × followers (small score balls still flying to the ball) + lives × life_bonus + level_bonus, read where the run ended (after a LevelFinish, when the SR timer's tail ends, as the end screen counts it); `null` for a part the mod could not read, and `hs` is `null` when the level was not finished (the level bonus is awarded only at a level's end; the parts are still given) |
 | `bml_hs` | BML+'s own HS counter |
 | `trace_hash` | the run's TraceHash (FNV-1a over frame and ball matrix, as the engines'); `null` unless `ended` |
 | `delta_mismatches`, `key_blocked_frames`, `fpu_restores` | the mod's checks: frames whose delta the game did not keep, frames where BML+ held the keyboard, picture frames after which the FPU state was restored; 0 in a good run |
@@ -312,7 +315,8 @@ the other quirk options act on the headless run of `--verify`.
   presence or one of the 12 matrix floats, or the first frame only one run played; `null`); `max_position_error`
   (world units); `finish_equal`, `sr_equal`, `hash_equal`; `first_other_difference` and `other_field` (the first
   frame and field where a secondary field differs: input, ball type, sector, Energy, SR, the state flags, and the IVP
-  fields where both runs have them; `null`); `headless` (the headless run's summary, as `sim`). A difference is a
+  fields and the ball's contacts (`airborne`, `contact_total`, `contact_count`, `contact_kind`, `contact_pressure`,
+  `contact_gap`) where both runs have them; `null`; docs/retail.md lists the differences that are known and why); `headless` (the headless run's summary, as `sim`). A difference is a
   result, not a failure: the command exits 0. It fails (exit 1) when the headless run did not complete.
 - A run that did not end normally (the game crashed, stalled, or refused the run) fails the command: exit 1,
   `BTS_E_ENGINE`, the message says what happened and what to look at, and `result` holds what is known (`state`
@@ -322,6 +326,31 @@ the other quirk options act on the headless run of `--verify`.
 - `--visible` shows the game window (to see a dialog it shows), `--keep-focus` stops the mod from handing the
   foreground back, and `--run-delay-ms N` holds the run N ms at the main menu (diagnosis only; the recordings never
   waited there).
+
+**A paced run** (`--at`, `--every` or `--draw-all`) drives the game the way the Game
+View will (docs/core.md "Retail", "Paced playback"); it exists for tests of pacing and pictures:
+
+- `--at LIST` (frames, comma separated, in the order given) or `--every N` (frames N, 2N, ...): the targets. The game
+  is sought to each in turn (`bts_retail_set_target` without `BTS_RETAIL_TO_END`) and the command waits until it is
+  there (and its picture, with pictures). A target behind the game starts a new game, which plays the frames before
+  it again with rendering off. After the targets the record's last frame is the target, and the run ends at
+  LevelFinish or GameOver as a batch run does; a record with neither stops at its last frame (`end_reason` `input`).
+- `--pause-ms N`: the game is held N ms at each target (it waits for its next frame meanwhile).
+- `--pictures DIR`: each target's picture, read back from the game, as `DIR/frame_<n>.png`.
+- `--size WxH`: the picture size, 4:3 (default 960x720); the game's own size (`Bin/Player.ini`) is scaled to it.
+  Without `--pictures`, `--size` or `--draw-all` a paced run draws nothing.
+- `--pictures` and `--pause-ms` need `--at` or `--every`, and `--size` needs one of `--at`, `--every`, `--draw-all`;
+  otherwise the command is a usage error (exit 2) rather than a batch run that ignores them.
+- `--draw-all`: the game also draws and reads back every frame, not only the targets (`BTS_RETAIL_DRAW_ALL`, a
+  diagnosis: drawing must not change a record). Slow: about 80 frames/s on the development machine with little other load, 33 to 56 under load.
+- The result is a batch run's, plus `paced`: `targets`, `pause_ms`, `picture_size` (`null` without pictures),
+  `draw_all`, `launches` (games started), `last_fast_forward_fps` (frames per second of the last game's way to its
+  first target, on the Studio's clock), `prefix_difference` (the frame where a new game differed from the earlier one
+  over the frames both played, `null`) and `pictures[]` (per target: `target`, `seconds` from the seek until the game
+  was there, `launches` so far, `launch_s` and `fast_forward_fps` of the game that got there, `frame` and `old` of the picture
+  then shown, `file`).
+- `launch_s` and the mod's times (`level_load_s`, `run_s`, `frames_per_second`) are the last game's; a paced game's
+  `run_s` includes its waits.
 
 ```
 $ btstudio retail play SR01_1_14_457_264.tas --level 1 --verify --trace-text sr01.txt

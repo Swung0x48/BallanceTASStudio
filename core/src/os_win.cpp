@@ -188,6 +188,50 @@ private:
     uint8_t* data_ = nullptr;
 };
 
+struct HandleOwner {
+    HANDLE h = nullptr;
+    ~HandleOwner() {
+        if (h) CloseHandle(h);
+    }
+};
+
+constexpr int kFocusGuardWaitMs = 10000;
+
+// Before the suspended child runs: BTStudioIO_start.exe queues the load of the guard DLL on the child's main thread
+// (mod/nofocus/start.c). The helper is 32-bit like the game because the queued routine must be the 32-bit
+// LoadLibraryW; a 64-bit process cannot name it. On failure the child is ended and this throws.
+void set_focus_guard(const SpawnOptions& options, const PROCESS_INFORMATION& child, HANDLE job) {
+    auto give_up = [&](const std::string& why) {
+        TerminateProcess(child.hProcess, 0xDEAD);
+        WaitForSingleObject(child.hProcess, 5000);
+        fail(BTS_E_IO, "the game could not be started hidden without taking the keyboard focus: " + why);
+    };
+    std::wstring cmd;
+    append_arg(cmd, options.focus_start.wstring());
+    append_arg(cmd, std::to_wstring(child.dwProcessId));
+    append_arg(cmd, std::to_wstring(child.dwThreadId));
+    append_arg(cmd, options.focus_hook.wstring());
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(options.focus_start.wstring().c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi))
+        give_up("cannot start " + path_to_utf8(options.focus_start) + " (Windows error " +
+                std::to_string(GetLastError()) + ")");
+    // In the game's job, so it cannot outlive this process either.
+    AssignProcessToJobObject(job, pi.hProcess);
+    ResumeThread(pi.hThread);
+    const bool ended = WaitForSingleObject(pi.hProcess, kFocusGuardWaitMs) == WAIT_OBJECT_0;
+    DWORD code = 0;
+    if (!ended) TerminateProcess(pi.hProcess, 0xDEAD);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (!ended) give_up(path_to_utf8(options.focus_start.filename()) + " did not finish");
+    if (code == 7) give_up(path_to_utf8(options.focus_hook) + " is not a 32-bit library that can be loaded");
+    if (code != 0) give_up(path_to_utf8(options.focus_start.filename()) + " failed with code " + std::to_string(code));
+}
+
 }  // namespace
 
 std::unique_ptr<Process> spawn(const fs::path& exe, const std::vector<std::string>& args, const fs::path& cwd,
@@ -240,7 +284,18 @@ std::unique_ptr<Process> spawn(const fs::path& exe, const std::vector<std::strin
         }
         FreeEnvironmentStringsW(block);
     }
-    for (const auto& [name, value] : options.env) {
+    // The focus guard's event: BTStudioIO_nofocus.dll sets it once its hook is in place (mod/nofocus/nofocus.c).
+    const bool guarded = options.hidden && !options.focus_start.empty() && !options.focus_hook.empty();
+    std::string guard_event;
+    HandleOwner guard_set;
+    auto env_vars = options.env;
+    if (guarded) {
+        guard_event = "Local\\" + unique_name() + "-nofocus";
+        guard_set.h = CreateEventW(nullptr, TRUE, FALSE, widen(guard_event).c_str());
+        if (!guard_set.h) fail(BTS_E_IO, win_error("CreateEvent"));
+        env_vars.emplace_back("BTS_RETAIL_NOFOCUS_EVENT", guard_event);
+    }
+    for (const auto& [name, value] : env_vars) {
         std::wstring key = upper(widen(name));
         std::erase_if(vars, [&](const auto& v) { return v.first == key; });
         if (!value.empty()) vars.emplace_back(key, widen(name) + L"=" + widen(value));
@@ -283,7 +338,20 @@ std::unique_ptr<Process> spawn(const fs::path& exe, const std::vector<std::strin
         fail(BTS_E_IO, e);
     }
     auto process = std::make_unique<WinProcess>(pi, job);
+    if (guarded) set_focus_guard(options, pi, job);
     ResumeThread(pi.hThread);
+    if (guarded) {
+        // The DLL loads during the loader's start-up, within a few milliseconds. A child that exits first is left to
+        // the caller, which reports the exit as for any other start.
+        HANDLE waits[2] = {guard_set.h, pi.hProcess};
+        if (WaitForMultipleObjects(2, waits, FALSE, kFocusGuardWaitMs) == WAIT_TIMEOUT) {
+            process->kill();
+            fail(BTS_E_IO, "the game did not load its focus guard (" + path_to_utf8(options.focus_hook.filename()) +
+                               ") within " + std::to_string(kFocusGuardWaitMs / 1000) +
+                               " s and was ended; it ran without the guard meanwhile and may have taken the "
+                               "keyboard focus");
+        }
+    }
     return process;
 }
 

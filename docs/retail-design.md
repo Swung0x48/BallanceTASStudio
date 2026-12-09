@@ -9,7 +9,11 @@ launcher, copy check, install and batch handle, `core/src/retail.*`) is built an
 core and CLI) are built and played SR01 and SR11 through `btstudio retail play --verify` (`docs/retail.md`, "First runs
 through the command line"); their corrections say "S3:" and "S8a:". Step S4 (`scripts/gate_retail.py`) ran the
 11.2 gate on 2026-12-08 and it passes, 32 of 32 judged records with 3 of 3 runs each (`docs/retail.md`, "The first
-gate"); its corrections say "S4:". The rest is not built. Read-only
+gate"); its corrections say "S4:". Step S5 (the rest of the trace record's fields and the HS readout, in the mod)
+is built and was gated on 2026-12-08 (`docs/retail.md`, "Full trace fields and HS"); its corrections say "S5:". Step
+S6 (live playback and the picture: pacing, write-ahead, relaunch, the prefix check, the hang rule in the core; the
+render decision, the picture read-back and the FPU words in the mod) is built and was run live (`docs/retail.md`,
+"Live playback and pictures"); its corrections say "S6". The rest is not built. Read-only
 inputs: `docs/design.md` (8, 10, 11, 17, 18, 19), `docs/engine.md`,
 `proto/bts_proto.h`, `core/src/{engine,view,os_win,setup}.cpp`, `engine/host/studio_host.cpp`,
 `engine/host/x86p2002/*`, `engine/build/build_engine.py`, `scripts/package.py`, `scripts/gate_reference.py`,
@@ -175,6 +179,28 @@ Provenance:
 
 A BML+ 0.4 shell, if Q1 chooses 0.4, is a new `shell_bml04.cpp` plus a CMake switch. Everything else is plain CK.
 
+S5 as built (the code wins):
+- `record_ivp.cpp` holds `IvpFields`, an object of the player (it keeps the PSI count of the previous record, whether
+  the clock was reset, and the entity and contact-kind caches): the IVP clock and PSI counts, the camera, and with a
+  ball that has a physics object its IVP core and friction contacts. `fill_ivp` is gone; `fill_basic` no longer
+  touches IVP fields.
+- `hs.cpp` holds `Followers` (the count of small score balls in flight, every frame and at the end) and `read_hs`
+  (the HS readout). Not Ballrain's `AgentCountFollowers` as 9 says but the headless host's `Host::followers`, which is
+  that function without BallrainIO's watched-group filter (all 3D entities named `P_Extra_Point_Ball<k><nnn>`): the
+  two give the same count on the references (the host's gives `meta.json` `hs` on all 32 finished records,
+  `docs/cli.md` "Reference gate through the CLI"), and retail and headless then count the same objects.
+- `shm_layout.hpp` (new, header-only, no Windows or CK): the shared block's layout check `SharedBlock::open` runs
+  before the first access (14, "32-bit address space"); the Studio's tests include it.
+- `ivp2002_read.*` gained `read_ball` and `read_contacts` (phys2002.cpp's `find_ball`, `read_ball` and
+  `read_contacts`, the last without the observers' normal and point).
+- None of this allocates while the game plays (the earlier steps' code still does): `IvpFields` caches its objects by
+  CK id in members, checks a contact partner by the id the pointer holds (`GetObject(id) == p`) instead of the host's
+  set of entities, and does not cache contact kinds; `Followers` keeps its score balls in fixed arrays (256
+  instances) and walks the context's per-class id lists. The reason is the heap: retail's ball-pair order follows
+  `CK3dEntity` addresses (18), so the new fields should not move the game's later allocations. A first build
+  (`btsio-0314-d96c10f2`) used a vector, strings, a set and maps as the host does; `docs/retail.md` has the A/B of the
+  two, which found no difference at the rates measured.
+
 S1 as built: `shell.hpp` also declares the callback interface the shell forwards (`Callbacks`, implemented by
 `Player`). `record.hpp` declares the small free functions of `record_basic.cpp`, `record_ivp.cpp`, `phys_patch.cpp`
 and `focus.cpp`; `events.hpp` also holds `Lookup` (objects by name with cached ids, the host's `cached`, `cell` and
@@ -242,6 +268,11 @@ stay 0 as in the host's records (only `ball_name` is `0xFFFFFFFF`).
   - else the setting `retail.mod`;
   - else `<core dir>/mod/BTStudioIO.bmodp`.
 
+As built (step retail-focus): the same project also builds the hidden start's focus guard, `BTStudioIO_start.exe`
+and `BTStudioIO_nofocus.dll` (`mod/nofocus/`, x86, static C runtime, imports only `kernel32` and `user32`).
+`build_mod.py` copies both beside `BTStudioIO.bmodp`, checks their imports, and runs the same path scan on them; its
+build id hashes `mod/nofocus` too (section 6, "Focus, as built").
+
 ### 3.3 Development copies (never `runtime/game`)
 
 `scripts/retail_copy.py --from GAME --out runtime/retail/copy-0314 [--bml-runtime DIR] [--mod FILE] [--dry-run]`
@@ -301,6 +332,7 @@ Facts (no legal verdict):
 | Virtools SDK 2.1 (reconstructed headers and import libraries `CK2.lib`, `VxMath.lib`), required by both SDKs' `BMLConfig.cmake` | its `README.md`: "for education and research purposes only. No commercial use of any kind is allowed." | compiled in (class layouts, inline functions), links the import libraries |
 | TASSupport (`reference/TASSupport` in Ballrain, upstream doyaGu/BallanceMods `5452e112`) | MIT, "Copyright (c) 2024 kakuty" (its `LICENSE`, `PROVENANCE.md`) | ported functions |
 | BallrainIO (Ballrain) | no top-level `LICENSE` file in the Ballrain repository; its `README.md` names none | ported functions |
+| Ballrain `tools/nofocus` (`nofocus.c`, `nofocus_launch.c`) | as BallrainIO: no licence named | `mod/nofocus/start.c` and `nofocus.c` follow its shape: the suspended start, the `LoadLibraryW` APC, the thread `WH_CBT` hook refusing `HCBT_ACTIVATE`. The foreground lock, the DLL check and the event are the Studio's own |
 | Studio code (`studio_host.cpp`, `phys2002.cpp`) | the Studio's own BSD-3 | ported functions |
 
 What S10 must do (once Q11 is answered):
@@ -396,6 +428,9 @@ typedef struct bts_retail_result {
     double bml_sr_ms;            /* BML+'s own SR timer (IBML::GetSRScore), for comparison only */
     int32_t points, lives, life_bonus, level_bonus, followers;   /* at the end of the tail (S5) */
     int32_t hs;                  /* points + 20 x followers + lives x life_bonus + level_bonus (meta hs); -1 unread */
+                                 /* as built (retail-fix-b0): the mod sends the sum whatever the end; the core's
+                                    bts_retail_run_result.hs is -1 unless level_finished, as meta hs is null after a
+                                    GameOver */
     int32_t bml_hs;              /* IBML::GetHSScore (meta hs_bml) */
     uint32_t delta_mismatches;   /* frames whose GetLastDeltaTime at F5 was not the injected delta, bitwise */
     uint32_t fpu_restores;       /* drawn frames after which the x87 word or MXCSR had to be restored */
@@ -417,6 +452,11 @@ is also given as `BTS_MSG_RETAIL_FIRST` / `BTS_MSG_RETAIL_LAST`; the variables a
 `_SHM`, `_VIEW_SHM`, `_PARENT_PID`, `_OPTIONS` and the option words `BTS_RETAIL_OPT_KEEP_FOCUS`, `_SOUND`,
 `_NO_BOUND_READ`; `points` to `followers` are -1 when unread, like `hs`. `tests/c_header.c` also checks the 128
 bytes in C, where the header's `static_assert` does not run.
+
+S5: `points` to `hs` are read at the end of every run, whatever the end reason (after a LevelFinish that is when the
+SR tail ends, the frame the counter stops, as Ballrain's "HS readout" rule reads it), right before RESULT. `hs` is -1
+only when a part cannot be read as an int (`Energy` row 0 columns 0, 1 and 5; `AllLevel` column 6 of
+`CurrentLevel[0][0]`).
 
 ## 5. The mod's frame-exact sequence
 
@@ -452,6 +492,11 @@ M1 also checks `M_BlackScreen`. The hooks are installed in B1 after LOAD is take
 original PreProcess was in `CK2.dll` and the input manager's in `Dx5InputManager.dll` (the mod logs both).
 `ms_load` in RESULT is the time from the first RUN to frame 0's time hook, `ms_run` from there to RESULT.
 
+retail-fix-b1 as built: the mute comes right after the pipe connects, before the LOAD wait, so a game that refuses its
+LOAD (and still reaches its menu) is muted too. The listener gain turned out to be the game's Windows audio session
+volume (measured: 1.0 to 0.0 about 1 s after the start, the session's own meter at up to 1.7 meanwhile), and the game
+puts it back to 1.0 as it closes; 5.5 says what the exit does about that.
+
 ### 5.2 Every frame `i`
 
 | # | Where | What |
@@ -461,6 +506,30 @@ original PreProcess was in `CK2.dll` and the input manager's in `Dx5InputManager
 | F3 | input-manager PreProcess hook, after the original | `playing`: zero all 256 entries of the original keyboard state buffer and write `cur.keys` (the copy taken at F2, never a second read of the block, so a `write_ahead` landing between F2 and F3 cannot pair one frame's delta with another's keys) as raw 0/1 into the six bound codes and `CKKEY_Q`, `CKKEY_ESCAPE`, `CKKEY_RETURN` (BallrainIO `SetKeyboardState`; legacy bits of `bts_input_frame`). If F2 did not run first in this tick, end with ERROR "input before time" (BallrainIO logs this case). Count `key_blocked_frames` when the shell reports a keyboard block. |
 | F4 | behaviour graph, physics (moved into `ModManager::PostProcess` by BML+), BML timers | The game itself. If BML's `OnLevelFinish` fires while `playing`, the mod sets the six bound keys, Q and Esc to `KS_IDLE` in the buffer (BallrainIO `ResetKeyboardState`; Enter untouched) and does nothing else. |
 | F5 | `OnProcess` (`ModManager::PostProcess`, after the physics PostProcess and the timers), only in a tick where F2 and F3 ran; an `OnProcess` while `playing` or `tail` in a tick where F2 or F3 did not run ends the run with ERROR naming the hook that was not called | Fill record `i`'s state fields (5.3), keeping `points` for F1. Keep `d_i = GetLastDeltaTime()` for the SR step at F1; if it is not bitwise `cur.delta_ms`, count a `delta_mismatches` (reported, never ignored). Count `key_blocked_frames` again. **If `i == 0`:** read `next_movement_check` and `IVP_RAND_SEED` (offsets as `phys2002.cpp` `reset_clock` writes them), then reset the physics clock (TASSupport form, section 2). Its effect equals BallrainIO's 1-tick timer, which ran in the same `ModManager::PostProcess` before `OnProcess` (fact 6): nothing in between reads or steps the IVP clock. The order inside this tick only makes record 0 carry the pre-reset clock, as the host's record 0 does (`Host::play` resets before tick 1). Then the render decision: draw only if a view block exists and `target == i` (the FPU words are saved, the frame renders, `capture.cpp` publishes it into a slot); otherwise `SkipRenderForNextTick()`. Set `engine_frame = i` in the view block. `i := i + 1`. |
+
+S6 as built (`mod/src/player.cpp`, `capture.cpp`, `fpu.cpp`, `picture.hpp`; the code wins):
+- **F1** begins, before anything else (the record, the SR sum, the state checks), with the FPU words of a drawn
+  frame put back (`fpu_restore`), counted in `fpu_restores`. Only the x87 control word is loaded, and of MXCSR only
+  its control bits (DAZ, the masks, rounding, FZ): its six sticky exception flags change with any code and steer
+  nothing. A drawn frame whose post-sprite callback never came is reported then (the block's `failed`, "the game did
+  not draw frame n") and its frame stored.
+- **F5, the render decision:** draw when the view block's `target` is `i` (or, with the diagnosis option
+  `draw_every=N`, when `i % N == 0`): read the words, remember the frame, count `frames_drawn`, and do not skip the
+  render. Every other frame skips it and stores `engine_frame = i` at once. For a drawn frame `engine_frame` is stored
+  **after** its picture is published, in the post-sprite callback, not at F5 as the table says: the core reads the
+  frame first and must never see the frame without its picture (the render engine's order, `studio_view.cpp`).
+- **The picture** (2, "Picture"): the post-sprite callback (`CKRenderContext::AddPostSpriteRenderCallBack`,
+  registered at M1 only when a view block was given, removed at `OnUnload`) reads the back buffer with
+  `DumpToMemory` (its format asked once), converts it to RGBA8 (alpha 255, row 0 at the top) from the pixel masks
+  (16, 24 or 32 bits) and scales it into the block's size with a box filter, the source's shape kept and centred with
+  black bars (`Letterbox`), then publishes it into the next slot under the slot's seqlock. The read-back buffer is
+  allocated once at M1 with `VirtualAlloc` (the Player's size, 4 bytes a pixel, outside the game's heap) and the scale
+  plan lives in fixed arrays, so a drawn frame allocates nothing. A block that does not open or does not fit its
+  mapping is answered at LOAD with LOADED `ok` 0. Without a block nothing of this exists: no mapping, callback,
+  buffer, FPU read or message peek, so a batch run is the S5 run.
+- **The waits.** After a paced run (`WAIT_FOR_INPUT`) the ended and stopped waits (5.5) also peek messages every
+  100 ms, as the paced input wait does: the Studio may hold an ended game for as long as the user looks at its last
+  frame. M1's wait (no run yet) and every wait of a batch run still never peek.
 
 ### 5.3 Record fields, events and SR (port of the host)
 
@@ -499,6 +568,13 @@ of frame 0"). The mod reproduces this order, split between F5 of frame k and F1 
   manager's end-of-frame delivery may not have happened yet. **Assumption:** the time manager's PreProcess is the
   first manager PreProcess of a tick, or no manager PreProcess that runs before it changes a block's output, a "last
   frame message" or an `Energy` cell. The gate's event and SR comparison (S4) checks this.
+- **S5 as built:** every field of `Host::fill` is filled at F5 except `ball_name` and a contact's `other` (no level
+  blob: `0xFFFFFFFF`) and the contacts' normal and point (no observers: zero). As in the host, the clock, the PSI
+  counts and the camera (`BTS_TF_CAMERA`) are filled with or without a ball, and the IVP core and contacts
+  (`BTS_TF_IVP`, `BTS_TF_AIRBORNE` when the ball has no contact) when the ball's physics object is found.
+  `psis_this_frame` counts from the clock read at frame 0's time hook (step 0, before the original), the host's read
+  at the end of its load; after frame 0's reset it counts from 0 and `psi_count` runs (the host's `clock_reset_`).
+  `followers` is counted at F5 too.
 - **LevelFinish:** `finish_frame` = n of the frame whose events include Level_Finish (the host's `finish_index_`).
   Unlike BallrainIO, the mod **does** write that frame's record, as protocol 3 requires
   (`trace_count == frames_played == finish_frame`). The references have no ball line for that frame (BallrainIO's
@@ -518,7 +594,8 @@ loop (`studio_host.cpp`: `while (host.sr_running() && tail_frames < sr_tail)`):
   - F5 skips render, writes no record, keeps `d`.
   - The next F1 applies that tick's events (steps 1 to 4, 7) and counts the tail frame. If the timer stopped
     (Counter inactive) or the count reached `sr_tail_max`, the tail ends.
-- At the end: read the HS values (S5), send RESULT and DONE (`BTS_END_FINISH`), state := `ended`. All 32 finished
+- At the end: read the HS values (S5: plain reads, no wait; `docs/retail.md` gives the time from the last record to
+  DONE), send RESULT and DONE (`BTS_END_FINISH`), state := `ended`. All 32 finished
   references end after 3 tail frames (`meta.json` `sr_tail_frames`).
 
 ### 5.5 Ended state, failures, exit
@@ -532,6 +609,11 @@ loop (`studio_host.cpp`: `while (host.sr_running() && tail_frames < sr_tail)`):
   record should cause either.
 - **Pipe closed or parent gone:** `ExitGame()`; if the process still runs 2 s later, `TerminateProcess` on its own
   handle (never another process).
+- **Every exit of a muted game** (retail-fix-b1): before `ExitGame()` the mod stops every playing `CKWaveSound`,
+  calls the sound manager's `OnCKPause` (the copies it plays of a sound belong to no `CKWaveSound`) and waits 250 ms;
+  each frame the game runs before it closes does the stop and the pause again. Without it the game's sounds played on
+  at volume 0 until the game, closing, put its session volume back to 1.0: a short burst at every exit (the
+  independent check: 8 of 8 games, device meter 0.013 to 0.17). Measured in docs/retail.md, "The exit sound".
 - **Unhandled C++ exception in a hook:** caught at the hook boundary, reported as DONE ERROR with the text.
   retail-fix0: every BML callback the mod acts in (`OnLoad`, `OnLoadScript`, `OnLoadObject`, `OnPostStartMenu`, the
   autoload timer, `OnPreLoadLevel`, `OnLevelFinish`, `OnPreResetLevel`, `OnPreExitLevel`, `OnProcess`'s run part)
@@ -598,6 +680,8 @@ loop (`studio_host.cpp`: `while (host.sr_running() && tail_frames < sr_tail)`):
   build and ship).
 - **Sound:** the mod mutes through the CK sound manager (5.1). The OS-level per-process mute (Ballrain `audio.py`)
   is not used: Windows remembers that setting per executable path, so it would persist on the user's own copy.
+  retail-fix-b1: the listener gain is itself the game's session volume, which the game sets back to 1.0 as it closes
+  (not persisted: every game's session starts at 1.0); the exit therefore silences the game first (5.5).
 
 S2 as built:
 - `os::spawn(exe, args, SpawnOptions)` with `SpawnOptions{cwd, env, hidden}`: `env` replaces variables of the same
@@ -619,6 +703,9 @@ S2 as built:
 - Focus, measured once (SR01, `docs/retail.md`): no visible window, but a (hidden) window of the game held the
   foreground in 8 of 81 samples taken about every 50 ms from the start to DONE. The hand-back from `OnLoad` and every
   100 ms does not prevent it; the options above are open.
+- S5, the DONE rule below: the SR tail is at most `sr_tail_max` ticks with no wait, and the HS readout is plain
+  reads; the mod logs the time from its last record to DONE, and the gate reads it from the copy's `ModLoader.log`
+  (the numbers are in `docs/retail.md`).
 - Review of S2: the stall rule above was narrower in the code than here. The clock ran only while records were owed,
   so a batch run whose every input frame had its record and whose game then hung or sat in a dialog (the SR tail, the
   end of input, the RESULT reads) was never ended. Now a run without `WAIT_FOR_INPUT` owes its DONE until it comes
@@ -640,6 +727,48 @@ S2 as built:
 - The independent check `retail-verify0`: in 15 gate starts the game held the foreground in 7 to 8 samples (about
   0.35 to 0.4 s) in 4 and in 0 samples in the other 11; in its other starts 6 to 8 samples each. No window was
   visible. So the steal does not happen at every start; what decides it is not known. Still open before S6.
+
+Focus, as built (step retail-focus; the measurements are in `docs/retail.md`, "The focus guard"). Where this
+corrects the text above, the code wins:
+- **The cause.** The window is the game's main window (class `Ballance`, hidden, main thread). At about 0.8 s the
+  game calls `SetFocus` on it, and about 0.5 s later it activates it again. The splash named above does not appear.
+  The game makes the request at every start. Windows grants it when the game's process may set the foreground, and
+  that depends on the process chain that started the game: in the measured series, the first starts within about
+  30 s of the launcher's own start stole, and none after. That is what decided the earlier mixed series.
+- **The options above.**
+  - A hook installed by the mod comes too late (as measured in S2).
+  - A thread `WH_CBT` hook set by the 64-bit core on the 32-bit game's thread is accepted by Windows but never
+    called.
+  - The Studio's `LockSetForegroundWindow` cannot be relied on, because the launcher is often not the foreground
+    process.
+  - A hook inside the game that only refuses `HCBT_ACTIVATE` is not enough. Windows moves the foreground before it
+    asks the hook, so the foreground is left empty and the user's window still loses the keyboard. This corrects
+    the reading of Ballrain's launcher as "never takes the foreground".
+  - A separate desktop is a dead end: Ballrain recorded that Direct3D finds no HAL device off the input desktop.
+- **The measure: the focus guard**, two x86 files built by `build_mod.py` beside the mod (`mod/nofocus/`):
+  `BTStudioIO_start.exe` and `BTStudioIO_nofocus.dll`. `os::spawn` (`SpawnOptions::focus_start`, `focus_hook`, set
+  by `retail.cpp` for a hidden start of a 32-bit `Player.exe`) creates the game suspended in its job, then:
+  - It runs the helper. The helper checks that the DLL maps as a 32-bit image and queues `LoadLibraryW` of it as an
+    APC on the game's main thread.
+  - It resumes the game and waits up to 10 s for the event (`BTS_RETAIL_NOFOCUS_EVENT`) that the DLL sets.
+  - On the main thread, before `WinMain`, the DLL calls `LockSetForegroundWindow(LSFW_LOCK)`, so the game's own
+    focus calls cannot move the foreground. It then sets a thread `WH_CBT` hook (hmod NULL) that refuses
+    `HCBT_ACTIVATE`.
+  - A helper failure ends the game before it ran. A missing event ends it after 10 s.
+  - Without the guard beside the mod, a hidden start is refused before anything starts.
+  - `--visible` uses no guard.
+  - The mod's hand-back stays, and has nothing left to do.
+  - Nothing of the guard is installed into the copy.
+- **Cost.**
+  - One helper process at each start.
+  - The foreground lock lasts as long as the game. Meanwhile other programs cannot bring themselves to the front,
+    but the user's Alt key or click still can (Windows' rule, not measured here).
+  - A new mod build id (the hash covers `mod/nofocus`). The mod's own code is unchanged, and its records are
+    byte-equal to S4's.
+- **Not covered:**
+  - The Studio as the foreground process at the launch (not run: it would take the maintainer's foreground).
+  - BML+ 0.3.12's copy (needs a guard build).
+  - The guard on the fake player (it is 64-bit).
 
 ## 7. The core `retail` module and C API
 
@@ -798,6 +927,36 @@ Behaviour of `set_target`, following `bts_view::set_target`:
 - **One process per copy:** a relaunch waits for the old process's exit. A second copy (`retail.copies`, later) can
   hold a booted spare at M1, as the view keeps one. That is not in the first steps (Q10).
 
+S6 as built (`core/src/retail.cpp`, `docs/core.md` "Paced playback"; the code wins):
+- A target without `BTS_RETAIL_TO_END` is paced, with or without `BTS_RETAIL_FOLLOW`; flags 0 is a seek. A paced run
+  without a picture size has no view block and draws nothing (the tests and the CLI use it). `bts_retail_open`
+  accepts a 4:3 size.
+- RUN gets the input up to the target only (target + 1 frames), and the target is written before every release, so
+  the game never passes an undrawn target: the view's "target passed without its picture" restart is not needed.
+- The engine client's stall rule is off for paced runs (`kNoStall`, as for the view's engines); the handle runs the
+  view's hang rule itself, only after LOADED and never once the run is done. A hang retires the game (BYE, its handle
+  after 3 s) and the state is FAILED.
+- The settle time also delays the relaunch for a target past the end (the last frame's picture): a caller that only
+  wanted the run's end (the CLI) has its result before that game starts. A relaunch fired while FAILED clears it.
+- `message` is not only FAILED's: after an edit applied ahead it holds "edit applied ahead of the game at frame k"
+  until the next edit or the next game starts (an edit that needs a new game clears it at once); a failure's reason
+  is never overwritten by it (retail-fix-b0: before, the note stayed through later relaunches and the run's end).
+- The prefix check reads the trace itself, not a copy of the earlier run: at a relaunch the frames the trace holds
+  for this version (`valid`) are the prefix; the new game's records below it are compared with `bts_trace::differs`
+  (frame 0's `ivp_time` and `psis_this_frame` set to the trace's first) and not stored, and its events below it are not
+  added again. A difference at n invalidates the trace from n and the new game's frames are taken from there.
+  `prefix_difference` is a frame index (as `engine_frame` and `target`), not an n.
+- `bts_retail_wait` also returns when a paced target is reached: its record is in the trace (records come through
+  the engine client, pictures straight from the view block) and, with pictures, its picture is there.
+  retail-fix-b1: an ended run with a new game due (the settle time, then the wait for the old game's exit) is not an
+  end; `wait` returned OK during that exit while `poll` said LAUNCHING.
+- `last_fast_forward_fps` of a paced game is its frames to its first target over the time from its first record, on
+  the core's clock; `bts_retail_run_result.frames_per_second` is the frames over the mod's `ms_run` (waits included).
+- `BTS_RETAIL_DRAW_ALL` (a new flag; `bts_retail_options` keeps its layout) is gate S6c's "every frame drawn": the
+  mod's diagnosis option word `draw_every=1` (no macro in `bts_retail.h`, which this step does not change, as the
+  focus step's event name).
+- `bts_retail_poll`'s headless session is still not read (`headless_difference` -1).
+
 Settings keys added to `kKeys`:
 - `retail.copy`: the game copy.
 - `retail.mod`: an explicit mod file; empty means the bundled one.
@@ -926,6 +1085,33 @@ S3 as built (`cli/commands.cpp`, `docs/cli.md` "retail"; the code wins):
   - decorations;
   - `ball_name` and partner indices;
   - anything `rand()` drives.
+- S5, measured (`docs/retail.md`, "Full trace fields and HS"): with every field filled, the retail records differ
+  from the headless phys2002 records (engine `bts-x86p2002-ba5ba279-4eb67969`) on the judged records only in these,
+  each with its reason:
+  - `ball_name` and a contact's `other`: retail sends no level blob, so both are `0xFFFFFFFF`;
+  - a contact's `normal` and `point`: zero in retail, which has no contact observers (S5b);
+  - record 0's `ivp_time` and `psis_this_frame`: frame 0 runs on the clock before the reset, which in retail is the
+    menu's real-time physics clock (1.63 to 3.50 s at frame 0 in 160 runs; 6.54 s in the host after its boot
+    ticks), so the number of PSIs in frame 0 depends on that clock's phase; a repeat of the same record differs
+    there too, and nowhere else;
+  - the camera's position and direction from some frame on (`camera_yaw` equal): Ballrain's known residual
+    ("camera matrices to about 7e-4", design.md 8.6); the largest differences measured are in `docs/retail.md` and
+    reach a few thousandths of a world unit on some records, more than that figure;
+  - `points` on single frames: retail takes a 500 ms point off one frame after the host, then both agree again
+    (`docs/engine.md` "Points one frame late in retail at exact multiples of 500 ms": an unconnected Test operand
+    the 2002 `Logics.dll` never initialises);
+  - `followers` against an engine that does not count the small balls (final4 writes 0); against one that does
+    (final5 x64soft) it is equal on every frame.
+  Everything else the mod fills is equal bit for bit on every frame: the IVP clock and PSI counts after frame 0, the
+  IVP core, the AIRBORNE, IVP and CAMERA bits, the contact counts, kinds, pressures and gaps. The design's list above
+  is therefore extended by frame 0's `psis_this_frame` and by `points`; "decorations" and "anything `rand()`
+  drives" are not in the record.
+- S5, verify (`core/src/retail_verify.cpp`): the secondary groups also compare, where both records have BTS_TF_IVP,
+  the AIRBORNE bit, `contact_total`, `contact_count` and each stored contact's `kind`, `pressure` and `gap`
+  (`other_field` `airborne`, `contact_total`, `contact_count`, `contact_kind`, `contact_pressure`, `contact_gap`);
+  frame 0's `psis_this_frame` is left out like its `ivp_time`. Still not compared: the camera, the contacts' normal,
+  point and partner, `ball_name` and `followers` (an older engine writes 0). The `points` difference above is
+  reported, as it is one (`other_field` `points` on the records that have it).
 - S8a as built (`core/src/retail_verify.cpp`): the BALL flag and the matrix are compared where both runs have a
   ball, and a frame only one run played is a ball difference (n = the shorter run's frames + 1). LevelFinish is a
   trace's `finish_frame`, else its first LEVEL_FINISH event (a standalone trace has no run end; `compare.cpp` does the
@@ -1052,6 +1238,21 @@ S4 as built (`scripts/gate_retail.py`, `docs/retail.md` "The first gate"; the co
   CK-id-sensitive records (section 14). The delayed-RUN arm on the six records of the render
   gate's view-rule set (`docs/engine.md` 11.4, "the view draw rule") gave records byte-equal to the gate's (Q10).
 
+S5 as built (`scripts/gate_retail.py`, `docs/retail.md` "Full trace fields and HS"; the code wins):
+- `--verify-engine ENGINE --verify-game-root GAME`: every run is `retail play --verify` on that engine; the verify
+  object is kept per run and counted in the summary line (`verify a/32 judged`).
+- With `--headless`, besides the ball trace text, the raw records (`cli.bin` of `gate_reference.py`) are compared
+  per field: every byte of `bts_trace_record` belongs to one named range, the flags are compared bit by bit, and for
+  each field the gate keeps the number of frames that differ and the first n. With `--compare` the same against the
+  earlier gate's first run, and the compare lines name the fields that changed and whether all of them are fields
+  the mod fills since S5 (`IVP_READOUT_FIELDS`).
+- Reported per run: the SR at LevelFinish of RESULT against the LevelFinish record's own `sr_ms` (`SR record a/b`),
+  the small balls in flight against `meta.json` `hs_followers` (`HS a/b (small balls c/b)`), and the time from the
+  last record to DONE, read from the mod's line in the copy's `ModLoader.log` (read only, never copied).
+- "Runs equal" compares the raw records without record 0's `ivp_time` and `psis_this_frame` (frame 0 runs on the
+  menu's physics clock, 8.3), and a repeat's raw records are kept only when they differ otherwise.
+- The per-field tables of a record are those of its first passing run (run 1's when none passed).
+
 ## 10. Determinism rules in one place
 
 | Rule | Basis |
@@ -1069,7 +1270,10 @@ S4 as built (`scripts/gate_retail.py`, `docs/retail.md` "The first gate"; the co
 | Batch waits without message peeks | BallrainIO 0.3.1 `AgentWaitAction` |
 | Frame-rate free, render skipped while not drawing | the references ran with `UnlockFrameRate 1` (Ballrain `train-00` `BML.cfg`) and render skip (Ballrain `client.py`: `skip_render` defaults to on, giving `BALLRAIN_SKIP_RENDER=1`); the mod uses CK and BML calls instead of `BML.cfg` and re-applies the limit at F1 |
 | `Tweak.Overclock` 0 | Ballrain `train-00`'s `BML.cfg` (`Overclock 0`, `FixLifeBallFreeze 1`, `UnlockFrameRate 1`; the other train copies not read) and `runtime/game`'s; checked (7) |
-| FPU words restored after drawn frames | new; gate S6c |
+| FPU words restored after drawn frames | new; gate S6c (S6: no restore was ever needed, `docs/retail.md`) |
+| A paced wait, and after a paced run its ended wait, deliver sent messages every 100 ms (`PeekMessage`, `PM_NOREMOVE`) | BallrainIO 0.3.5's play tool; gate S6c compares the records with a batch run's |
+| The trace fields of S5 and the small-ball count allocate nothing in a frame (fixed members); the earlier steps' event list, name lookups and log lines still allocate | heap-ordered ball pairs (design 18); no effect of either form was measured (`docs/retail.md`, the A/B of S5) |
+| Frame 0's physics clock is the menu's: record 0's `ivp_time` and `psis_this_frame` differ between starts | S5; a repeat compares the records without them (`gate_retail.py` "runs equal"), and so must S6's prefix check and S6c's byte-equal gate |
 | `0x28E1` bounded read | engine.md 8.5; headless quirk `phys2002_bounded_read` locked on |
 | Ball-ball order: retail's own (heap addresses) | design 18; never patched |
 | `rand()`: retail's own clock seed | `quirks.cpp` `crt_seed`; the ball does not depend on it (design 8.1) |
@@ -1090,7 +1294,8 @@ the 32 judged records; the traces equal on 34 records, the three others differ f
   hook.
 - BallancePlayer reads `Bin/Player.ini`.
 - One Player.exe per copy; no global single-instance mutex (Ballrain runs 8 copies at once).
-- The listener gain mute has no effect on the game.
+- The listener gain mute has no effect on the game. (retail-fix-b1: it is the Windows session volume; the sounds
+  still play behind it, which is why the exit silences them, 5.5.)
 - The crash dumps `Bin/crash-<pid>.dmp` are written by BallancePlayer.
 
 ## 12. Corrections to `docs/design.md` (for S10)
@@ -1186,7 +1391,8 @@ Each question has a recommendation and the default taken if there is no answer.
   - the user's copy would need a self-built loader.
 - **Drawing and the FPU** (design 18, first risk, now in retail): D3D8 may change the x87 control word or MXCSR on a
   drawn frame. The restore in F1 and gate S6c cover it. A residual risk is a change inside a frame, during render
-  callbacks the restore does not bracket.
+  callbacks the restore does not bracket. S6: over 208 350 frames drawn and read back (six records, every frame) no
+  restore was needed, and the records equal the batch runs' (`docs/retail.md`, "S6c").
 - **Level 9:** without `0x28E1` the 8-byte overflow lands wherever the current BML+ Physicalize hook frame puts it.
 - **Blocking the game thread:**
   - the mod holds the main thread while it waits for RUN, for input or in the ended state;
@@ -1197,7 +1403,10 @@ Each question has a recommendation and the default taken if there is no answer.
   - D3D8 device loss after a long hold of a hidden window was not tested.
 - **32-bit address space:** `Player.exe` is not LARGE_ADDRESS_AWARE, so it has 2 GB. The shared block is about
   34 MB at 65 536 frames, about 46 MB for HS12. A 1440×1080 view block adds about 12 MB. **Assumption:** this fits
-  beside the game; S4 runs HS12. retail-fix0 (review, for S2): nothing bounds the block yet. The mod maps the whole
+  beside the game; S4 runs HS12. S5: `SharedBlock::open` now checks the header against the mapped size
+  (`VirtualQuery`) before the first access: `total_size` within it, and every area (input, page generations, trace,
+  events) after the header and inside `total_size`, in 64-bit arithmetic that cannot wrap; a block that fails is
+  answered at LOAD with LOADED `ok` 0. retail-fix0 (review, for S2): nothing bounds the block yet. The mod maps the whole
   block (`MapViewOfFile` with size 0); a map that fails is now answered with LOADED `ok` 0 and the error (5.1), but a
   map that succeeds can still leave too little address space for the game. S2's core should give a retail block an
   upper size and refuse a record past it with its own message, instead of sizing it as for a 64-bit engine. S2: a
@@ -1207,8 +1416,10 @@ Each question has a recommendation and the default taken if there is no answer.
 - **Hidden-window failures:**
   - error dialogs are invisible and show as timeouts;
   - an overlay hook (RTSS) crashes d3d8 at start;
-  - focus stealing at launch (handed back from `OnLoad` and every 100 ms; S6a measures it; options in 6).
-- **Muting through the CK sound manager** is assumed to have no effect on the game. The gate covers it.
+  - focus stealing at launch: fixed by the focus guard (6, "Focus, as built"). Its lock keeps other programs from
+    bringing themselves to the front while a hidden game runs.
+- **Muting through the CK sound manager** is assumed to have no effect on the game. The gate covers it. It did not
+  keep the game silent at its exit (retail-fix-b1, 5.5).
 - **Copied host code drifts** (`events.cpp`, `record_*.cpp`, `ivp2002_read.cpp`). `--verify` against headless
   catches semantic drift on every run. F1 removes the copies at the next engine rebuild.
 - **One process per copy** (**assumption**, from Ballrain's preflight): relaunches cost about 3 s plus the

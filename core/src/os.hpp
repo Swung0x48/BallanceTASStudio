@@ -31,9 +31,16 @@ struct SpawnOptions {
     // empty value removes the variable.
     std::vector<std::pair<std::string, std::string>> env;
     bool hidden = true;  // the window's first ShowWindow hides it
+    // The focus guard of a hidden 32-bit game (docs/retail-design.md 6, "Focus"): BTStudioIO_start.exe and
+    // BTStudioIO_nofocus.dll. When both are set and `hidden`, the child's main thread loads the DLL before the child's
+    // own code runs. The DLL locks the foreground from inside the child, so the child's focus calls cannot move it
+    // whatever process started the child, and it refuses every activation of that thread's windows. Empty: no guard.
+    fs::path focus_start, focus_hook;
 };
 // Inherits no handle and redirects no output; the child is in a new process group and in a job object that ends it
-// when its Process is destroyed or this process goes away. Windows only: elsewhere it throws BTS_E_UNSUPPORTED.
+// when its Process is destroyed or this process goes away. With a focus guard the child runs only once the guard is
+// in place: when the guard cannot be set up the child is ended and this throws BTS_E_IO. Windows only: elsewhere it
+// throws BTS_E_UNSUPPORTED.
 std::unique_ptr<Process> spawn(const fs::path& exe, const std::vector<std::string>& args, const SpawnOptions& options);
 
 // The process ids of the running processes whose executable is this file (fs::equivalent), read only; empty off

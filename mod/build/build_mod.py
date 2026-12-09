@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Builds BTStudioIO.bmodp, the Studio's BML+ mod for retail playback (docs/retail.md, docs/retail-design.md 3.2).
+"""Builds BTStudioIO.bmodp, the Studio's BML+ mod for retail playback (docs/retail.md, docs/retail-design.md 3.2), and
+the hidden start's focus guard beside it (BTStudioIO_start.exe, BTStudioIO_nofocus.dll; docs/retail-design.md 6).
 
     python mod/build/build_mod.py --sdk 0314|0312 [--out DIR] [--jobs N]
 
 Steps:
   1. Configure mod/ (32-bit MSVC, Ninja, Release only) in OUT/build under the x86 Visual Studio environment.
-  2. Build; copy BTStudioIO.bmodp to OUT and write OUT/BUILD_ID and OUT/RECIPE.
-  3. Check the binary: dumpbin /exports shows BMLEntry and BMLExit, dumpbin /dependents lists only allowed DLLs, and
-     no machine path is in its bytes (ASCII and UTF-16). Any failure fails the build.
+  2. Build; copy BTStudioIO.bmodp, BTStudioIO_start.exe and BTStudioIO_nofocus.dll to OUT and write OUT/BUILD_ID and
+     OUT/RECIPE.
+  3. Check the binaries: dumpbin /exports of the mod shows BMLEntry and BMLExit, dumpbin /dependents lists only
+     allowed DLLs (the focus guard: system DLLs only), and no machine path is in their bytes (ASCII and UTF-16). Any
+     failure fails the build.
 
 Environment (no machine path is written into a tracked file; runtime/notes/ holds this machine's values):
   BTS_BML_SDK_0314, BTS_BML_SDK_0312   the BML+ SDK roots (the folders holding include/BML and lib/cmake/BML)
@@ -21,7 +24,7 @@ mod/, OUT/build, proto/, engine/host/x86p2002/ and both SDK roots on C and C++; 
 A build directory configured with another recipe is refused: delete OUT/build.
 
 Build id: btsio-<sdk>-<8 hex>, the hex a sha256 over the recipe version and the files the mod is built from (mod/src,
-mod/CMakeLists.txt, this script, proto/bts_proto.h, proto/bts_retail.h, engine/host/x86p2002/ivp2002.h), CRLF made
+mod/nofocus, mod/CMakeLists.txt, this script, proto/bts_proto.h, proto/bts_retail.h, engine/host/x86p2002/ivp2002.h), CRLF made
 LF as in engine/build/build_engine.py. This script never writes outside OUT and never runs the engine build.
 """
 import argparse
@@ -29,6 +32,7 @@ import hashlib
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -42,6 +46,9 @@ RECIPE_VERSION = 1
 # requires, the API sets and the system DLLs of scripts/package.py's list that the mod uses.
 ALLOWED_IMPORTS = {"ck2.dll", "vxmath.dll", "bmlplus.dll", "vcruntime140.dll", "msvcp140.dll", "kernel32.dll",
                    "user32.dll", "bcrypt.dll", "advapi32.dll"}
+# The focus guard links the C runtime statically: the game's loader must find nothing else when it loads the DLL.
+GUARD_IMPORTS = {"kernel32.dll", "user32.dll"}
+GUARD_FILES = ("BTStudioIO_start.exe", "BTStudioIO_nofocus.dll")
 API_SET = re.compile(r"^(api|ext)-ms-", re.I)
 
 # The path scan, as scripts/package.py's: printable runs of 6+ characters, ASCII and UTF-16.
@@ -62,6 +69,7 @@ def tree_hash(paths, prefix=b""):
 
 def hashed_files():
     files = sorted(p for p in (MOD / "src").rglob("*") if p.is_file())
+    files += sorted(p for p in (MOD / "nofocus").rglob("*") if p.is_file())
     files += [MOD / "CMakeLists.txt", MOD / "build" / "build_mod.py", REPO / "proto" / "bts_proto.h",
               REPO / "proto" / "bts_retail.h", REPO / "engine" / "host" / "x86p2002" / "ivp2002.h"]
     return files
@@ -125,10 +133,29 @@ def strings_of(data):
         yield m.group(0).decode("utf-16le")
 
 
+def without_relocations(data):
+    """The image with its .reloc section's bytes zeroed: base relocations are 16-bit offsets, which can read as text by
+    chance ("T:\\:t:" once) and never hold a path. Anything that is not a PE image is returned as it is."""
+    try:
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[pe:pe + 4] != b"PE\0\0":
+            return data
+        sections, optional = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+        out = bytearray(data)
+        for k in range(sections):
+            at = pe + 24 + optional + 40 * k
+            if data[at:at + 8].rstrip(b"\0") == b".reloc":
+                size, raw = struct.unpack_from("<II", data, at + 16)
+                out[raw:raw + size] = bytes(len(out[raw:raw + size]))
+        return bytes(out)
+    except struct.error:
+        return data
+
+
 def scan_paths(binary, roots):
     """Machine paths in the binary: a drive path, a user-profile path, or one of roots (lower case, '/')."""
     hits = set()
-    for s in strings_of(binary.read_bytes()):
+    for s in strings_of(without_relocations(binary.read_bytes())):
         low = s.replace("\\", "/").lower()
         hits.update(m.group(0) for m in DRIVE_PATH.finditer(s))
         hits.update(m.group(0) for m in USER_PATH.finditer(s))
@@ -136,25 +163,27 @@ def scan_paths(binary, roots):
     return sorted(hits)
 
 
-def check_binary(binary, env, roots):
+def check_binary(binary, env, roots, allowed=ALLOWED_IMPORTS, exports_wanted=("BMLEntry", "BMLExit")):
     problems = []
-    exports = subprocess.run([tool("dumpbin", env), "/nologo", "/exports", str(binary)], env=env, capture_output=True,
-                             text=True).stdout
-    names = set(re.findall(r"^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\S+)", exports, re.M))
-    print("exports:    " + " ".join(sorted(names)))
-    for want in ("BMLEntry", "BMLExit"):
-        if want not in names:
-            problems.append("export missing: " + want)
+    print(binary.name + ":")
+    if exports_wanted:
+        exports = subprocess.run([tool("dumpbin", env), "/nologo", "/exports", str(binary)], env=env,
+                                 capture_output=True, text=True).stdout
+        names = set(re.findall(r"^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\S+)", exports, re.M))
+        print("exports:    " + " ".join(sorted(names)))
+        for want in exports_wanted:
+            if want not in names:
+                problems.append("export missing: " + want)
     deps = subprocess.run([tool("dumpbin", env), "/nologo", "/dependents", str(binary)], env=env, capture_output=True,
                           text=True).stdout
     dlls = [d.strip() for d in re.findall(r"^\s+(\S+\.dll)\s*$", deps, re.M | re.I)]
     print("dependents: " + " ".join(dlls))
     for d in dlls:
-        if d.lower() not in ALLOWED_IMPORTS and not API_SET.match(d):
-            problems.append("import not allowed: " + d)
+        if d.lower() not in allowed and not API_SET.match(d):
+            problems.append(binary.name + ": import not allowed: " + d)
     hits = scan_paths(binary, roots)
     print("path scan:  " + ("clean" if not hits else "%d hit(s)" % len(hits)))
-    problems += ["machine path in the binary: " + h for h in hits]
+    problems += [binary.name + ": machine path in the binary: " + h for h in hits]
     return problems
 
 
@@ -206,11 +235,15 @@ def main():
 
     binary = build / "BTStudioIO.bmodp"
     shutil.copy2(binary, out / "BTStudioIO.bmodp")
+    for name in GUARD_FILES:
+        shutil.copy2(build / name, out / name)
     (out / "BUILD_ID").write_text(build_id + "\n")
     (out / "RECIPE").write_text(recipe)
     roots = sorted({str(p).replace("\\", "/").lower() for p in
                     (REPO, build, sdk, virtools, Path.home())})
     problems = check_binary(out / "BTStudioIO.bmodp", env, roots)
+    for name in GUARD_FILES:
+        problems += check_binary(out / name, env, roots, GUARD_IMPORTS, ())
     print("build id:   " + build_id)
     print("output:     " + str(out / "BTStudioIO.bmodp"))
     if problems:

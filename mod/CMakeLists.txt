@@ -29,6 +29,7 @@ set(BTS_MOD_SOURCES
         src/shell_imod.cpp
         src/channel.hpp
         src/channel.cpp
+        src/shm_layout.hpp
         src/vhook.hpp
         src/vhook.cpp
         src/player.hpp
@@ -38,10 +39,15 @@ set(BTS_MOD_SOURCES
         src/record.hpp
         src/record_basic.cpp
         src/record_ivp.cpp
+        src/hs.cpp
         src/ivp2002_read.hpp
         src/ivp2002_read.cpp
         src/phys_patch.cpp
         src/focus.cpp
+        src/picture.hpp
+        src/capture.hpp
+        src/capture.cpp
+        src/fpu.cpp
         src/version.hpp
 )
 
@@ -66,3 +72,16 @@ target_compile_definitions(BTStudioIO PRIVATE
         NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(BTStudioIO PRIVATE /W3 /EHsc)
 target_link_libraries(BTStudioIO PRIVATE bcrypt user32)
+
+# The hidden start's focus guard (docs/retail-design.md 6, "Focus"): BTStudioIO_start.exe makes a suspended game load
+# BTStudioIO_nofocus.dll on its main thread before the game's code runs. Both are x86 like the game, need neither
+# BML+ nor Virtools, and link the C runtime statically so they import only system DLLs. The Studio finds them beside
+# the mod file it resolves; they are not installed into the game copy.
+add_library(BTStudioIO_nofocus SHARED nofocus/nofocus.c)
+add_executable(BTStudioIO_start nofocus/start.c)
+foreach (t BTStudioIO_nofocus BTStudioIO_start)
+    set_target_properties(${t} PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    target_compile_definitions(${t} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+    target_compile_options(${t} PRIVATE /W3)
+endforeach ()
+target_link_libraries(BTStudioIO_nofocus PRIVATE user32)

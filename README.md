@@ -32,8 +32,14 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
 - **Game View:** the game's picture at the playhead, drawn by the render engine flavour and checked against the
   session's trace ([docs/engine.md](docs/engine.md) 11). While a seek back replays from the load, a preview poses the
   ball and the camera only; moving bodies are another frame's.
-- **Phase 2:** savestates (today every run, and every seek back in the Game View, replays from frame 0).
-  **Phase 3:** retail playback.
+- **Playback in the original game (Windows, command line):** `btstudio retail check | install | play` starts a
+  development copy of the game hidden and muted, without taking the keyboard focus, and plays a record in it
+  through the BML+ mod BTStudioIO (`mod/`, built from source). The run gives trace records, events and HS in the
+  headless engines' format (a few fields differ by design), can be compared with a headless run (`--verify`), and
+  can be played paced with the game's own pictures (`--at`, `--every`, `--pictures`);
+  [docs/retail.md](docs/retail.md). The GUI does not use it yet.
+- **Next:** savestates (today every run, and every seek back in the Game View, replays from frame 0); the engine
+  side exists in batch mode behind a gate ([docs/savestates.md](docs/savestates.md)).
 - **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux.
   The render engine was tried on Linux only in WSL2 (WSLg, X11, a CPU renderer): the Game View picture works there.
   macOS is untested.
@@ -119,7 +125,7 @@ Settings window). View → Accuracy sets the record's accuracy quirks (the CLI's
 undoable edit; a record with non-default quirks shows a QUIRKS badge in the toolbar and in Records.
 
 Every command takes `--json` (one object per command: `ok`, `result`, `error`). Exit codes: 0 ok, 1 failed,
-2 usage error, 3 not available yet. References: [docs/cli.md](docs/cli.md), [docs/gui.md](docs/gui.md),
+2 usage error, 3 not available. References: [docs/cli.md](docs/cli.md), [docs/gui.md](docs/gui.md),
 [docs/core.md](docs/core.md), [docs/engine.md](docs/engine.md), [proto/README.md](proto/README.md). Agent
 instructions for common tasks are in [skills/](skills/).
 

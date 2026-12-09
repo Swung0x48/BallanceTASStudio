@@ -203,6 +203,12 @@ TEST_CASE("one-shot commands print one JSON object and exit with the documented 
 
     CHECK(one({"render", a}, 3).str("/error/code") == "not_available");
     CHECK(one({"retail", "play", a}, 2).str("/error/code") == "usage");  // no --level
+    // The paced options a batch run would ignore are refused before the game copy is looked at.
+    const std::string pics = u8(test_dir() / "cli_pics");
+    for (const auto& [option, value] : {std::pair<std::string, std::string>{"--size", "960x720"}, {"--pause-ms", "300"},
+                                        {"--pictures", pics}})
+        CHECK(one({"retail", "play", a, "--level", "1", option, value}, 2).str("/error/message").find(option + " needs") == 0);
+    CHECK(one({"retail", "play", a, "--level", "1", "--draw-all", "--pause-ms", "300"}, 2).str("/error/code") == "usage");
     CHECK(one({"retail", "bogus"}, 2).str("/error/code") == "usage");
     CHECK(one({"sim", a}, 2).str("/error/code") == "usage");  // no --level
     CHECK(one({"sim", a, "--level", "1", "--bogus"}, 2).str("/error/code") == "usage");

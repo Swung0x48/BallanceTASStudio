@@ -546,9 +546,9 @@ RUNNING, then closes.
 `src/retail.*` (with `src/retail_verify.cpp`): a record played in the original game, `Player.exe` (BallancePlayer)
 of a game copy with BML+ and the mod BTStudioIO (`docs/retail.md`; the design is `docs/retail-design.md`). Windows
 only: elsewhere every call of the section returns `BTS_E_UNSUPPORTED` (new status, -13), except the copy check and the
-install plan, which only read files. What is built is the batch path: the whole record to LevelFinish or GameOver
-(`BTS_RETAIL_TO_END`). Following the playhead (`BTS_RETAIL_FOLLOW`) and a picture size in `bts_retail_open` return
-`BTS_E_UNSUPPORTED`; edits ahead of the game and relaunches are not built (a changed record starts a new game).
+install plan, which only read files. Two paths are built: the batch run, the whole record to LevelFinish or GameOver
+(`BTS_RETAIL_TO_END`), and paced playback after a playhead with the game's own pictures (a target without
+`BTS_RETAIL_TO_END`, `BTS_RETAIL_FOLLOW` while playing; "Paced playback" below).
 `bts_retail_verify_traces` compares a retail trace with a headless one (`src/retail_verify.cpp`; the rules are in
 `docs/retail.md`).
 
@@ -568,7 +568,7 @@ copy is the option or the setting `retail.copy`; `bts_game_check(copy, BTS_ENGIN
 | `skip_opening` | no | `SkipOpening=0` is BAD (the intro plays at every start) |
 | `vxmath_dll`, `physics_rt_dll` | yes | the retail sha256s, as the 2002 backend checks them |
 | `bmlplus_dll` `BuildingBlocks/BMLPlus.dll` | yes | its FileVersion is the release the mod build was made for (`btsio-0314-...` needs 0.3.14) |
-| `bml_cfg` `ModLoader/Configs/BML.cfg` | yes | `Tweak` `Overclock` 0 (it rewires spawn and respawn delays); a missing file is BML+'s default, off; `FixLifeBallFreeze` and `UnlockFrameRate` reported |
+| `bml_cfg` `ModLoader/Configs/BML.cfg` | yes | `Tweak` `Overclock` 0 (it rewires spawn and respawn delays); a missing file is BML+'s default, off, where `BuildingBlocks/BMLPlus.dll` exists, and missing where it does not (no loader, no default); `FixLifeBallFreeze` and `UnlockFrameRate` reported |
 | `mod` `ModLoader/Mods/BTStudioIO.bmodp` | yes | byte-equal to the resolved mod (`mod_state` 1), else BAD (`mod_state` 2, the installed build id named, or "a rebuild with the same id ... but other bytes" when the ids are equal: the mod's binary is not byte-reproducible, its link time stamp differs) or MISSING |
 | `conflict_ballrainio`, `conflict_tassupport`, `conflict_ballancetas` | yes | no such `.bmodp` / `.bmod` in `ModLoader/Mods` (they also drive the input) |
 | the x87-soft items | as there | the game files of the table above, the level md5s reported |
@@ -600,14 +600,27 @@ names), and the `SpawnOptions` form of `os::spawn`:
 
 - the working directory `<copy>/Bin`;
 - this process's environment with `BTS_RETAIL_PARENT_PID` (the core's process id), `BTS_RETAIL_OPTIONS`
-  (`keep_focus`, `sound` from the flags) put in place of any variable of the same name, case ignored, and
-  `BTS_RETAIL_VIEW_SHM` removed (a batch run has no view block);
+  (`keep_focus`, `sound` from the flags, and `draw_every=1` for `BTS_RETAIL_DRAW_ALL` in a paced run with pictures)
+  put in place of any variable of the same name, case ignored, and `BTS_RETAIL_VIEW_SHM` naming the view block of a
+  paced run with pictures, else removed (a batch run has no view block);
 - `STARTF_USESHOWWINDOW` with `SW_HIDE` (`BTS_RETAIL_VISIBLE`: `SW_SHOWNORMAL`), so the game's first `ShowWindow`
   hides;
 - no inherited handle (`bInheritHandles` FALSE, no redirected output), `CREATE_NEW_PROCESS_GROUP`;
 - created suspended, put in a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then resumed: no instant of the
   game's life is outside the job. The job handle lives in the `Process` and is not inheritable, so destroying the
-  `Process`, or the end of the Studio's process, ends the game. The mod's parent watch is the second guard.
+  `Process`, or the end of the Studio's process, ends the game. The mod's parent watch is the second guard;
+- a hidden start of a 32-bit `Player.exe` uses the focus guard (`SpawnOptions::focus_start`, `focus_hook`;
+  `EngineSpec` passes them through). The guard is `BTStudioIO_start.exe` and `BTStudioIO_nofocus.dll` beside the
+  resolved mod file; without them the start is refused before anything runs. The steps:
+  - While the game is still suspended, the helper (in the same job, at most 10 s) checks the DLL and queues its
+    load on the game's main thread.
+  - The game is resumed, and the core waits up to 10 s for the DLL's event (`BTS_RETAIL_NOFOCUS_EVENT`, added to
+    the game's environment).
+  - The DLL locks the foreground from inside the game and refuses every activation of its main thread's windows, so
+    the hidden game cannot take the keyboard focus, whichever process started it.
+  - A failed helper ends the game before it ran. A missing event ends it after 10 s.
+  - `BTS_RETAIL_VISIBLE` and a 64-bit executable (the tests' fake player) use no guard.
+  - Details and measurements: `docs/retail.md`, "The focus guard".
 
 HELLO must carry `BTS_ENGINE_RETAIL` and the 2002 `physics_sha256`. Messages 0x0200 to 0x02FF go to
 `EngineOutput::extra` in order (the handle reads `BTS_MSG_RETAIL_RESULT` from there). A LOADED `ok` 0 fails the run with
@@ -618,7 +631,7 @@ no read is pending while it writes (the rule the mod's synchronous pipe needs).
 ### The handle
 
 `bts_retail_open` checks that the copy is a folder and that the mod resolves and exists; nothing starts. A picture
-size other than 0 x 0 is refused (`BTS_E_UNSUPPORTED`; one that is not 4:3 is `BTS_E_ARG`).
+size (for paced runs) must be 4:3 (`BTS_E_ARG` otherwise); 0 x 0 means no pictures.
 `bts_retail_set_target(..., BTS_RETAIL_TO_END)` checks the record (level 1..13, not empty, at most
 `kRetailMaxFrames` = 131 072 frames: `BTS_E_RANGE`), then the copy's preflight, then starts the game:
 
@@ -645,6 +658,8 @@ LOADED, `last_fast_forward_fps` the frames over the mod's `ms_run`. `bts_retail_
 ENDED or FAILED. `bts_retail_trace` is the run's trace (owned by the handle; `engine_build`, `finish_frame`, `sr_ms`,
 `trace_hash` and `end_reason` from DONE). `bts_retail_get_result` merges DONE and RESULT; it is `BTS_E_NOT_READY`
 until the run ended. (The design called it `bts_retail_result`, which is the wire struct's name in `bts_retail.h`.)
+Its `hs` is -1 unless the level was finished: the mod's sum adds the level bonus, which the game awards only at a
+level's end, and the references' `meta.json` `hs` is null after a GameOver; the parts are given either way.
 
 Timeouts and failures (the engine rules): the load timeout (default 120 s) covers start, HELLO and LOADED; the stall
 rule (default 20 s) ends a run that makes no progress (no record, no event) while it owes something, by
@@ -662,16 +677,78 @@ dump `Bin/crash-<pid>.dmp` of that PID if one appeared; and the copy's `ModLoade
 sends BYE and ends the process by its handle 3 s later if it has not exited; before LOADED it is ended at once.
 `bts_retail_close` waits for that (the `Engine` destructor).
 
+### Paced playback
+
+A target without `BTS_RETAIL_TO_END` plays the record paced, as `bts_view` plays it with the render engine (`view.cpp`
+is the model; `docs/retail-design.md` 7):
+
+- **The run.** RUN carries `BTS_RUN_WAIT_FOR_INPUT | STOP_AT_FINISH | STOP_AT_GAMEOVER` with the input up to the
+  target (target + 1 frames); the game plays them with rendering off and waits at the end of its input. With a picture
+  size the game also gets a view block (`bts_view_header`, the render engine's, named in `BTS_RETAIL_VIEW_SHM`). The
+  core writes the target into it first, then releases the input up to it (`Engine::write_ahead`), so the game never
+  passes a target without drawing it. The mod draws only that frame, reads the picture back from the game's back
+  buffer at the Player's size, scales it into the block's size (4:3, letterboxed when `Player.ini` is not) and
+  publishes it, then the frame as played (`docs/retail.md`, "Live playback and pictures"). The engine client's stall
+  rule is off for a paced run; the handle's hang rule replaces it.
+- **Another record** (or its level or legacy edit) starts a new game and a new trace, once the old game has exited.
+- **A target ahead** of the game is released to; a target that is in the picture cache (16 exact pictures by frame,
+  the one furthest from the target dropped first) is shown at once.
+- **An edit** at frame k (a new version) drops the pictures from k on and marks the trace stale from k
+  (`bts_trace::invalidate`). When k lies ahead of what the game has read (`write_ahead`'s rule) it is written into the
+  game's input and the game plays on: `message` reads "edit applied ahead of the game at frame k" until the next
+  edit or the next game (an edit that needs a new game clears it; a failure's reason is never replaced by it).
+- **A relaunch** comes for an edit or a target behind the game (not in the cache), for a target the ended run did not
+  draw, and for a target past the run's end, whose last frame is then drawn once by a new game (shown EXACT | OLD). It
+  waits until the record and the target have been still for 400 ms (`RetailSpec::settle_ms`), so a drag or a scrub
+  starts one game when it stops; a target that comes back ahead of the running game on the same version cancels a
+  relaunch that was only for a target. The old game is asked to exit; the new one starts when it has.
+- **The prefix check.** A new game of the same record plays the frames the trace already holds for this version
+  again. They are compared with the trace (`bts_trace::differs`, frame 0's `ivp_time` and `psis_this_frame` left out:
+  that clock is the menu's), not taken; their events are not added again. At the first difference
+  `prefix_difference` is that frame and the new game's records and events replace the trace from there. Retail is not
+  single-valued (`docs/retail-design.md` 10): the difference is a fact about the game, not a failure.
+- **The hang rule** is the view's: the clock runs only after LOADED, while the game owes frames (input released past
+  the frame after the last one played) and has not ended, and each poll adds at most 1 s; past `hang_timeout_ms`
+  (default 60 s) the run is FAILED ("the game made no progress for N s (at frame f) and was ended") and the game is
+  asked to exit, then ended by its handle. A paused playhead owes nothing, so a pause of any length is not a hang;
+  the game meanwhile delivers the messages sent to it every 100 ms. After a failure a seek, or after a hang any target,
+  starts a new game; playback (`BTS_RETAIL_FOLLOW`) does not.
+- **Status.** LAUNCHING (also while a relaunch is due), MENU, FAST_FORWARD (towards `fast_forward_to`, `progress` per
+  mille of the way), PLAYING (at the target, waiting), ENDED (DONE: LevelFinish or GameOver), FAILED. `engine_frame` is
+  the last frame played (the view block's frame, or the records). The picture: the target's (EXACT); for a target
+  past the end the last frame's (EXACT | OLD); while following, the newest picture at most 64 frames behind (EXACT);
+  else the last one shown (EXACT | OLD). `last_fast_forward_fps` is the last game's frames to its first target over the
+  time from its first record, on the core's clock. `bts_retail_wait` also returns when the target is reached: its
+  record is in the trace and, with pictures, its picture is there. A game that is due (a new one after an edit or a
+  target behind the game, or the one that draws the last frame) is not an end: `bts_retail_wait` keeps waiting while
+  `bts_retail_poll` says LAUNCHING, also while the old game still exits (retail-fix-b1; it returned there before).
+- **The trace** stays the handle's across the new games of one record.
+- **Result.** `bts_retail_get_result` is ready once a game of the record ended (DONE); a paced run that stops at its
+  last frame without LevelFinish or GameOver has none. `frames_per_second` is the frames over the mod's `ms_run`,
+  which includes the waits.
+- `BTS_RETAIL_DRAW_ALL` (tests and diagnosis) makes the mod draw and read back every frame of a paced run with
+  pictures (its option `draw_every=1` in `BTS_RETAIL_OPTIONS`).
+
 Tests: `tests/test_retail.cpp` against `bts_fake_player`, `tests/fake_engine/main.cpp` built with `BTS_FAKE_PLAYER`
 and copied to `Bin/Player.exe` (and, for its version resource, `BuildingBlocks/BMLPlus.dll`) of a synthetic copy. The
 fake reads the environment, enforces table 4.3, refuses (LOADED `ok` 0) a start that is not hidden or not in its own
-folder, and writes what it saw. A case that plays SR01 in the real game is skipped unless asked for
-(`--test-case="retail live*" --no-skip` with the `BTS_RETAIL_LIVE_*` variables; see the file).
+folder, and writes what it saw. With a view block it draws as the fake render engine (the target frame's synthetic
+picture, every pixel (f & 255, f >> 8 & 255, 0, 255)) and lists the frames it drew. The paced cases: a seek forward
+and an edit ahead keep one game, pictures only at the targets, FOLLOW; an edit behind starts one new game after the
+settle time, which draws only its target and passes the prefix check, a short step back within the cache needs no
+game, a step back past it does; a new game that differs (the fake's `jitter_from`) says where; a pause longer than
+the hang timeout is not a hang, a game that stops while it owes frames is ended; a target past the end shows the last
+frame drawn by one more game. The mod's picture conversion (`mod/src/picture.hpp`, header-only) is tested directly:
+size, row order, RGBA from 32- and 16-bit pixels, the letterbox of a 16:9 and a 5:4 source. A case that plays SR01 in
+the real game is skipped unless asked for (`--test-case="retail live*" --no-skip` with the `BTS_RETAIL_LIVE_*`
+variables; see the file).
 
 ## Not done yet
 
 - §6.3 trace cache files (`.btstrace`, zstd): not built; there is no cache directory setting until there is one.
-- Retail playback (§11) beyond the batch run: playback that follows the playhead, pictures. The game view has no savestates (§8.5), so a seek back replays from the load.
+- Retail playback (§11): the comparison with the headless session in `bts_retail_poll` (`headless_difference`), and a
+  spare game on a second copy. Retail has no savestates, so a seek back replays from the level's start, as the game
+  view does without them (§8.5).
 - Savestates (§8.5): runs always replay from frame 0.
 - Reference lines from Ballrain benchmarks or Ballistics route files: `bts_trace_create` can carry a line, but no
   importer exists.

@@ -1,5 +1,5 @@
 // The record fields the 11.2 gate reads (record.hpp). Ported from engine/host/studio_host.cpp Host::fill and
-// put_matrix (Studio commit 3542403); the IVP, camera and contact fields come with S5.
+// put_matrix (Studio commit 3542403); the IVP clock, camera, IVP core and contact fields are record_ivp.cpp's.
 #include "events.hpp"
 #include "record.hpp"
 
@@ -37,7 +37,6 @@ void fill_basic(Lookup &lookup, int64_t frame, const bts_input_frame &in, double
         r.flags |= BTS_TF_BALL;
         r.ball_type = ball_type_of(ball->GetName());
         put_matrix(r.ball_matrix, ball->GetWorldMatrix());
-        if (fill_ivp(lookup.context(), r)) r.flags |= BTS_TF_IVP;
     }
 }
 

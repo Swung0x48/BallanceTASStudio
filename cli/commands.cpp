@@ -1,6 +1,8 @@
 // The commands of btstudio (docs/cli.md). Each one builds its result as JSON; main.cpp prints it.
 #include "cli.hpp"
 
+#include <miniz.h>
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -13,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -156,7 +159,8 @@ const std::map<std::string, int> kArity = {
     {"--splits", 0},   {"--delta-curve", 1}, {"-o", 1},          {"--set-keys", 2}, {"--insert", 1},
     {"--delete", 1},   {"--rate", 2},        {"--keep-time", 0}, {"--name", 1},     {"--unset", 1},
     {"--probe", 0},    {"--copy", 1},        {"--mod", 1},       {"--yes", 0},      {"--verify", 0},
-    {"--trace-text", 1}, {"--events", 1},    {"--visible", 0},   {"--keep-focus", 0}, {"--run-delay-ms", 1}};
+    {"--trace-text", 1}, {"--events", 1},    {"--visible", 0},   {"--keep-focus", 0}, {"--run-delay-ms", 1},
+    {"--at", 1},       {"--pictures", 1},    {"--pause-ms", 1},  {"--size", 1},     {"--draw-all", 0}};
 const std::vector<std::string> kGlobal = {"--json", "--engine", "--game-root", "--backend", "--config-dir", "--timeout"};
 
 bool contains(const std::vector<std::string>& v, const std::string& s) {
@@ -984,11 +988,10 @@ yyjson_mut_val* cmd_map(Context& ctx, const Args& a, Out& out) {
     return o;
 }
 
-yyjson_mut_val* cmd_not_available(const char* what) {
-    throw Error{"not_available", std::string(what) + " is not available yet", kExitNotAvailable};
-}
+yyjson_mut_val* cmd_not_available(const std::string& text) { throw Error{"not_available", text, kExitNotAvailable}; }
 yyjson_mut_val* cmd_render(Context&, const Args&, Out&) {
-    return cmd_not_available("render (headless frame rendering)");
+    return cmd_not_available("btstudio render does not draw frames. To save a frame's picture from the original game, "
+                             "use 'btstudio retail play <file.tas> --level N --at FRAME --pictures DIR'.");
 }
 
 yyjson_mut_val* cmd_channels(Context&, const Args& a, Out& out) {
@@ -1229,13 +1232,15 @@ CopyCheck copy_check(Out& out, const std::string& copy, const char* mod) {
 
 using RetailHandle = std::unique_ptr<bts_retail, void (*)(bts_retail*)>;  // closed on every way out: no game is left
 
-RetailHandle open_retail(const std::string& copy, const char* mod, int32_t run_delay_ms, uint32_t flags) {
+RetailHandle open_retail(const std::string& copy, const char* mod, int32_t run_delay_ms, uint32_t flags,
+                         int32_t width = 0, int32_t height = 0) {
     bts_retail_options o{};
     o.struct_size = sizeof o;
     o.copy = copy.c_str();
     o.mod_path = mod;
     o.run_delay_ms = run_delay_ms;
     o.flags = flags;
+    o.width = width, o.height = height;
     bts_retail* h = nullptr;
     check(bts_retail_open(&o, &h));
     return RetailHandle(h, bts_retail_close);
@@ -1466,6 +1471,136 @@ struct BackendScope {
     ~BackendScope() { ctx.backend = saved; }
 };
 
+// A paced run (--at, --every or --draw-all; docs/cli.md "retail"): the game is driven as the Game View will
+// drive it, a seek to each target in turn (an optional hold there), then to the record's last frame, where the run
+// ends at LevelFinish or GameOver. Each target's picture is written as DIR/frame_<n>.png with --pictures. What the
+// paced path adds to the result goes into its "paced" object.
+struct Paced {
+    std::vector<int64_t> targets;
+    std::string pictures;  // the folder, "" for none
+    int64_t pause_ms = 0;
+    int32_t width = 0, height = 0;
+    bool draw_all = false;
+};
+
+std::optional<Paced> paced_options(const Args& a, int64_t frames) {
+    // The holds and the pictures are per target, and the size is that of the pictures drawn: each is refused where it
+    // would be ignored, so a batch run never silently drops an option.
+    const bool targets = a.has("--at") || a.has("--every");
+    for (const char* option : {"--pictures", "--pause-ms"})
+        if (a.has(option) && !targets) usage(std::string(option) + " needs --at or --every (the frames to stop at)");
+    if (a.has("--size") && !targets && !a.has("--draw-all")) usage("--size needs --at, --every or --draw-all");
+    if (!targets && !a.has("--draw-all")) return std::nullopt;
+    Paced p;
+    if (const std::string* at = a.get("--at"))
+        for (const std::string& v : split(*at, ',')) {
+            char* end = nullptr;
+            long long f = std::strtoll(v.c_str(), &end, 10);
+            if (v.empty() || *end || f < 0 || f >= frames) usage("--at takes frames 0.." + std::to_string(frames - 1));
+            p.targets.push_back(f);
+        }
+    if (a.has("--every")) {
+        int64_t n = a.get_int("--every", 0);
+        if (n < 1) usage("--every takes a number of frames, at least 1");
+        for (int64_t f = n; f < frames; f += n) p.targets.push_back(f);
+    }
+    p.pause_ms = a.get_int("--pause-ms", 0);
+    if (p.pause_ms < 0 || p.pause_ms > 600000) usage("--pause-ms is 0..600000");
+    if (const std::string* d = a.get("--pictures")) p.pictures = *d;
+    p.draw_all = a.has("--draw-all");
+    std::string size = a.get("--size") ? *a.get("--size") : std::string("960x720");
+    if (std::sscanf(size.c_str(), "%dx%d", &p.width, &p.height) != 2 || p.width < 4 || p.height < 3)
+        usage("--size takes WxH, 4:3 (default 960x720)");
+    if (!a.has("--pictures") && !a.has("--draw-all") && !a.has("--size")) p.width = p.height = 0;  // no pictures
+    return p;
+}
+
+void write_picture(const bts_retail_status& st, const std::string& path) {
+    size_t len = 0;
+    void* png = tdefl_write_image_to_png_file_in_memory_ex(st.rgba, st.width, st.height, 4, &len, 6, MZ_FALSE);
+    if (!png) fail("BTS_E_IO", "PNG encoding failed");
+    std::ofstream f(to_path(path), std::ios::binary);
+    f.write(static_cast<const char*>(png), std::streamsize(len));
+    mz_free(png);
+    if (!f.flush()) fail("BTS_E_IO", "cannot write " + path);
+}
+
+// Seeks to each target, then plays to the end; returns the "paced" object. The handle's state is left at the end.
+yyjson_mut_val* play_paced(Context& ctx, Out& out, bts_retail* h, bts_record_id id, int64_t frames, const Paced& p,
+                           std::chrono::steady_clock::time_point start) {
+    auto limit = [&] {
+        if (ctx.timeout_s > 0 && seconds_since(start) > ctx.timeout_s)
+            fail("BTS_E_TIMEOUT", "the game did not end the run within --timeout " + number(ctx.timeout_s) + " s; it was stopped");
+    };
+    bts_retail_status st{};
+    auto poll = [&] {
+        st.struct_size = sizeof st;
+        check(bts_retail_poll(h, nullptr, &st));
+    };
+    if (!p.pictures.empty()) std::filesystem::create_directories(to_path(p.pictures));
+    yyjson_mut_val* pics = out.arr();
+    for (int64_t t : p.targets) {
+        const auto asked = std::chrono::steady_clock::now();
+        check(bts_retail_set_target(h, project(ctx), id, t, 0));
+        for (bts_status w; (w = bts_retail_wait(h, 200)) != BTS_OK; limit())
+            if (w != BTS_E_TIMEOUT) check(w);
+        poll();
+        if (st.state == BTS_RETAIL_FAILED) break;
+        yyjson_mut_val* pic = out.obj();
+        out.put(pic, "target", t);
+        out.put(pic, "seconds", seconds_since(asked));
+        out.put(pic, "launches", st.launches);
+        // The game that reached this target: its start to the main menu, and its way here.
+        out.put(pic, "launch_s", opt_seconds(out, st.last_launch_ms));
+        out.put(pic, "fast_forward_fps", st.last_fast_forward_fps > 0 ? out.num(std::round(st.last_fast_forward_fps)) : out.null());
+        if (st.rgba && (st.flags & BTS_VIEW_EXACT)) {
+            out.put(pic, "frame", st.frame);
+            out.put(pic, "old", (st.flags & BTS_VIEW_OLD) != 0);
+            if (!p.pictures.empty()) {
+                std::string file = (std::filesystem::path(to_path(p.pictures)) / ("frame_" + std::to_string(st.frame) + ".png")).string();
+                write_picture(st, file);
+                out.put(pic, "file", absolute(file));
+            }
+        }
+        out.push(pics, pic);
+        if (p.pause_ms > 0) {  // the game holds at the target meanwhile (polled, as a front end does)
+            const auto hold = std::chrono::steady_clock::now();
+            while (std::chrono::steady_clock::now() - hold < std::chrono::milliseconds(p.pause_ms)) {
+                poll();
+                if (st.state == BTS_RETAIL_FAILED) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        }
+        if (st.state == BTS_RETAIL_FAILED) break;
+    }
+    // Then the record's last frame: the run ends at LevelFinish or GameOver (its result is there; the handle would
+    // start another game only to draw the last frame, 400 ms later, which this run does not ask for), or a record that
+    // has neither stops at its last frame (2 s more for an SR tail's end).
+    if (st.state != BTS_RETAIL_FAILED) {
+        check(bts_retail_set_target(h, project(ctx), id, frames - 1, 0));
+        std::optional<std::chrono::steady_clock::time_point> at_end;
+        for (;; limit()) {
+            poll();
+            bts_retail_run_result res{};
+            res.struct_size = sizeof res;
+            if (st.state == BTS_RETAIL_FAILED || bts_retail_get_result(h, &res) == BTS_OK) break;
+            if (st.state == BTS_RETAIL_PLAYING && st.engine_frame >= frames - 1 && !at_end) at_end = std::chrono::steady_clock::now();
+            if (at_end && seconds_since(*at_end) > 2) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "targets", int64_t(p.targets.size()));
+    out.put(o, "pause_ms", p.pause_ms);
+    out.put(o, "picture_size", p.width ? out.str(std::to_string(p.width) + "x" + std::to_string(p.height)) : out.null());
+    out.put(o, "draw_all", p.draw_all);
+    out.put(o, "launches", st.launches);
+    out.put(o, "last_fast_forward_fps", st.last_fast_forward_fps > 0 ? out.num(std::round(st.last_fast_forward_fps)) : out.null());
+    out.put_opt(o, "prefix_difference", st.prefix_difference);
+    out.put(o, "pictures", pics);
+    return o;
+}
+
 yyjson_mut_val* retail_play(Context& ctx, const Args& a, Out& out) {
     if (a.pos.size() != 2) usage("retail play takes one record: retail play <file.tas> --level N");
     int64_t delay = a.get_int("--run-delay-ms", 0);
@@ -1473,6 +1608,7 @@ yyjson_mut_val* retail_play(Context& ctx, const Args& a, Out& out) {
     bts_record_id id = resolve(ctx, a, &a.pos[1]);
     bts_record_info ri = record_info(ctx, id);
     if (ri.level < 1) usage("--level N (1..13) is required for " + std::string(ri.name));
+    const std::optional<Paced> paced = paced_options(a, ri.frames);
     const std::string copy = copy_of(a);
     const char* mod = mod_of(a);
 
@@ -1484,8 +1620,10 @@ yyjson_mut_val* retail_play(Context& ctx, const Args& a, Out& out) {
 
     const auto start = std::chrono::steady_clock::now();
     RetailHandle h = open_retail(copy, mod, int32_t(delay),
-                                 (a.has("--visible") ? BTS_RETAIL_VISIBLE : 0u) | (a.has("--keep-focus") ? BTS_RETAIL_KEEP_FOCUS : 0u));
-    check(bts_retail_set_target(h.get(), project(ctx), id, 0, BTS_RETAIL_TO_END));
+                                 (a.has("--visible") ? BTS_RETAIL_VISIBLE : 0u) | (a.has("--keep-focus") ? BTS_RETAIL_KEEP_FOCUS : 0u) |
+                                     (paced && paced->draw_all ? BTS_RETAIL_DRAW_ALL : 0u),
+                                 paced ? paced->width : 0, paced ? paced->height : 0);
+    if (!paced) check(bts_retail_set_target(h.get(), project(ctx), id, 0, BTS_RETAIL_TO_END));
 
     // --verify: the same record headless while the game plays.
     std::optional<BackendScope> backend;
@@ -1495,10 +1633,15 @@ yyjson_mut_val* retail_play(Context& ctx, const Args& a, Out& out) {
         backend.emplace(ctx);
         headless_wall = run_records(ctx, {id}, notes);
     }
-    for (bts_status w; (w = bts_retail_wait(h.get(), 200)) != BTS_OK;) {
-        if (w != BTS_E_TIMEOUT) check(w);
-        if (ctx.timeout_s > 0 && seconds_since(start) > ctx.timeout_s)
-            fail("BTS_E_TIMEOUT", "the game did not end the run within --timeout " + number(ctx.timeout_s) + " s; it was stopped");
+    yyjson_mut_val* paced_json = nullptr;
+    if (paced) {
+        paced_json = play_paced(ctx, out, h.get(), id, ri.frames, *paced, start);
+    } else {
+        for (bts_status w; (w = bts_retail_wait(h.get(), 200)) != BTS_OK;) {
+            if (w != BTS_E_TIMEOUT) check(w);
+            if (ctx.timeout_s > 0 && seconds_since(start) > ctx.timeout_s)
+                fail("BTS_E_TIMEOUT", "the game did not end the run within --timeout " + number(ctx.timeout_s) + " s; it was stopped");
+        }
     }
     const double wall = seconds_since(start);
     bts_retail_status st{};
@@ -1506,10 +1649,21 @@ yyjson_mut_val* retail_play(Context& ctx, const Args& a, Out& out) {
     check(bts_retail_poll(h.get(), nullptr, &st));
     bts_retail_run_result res{};
     res.struct_size = sizeof res;
-    check(bts_retail_get_result(h.get(), &res));
+    // A paced record that ends without LevelFinish or GameOver has no run end: its result reads as the end of input.
+    if (bts_retail_get_result(h.get(), &res) != BTS_OK) {
+        if (!paced) check(BTS_E_NOT_READY);
+        res = bts_retail_run_result{};
+        res.end_reason = BTS_END_INPUT;
+        res.frames = st.engine_frame + 1;
+        res.finish_frame = -1, res.sr_ms = res.sr_at_finish = -1;
+        res.points = res.lives = res.life_bonus = res.level_bonus = res.followers = res.hs = res.bml_hs = -1;
+        res.ms_to_hello = res.ms_to_loaded = res.ms_load = res.ms_run = res.frames_per_second = -1;
+        res.error = "";
+    }
     const bts_trace* tr = nullptr;
     check(bts_retail_trace(h.get(), &tr));
-    const bool ended = st.state == BTS_RETAIL_ENDED;
+    // Paced: the run's end is its result (the handle may already be starting a game for the last frame's picture).
+    const bool ended = st.state == BTS_RETAIL_ENDED || (paced && st.state != BTS_RETAIL_FAILED);
 
     yyjson_mut_val* o = out.obj();
     out.put(o, "record", ri.name);
@@ -1556,6 +1710,7 @@ yyjson_mut_val* retail_play(Context& ctx, const Args& a, Out& out) {
     out.put(o, "wall_s", wall);
     out.put(o, "error", res.error);
     out.put(o, "copy_warnings", strings_json(out, c.warnings(ri.level)));
+    if (paced_json) out.put(o, "paced", paced_json);
 
     // The files: also after a failed run, with the frames it played.
     if (const std::string* p = a.get("--raw")) write_raw(tr, *p), out.put(o, "raw", absolute(*p));
@@ -1596,7 +1751,8 @@ yyjson_mut_val* cmd_retail(Context& ctx, const Args& a, Out& out) {
         {"install", {"--copy", "--mod", "--yes"}},
         {"uninstall", {"--copy", "--yes"}},
         {"play", {"--level", "--copy", "--mod", "--verify", "--raw", "--trace-text", "--events", "--visible",
-                  "--keep-focus", "--run-delay-ms"}}};
+                  "--keep-focus", "--run-delay-ms", "--at", "--every", "--pictures", "--pause-ms", "--size",
+                  "--draw-all"}}};
     auto it = options.find(sub);
     if (it == options.end()) usage("unknown retail command " + sub + " (check, install, uninstall, play)");
     for (const auto& [option, values] : a.opts) {
@@ -2010,7 +2166,8 @@ const std::vector<Command>& commands() {
         {"map", false, {"--level", "--png", "--colour", "--width"}, cmd_map},
         {"render", false, {}, cmd_render},  // render refuses before looking at its arguments
         {"retail", false, {"--level", "--copy", "--mod", "--yes", "--verify", "--raw", "--trace-text", "--events",
-                           "--visible", "--keep-focus", "--run-delay-ms"}, cmd_retail},
+                           "--visible", "--keep-focus", "--run-delay-ms", "--at", "--every", "--pictures", "--pause-ms",
+                           "--size", "--draw-all"}, cmd_retail},
         {"project", false, {"--level", "--name", "--colour"}, cmd_project},
         {"channels", false, {}, cmd_channels},
         {"quirks", false, {}, cmd_quirks},
@@ -2053,7 +2210,7 @@ const char* help_text() {
                 [--rate A:B 264 [--keep-time]] [-o out.tas]      (no -o: the input file is rewritten)
   btstudio compare <ref.tas> <other.tas> --level N [--splits] [--delta-curve OUT.csv]
   btstudio map <file.tas> --level N --png OUT [--colour CHANNEL] [--width PX]
-  btstudio render ...            not available yet
+  btstudio render ...            not available (frames: retail play --at FRAME --pictures DIR)
   btstudio retail check [--copy DIR] [--mod FILE]
                                  the game copy for playing in the original game: files, versions, the mod
   btstudio retail install [--copy DIR] [--mod FILE] [--yes]
@@ -2061,8 +2218,11 @@ const char* help_text() {
                                  without --yes: show what would change and change nothing
   btstudio retail play <file.tas> --level N [--copy DIR] [--mod FILE] [--verify] [--raw OUT]
                 [--trace-text OUT] [--events OUT] [--visible] [--keep-focus] [--run-delay-ms N]
+                [--at LIST | --every N] [--pictures DIR] [--pause-ms N] [--size WxH] [--draw-all]
                                  the record in the original game, hidden; --verify also runs it headless
-                                 (--backend, default phys2002) and compares the ball frame by frame
+                                 (--backend, default phys2002) and compares the ball frame by frame;
+                                 --at/--every seek the game to those frames in turn (paced), --pictures
+                                 writes each one's picture as PNG, --draw-all draws every frame (diagnosis)
   btstudio project new|show|add|remove|record|setting|marker-add|marker-remove FILE.btsproj ...
   btstudio channels              trace channel names
   btstudio quirks                the engine's accuracy switches; set one with --<id> VALUE on any command
@@ -2076,7 +2236,7 @@ const char* help_text() {
 Ranges A:B are frames A to B-1. Global options: --json, --engine EXE, --game-root DIR,
 --backend x87soft|phys2002, --timeout SECONDS, --config-dir DIR.
 The game copy is --copy, else the setting retail.copy.
-Exit codes: 0 ok, 1 failed, 2 usage error, 3 not available yet.
+Exit codes: 0 ok, 1 failed, 2 usage error, 3 not available.
 )";
 }
 

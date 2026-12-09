@@ -1,8 +1,9 @@
 // A retail trace against a headless trace of the same record (docs/retail-design.md 7 and 8.3). Pure: it reads the two
 // traces and nothing else. The ball subset is judged bitwise: the BALL flag and the 12 floats of ball_matrix frame by
 // frame, the LevelFinish frame, the SR at LevelFinish and the final SR. The secondary groups are reported only, each
-// where both records mark it valid. Not compared, as the design lists them: the camera, the contacts, ball_name,
-// frame 0's ivp_time (the clock before the reset), the AIRBORNE flag and anything rand() drives.
+// where both records mark it valid. Not compared, as the design lists them: the camera, the contacts' normal, point
+// and partner index, ball_name, the small balls in flight (an older engine writes 0), frame 0's ivp_time and
+// psis_this_frame (the clock before the reset) and anything rand() drives.
 #include "retail.hpp"
 
 #include <algorithm>
@@ -29,7 +30,8 @@ bool same(const T& a, const T& b) {
     return std::memcmp(&a, &b, sizeof a) == 0;  // bits: -0 is not 0, a NaN equals the same NaN
 }
 
-// The flags both kinds of run fill from the game's own state; IVP, AIRBORNE and CAMERA say what the record holds.
+// The flags both kinds of run fill from the game's own state; IVP and CAMERA say what the record holds (AIRBORNE is
+// compared with the contacts).
 constexpr uint16_t kStateFlags = BTS_TF_INGAME | BTS_TF_PAUSED | BTS_TF_FINISHED | BTS_TF_SR_RUNNING;
 
 // The first secondary field that differs, in the order reported; nullptr if none.
@@ -47,11 +49,21 @@ const char* other_difference(const bts_trace_record& a, const bts_trace_record& 
     if (!(a.flags & BTS_TF_IVP) || !(b.flags & BTS_TF_IVP)) return nullptr;
     if (a.frame > 0 && !same(a.ivp_time, b.ivp_time)) return "ivp_time";
     if (a.psi_count != b.psi_count) return "psi_count";
-    if (a.psis_this_frame != b.psis_this_frame) return "psis_this_frame";
+    if (a.frame > 0 && a.psis_this_frame != b.psis_this_frame) return "psis_this_frame";   // frame 0: the clock's phase
     if (!same(a.ivp_pos, b.ivp_pos)) return "ivp_pos";
     if (!same(a.ivp_quat, b.ivp_quat)) return "ivp_quat";
     if (!same(a.velocity, b.velocity)) return "velocity";
     if (!same(a.angular_velocity, b.angular_velocity)) return "angular_velocity";
+    // The ball's friction contacts, as both read them from the 2002 DLL: not their normal and point (the retail game
+    // has no contact observers) nor the partner's name index (retail sends no level blob).
+    if ((a.flags & BTS_TF_AIRBORNE) != (b.flags & BTS_TF_AIRBORNE)) return "airborne";
+    if (a.contact_total != b.contact_total) return "contact_total";
+    if (a.contact_count != b.contact_count) return "contact_count";
+    for (int k = 0; k < a.contact_count && k < BTS_TRACE_CONTACTS; ++k) {
+        if (a.contacts[k].kind != b.contacts[k].kind) return "contact_kind";
+        if (!same(a.contacts[k].pressure, b.contacts[k].pressure)) return "contact_pressure";
+        if (!same(a.contacts[k].gap, b.contacts[k].gap)) return "contact_gap";
+    }
     return nullptr;
 }
 

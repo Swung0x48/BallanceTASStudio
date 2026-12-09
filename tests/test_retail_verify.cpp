@@ -1,6 +1,7 @@
 // bts_retail_verify_traces on synthetic traces (docs/retail-design.md 8.3): the ball subset is judged bitwise (BALL
 // flag, ball_matrix, LevelFinish, the SR at LevelFinish), the secondary groups are reported where both records hold
-// them, and the fields the design leaves out (camera, contacts, frame 0's clock) are not compared.
+// them, and the fields the design leaves out (camera, the contacts' normal, point and partner, frame 0's clock) are not
+// compared.
 #include "common.hpp"
 
 #include <cmath>
@@ -156,6 +157,38 @@ TEST_CASE("retail verify: the camera, the contacts and frame 0's clock are not c
     CHECK(v.first_other_difference == 21);
     CHECK(std::string(v.other_field) == "ivp_pos");
     for (auto& x : r) x.flags &= uint16_t(~BTS_TF_IVP);  // the retail run fills no IVP fields: nothing to compare
+    CHECK(verify(make(r), make(h)).first_other_difference == -1);
+}
+
+TEST_CASE("retail verify: the ball's contacts are compared where both runs have IVP fields") {
+    auto h = run(50), r = h;
+    for (auto* side : {&h, &r})
+        for (auto& x : *side) {
+            x.flags |= BTS_TF_IVP;
+            x.contact_count = 1, x.contact_total = 1;
+            x.contacts[0].kind = BTS_CONTACT_FLOOR, x.contacts[0].pressure = 2.5f, x.contacts[0].gap = 0.01f;
+        }
+    for (auto& x : r) {   // what retail cannot give: no observers, no level blob; and an older engine's followers
+        x.contacts[0].other = 0xFFFFFFFFu, x.contacts[0].normal[1] = 1, x.contacts[0].point[2] = 4;
+        x.followers = 3;
+    }
+    r[0].psis_this_frame = 7;   // frame 0's PSIs depend on the clock before the reset
+    CHECK(verify(make(r), make(h)).first_other_difference == -1);
+    auto check = [&](int64_t index, const std::function<void(bts_trace_record&)>& edit, const char* field) {
+        auto x = r;
+        edit(x[size_t(index)]);
+        bts_retail_verify v = verify(make(x), make(h));
+        CHECK(v.first_other_difference == index + 1);
+        CHECK(std::string(v.other_field) == field);
+    };
+    check(5, [](auto& x) { x.flags |= BTS_TF_AIRBORNE; }, "airborne");
+    check(6, [](auto& x) { x.contact_total = 2; }, "contact_total");
+    check(7, [](auto& x) { x.contact_count = 0; }, "contact_count");
+    check(8, [](auto& x) { x.contacts[0].kind = BTS_CONTACT_RAIL; }, "contact_kind");
+    check(9, [](auto& x) { x.contacts[0].pressure = next_up(x.contacts[0].pressure); }, "contact_pressure");
+    check(10, [](auto& x) { x.contacts[0].gap = 0; }, "contact_gap");
+    check(11, [](auto& x) { x.psis_this_frame = 7; }, "psis_this_frame");
+    r[12].contacts[1].pressure = 9;   // a slot beyond contact_count is not a contact
     CHECK(verify(make(r), make(h)).first_other_difference == -1);
 }
 

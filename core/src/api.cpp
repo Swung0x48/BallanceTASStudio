@@ -956,9 +956,6 @@ BTS_API bts_status bts_retail_open(const bts_retail_options* o, bts_retail** out
         if (opt.width < 0 || opt.height < 0 || opt.width > 4096 || opt.height > 4096) fail(BTS_E_ARG, "bad picture size");
         if ((opt.width > 0 || opt.height > 0) && int64_t(opt.width) * 3 != int64_t(opt.height) * 4)
             fail(BTS_E_ARG, "the picture size must be 4:3");
-        if (opt.width > 0 || opt.height > 0)
-            fail(BTS_E_UNSUPPORTED, "pictures from the original game are not supported by this version; open it "
-                                    "without a picture size (0 x 0)");
         spec.width = opt.width, spec.height = opt.height;
         if (opt.load_timeout_ms > 0) spec.load_timeout_ms = opt.load_timeout_ms;
         if (opt.stall_timeout_ms > 0) spec.stall_timeout_ms = opt.stall_timeout_ms;

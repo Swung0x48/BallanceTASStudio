@@ -768,17 +768,21 @@ typedef struct bts_retail bts_retail;
 enum bts_retail_flags {
     BTS_RETAIL_VISIBLE = 1u << 0,      /* show the game window (to see a dialog the game shows) */
     BTS_RETAIL_KEEP_FOCUS = 1u << 1,   /* the mod does not hand the foreground back */
-    BTS_RETAIL_SOUND = 1u << 2         /* the game is not muted */
+    BTS_RETAIL_SOUND = 1u << 2,        /* the game is not muted */
+    BTS_RETAIL_DRAW_ALL = 1u << 3      /* tests and diagnosis: with pictures, the game draws and reads back every frame
+                                          of a paced run, not only the targets (to show drawing changes no record) */
 };
 typedef struct bts_retail_options {
     uint32_t struct_size;
     const char* copy;            /* NULL = setting retail.copy */
     const char* mod_path;        /* NULL = the engine rule for BTS_ENGINE_KIND_RETAIL */
     const char* scratch_dir;     /* NULL = setting scratch_dir, else <temp>/btstudio */
-    int32_t width, height;       /* pictures, 4:3; 0 = none (not supported yet by this version: BTS_E_UNSUPPORTED) */
+    int32_t width, height;       /* pictures of a paced run, 4:3 (the game's own size is scaled to it, letterboxed when
+                                    Player.ini is not 4:3); 0 = none */
     int32_t load_timeout_ms;     /* start, main menu and the mod's answer; 0 = 120000 */
     int32_t stall_timeout_ms;    /* a run that writes no record for this long before its end is stopped; 0 = 20000 */
-    int32_t hang_timeout_ms;     /* paced playback; 0 = 60000 */
+    int32_t hang_timeout_ms;     /* paced playback: a game that owes frames and plays none for this long of polling is
+                                    ended (a paused playhead owes none); 0 = 60000 */
     int32_t run_delay_ms;        /* tests and diagnosis only: hold the first run this long after the main menu */
     uint32_t flags;              /* bts_retail_flags */
 } bts_retail_options;
@@ -789,39 +793,48 @@ BTS_API bts_status bts_retail_open(const bts_retail_options* options, bts_retail
 BTS_API void bts_retail_close(bts_retail* retail);
 
 enum bts_retail_target_flags {
-    BTS_RETAIL_FOLLOW = 1u << 0,   /* playback: the target moves with the playhead (not supported yet by this version:
-                                      BTS_E_UNSUPPORTED) */
+    BTS_RETAIL_FOLLOW = 1u << 0,   /* paced playback: the target moves with the playhead (a picture a few frames behind
+                                      it counts as the current one; a failed game is not restarted by playback) */
     BTS_RETAIL_TO_END = 1u << 1    /* batch: the whole record, no pacing, no pictures, to LevelFinish or GameOver */
 };
 /* Plays the record. With TO_END the frame is ignored: another record, version, level or quirk starts a new game (once
- * the previous one has exited); the same one again changes nothing. Refused at once (the handle then reads FAILED
- * with the same text): BTS_E_BUSY when a Player.exe of the copy is running that this handle did not start;
- * BTS_E_NOT_READY when the mod is not installed in the copy as resolved, a conflicting mod is there or Player.ini
- * asks for full screen; BTS_E_NOT_FOUND without Bin/Player.exe; BTS_E_RANGE for a record longer than one game can
- * hold (131 072 frames) or an empty one. Never waits for the game. */
+ * the previous one has exited); the same one again changes nothing. Without TO_END the game is paced (a seek, or with
+ * FOLLOW playback): it plays up to the frame (clamped to the record) with rendering off, draws that frame (with a
+ * picture size) and waits there for the next target, for as long as it takes. A target ahead of the game is released
+ * to; an edit ahead of the game is written into its input; a target or an edit behind it, or a target the ended run
+ * did not draw, starts a new game once the record and the target have been still for 400 ms, which plays the
+ * unchanged frames again and compares them with the earlier run's (prefix_difference). Refused at once (the handle
+ * then reads FAILED with the same text): BTS_E_BUSY when a Player.exe of the copy is running that this handle did not
+ * start; BTS_E_NOT_READY when the mod is not installed in the copy as resolved, a conflicting mod is there or
+ * Player.ini asks for full screen; BTS_E_NOT_FOUND without Bin/Player.exe; BTS_E_RANGE for a record longer than one
+ * game can hold (131 072 frames) or an empty one. Never waits for the game. */
 BTS_API bts_status bts_retail_set_target(bts_retail* retail, bts_project* project, bts_record_id record, int64_t frame,
                                          uint32_t flags);
 enum bts_retail_state {
     BTS_RETAIL_IDLE = 0,           /* no target */
     BTS_RETAIL_LAUNCHING = 1,      /* the game starts (up to its main menu) */
     BTS_RETAIL_MENU = 2,           /* at the main menu: the level loads */
-    BTS_RETAIL_FAST_FORWARD = 3,   /* the level plays with rendering off */
-    BTS_RETAIL_PLAYING = 4,        /* paced playback */
+    BTS_RETAIL_FAST_FORWARD = 3,   /* the level plays with rendering off (towards fast_forward_to when paced) */
+    BTS_RETAIL_PLAYING = 4,        /* paced: the game has reached the target and waits for the next */
     BTS_RETAIL_ENDED = 5,          /* the run ended (LevelFinish, GameOver or the end of the record) */
     BTS_RETAIL_FAILED = 6          /* message says why */
 };
 typedef struct bts_retail_status {
     uint32_t struct_size;
     int32_t state;               /* bts_retail_state */
-    int32_t progress;            /* per mille of the record played (FAST_FORWARD) */
+    int32_t progress;            /* per mille of the record played (batch), of the way to fast_forward_to (paced) */
     int64_t target, engine_frame, fast_forward_to;   /* engine_frame: the last frame played, -1 before frame 0 */
-    const char* message;         /* FAILED: why and what to do; else "" */
+    const char* message;         /* FAILED: why and what to do. Else, paced, after an edit the running game took
+                                    without a new game: "edit applied ahead of the game at frame k", until the next
+                                    edit or the next game; else "" */
     const char* engine_build;    /* the mod's build string; "" before the game answered */
     int32_t launches;            /* games started by this handle so far */
     int32_t reserved;
     double last_launch_ms;       /* from the start of the last game to its main menu; -1 before */
     double last_fast_forward_fps;   /* frames per second of the last run, on the mod's clock; -1 before */
-    int64_t prefix_difference;   /* a relaunch's prefix differed from the previous retail run here; -1 */
+    int64_t prefix_difference;   /* the frame where the latest new game of this record differed from the earlier run
+                                    over the frames both played (retail is not single-valued; the new game's frames
+                                    replace the old from there); -1 */
     int64_t headless_difference; /* first frame where the ball differs from the headless session's trace; -1 */
     const char* headless_field;
     /* The picture, as bts_view_status (rgba NULL if none). */
@@ -834,10 +847,12 @@ typedef struct bts_retail_status {
 /* Takes the game's output and fills *out (set out->struct_size first); strings and the picture are valid until the
  * next poll or close. headless (may be NULL) is the session to compare with. Never waits. */
 BTS_API bts_status bts_retail_poll(bts_retail* retail, bts_session* headless, bts_retail_status* out);
-/* Blocks until the run has ended or failed (or there is no target), for at most timeout_ms; BTS_E_TIMEOUT if not. */
+/* Blocks until the run has ended or failed (or there is no target), or, paced, until the target is reached (its
+ * picture is there, with a picture size), for at most timeout_ms; BTS_E_TIMEOUT if not. */
 BTS_API bts_status bts_retail_wait(bts_retail* retail, int32_t timeout_ms);
 /* The run's trace (records and events so far; finish frame, SR and hash once it ended). Owned by the handle: valid
- * until the next set_target or close; bts_trace_free ignores it. */
+ * until the next set_target that changes the record (paced: another record; batch: any new run) or close;
+ * bts_trace_free ignores it. A paced record's new games keep it: frames from an edit on are stale until played. */
 BTS_API bts_status bts_retail_trace(bts_retail* retail, const bts_trace** out);
 typedef struct bts_retail_run_result {
     uint32_t struct_size;
@@ -845,7 +860,8 @@ typedef struct bts_retail_run_result {
     int64_t frames, finish_frame;    /* finish_frame: event number n of LevelFinish, -1 */
     double sr_ms, sr_at_finish;  /* SR with the tail, and at LevelFinish; -1 if none */
     int32_t sr_tail_frames;
-    int32_t points, lives, life_bonus, level_bonus, followers, hs, bml_hs;   /* -1 unread */
+    int32_t points, lives, life_bonus, level_bonus, followers, hs, bml_hs;   /* -1 unread; hs also -1 unless the
+                                                                               level was finished */
     int32_t reserved;
     uint64_t trace_hash;
     uint32_t delta_mismatches, fpu_restores, key_blocked_frames, movement_check_0, rand_seed_0, menu_wait_ms;
@@ -855,7 +871,7 @@ typedef struct bts_retail_run_result {
     const char* error;           /* "" unless end_reason is BTS_END_ERROR */
 } bts_retail_run_result;
 /* The last run's result (set out->struct_size first; error valid until the next call on this handle).
- * BTS_E_NOT_READY until the run has ended or failed. */
+ * BTS_E_NOT_READY until the run has ended or failed (a paced run ends at LevelFinish or GameOver). */
 BTS_API bts_status bts_retail_get_result(bts_retail* retail, bts_retail_run_result* out);
 
 typedef struct bts_retail_verify {   /* a retail trace against a headless trace of the same record */
@@ -866,13 +882,14 @@ typedef struct bts_retail_verify {   /* a retail trace against a headless trace 
                                         first frame only one of the runs played; -1 */
     double max_position_error;       /* over the compared frames with a ball in both, world units */
     int64_t first_other_difference;  /* n of the first frame where a secondary field differs (input, ball_type,
-                                        sector, Energy, SR, state flags, and the IVP fields where both runs have
-                                        them); -1 */
+                                        sector, Energy, SR, state flags, and the IVP fields and the ball's contacts
+                                        where both runs have them); -1 */
     const char* other_field;         /* that field's name ("sector", "points", "ivp_pos", ...); "" */
 } bts_retail_verify;
 /* Compares the valid frames both traces hold. LevelFinish is a trace's finish_frame, else its first LEVEL_FINISH
- * event; the SR at LevelFinish is that frame's record. Camera, contacts, ball_name and frame 0's ivp_time are not
- * compared (docs/retail.md). Pure; other_field is a static string. */
+ * event; the SR at LevelFinish is that frame's record. The camera, the contacts' normal, point and partner, ball_name,
+ * followers and frame 0's ivp_time and psis_this_frame are not compared (docs/retail.md). Pure; other_field is a
+ * static string. */
 BTS_API bts_status bts_retail_verify_traces(const bts_trace* retail, const bts_trace* headless, bts_retail_verify* out);
 
 /* ---------------------------------------------------------------------------------------------------------------- */

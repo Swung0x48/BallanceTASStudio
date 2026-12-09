@@ -1,5 +1,6 @@
 // The control pipe and the shared block, the mod's side (channel.hpp).
 #include "channel.hpp"
+#include "shm_layout.hpp"
 
 #include <windows.h>
 
@@ -102,13 +103,24 @@ bool SharedBlock::open(const std::string &name, std::string &error) {
         error = "cannot map the shared block " + name + " (error " + std::to_string(GetLastError()) + ")";
         return false;
     }
+    // The mapped size (the whole section, rounded up to pages) bounds every offset the header names.
+    MEMORY_BASIC_INFORMATION info{};
+    if (!VirtualQuery(base_, &info, sizeof(info))) {
+        error = "cannot query the shared block " + name + " (error " + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    if (info.RegionSize < sizeof(h_)) {
+        error = "the shared block is smaller than its header";
+        return false;
+    }
     std::memcpy(&h_, base_, sizeof(h_));
     if (h_.magic != BTS_SHM_MAGIC || h_.proto_version != BTS_PROTO_VERSION ||
         h_.trace_record_size != sizeof(bts_trace_record)) {
         error = "the shared block is not a version " + std::to_string(BTS_PROTO_VERSION) + " block";
         return false;
     }
-    return true;
+    error = shm_layout_error(h_, info.RegionSize);
+    return error.empty();
 }
 
 int SharedBlock::read(int64_t f, bts_input_frame &out) {

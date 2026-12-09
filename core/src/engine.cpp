@@ -334,7 +334,7 @@ void Engine::run_engine() {
     args.insert(args.end(), spec_.extra_args.begin(), spec_.extra_args.end());
     if (stop_) return;
     if (retail()) {
-        os::SpawnOptions so{spec_.cwd, spec_.env, spec_.hidden};
+        os::SpawnOptions so{spec_.cwd, spec_.env, spec_.hidden, spec_.focus_start, spec_.focus_hook};
         so.env.insert(so.env.end(), {{BTS_RETAIL_ENV_PIPE, channel_->name()}, {BTS_RETAIL_ENV_SHM, shm_->name()}});
         process_ = os::spawn(spec_.exe, {}, so);
     } else {

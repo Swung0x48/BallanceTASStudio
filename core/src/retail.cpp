@@ -4,7 +4,9 @@
 #include "settings.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -30,6 +32,19 @@ std::string first_line(const fs::path& file) {
     std::string line;
     std::getline(in, line);
     return trim(line);
+}
+
+// Whether a Windows executable is 32-bit x86, read from its PE header (the machine field). The focus guard is x86
+// code: it serves the game, never a 64-bit stand-in such as the tests' fake player.
+bool is_x86_executable(const fs::path& exe) {
+    std::ifstream in(exe, std::ios::binary);
+    char dos[64] = {};
+    if (!in.read(dos, sizeof dos) || dos[0] != 'M' || dos[1] != 'Z') return false;
+    uint32_t pe = 0;
+    std::memcpy(&pe, dos + 0x3C, 4);
+    char head[6] = {};
+    if (!in.seekg(pe) || !in.read(head, sizeof head) || std::memcmp(head, "PE\0\0", 4) != 0) return false;
+    return uint8_t(head[4]) == 0x4C && uint8_t(head[5]) == 0x01;  // IMAGE_FILE_MACHINE_I386, little-endian
 }
 
 // Bin/Player.ini: "Key=Value" lines under [Section] headers; keys are unique across the file and read without case.
@@ -240,9 +255,12 @@ RetailCopyCheck check_retail_copy(const fs::path& copy, const fs::path& mod) {
                                                             : "; the mod is built for BML+ " + release));
 
     // BML.cfg: Overclock rewires the spawn and respawn delays, which moves frames (docs/retail-design.md 7). BML+ writes
-    // the file on its first start; without it its default, off, applies.
+    // the file on its first start; without it its default, off, applies, but only where BML+ is installed.
     const fs::path cfg_file = copy / "ModLoader" / "Configs" / "BML.cfg";
-    if (!present(cfg_file)) {
+    if (!present(cfg_file) && !present(bml)) {
+        item("bml_cfg", "ModLoader/Configs/BML.cfg", true, BTS_GAME_ITEM_MISSING,
+             "BML+ is not installed, so it has no settings yet");
+    } else if (!present(cfg_file)) {
         item("bml_cfg", "ModLoader/Configs/BML.cfg", true, BTS_GAME_ITEM_OK,
              "not written yet: BML+ writes it at its first start, with Overclock off");
     } else {
@@ -364,26 +382,51 @@ LoadKey retail_load_key(const Record& r) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The handle
 
+namespace {
+
+template <class T>
+std::atomic_ref<T> at(T& v) {
+    return std::atomic_ref<T>(v);
+}
+
+uint64_t align64(uint64_t v) { return (v + 63) & ~uint64_t{63}; }
+
+// Paced runs wait for input for as long as the playhead rests: the engine client's stall rule is off for them, and the
+// handle's own hang rule (the view's) applies instead.
+constexpr int kNoStall = 24 * 3600 * 1000;
+// A paced game's input block holds the record and this much more, so a record that grows while it plays does not
+// need a new game (bounded by kRetailMaxFrames: the block lives in the 32-bit game).
+constexpr int64_t kInputHeadroom = 16384;
+// During playback the picture may lag the playhead by this many frames and still count as the current one (view.cpp).
+constexpr int64_t kFollowLag = 64;
+// The most one poll adds to the hang clock (view.cpp).
+constexpr int kHangPollMs = 1000;
+// Exact pictures kept by frame (as bts_view keeps them).
+constexpr size_t kCacheSize = 16;
+
+int64_t first_difference(const std::vector<bts_frame>& a, const std::vector<bts_frame>& b) {
+    size_t n = std::min(a.size(), b.size()), i = 0;
+    while (i < n && std::memcmp(&a[i], &b[i], sizeof(bts_frame)) == 0) ++i;
+    return static_cast<int64_t>(i);
+}
+
+}  // namespace
+
 bts_retail::bts_retail(RetailSpec spec) : spec_(std::move(spec)) {}
 
 bts_retail::~bts_retail() = default;  // each Engine retires and joins: BYE, then the process handle after 3 s
 
-void bts_retail::set_target(const Project& project, int32_t record, int64_t, uint32_t flags) {
-    if (flags & BTS_RETAIL_FOLLOW)
-        fail(BTS_E_UNSUPPORTED, "following the playhead in the original game is not supported by this version; "
-                                "play the whole record instead");
-    if (!(flags & BTS_RETAIL_TO_END)) fail(BTS_E_ARG, "set BTS_RETAIL_TO_END to play the whole record");
+void bts_retail::set_target(const Project& project, int32_t record, int64_t frame, uint32_t flags) {
+    if (!(flags & BTS_RETAIL_TO_END)) return set_paced_target(project, record, frame, flags);
     const Record& r = project.record(record);
     LoadKey key = retail_load_key(r);
-    const bool same = &project == project_ && record == record_ && r.version == version_ && key == key_ &&
+    const bool same = !paced_ && &project == project_ && record == record_ && r.version == version_ && key == key_ &&
                       r.frames.size() == frames_.size() &&
                       std::memcmp(r.frames.data(), frames_.data(), frames_.size() * sizeof(bts_frame)) == 0;
     if (same && state_ != BTS_RETAIL_FAILED) return;
 
-    if (engine_) {
-        engine_->retire();
-        exiting_.push_back(std::move(engine_));
-    }
+    retire_game();
+    paced_ = follow_ = false;
     project_ = &project;
     record_ = record;
     version_ = r.version;
@@ -398,6 +441,9 @@ void bts_retail::set_target(const Project& project, int32_t record, int64_t, uin
     message_.clear(), build_.clear(), error_.clear(), result_error_.clear();
     logs_.clear();
     fps_ = -1;
+    relaunch_ = false;
+    cache_.clear();
+    shown_.reset();
     state_ = BTS_RETAIL_LAUNCHING;
     pending_ = true;
 
@@ -420,6 +466,151 @@ void bts_retail::set_target(const Project& project, int32_t record, int64_t, uin
             throw;
         }
     }
+}
+
+// Paced playback (docs/retail-design.md 7, "Behaviour of set_target"), after bts_view::set_target: another record
+// starts a new game; an edit ahead of the game is written into its input (no new game); an edit or a target behind
+// it starts a new game once both have been still for settle_ms; a target ahead is released to.
+void bts_retail::set_paced_target(const Project& project, int32_t record, int64_t frame, uint32_t flags) {
+    const Record& r = project.record(record);
+    if (r.level < 1 || r.level > 13) fail(BTS_E_ARG, "the record has no level (1..13) to play");
+    if (r.frames.empty()) fail(BTS_E_RANGE, "the record has no frames");
+    if (int64_t(r.frames.size()) > kRetailMaxFrames)
+        fail(BTS_E_RANGE, "the record has " + std::to_string(r.frames.size()) + " frames; the original game plays at most " +
+                              std::to_string(kRetailMaxFrames) + " in one run");
+    frame = std::clamp<int64_t>(frame, 0, int64_t(r.frames.size()) - 1);
+    follow_ = (flags & BTS_RETAIL_FOLLOW) != 0;
+    const LoadKey key = retail_load_key(r);
+    const bool same = paced_ && &project == project_ && record == record_ && key == key_;
+    const auto now = Clock::now();
+
+    if (!same) {
+        // Another record (or a batch run before): a new game and a new trace. A copy that cannot play is said at once
+        // when no game of this handle is still exiting (that one would read as the copy in use).
+        retire_game();
+        paced_ = true;
+        project_ = &project;
+        record_ = record;
+        version_ = r.version;
+        key_ = key;
+        frames_ = r.frames;
+        trace_ = std::make_unique<bts_trace>();
+        trace_->level = r.level;
+        trace_->version = r.version;
+        done_ = has_result_ = false;
+        done_msg_ = {};
+        result_ = {};
+        message_.clear(), build_.clear(), error_.clear(), result_error_.clear();
+        logs_.clear();
+        fps_ = -1;
+        cache_.clear();
+        shown_.reset();
+        end_ = -1;
+        end_tried_ = hung_ = false;
+        prefix_difference_ = -1;
+        target_ = frame;
+        state_ = BTS_RETAIL_LAUNCHING;
+        relaunch_edit_ = false;
+        relaunch_ = pending_ = false;
+        if (std::erase_if(exiting_, [](const auto& e) { return e->worker_done(); }); exiting_.empty()) {
+            try {
+                preflight();
+            } catch (const Error& e) {
+                failed(e.what());  // the next seek tries again
+                throw;
+            }
+        }
+        relaunch(true);
+        return;
+    }
+
+    const bool changed = r.version != version_ || r.frames.size() != frames_.size() ||
+                         std::memcmp(r.frames.data(), frames_.data(), frames_.size() * sizeof(bts_frame)) != 0;
+    if (changed) {
+        // The frames from the first changed one on: their pictures, records and events are not this version's.
+        const int64_t keep = first_difference(frames_, r.frames);
+        frames_ = r.frames;
+        version_ = r.version;
+        for (auto it = cache_.begin(); it != cache_.end();) it = it->first >= keep ? cache_.erase(it) : std::next(it);
+        if (shown_ && shown_->frame >= keep) shown_.reset();
+        trace_->invalidate(keep);
+        trace_->version = version_;
+        if (end_ >= keep) end_ = -1, end_tried_ = false;
+        bool written = false;
+        if (engine_ && !done_) {
+            // Ahead of the game: the input it has not read yet is rewritten in place (write_ahead's rule).
+            if (keep >= released_) written = true;
+            else if (int64_t(frames_.size()) >= released_)
+                written = engine_->write_ahead(keep, frames_.data(), released_, released_) == Engine::Ahead::Written;
+        } else if (end_ >= 0 && keep > end_) {
+            written = true;  // the run ended before the edit: nothing it played changes
+        }
+        // The note says what became of the latest edit; a failure's reason is kept until a new game starts.
+        if (state_ != BTS_RETAIL_FAILED)
+            message_ = written ? "edit applied ahead of the game at frame " + std::to_string(keep) : std::string();
+        if (!written) {
+            relaunch_edit_ = true;
+            relaunch(false);
+        }
+    }
+
+    if (frame == target_ && !changed) return;
+    target_ = frame;
+    if (state_ == BTS_RETAIL_FAILED) {
+        // A failed game is tried again by a seek, or by any move after a hang; not by playback, which would start a
+        // game per UI frame.
+        if (!hung_ && follow_) return;
+        state_ = BTS_RETAIL_LAUNCHING;
+        message_.clear();
+        hung_ = false;
+        relaunch(false);
+        return;
+    }
+    if (relaunch_) {
+        // A target that lies ahead of the running game on this version needs none (a backward scrub that came back).
+        if (!relaunch_edit_ && engine_ && !done_ && frame > played()) relaunch_ = false;
+        else changed_at_ = now;
+        if (relaunch_) return;
+    }
+    const int64_t want = drawn_target();
+    if (cache_.count(want)) return;
+    if (engine_ && !done_) {
+        if (want > played()) release_to(want);
+        else relaunch(false);  // behind the game and not kept: played again from the start
+    } else if (end_ >= 0 && target_ > end_) {
+        if (!end_tried_) end_tried_ = true, relaunch(false);  // the run's last frame, drawn once
+    } else {
+        relaunch(false);
+    }
+}
+
+void bts_retail::relaunch(bool now) {
+    relaunch_ = true;
+    changed_at_ = now ? Clock::now() - std::chrono::milliseconds(spec_.settle_ms) : Clock::now();
+}
+
+int64_t bts_retail::played() const {
+    int64_t p = run_records_ - 1;
+    if (view_) p = std::max<int64_t>(p, at(reinterpret_cast<bts_view_header*>(view_->data())->engine_frame).load());
+    return p;
+}
+
+int64_t bts_retail::drawn_target() const { return end_ >= 0 && target_ > end_ ? end_ : target_; }
+
+void bts_retail::retire_game() {
+    if (engine_) {
+        engine_->retire();
+        exiting_.push_back(std::move(engine_));
+    }
+    view_.reset();
+}
+
+void bts_retail::release_to(int64_t frame) {
+    if (view_) at(reinterpret_cast<bts_view_header*>(view_->data())->target).store(frame, std::memory_order_release);
+    if (!run_given_ || frame + 1 <= released_) return;
+    const int64_t n = std::min<int64_t>(frame + 1, int64_t(frames_.size()));
+    if (engine_->write_ahead(released_, frames_.data(), released_, n) == Engine::Ahead::Written) released_ = n;
+    else relaunch(true);  // beyond the input block of this game
 }
 
 void bts_retail::preflight() const {
@@ -448,6 +639,17 @@ void bts_retail::preflight() const {
     if (int32_t full = ini_int(ini, "fullscreen"); full > 0)
         fail(BTS_E_NOT_READY, "the game copy's Bin/Player.ini has FullScreen=" + std::to_string(full) +
                                   "; the game must run in a window (FullScreen=0)");
+    if (focus_guarded())
+        for (const char* name : {kFocusStart, kFocusHook})
+            if (!fs::is_regular_file(spec_.mod.parent_path() / name, ec))
+                fail(BTS_E_NOT_READY, std::string("the mod's folder has no ") + name + " (" +
+                                          path_to_utf8(spec_.mod.parent_path()) +
+                                          "): without it the hidden game could take the keyboard focus. Use a "
+                                          "complete build of the mod, or start the game visible");
+}
+
+bool bts_retail::focus_guarded() const {
+    return !(spec_.flags & BTS_RETAIL_VISIBLE) && is_x86_executable(player_exe(spec_.copy));
 }
 
 void bts_retail::launch() {
@@ -459,24 +661,73 @@ void bts_retail::launch() {
     es.scratch_dir = spec_.scratch_dir;
     es.backend_flag = BTS_ENGINE_RETAIL;
     es.load_timeout_ms = spec_.load_timeout_ms;
-    es.stall_timeout_ms = spec_.stall_timeout_ms;
+    es.stall_timeout_ms = paced_ ? kNoStall : spec_.stall_timeout_ms;
     es.hidden = !(spec_.flags & BTS_RETAIL_VISIBLE);
+    if (focus_guarded()) {
+        es.focus_start = spec_.mod.parent_path() / kFocusStart;
+        es.focus_hook = spec_.mod.parent_path() / kFocusHook;
+    }
     std::string options;
-    if (spec_.flags & BTS_RETAIL_KEEP_FOCUS) options += std::string(options.empty() ? "" : ",") + BTS_RETAIL_OPT_KEEP_FOCUS;
-    if (spec_.flags & BTS_RETAIL_SOUND) options += std::string(options.empty() ? "" : ",") + BTS_RETAIL_OPT_SOUND;
-    // An empty value removes a variable this process may carry: a batch run has no view block.
+    auto option = [&](const std::string& word) { options += (options.empty() ? "" : ",") + word; };
+    if (spec_.flags & BTS_RETAIL_KEEP_FOCUS) option(BTS_RETAIL_OPT_KEEP_FOCUS);
+    if (spec_.flags & BTS_RETAIL_SOUND) option(BTS_RETAIL_OPT_SOUND);
+    // The mod's diagnosis word (mod/src/player.cpp): it also draws and reads back every frame of a run with pictures.
+    if (paced_ && spec_.width > 0 && (spec_.flags & BTS_RETAIL_DRAW_ALL)) option("draw_every=1");
+
+    // A paced run with pictures gets a view block (bts_view_header, as the render engine's): the target, the frame
+    // played and two picture slots. A batch run has none, and an empty value removes a variable this process carries.
+    std::string view_name;
+    view_.reset();
+    seen_ = 0;
+    unlinked_ = false;
+    const int64_t target = paced_ ? drawn_target() : -1;
+    if (paced_ && spec_.width > 0) {
+        const uint64_t first = align64(sizeof(bts_view_header));
+        const uint64_t slot = align64(uint64_t(spec_.width) * uint64_t(spec_.height) * 4);
+        const uint64_t total = first + slot * BTS_VIEW_SLOTS;
+        view_ = os::create_shared_memory(os::unique_name() + "-v", static_cast<size_t>(total));
+        auto* h = reinterpret_cast<bts_view_header*>(view_->data());
+        std::memset(h, 0, sizeof *h);
+        h->magic = BTS_VIEW_MAGIC;
+        h->version = BTS_VIEW_VERSION;
+        h->total_size = total;
+        h->width = static_cast<uint32_t>(spec_.width);
+        h->height = static_cast<uint32_t>(spec_.height);
+        h->target = target;
+        h->engine_frame = -1;
+        for (int i = 0; i < BTS_VIEW_SLOTS; ++i) h->slots[i].offset = first + slot * static_cast<uint64_t>(i);
+        view_name = view_->name();
+    }
     es.env = {{BTS_RETAIL_ENV_PARENT_PID, std::to_string(os::current_pid())},
               {BTS_RETAIL_ENV_OPTIONS, options},
-              {BTS_RETAIL_ENV_VIEW_SHM, ""}};
+              {BTS_RETAIL_ENV_VIEW_SHM, view_name}};
     std::error_code ec;
     fs::create_directories(es.scratch_dir, ec);
-    engine_ = std::make_unique<Engine>(es, key_, static_cast<int64_t>(frames_.size()), false, signal_);
+    const int64_t capacity = paced_ ? std::min<int64_t>(int64_t(frames_.size()) + kInputHeadroom, kRetailMaxFrames)
+                                    : static_cast<int64_t>(frames_.size());
+    engine_ = std::make_unique<Engine>(es, key_, capacity, false, signal_);
     launched_at_ = Clock::now();
     ++launches_;
+    done_ = has_result_ = run_given_ = loaded_ = false;
+    done_msg_ = {};
+    result_ = {};
+    launch_target_ = target;
+    released_ = 0;
+    run_records_ = 0;
+    reached_ = false;
+    progress_frame_ = -2;
+    stalled_ = Clock::duration::zero();
+    last_poll_ = Clock::now();
     // The first RUN goes out the moment LOADED comes (the worker sends it), as the references never waited at the
     // menu (docs/retail-design.md 5.1, M1); only the diagnosis delay holds it.
     if (spec_.run_delay_ms <= 0) {
-        engine_->start_run(next_run_++, BTS_RUN_STOP_AT_FINISH | BTS_RUN_STOP_AT_GAMEOVER, frames_);
+        if (paced_) {
+            released_ = target + 1;
+            engine_->start_run(next_run_++, BTS_RUN_WAIT_FOR_INPUT | BTS_RUN_STOP_AT_FINISH | BTS_RUN_STOP_AT_GAMEOVER,
+                               std::vector<bts_frame>(frames_.begin(), frames_.begin() + released_));
+        } else {
+            engine_->start_run(next_run_++, BTS_RUN_STOP_AT_FINISH | BTS_RUN_STOP_AT_GAMEOVER, frames_);
+        }
         run_given_ = true;
     }
 }
@@ -553,6 +804,7 @@ void bts_retail::finish(const bts_msg_done& d, const std::string& error) {
 
 void bts_retail::update() {
     std::erase_if(exiting_, [](const auto& e) { return e->worker_done(); });
+    if (paced_) return update_paced();
     if (pending_ && exiting_.empty()) {
         pending_ = false;
         try {
@@ -608,40 +860,262 @@ void bts_retail::update() {
     state_ = !loaded_ ? BTS_RETAIL_LAUNCHING : t.count == 0 ? BTS_RETAIL_MENU : BTS_RETAIL_FAST_FORWARD;
 }
 
+// The newest picture of the view block, when it is whole (the slot's seqlock, as bts_view::copy_picture).
+void bts_retail::take_picture() {
+    auto* h = reinterpret_cast<bts_view_header*>(view_->data());
+    if (!unlinked_ && at(h->attached).load(std::memory_order_acquire)) view_->unlink(), unlinked_ = true;
+    const uint64_t n = at(h->published).load(std::memory_order_acquire);
+    if (n == seen_ || n == 0) return;
+    bts_view_slot& s = h->slots[(n - 1) % BTS_VIEW_SLOTS];
+    const uint64_t seq = at(s.seq).load(std::memory_order_acquire);
+    if (seq & 1) return;  // being written: the next poll
+    auto pic = std::make_shared<RetailPicture>();
+    pic->frame = s.frame;
+    pic->width = static_cast<int>(s.width);
+    pic->height = static_cast<int>(s.height);
+    const size_t bytes = size_t(pic->width) * size_t(pic->height) * 4;
+    if (pic->width != spec_.width || pic->height != spec_.height || s.kind != BTS_VIEW_PIC_EXACT ||
+        s.offset + bytes > h->total_size)
+        return;
+    pic->rgba.resize(bytes);
+    std::memcpy(pic->rgba.data(), view_->data() + s.offset, bytes);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (at(s.seq).load() != seq) return;
+    seen_ = n;
+    if (pic->frame >= int64_t(frames_.size())) return;
+    cache_[pic->frame] = pic;
+    const int64_t want = drawn_target();
+    while (cache_.size() > kCacheSize) {
+        auto drop = cache_.begin();  // the frame furthest from the target goes
+        if (std::abs(std::prev(cache_.end())->first - want) > std::abs(drop->first - want)) drop = std::prev(cache_.end());
+        cache_.erase(drop);
+    }
+}
+
+void bts_retail::update_paced() {
+    const auto now = Clock::now();
+    // A due relaunch: the old game is asked to exit, and the new one starts when it has (one Player.exe per copy).
+    if (relaunch_ && now - changed_at_ >= std::chrono::milliseconds(spec_.settle_ms)) {
+        relaunch_ = relaunch_edit_ = false;
+        retire_game();
+        if (state_ == BTS_RETAIL_FAILED) state_ = BTS_RETAIL_LAUNCHING, hung_ = false;
+        message_.clear();  // a failure's reason or an edit's note belonged to the game being replaced
+        // The trace keeps what is valid for this version; the new game's records below it are compared, not taken,
+        // and so are its events, which also come past the last record (the SR tail's): those of an ended run of this
+        // version are in the trace too.
+        accept_from_ = events_from_ = trace_->valid;
+        for (const auto& e : trace_->events) events_from_ = std::max<int64_t>(events_from_, e.ev.frame + 1);
+        prefix_difference_ = -1;
+        pending_ = true;
+    }
+    if (pending_ && exiting_.empty()) {
+        pending_ = false;
+        try {
+            launch();
+        } catch (const Error& e) {
+            failed(e.what());
+        }
+    }
+    if (!engine_) return;
+    if (!loaded_ && engine_->loaded()) {
+        loaded_ = true;
+        loaded_at_ = Clock::now();
+        last_launch_ms_ = std::chrono::duration<double, std::milli>(loaded_at_ - launched_at_).count();
+    }
+    if (!run_given_ && loaded_ && Clock::now() - loaded_at_ >= std::chrono::milliseconds(spec_.run_delay_ms)) {
+        released_ = launch_target_ + 1;
+        engine_->start_run(next_run_++, BTS_RUN_WAIT_FOR_INPUT | BTS_RUN_STOP_AT_FINISH | BTS_RUN_STOP_AT_GAMEOVER,
+                           std::vector<bts_frame>(frames_.begin(), frames_.begin() + released_));
+        run_given_ = true;
+    }
+    if (run_given_ && drawn_target() + 1 > released_ && !relaunch_) release_to(drawn_target());
+    if (build_.empty()) build_ = engine_->build();
+
+    EngineOutput o = engine_->take();
+    bts_trace& t = *trace_;
+    if (!o.records.empty() && run_records_ == 0) first_record_at_ = now;
+    for (size_t i = 0; i < o.records.size(); ++i) {
+        const int64_t f = o.first_frame + int64_t(i);
+        bts_trace_record rec = o.records[i];
+        run_records_ = std::max(run_records_, f + 1);
+        if (f < accept_from_ && f < t.count) {
+            // The prefix an earlier game of this version played: compared, not taken (retail is not single-valued;
+            // a difference is reported, and the new game's frames replace the old from there). Frame 0's clock is the
+            // menu's and differs between starts (docs/retail-design.md 10).
+            if (f == 0) {
+                bts_trace_record old;
+                t.get(0, &old);
+                rec.ivp_time = old.ivp_time;
+                rec.psis_this_frame = old.psis_this_frame;
+            }
+            if (t.differs(f, rec).empty()) continue;
+            if (prefix_difference_ < 0) prefix_difference_ = f;
+            t.invalidate(f);
+            accept_from_ = events_from_ = f;
+            rec = o.records[i];
+        }
+        t.put(f, rec);
+    }
+    if (!o.records.empty() && run_records_ > accept_from_) t.advance_valid(run_records_), t.state = BTS_TRACE_RUNNING;
+    for (size_t pos = 0; pos + sizeof(bts_event) <= o.events.size();) {
+        bts_event ev;
+        std::memcpy(&ev, o.events.data() + pos, sizeof ev);
+        if (ev.size < sizeof ev || ev.size % 8 || pos + ev.size > o.events.size() || sizeof ev + ev.text_length > ev.size)
+            break;
+        if (ev.frame >= events_from_)  // the prefix's events are in the trace already
+            t.add_event(ev, std::string(reinterpret_cast<const char*>(o.events.data() + pos + sizeof ev), ev.text_length));
+        pos += ev.size;
+    }
+    for (auto& [level, text] : o.logs) {
+        logs_.push_back(text);
+        if (logs_.size() > 64) logs_.pop_front();
+    }
+    for (auto& [type, payload] : o.extra)
+        if (type == BTS_MSG_RETAIL_RESULT && payload.size() >= sizeof result_) {
+            std::memcpy(&result_, payload.data(), sizeof result_);
+            has_result_ = true;
+        }
+    if (view_) {
+        take_picture();
+        auto* h = reinterpret_cast<bts_view_header*>(view_->data());
+        if (at(h->failed).load(std::memory_order_acquire) && state_ != BTS_RETAIL_FAILED) {
+            char text[sizeof h->error + 1] = {};
+            std::memcpy(text, h->error, sizeof h->error);
+            failed(std::string("the game's picture could not be read: ") + text);
+        }
+    }
+    const int64_t p = played();
+    if (!reached_ && p >= launch_target_ && run_records_ > 0) {
+        reached_ = true;
+        const double ms = std::chrono::duration<double, std::milli>(now - first_record_at_).count();
+        if (ms > 0) fps_ = double(p + 1) * 1000.0 / ms;
+    }
+    if (o.done && !done_) finish(o.done_msg, o.error);
+    else if (!o.error.empty() && !done_ && state_ != BTS_RETAIL_FAILED) {
+        result_error_ = failure_text(o.error);
+        failed(result_error_);
+    }
+
+    // The hang rule of the view (43bf37e): no new frame for hang_timeout_ms of polling while frames are owed; a
+    // paused playhead owes none, and a poll counts at most kHangPollMs.
+    const bool owed = loaded_ && !done_ && released_ > p + 1;
+    if (p != progress_frame_ || !owed) {
+        progress_frame_ = p;
+        stalled_ = Clock::duration::zero();
+    } else {
+        stalled_ += std::min<Clock::duration>(now - last_poll_, std::chrono::milliseconds(kHangPollMs));
+    }
+    last_poll_ = now;
+    if (state_ != BTS_RETAIL_FAILED && owed && stalled_ > std::chrono::milliseconds(spec_.hang_timeout_ms)) {
+        hung_ = true;
+        failed("the game made no progress for " + std::to_string(spec_.hang_timeout_ms / 1000) + " s (at frame " +
+               std::to_string(p) + ") and was ended");
+    }
+
+    if (done_ || state_ == BTS_RETAIL_FAILED) {
+        if (done_ && state_ != BTS_RETAIL_FAILED) {
+            end_ = run_records_ - 1;
+            for (auto it = cache_.upper_bound(end_); it != cache_.end();) it = cache_.erase(it);
+            // A target past the end, or one the run did not draw: the end's picture (once), or the target again, after
+            // the settle time like any relaunch (a caller that only wanted the run's end has its result before).
+            if (spec_.width > 0 && drawn_target() <= end_ && !cache_.count(drawn_target()) &&
+                !(target_ > end_ && end_tried_)) {
+                if (target_ > end_) end_tried_ = true;
+                relaunch(false);
+            }
+        }
+        retire_game();  // after DONE: BYE, and the process handle 3 s later
+        return;
+    }
+    state_ = !loaded_ ? BTS_RETAIL_LAUNCHING
+             : run_records_ == 0 ? BTS_RETAIL_MENU
+             : p < drawn_target() ? BTS_RETAIL_FAST_FORWARD
+                                  : BTS_RETAIL_PLAYING;
+}
+
+bool bts_retail::target_ready() const {
+    if (!paced_ || relaunch_ || pending_) return false;
+    // The target's record too (pictures come straight from the view block, records through the engine client).
+    const int64_t want = drawn_target();
+    if (!trace_ || trace_->valid <= want) return false;
+    if (spec_.width > 0) return cache_.count(want) || (end_ >= 0 && target_ > end_ && end_tried_ && !engine_);
+    return played() >= want;
+}
+
 void bts_retail::poll(bts_retail_status* out) {
     update();
-    const int64_t played = trace_ ? trace_->count : 0;
+    const int64_t played_frames = trace_ ? trace_->count : 0;
     bts_retail_status s{};
     s.struct_size = sizeof s;
-    s.state = state_;
-    s.progress = frames_.empty() ? 0 : int32_t(std::min<int64_t>(1000, played * 1000 / int64_t(frames_.size())));
-    s.target = frames_.empty() ? -1 : int64_t(frames_.size()) - 1;
-    s.engine_frame = played - 1;
-    s.fast_forward_to = s.target;
+    if (paced_) {
+        const int64_t want = drawn_target();
+        s.state = relaunch_ || pending_ ? (state_ == BTS_RETAIL_FAILED ? state_ : BTS_RETAIL_LAUNCHING)
+                  : !engine_ && state_ != BTS_RETAIL_FAILED && done_ ? BTS_RETAIL_ENDED
+                                                                      : state_;
+        s.engine_frame = engine_ ? played() : end_;
+        s.target = target_;
+        s.fast_forward_to = want;
+        s.progress = want >= 0 && engine_ ? int32_t(std::clamp<int64_t>((played() + 1) * 1000 / (want + 1), 0, 1000)) : 0;
+        s.prefix_difference = prefix_difference_;
+        // The picture: the target's, the run's last frame's for a target past it, during playback the newest a few
+        // frames behind, else the last one shown, marked OLD.
+        std::shared_ptr<RetailPicture> pick;
+        uint32_t flags = 0;
+        auto newest = cache_.upper_bound(target_);
+        if (cache_.count(target_)) pick = cache_[target_], flags = BTS_VIEW_EXACT;
+        else if (want != target_ && cache_.count(want)) pick = cache_[want], flags = BTS_VIEW_EXACT | BTS_VIEW_OLD;
+        else if (follow_ && newest != cache_.begin() && target_ - std::prev(newest)->first <= kFollowLag)
+            pick = std::prev(newest)->second, flags = BTS_VIEW_EXACT;
+        else if (shown_) pick = shown_, flags = BTS_VIEW_EXACT | BTS_VIEW_OLD;
+        if (pick != shown_ || flags != shown_flags_) ++serial_;
+        shown_ = pick;
+        shown_flags_ = flags;
+        if (pick) {
+            s.rgba = pick->rgba.data();
+            s.width = pick->width;
+            s.height = pick->height;
+            s.stride = pick->width * 4;
+            s.frame = pick->frame;
+        } else {
+            s.frame = -1;
+        }
+        s.flags = flags;
+        s.serial = serial_;
+    } else {
+        s.state = state_;
+        s.progress = frames_.empty() ? 0 : int32_t(std::min<int64_t>(1000, played_frames * 1000 / int64_t(frames_.size())));
+        s.target = frames_.empty() ? -1 : int64_t(frames_.size()) - 1;
+        s.engine_frame = played_frames - 1;
+        s.fast_forward_to = s.target;
+        s.prefix_difference = -1;
+        s.frame = -1;
+    }
     s.message = message_.c_str();
     s.engine_build = build_.c_str();
     s.launches = launches_;
     s.last_launch_ms = last_launch_ms_;
     s.last_fast_forward_fps = fps_;
-    s.prefix_difference = -1;
     s.headless_difference = -1;
     s.headless_field = "";
-    s.frame = -1;
     uint32_t size = std::min<uint32_t>(out->struct_size, sizeof s);
     std::memcpy(out, &s, size);
     out->struct_size = size;
 }
 
 bts_status bts_retail::wait(int timeout_ms) {
-    // In slices: the engine raises the signal for its output and its end, but not for LOADED.
+    // In slices: the engine raises the signal for its output and its end, but not for LOADED or a picture.
     auto end = Clock::now() + std::chrono::milliseconds(timeout_ms);
     for (;;) {
         update();
-        if (state_ == BTS_RETAIL_IDLE || state_ == BTS_RETAIL_ENDED || state_ == BTS_RETAIL_FAILED) return BTS_OK;
+        // A due game (relaunch_, then pending_ until the old one has exited) is not an end: poll says LAUNCHING then.
+        if (state_ == BTS_RETAIL_IDLE || state_ == BTS_RETAIL_FAILED ||
+            (state_ == BTS_RETAIL_ENDED && !relaunch_ && !pending_) || target_ready())
+            return BTS_OK;
         auto now = Clock::now();
         if (now >= end) return BTS_E_TIMEOUT;
         std::unique_lock lock(signal_->m);
-        signal_->cv.wait_until(lock, std::min(end, now + std::chrono::milliseconds(20)), [&] { return signal_->raised; });
+        signal_->cv.wait_until(lock, std::min(end, now + std::chrono::milliseconds(paced_ ? 2 : 20)),
+                               [&] { return signal_->raised; });
         signal_->raised = false;
     }
 }
@@ -649,6 +1123,7 @@ bts_status bts_retail::wait(int timeout_ms) {
 bool bts_retail::result(bts_retail_run_result* out) {
     update();
     if (state_ != BTS_RETAIL_ENDED && state_ != BTS_RETAIL_FAILED) return false;
+    if (paced_ && !done_ && state_ != BTS_RETAIL_FAILED) return false;
     const bts_retail_result& m = result_;
     bts_retail_run_result r{};
     r.struct_size = sizeof r;
@@ -665,7 +1140,9 @@ bool bts_retail::result(bts_retail_run_result* out) {
     r.life_bonus = got ? m.life_bonus : -1;
     r.level_bonus = got ? m.level_bonus : -1;
     r.followers = got ? m.followers : -1;
-    r.hs = got ? m.hs : -1;
+    // The level bonus is the game's only at a level's end, as the references' meta.json `hs` (null after a GameOver):
+    // a run that did not finish has no HS; its parts are still reported.
+    r.hs = got && m.level_finished ? m.hs : -1;
     r.bml_hs = got ? m.bml_hs : -1;
     r.delta_mismatches = m.delta_mismatches;
     r.fpu_restores = m.fpu_restores;
@@ -677,7 +1154,7 @@ bool bts_retail::result(bts_retail_run_result* out) {
     r.ms_to_loaded = got ? m.ms_to_loaded : -1;
     r.ms_load = got ? m.ms_load : -1;
     r.ms_run = got ? m.ms_run : -1;
-    r.frames_per_second = fps_;
+    r.frames_per_second = paced_ ? (got && m.ms_run > 0 ? double(r.frames) * 1000.0 / m.ms_run : -1) : fps_;
     if (result_error_.empty() && state_ == BTS_RETAIL_FAILED) result_error_ = message_;
     r.error = r.end_reason == BTS_END_ERROR ? result_error_.c_str() : "";
     uint32_t size = std::min<uint32_t>(out->struct_size, sizeof r);

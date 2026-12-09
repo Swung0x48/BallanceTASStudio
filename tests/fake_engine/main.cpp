@@ -58,6 +58,7 @@ struct Options {
     double finish_z = 150;
     bool fail_load = false, no_hello = false, phys2002 = false;
     int exit_early = -1, tail_frames = 0;
+    bool tail_event = false;  // the fake player's tail_event knob: an event in the last SR tail tick, as the mod's can be
     double ivp0 = 0;
 } opt;
 
@@ -173,6 +174,7 @@ std::atomic_ref<T> at(T& v) {
 
 // The render engine's view block (--view-shm): after frame i, its picture when i is the target.
 bts_view_header* g_view = nullptr;
+void (*g_on_draw)(int64_t) = nullptr;  // the fake player's list of the frames it drew
 void view_frame(int64_t i) {
     if (!g_view) return;
     if (at(g_view->quit).load()) std::exit(0);
@@ -189,6 +191,7 @@ void view_frame(int64_t i) {
             px[4 * k] = uint8_t(i), px[4 * k + 1] = uint8_t(i >> 8), px[4 * k + 2] = 0, px[4 * k + 3] = 255;
         at(s.seq).fetch_add(1);
         at(g_view->published).store(n + 1, std::memory_order_release);
+        if (g_on_draw) g_on_draw(i);
     }
     at(g_view->engine_frame).store(i, std::memory_order_release);
 }
@@ -406,7 +409,10 @@ bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
         hash = fnv(fnv(hash, &fi, 8), rec.ball_matrix, sizeof rec.ball_matrix);
         done.frames_played = int64_t(i) + 1;
         if (finishing && (r.run_flags & BTS_RUN_STOP_AT_FINISH)) {
-            for (int k = 1; k <= opt.tail_frames; ++k) view_frame(int64_t(i) + k);
+            for (int k = 1; k <= opt.tail_frames; ++k) {
+                if (opt.tail_event && k == opt.tail_frames) write_event(BTS_EV_BALLNAV, int64_t(i) + k, 0);
+                view_frame(int64_t(i) + k);
+            }
             done.end_reason = BTS_END_FINISH;
             goto out;
         }
@@ -437,8 +443,15 @@ out:
 //   hang_before_done 1  after the run's last record, hang before RESULT and DONE (a game stuck in its SR tail or in a
 //                    dialog at the end; hang_at cannot reach that point, its check comes after the end-of-input one)
 //   inherit H        a handle value the test made inheritable: whether it is valid here is reported
+//   exit_ms N        after a BYE between runs, take N ms to exit (the real game takes about a second)
+//   jitter_from N    frames from N on depend on the process id (two games of one record differ from there)
+//   tail_event 1     with tail_frames, a BALLNAV event in the last tail tick (past the last record, as the mod's tail
+//                    events are)
+//   hs N             RESULT's hs (else -1), sent whether or not the level was finished
+// With BTS_RETAIL_VIEW_SHM it draws as the fake render engine: the target frame's synthetic picture, the frame played.
 // It writes fake_player_seen.txt beside them ("key value" lines): cwd_ok, hidden, in_job, kill_on_close, inherited, the
-// BTS_RETAIL_* variables and the LOAD it got. It refuses the LOAD when its working directory is not its own folder or
+// BTS_RETAIL_* variables, the LOAD it got, the run flags of each RUN (run_flags) and the frames it drew (drawn, a
+// comma list). It refuses the LOAD when its working directory is not its own folder or
 // its window is not hidden, so a test of those sees the refusal text arrive too.
 std::map<std::string, std::string> g_knobs;
 FILE* g_seen = nullptr;
@@ -528,8 +541,21 @@ int player_main() {
     opt.finish_z = std::atof(knob("finish_z", "150").c_str());
     opt.frame_sleep_us = std::atoi(knob("frame_sleep_us", "0").c_str());
     opt.tail_frames = std::atoi(knob("tail_frames", "0").c_str());
+    opt.jitter_from = std::atoll(knob("jitter_from", "-1").c_str());
+    opt.tail_event = knob("tail_event") == "1";
     connect_pipe();
     g_shm = map_shm();
+    if (std::string view = env_or(BTS_RETAIL_ENV_VIEW_SHM, ""); !view.empty()) {
+        g_view = reinterpret_cast<bts_view_header*>(map_shm(view));
+        if (g_view->magic != BTS_VIEW_MAGIC || g_view->version != BTS_VIEW_VERSION) die("not a version 1 view block");
+        at(g_view->engine_frame).store(-1);
+        at(g_view->attached).store(1, std::memory_order_release);
+        g_on_draw = [](int64_t i) {
+            static std::string drawn;
+            drawn += (drawn.empty() ? "" : ",") + std::to_string(i);
+            see("drawn", drawn);
+        };
+    }
     if (hdr()->magic != BTS_SHM_MAGIC || hdr()->proto_version != BTS_PROTO_VERSION ||
         hdr()->trace_record_size != sizeof(bts_trace_record))
         die("shared memory layout mismatch");
@@ -572,6 +598,7 @@ int player_main() {
         } else if (type == BTS_MSG_RUN && p.size() >= sizeof(bts_msg_run) && !refused) {
             bts_msg_run r;
             std::memcpy(&r, p.data(), sizeof r);
+            see("run_flags", std::to_string(r.run_flags));
             if (opt.crash_at >= 0 && knob("crash_dump") == "1")
                 std::fclose(std::fopen(("crash-" + std::to_string(pid()) + ".dmp").c_str(), "w"));
             bts_msg_done d = run(r, level, height);
@@ -584,6 +611,7 @@ int player_main() {
             res.sr_tail_frames = res.level_finished ? opt.tail_frames : 0;
             res.sr_at_finish = res.level_finished ? d.sr_ms : -1;
             res.points = res.lives = res.life_bonus = res.level_bonus = res.followers = res.hs = -1;
+            res.hs = std::atoi(knob("hs", "-1").c_str());  // the mod sends its sum whatever the end
             res.movement_check_0 = 4;
             res.rand_seed_0 = 3560118427u;
             res.ms_to_hello = 1;
@@ -593,6 +621,7 @@ int player_main() {
             send_msg(BTS_MSG_RETAIL_RESULT, &res, sizeof res);
             send_msg(BTS_MSG_DONE, &d, sizeof d);
         } else if (type == BTS_MSG_BYE) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(knob("exit_ms", "0").c_str())));
             break;
         }
     }
