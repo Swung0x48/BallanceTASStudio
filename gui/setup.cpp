@@ -900,7 +900,7 @@ void game_copy_view(App& app, GameCopy& gc, const std::string& copy_in, const st
         for (const FolderCheck::Item& i : r->items) bad += i.required && i.state != BTS_GAME_ITEM_OK;
         char head[200];
         if (r->ok) std::snprintf(head, sizeof head, "%s", tr("This game copy is ready to play.", "这个原版游戏目录可以播放了。"));
-        else std::snprintf(head, sizeof head, tr("This game copy cannot play yet: %d item(s) below need attention.",
+        else std::snprintf(head, sizeof head, tr("This game copy cannot play yet. Items below that need attention: %d.",
                                                  "这个原版游戏目录还不能播放：下面有 %d 项需要处理。"), bad);
         check_line(r->ok, head, r->ok ? ui::col::ok : ui::col::error);
 

@@ -13,8 +13,9 @@ gate"); its corrections say "S4:". Step S5 (the rest of the trace record's field
 is built and was gated on 2026-12-08 (`docs/retail.md`, "Full trace fields and HS"); its corrections say "S5:". Step
 S6 (live playback and the picture: pacing, write-ahead, relaunch, the prefix check, the hang rule in the core; the
 render decision, the picture read-back and the FPU words in the mod) is built and was run live (`docs/retail.md`,
-"Live playback and pictures"); its corrections say "S6". Steps S7 (the Game View) and S9 (the setup wizard's page and the Settings panel) are built; their notes say
-"S7 as built" and "S9 as built". The rest is not built. Read-only
+"Live playback and pictures"); its corrections say "S6". Steps S7 (the Game View), S8b (the game's trace
+beside the headless one) and S9 (the setup wizard's page and the Settings panel) are built; their notes say "S7 as
+built", "S8b as built" and "S9 as built". The rest is not built. Read-only
 inputs: `docs/design.md` (8, 10, 11, 17, 18, 19), `docs/engine.md`,
 `proto/bts_proto.h`, `core/src/{engine,view,os_win,setup}.cpp`, `engine/host/studio_host.cpp`,
 `engine/host/x86p2002/*`, `engine/build/build_engine.py`, `scripts/package.py`, `scripts/gate_reference.py`,

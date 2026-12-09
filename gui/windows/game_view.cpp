@@ -326,8 +326,8 @@ std::vector<Line> original_lines(App& app) {
     // A picture of another frame while the game gets there: said, never shown as current. The frame it gets to is the
     // one it draws (the run's last frame for a target past the run's end).
     if (old && s.state != BTS_RETAIL_ENDED && s.state != BTS_RETAIL_FAILED)
-        out.push_back({format(tr("The picture is of frame %lld, an older frame, until the game reaches frame %lld.",
-                                 "现在显示的是较早的第 %lld 帧的画面；游戏到达第 %lld 帧后会换成新画面。"),
+        out.push_back({format(tr("The picture is an earlier one, of frame %lld, until the game reaches frame %lld.",
+                                 "现在显示的是之前画出的第 %lld 帧的画面；游戏到达第 %lld 帧后会换成新画面。"),
                               s.frame, s.fast_forward_to),
                        ui::col::warn});
     if (s.prefix_difference >= 0)
@@ -379,7 +379,7 @@ void header(App& app) {
         ui::badge(tr("DID NOT REPEAT", "未重复"), ui::col::warn, ui::col::warn_bg);
         ui::tip(tr("A new game of this record played the frames before the playhead again and differed from the earlier "
                    "run (the status line names the frame). The original game is not always single-valued.",
-                   "这个记录的新一局重放了播放头之前的帧，与之前的运行不同（状态行给出帧号）。原版游戏并不总是只有一种结果。"));
+                   "这个记录新的一局重放了播放头之前的帧，与之前的运行不同（状态行给出帧号）。原版游戏并不总是只有一种结果。"));
     }
     ImGui::SameLine();
     const char* names[] = {tr("Headless render", "无头渲染"), tr("Original game", "原版游戏")};
@@ -565,7 +565,7 @@ void picture_area(App& app, ImVec2 size) {
             // Not this frame's exact picture: say so on the picture itself.
             char label[96];
             if (g.flags & BTS_VIEW_OLD)
-                std::snprintf(label, sizeof label, original ? tr("frame %lld · older", "第 %lld 帧 · 较早") : tr("frame %lld", "第 %lld 帧"),
+                std::snprintf(label, sizeof label, original ? tr("frame %lld · earlier picture", "第 %lld 帧 · 之前的画面") : tr("frame %lld", "第 %lld 帧"),
                               static_cast<long long>(g.shown));
             else std::snprintf(label, sizeof label, "%s", tr("PREVIEW", "预览"));
             ImFont* mono = ui::font_mono();

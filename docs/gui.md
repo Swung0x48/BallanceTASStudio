@@ -300,8 +300,8 @@ user's language):
 - the first start: "Starting the game…", then "Loading level N…", then "Catching up to frame F: at frame G (P%)";
 - at the playhead: EXACT and "Frame F · the game's own picture · 960x720"; while playing, "Playing · the game's
   picture of frame G" (the core counts a picture up to 64 frames behind the playhead as current);
-- a picture of another frame is never shown as current: it carries OTHER FRAME, "frame G · older" on the picture and
-  "The picture is of frame G, an older frame, until the game reaches frame F" in the status (F: the frame the game
+- a picture of another frame is never shown as current: it carries OTHER FRAME, "frame G · earlier picture" on the picture and
+  "The picture is an earlier one, of frame G, until the game reaches frame F" in the status (F: the frame the game
   will draw, the run's last frame for a target past the run's end). A step back to a frame among the core's 16 kept
   pictures (frames the game drew as targets, not every frame it played) shows the kept one at once with no new game; a
   step back to any other frame, even a few frames back, shows the old picture so marked while one new game starts ("Starting a new game: frame F is behind the game and not among its kept pictures.
@@ -1259,7 +1259,7 @@ read from the runs' `game view:` lines and logs:
   edit after the end, a source switch and closing the tab gave the same `game view:` lines (state, games, cause,
   result) as check 1's runs; a copy in use (the fake started hidden by hand, stopped by its PID) still reads "Another
   program runs this game copy" with Try again. The new wording: "The game did not finish the level; headless finished
-  it at frame 2 726." (Records' verify tooltip), and in Chinese 现在显示的是较早的第 6000 帧的画面；游戏到达第 1000 帧后会换成新画面
+  it at frame 2 726." (Records' verify tooltip), and in Chinese 现在显示的是之前画出的第 6000 帧的画面；游戏到达第 1000 帧后会换成新画面
   and 新的一局与之前的运行不一致：从第 2000 帧起不同…. A script `idle` with `timeout 0` printed "idle: still busy after
   --timeout: Starting engines…" and went on.
 - The wizard's page with no copy typed: Install, Remove and Check again greyed out, no BML+ line (English and
