@@ -38,7 +38,8 @@ struct AppOptions {
     std::string engine;            // overrides the user setting engine.<backend> ("" = use the setting), for the
     std::string game_root;         // backend the run started with only (App::engine_override); game_root.<backend>
     std::string render_engine;     // overrides the user setting engine.render (the Game View)
-    bool ask_level = true;         // importing a .tas always asks for its level (false: a --screenshot run takes
+    std::vector<std::string> engine_args;  // given to every engine of the session (--engine-arg; tests)
+    bool ask_level = true;        // importing a .tas always asks for its level (false: a --screenshot run takes
                                    // a level guessed from the name without asking)
 };
 
@@ -162,7 +163,32 @@ struct App {
     // The record is followed but not simulated because the project's backend is not set up (Records: "failed").
     bool blocked(bts_record_id id) const;
     bool busy();                     // a run is running or due
-    std::string status();            // the toolbar's run status ("" when idle)
+    // The toolbar's run status: a run, or when idle the current record's last run after an edit and the savestates
+    // held ("" when there is nothing to say). *quiet: an idle line that reports, not a problem (the shell's dot).
+    std::string status(bool* quiet = nullptr);
+    std::string status_tip();        // more on the savestates for the status' tooltip ("" when they are off)
+
+    // ---- Savestates (docs/gui.md, "Savestates") ----------------------------------------------------------------------
+    // How a record's last run after an edit began: it continued from a savestate at frame `from`, or it replayed the
+    // record from frame 0, for the reason `why` (short, the run status) and `why_long` (a sentence: tooltip, log).
+    struct SavestateRun {
+        enum class How { none, continued, replayed } how = How::none;
+        int64_t from = 0;
+        double restore_ms = -1;
+        std::string why, why_long;
+    };
+    const SavestateRun* savestate_run(bts_record_id id) const;  // null when no run followed an edit
+    // A run that continued from a savestate and was found different from the replay (the core's determinism notice
+    // with code 1): shown by the shell under the toolbar until dismissed.
+    struct SavestateFault {
+        bts_record_id record = 0;
+        std::string name;            // the record's name then
+        int64_t frame = -1;
+        bool lost = false;           // the engine could not put the state back (no continued run was made)
+        std::string detail;          // the core's text
+    };
+    std::vector<SavestateFault> savestate_faults;  // oldest first; the shell shows the newest and dismisses it
+    bool savestates_on() const { return ss_on_; }  // the session was opened with savestates on
 
     // Files. Paths are UTF-8.
     void new_project();
@@ -342,6 +368,32 @@ private:
     std::string session_backend_;
     std::set<bts_record_id> followed_;
     std::map<bts_record_id, double> run_start_;
+    // Savestates per record: what the session held at the last poll, and what happened since the last edit, so the
+    // run that follows it can say whether it continued or replayed, and why (the core gives no reason when it replays
+    // because no state fits or the engine holding them is gone).
+    struct SavestateHeld {
+        bool enabled = false;
+        int32_t states = 0, restores = 0, refusals = 0, check = 0;
+        uint64_t bytes = 0;
+        int64_t oldest = -1, newest = -1;
+    };
+    struct SavestateTrack {
+        SavestateHeld held;          // at the last poll
+        SavestateHeld at_edit;       // at the poll before the first edit since the last run started
+        int64_t edit_frame = -1;     // the first frame edited since then (-1: none)
+        int64_t seen_oldest = -1;    // the first state's frame at the last poll that saw states since the run began
+        int64_t seen_at_edit = -1;   // seen_oldest at the first edit since the last run started
+        std::string why, why_long;   // a restore that did not happen since then, or a fault
+        int32_t refusal = 0;         // its bts_restore_failure (0: none)
+        bool fault = false;          // savestates are off for the record in this session
+        bool fault_lost = false;     // the fault was a savestate the engine could not put back exactly
+        int64_t restored = -1;       // the frame of a restore since then (-1: none)
+        double restore_ms = -1;
+        SavestateRun run;
+    };
+    std::map<bts_record_id, SavestateTrack> ss_;
+    bool ss_on_ = false;
+    void update_savestates();        // poll(): the held states of the followed records
     int64_t hover_next_ = -1;
     double play_ms_ = 0;
     struct Comparison {

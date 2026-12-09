@@ -136,41 +136,59 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-// A named collision surface's identity: the FNV-1a of its compact surface's bytes (the compact surface holds offsets,
-// no pointers: IVP_Compact_Surface, byte_size), 1 when the cache owns no compact surface for it, 0 when the cache has
-// no surface of that name. A Physicalize finds its surface by name first (CKIpionManager::Physicalize, the name cache)
-// and builds it only on a miss, from the entity's scale as it stands then (PhysicsScaleFromMatrix of its local matrix):
-// a surface built at another frame can differ in the last bits of every vertex.
-uint64_t surface_identity(CKIpionManager *phys, const std::string &name, const IVP_Compact_Surface **compact = nullptr) {
-    if (compact) *compact = nullptr;
+// A named collision surface as the physics' cache holds it now: false when the cache has no surface of that name;
+// else `compact` is its compact surface, or null when the cache owns none for it. A Physicalize finds its surface by
+// name first (CKIpionManager::Physicalize, the name cache) and builds it only on a miss, from the entity's scale as it
+// stands then (PhysicsScaleFromMatrix of its local matrix): a surface built at another frame can differ in the last
+// bits of every vertex. A surface's identity is its compact surface's bytes (they hold offsets, no pointers:
+// IVP_Compact_Surface, byte_size), compared as bytes.
+bool surface_live(CKIpionManager *phys, const std::string &name, const IVP_Compact_Surface *&compact) {
+    compact = nullptr;
     IVP_SurfaceManager *surman = phys ? phys->GetCollisionSurface(name.c_str()) : nullptr;
-    if (!surman) return 0;
+    if (!surman) return false;
     for (int i = 0; i < phys->m_CollisionSurfaceOwners.len(); ++i) {
         const PhysicsCollisionSurface *o = phys->m_CollisionSurfaceOwners.element_at(i);
-        if (!o || o->m_SurfaceManager != surman || !o->m_CompactSurface) continue;
-        const auto *b = reinterpret_cast<const uint8_t *>(o->m_CompactSurface);
-        const int n = o->m_CompactSurface->get_size();
-        uint64_t h = 1469598103934665603ull;
-        for (int k = 0; k < n; ++k) h = (h ^ b[k]) * 1099511628211ull;
-        if (compact) *compact = o->m_CompactSurface;
-        return h > 1 ? h : 2;
+        if (o && o->m_SurfaceManager == surman && o->m_CompactSurface) {
+            compact = o->m_CompactSurface;
+            break;
+        }
     }
-    return 1;
+    return true;
+}
+
+// Whether kept bytes are those of a live compact surface.
+bool same_surface_bytes(const bytes *kept, const IVP_Compact_Surface *compact) {
+    if (!kept || !compact) return false;
+    const size_t n = static_cast<size_t>(compact->get_size());
+    return kept->size() == n && !std::memcmp(kept->data(), compact, n);
+}
+
+// Two states' bytes of one surface: the same copy, or equal bytes.
+bool same_kept_bytes(const std::shared_ptr<const bytes> &a, const std::shared_ptr<const bytes> &b) {
+    return a == b || (a && b && *a == *b);
 }
 
 // The bytes of a compact surface, shared by every state that holds the same surface (a level's surfaces rarely change,
-// so the states keep one copy each).
+// so the states keep one copy each), found by their FNV-1a `id` and compared as bytes.
 std::shared_ptr<const bytes> surface_bytes(std::unordered_map<uint64_t, std::weak_ptr<const bytes>> &pool, uint64_t id,
                                            const IVP_Compact_Surface *compact) {
-    const auto *b = reinterpret_cast<const uint8_t *>(compact);
-    const size_t n = static_cast<size_t>(compact->get_size());
     auto it = pool.find(id);
     if (it != pool.end())
         if (auto kept = it->second.lock())
-            if (kept->size() == n && !std::memcmp(kept->data(), b, n)) return kept;
-    auto made = std::make_shared<const bytes>(b, b + n);
+            if (same_surface_bytes(kept.get(), compact)) return kept;
+    const auto *b = reinterpret_cast<const uint8_t *>(compact);
+    auto made = std::make_shared<const bytes>(b, b + static_cast<size_t>(compact->get_size()));
     pool[id] = made;
     return made;
+}
+
+// A label of a compact surface's bytes (the pool's key and the dump's text; never taken as proof of equal bytes).
+uint64_t surface_label(const IVP_Compact_Surface *compact) {
+    const auto *b = reinterpret_cast<const uint8_t *>(compact);
+    const size_t n = static_cast<size_t>(compact->get_size());
+    uint64_t h = 1469598103934665603ull;
+    for (size_t k = 0; k < n; ++k) h = (h ^ b[k]) * 1099511628211ull;
+    return h > 1 ? h : 2;
 }
 
 // The object a block's input names, or null when that input is not an object's. (CKBehavior::GetInputParameterObject
@@ -211,7 +229,7 @@ template <class T> bool same_pod(const T &a, const T &b) { return std::memcmp(&a
 // One item of a test-switch list: globals@F=K/T, omit-globals or tamper. False when malformed.
 bool parse_test_item(const std::string &item, int64_t &frame, double &scale, double &factor, std::string &kind) {
     kind.clear();
-    if (item == "omit-globals" || item == "tamper") {
+    if (item == "omit-globals" || item == "tamper" || item == "omit-surfaces" || item == "lose") {
         kind = item;
         return true;
     }
@@ -250,7 +268,7 @@ bool test_spec_ok(const std::string &spec, std::string &why) {
         double k, t;
         std::string kind;
         if (!parse_test_item(item, f, k, t, kind)) {
-            why = "\"" + item + "\" is not globals@FRAME=GRAVITY_SCALE/TIME_FACTOR, omit-globals or tamper";
+            why = "\"" + item + "\" is not globals@FRAME=GRAVITY_SCALE/TIME_FACTOR, omit-globals, tamper, omit-surfaces or lose";
             return false;
         }
     }
@@ -268,7 +286,32 @@ engine_states::engine_states(const config &c, bmmo::sim::headless_engine &engine
         if (kind == "globals") globals_changes_.push_back(g);
         omit_globals_ |= kind == "omit-globals";
         tamper_ |= kind == "tamper";
+        omit_surfaces_ |= kind == "omit-surfaces";
+        test_lose_ |= kind == "lose";
     }
+}
+
+void engine_states::configure(double interval_ms, size_t budget_bytes, bool verify, double game_time_ms) {
+    const double interval = interval_ms > 0 ? interval_ms : 0;
+    config_.budget_bytes = budget_bytes;
+    config_.verify = verify;
+    if (interval <= 0) {   // keep none: every state goes
+        log_.push_back({'a', 0, states_.size()});
+        states_.clear();
+        config_.interval_ms = 0;
+        return;
+    }
+    // The same interval again keeps the mark it had (a state put off until the level is ready stays due); another one
+    // counts from now.
+    if (interval != config_.interval_ms) next_mark_ = (std::floor(game_time_ms / interval) + 1) * interval;
+    config_.interval_ms = interval;
+    thin();   // a lower budget at once (the drops go out with the next SAVED)
+}
+
+std::vector<int64_t> engine_states::take_new_drops() {
+    std::vector<int64_t> out(dropped_.begin() + static_cast<std::ptrdiff_t>(drops_handed_), dropped_.end());
+    drops_handed_ = dropped_.size();
+    return out;
 }
 
 void engine_states::test_hooks(int64_t frame) {
@@ -552,10 +595,21 @@ bool engine_states::capture(state &s, int64_t frame, std::string &error, bool ch
     s.surface_bytes.clear();
     for (const std::string &n : surface_names_) {   // a std::set: sorted
         const IVP_Compact_Surface *compact = nullptr;
-        const uint64_t id = surface_identity(phys_, n, &compact);
-        if (!id) continue;
-        s.surfaces.emplace_back(n, id);
-        s.surface_bytes.push_back(compact ? surface_bytes(surface_pool_, id, compact) : nullptr);
+        if (!surface_live(phys_, n, compact)) continue;
+        if (!compact) {
+            s.surfaces.emplace_back(n, 1);
+            s.surface_bytes.push_back(nullptr);
+            continue;
+        }
+        // The bytes are compared with those this name had at the last capture; only new bytes are labelled and copied
+        // (or found among the copies the states share).
+        surface_seen &seen = surface_seen_[n];
+        if (!same_surface_bytes(seen.b.get(), compact)) {
+            seen.id = surface_label(compact);
+            seen.b = surface_bytes(surface_pool_, seen.id, compact);
+        }
+        s.surfaces.emplace_back(n, seen.id);
+        s.surface_bytes.push_back(seen.b);
     }
     if (!bmmo::physics::get_physics_globals(phys_, s.globals, error)) return false;
     if (!bmmo::physics::get_savestate(phys_, s.blob, error, nullptr)) return false;
@@ -684,12 +738,17 @@ std::string engine_states::compare(const state &a, const state &b, const ck_opti
                (only_a.empty() ? "" : only_a[0]) + "), " + std::to_string(only_b.size()) + " only now (" +
                (only_b.empty() ? "" : only_b[0]) + ")";
     }
-    if (a.surfaces != b.surfaces) {
+    if (!omit_surfaces_) {   // by name, then each one's bytes (the label is not compared: it only names the bytes)
         size_t i = 0;
-        while (i < a.surfaces.size() && i < b.surfaces.size() && a.surfaces[i] == b.surfaces[i]) ++i;
-        const std::string &n = i < a.surfaces.size() ? a.surfaces[i].first : b.surfaces[i].first;
-        return "collision surfaces (" + std::to_string(a.surfaces.size()) + " / " + std::to_string(b.surfaces.size()) +
-               ", first differing " + n + ")";
+        while (i < a.surfaces.size() && i < b.surfaces.size() && a.surfaces[i].first == b.surfaces[i].first &&
+               (a.surfaces[i].second == 1) == (b.surfaces[i].second == 1) &&
+               same_kept_bytes(a.surface_bytes[i], b.surface_bytes[i]))
+            ++i;
+        if (i < a.surfaces.size() || i < b.surfaces.size()) {
+            const std::string &n = i < a.surfaces.size() ? a.surfaces[i].first : b.surfaces[i].first;
+            return "collision surfaces (" + std::to_string(a.surfaces.size()) + " / " +
+                   std::to_string(b.surfaces.size()) + ", first differing " + n + ")";
+        }
     }
     // Field by field: the bridge's structs have padding a memcmp would read.
     auto same_queue = [](const bmmo_physics_callback &x, const bmmo_physics_callback &y) {
@@ -937,21 +996,32 @@ restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame)
     std::vector<std::string> drop_surfaces;
     std::vector<size_t> make_surfaces;   // indices into s.surfaces
     for (const std::string &n : surface_names_) {
+        if (omit_surfaces_) break;   // test: the surfaces stay as they are
         const auto held = std::lower_bound(s.surfaces.begin(), s.surfaces.end(), std::make_pair(n, uint64_t{0}));
-        const bool in_state = held != s.surfaces.end() && held->first == n;
-        const uint64_t was = in_state ? held->second : 0;
-        const uint64_t is = surface_identity(phys_, n);
-        if (was == is) continue;
+        const bool was = held != s.surfaces.end() && held->first == n;
+        const size_t at = static_cast<size_t>(held - s.surfaces.begin());
+        const IVP_Compact_Surface *compact = nullptr;
+        const bool is = surface_live(phys_, n, compact);
+        // the same surface: none then and now, or the same bytes (or no compact surface both times)
+        const bool same = !was ? !is
+                          : !is ? false
+                          : held->second == 1 ? compact == nullptr
+                                              : compact && same_surface_bytes(s.surface_bytes[at].get(), compact);
+        if (same) continue;
         std::string kept_user, made_user;   // a body the restore leaves alive / makes again that names it
         for (const std::string &b : s.bodies) {
             const auto life = s.lifetimes.find(b);
-            if (life == s.lifetimes.end() || life->second >= births_->size()) continue;
+            if (life == s.lifetimes.end() || life->second >= births_->size()) {
+                // which surface it names is unknown, so it may be one that changed
+                out.reason = "the collision surface " + n + " changed after the state and the body " + b +
+                             " has no known birth";
+                return out;
+            }
             if (surface_of((*births_)[life->second].body) != n) continue;
             bool made = false;
             for (auto &[rn, rb] : revive) made |= rn == b;
             (made ? made_user : kept_user) = b;
         }
-        const size_t at = static_cast<size_t>(held - s.surfaces.begin());
         if (!kept_user.empty() || (!was && !made_user.empty()) || (was && !s.surface_bytes[at])) {
             out.reason = "the collision surface " + n + " changed after the state and " +
                          (!kept_user.empty() ? "the body " + kept_user + " the restore leaves alive uses it"
@@ -1117,15 +1187,20 @@ restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame)
             return lose("--ss-corrupt: " + e);
     }
 
-    // ---- verify: a capture now must equal the stored state
-    const auto v0 = std::chrono::steady_clock::now();
-    state again;
-    std::shared_ptr<const ck_baseline> base = base_;
-    if (!capture(again, s.frame, e)) return lose("the verify capture failed: " + e);
-    const std::string diff = compare(s, again, config_.options);
-    out.verify_ms = ms_since(v0);
-    if (!diff.empty()) return lose("the world after the restore differs from the state in " + diff);
-    if (config_.witness && s.witness && again.witness) out.witness = BtsCkAccess::compare_witness(ctx_, *s.witness, *again.witness);
+    if (test_lose_) return lose("the test switch lose failed this restore after its apply");
+
+    // ---- verify: a capture now must equal the stored state (skipped when the configuration turns it off)
+    if (config_.verify) {
+        const auto v0 = std::chrono::steady_clock::now();
+        state again;
+        std::shared_ptr<const ck_baseline> base = base_;
+        if (!capture(again, s.frame, e)) return lose("the verify capture failed: " + e);
+        const std::string diff = compare(s, again, config_.options);
+        out.verify_ms = ms_since(v0);
+        if (!diff.empty()) return lose("the world after the restore differs from the state in " + diff);
+        if (config_.witness && s.witness && again.witness)
+            out.witness = BtsCkAccess::compare_witness(ctx_, *s.witness, *again.witness);
+    }
     // States after s stay: they were taken on the same input (drop_after removed the ones an edit made stale).
     log_.push_back({'r', s.frame, 0});
     out.ok = true;

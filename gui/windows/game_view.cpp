@@ -69,8 +69,9 @@ bool no_game_folder(const App& app) {
     return app.options().game_root.empty() && (app.setup().problems & (BTS_READY_NO_GAME_ROOT | BTS_READY_GAME_ROOT_BAD));
 }
 
-// Opens the view when it is not open (or reopens it after a change of the engine, the game folder or the size), sets
-// the target to the playhead and polls. Closed while the source is the original game: one source runs at a time.
+// Opens the view when it is not open (or reopens it after a change of the engine, the game folder, the size or the
+// savestate settings), sets the target to the playhead and polls. Closed while the source is the original game: one
+// source runs at a time.
 void update_view(App& app) {
     if (app.original_game() || no_game_folder(app)) {
         close_view();
@@ -79,7 +80,10 @@ void update_view(App& app) {
     }
     std::string exe = app.options().render_engine.empty() ? user_setting("engine.render") : app.options().render_engine;
     std::string root = app.options().game_root.empty() ? user_setting("game_root.x87soft") : app.options().game_root;
-    std::string size = view_size(), key = exe + "|" + root + "|" + size;
+    // The savestate settings too: the view reads them when it opens (its render engine's interval and budget share).
+    std::string size = view_size(), key = exe + "|" + root + "|" + size + "|" + user_setting("savestates") + "|" +
+                                          user_setting("savestate_budget_mb") + "|" + user_setting("savestate_homes") +
+                                          "|" + user_setting("pool_size");
     if (g.view && key != g.opened) close_view();
     if (!g.view && key != g.opened) {
         g.opened = key;

@@ -119,8 +119,8 @@ readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or U
 verify), `studio_ck_state.h/.cpp` (the CK half of a savestate and the gate's witness), `studio_rand.h/.cpp` and
 `studio_rand_state.h` (the `rand` redirect). The savestate files are compiled out of x86p2002.
 
-From the commit that adds savestates until the protocol step that exposes them, the engine id the tree builds is not
-a gated build: the gated engines stay the ones of section 5.1.
+The savestate protocol (`proto/bts_savestate.h`, `docs/savestates.md` 9) is in every flavour's hash: `build_engine.py`
+copies the header beside `bts_proto.h` into the build. The gated engines with it are those of section 5.1.
 
 ## 2. Running the host
 
@@ -208,9 +208,14 @@ launches the engine. The engine connects, maps the block (checking magic, versio
 - **LOG**: the engine's log lines (the random-block patch, the legacy edit's links, the load and level-blob lines)
   go to the core as `BTS_MSG_LOG` level 1 besides stderr. SimTool's own `fprintf` lines (`tas: legacy: no script`)
   reach only the engine log.
+- **Savestates** (x64soft and render; `proto/bts_savestate.h`, `docs/savestates.md` 9): HELLO sets
+  `BTS_ENGINE_SAVESTATES`; CONFIG and RESTORE are served between runs; SAVED is sent during a run after each
+  capture; RESTORED answers every RESTORE. x86p2002 answers RESTORE with REFUSED "this engine keeps no savestates"
+  and ignores CONFIG. With `--ss-test` (alone) an IPC engine takes the test switches of `docs/savestates.md` 8.4.
 - **BYE**, or the stream closing: exit.
 
-During a run only CANCEL and BYE are read from the stream; anything else is dropped. Outside a run a message of
+During a run only CANCEL and BYE are read from the stream; anything else is dropped (a RESTORE or CONFIG sent during
+a run too). Outside a run a message of
 an unknown type is answered with a LOG warning. The engine blocks while a large
 message (LEVEL, about 0.4-1.7 MB) waits in the stream, so the core must read the stream all the time.
 
@@ -445,13 +450,15 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 - Not judged against retail (reported only; gate_simtool.py's NOT_JUDGED): HS09_6170_2_04_662 (its playback
   environment replaces physics modules), HS13_8484_4_17_833 and SR09_1_29_321_264 (playback environment lost),
   SR03_1_46_066_240 (needs a second playback), SR08_1_59_626_264 (an Env_B record). GATE A covers them too.
-- **drive_host.py**: four IPC sessions against the batch run of the same record: the straight run (records, events
+- **drive_host.py**: four IPC sessions (five on an engine with savestates, six with `--view WxH`; `docs/savestates.md`
+  13, G3) against the batch run of the same record: the straight run (records, events
   and level blob byte-equal), an edit ahead of the playhead (frames from K on written wrong, `input_count` K,
   `WAIT_FOR_INPUT`; once the engine waits at K they are rewritten under the seqlock and `input_count` raised: equal
   to the batch run), a CANCEL at frame 3000 (DONE cancelled, the records written equal the batch prefix), and a RUN
   to `end_frame` 3000 followed by a second RUN to the finish (equal to the batch run), with a LOAD of ball order
   `reverse` before and a second LOAD after (both refused), and HELLO's physics flag and sha256 against the batch
-  run's `done.json`.
+  run's `done.json`. Session 2 runs with the record's length as `end_frame`, so a record that ends with its input
+  (HS09) ends; the second RUN of session 4 may end with the input as well.
 - `compare_records.py DIR_A DIR_B` compares two runs' `trace.bin` field by field (section 8.4).
 - `gate_savestate.py` (`docs/savestates.md` 13) runs the savestate gates in batch mode: read only (savestates off,
   on, and with the witness, byte-equal; `--against DIR` compares the `off` runs with an earlier gate output) and the
@@ -466,9 +473,31 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   `--ss-gate`, `--ss-states`, `--ss-witness`, `--ss-dump`, `--ss-edit RAW` with `--ss-edit-from K` and
   `--ss-edit-stale A,P,Q[,T]`, `--ss-pictures`, `--rand-selftest` and the test switches `--ss-capture-at`,
   `--ss-omit`, `--ss-corrupt`, `--ss-test`, `--ss-keep-stale`, `--ss-keep-render`) are listed in
-  `engine/host/studio_host.h` and `docs/savestates.md` 8.4; they are refused in IPC mode and by x86p2002.
+  `engine/host/studio_host.h` and `docs/savestates.md` 8.4; they are refused in IPC mode (except `--ss-test` alone)
+  and by x86p2002. `--ipc` runs the same checks through the protocol, one engine process per record driven as the core
+  drives it (`--ipc-restores`, `--exe-x86` for the x86p2002 engine's refusal); its verdict counts restores forward
+  that are refused apart and fails on any other refusal, a lost, differing, unplayed or crashed restore.
 
 ### 5.1 Latest results
+
+Builds with savestates over the protocol (`docs/savestates.md`, steps S3a to S6) `bts-x64soft-ba5ba279-41699a95`,
+`bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b`, 2026-12-09, fresh builds (`runtime/engine/final6`):
+they replace the builds with the `followers` count below as the product's engines. The patches did not change; every id
+changed because the host files and `proto/bts_savestate.h` are in every flavour's hash. x64soft and render set the
+savestate bit in HELLO (engine_flags 17), x86p2002 does not (2). With savestates off, `gate_host.py` (exit 0 on each) on
+x64soft, render NULL, x86 source and x86 2002: GATE R 32/32, GATE B finish 32/32, SR 32/32, events 32/32, and against
+the runs of the builds below `trace.bin` (with the `followers` byte), `events.bin`, `level.bin` and `done.json`'s run
+fields byte-equal on 37/37 on each of the four; the generator self-test is equal on the x64 and the x86 build.
+`scripts/gate_reference.py` through the CLI: PASS 37/37 (CLI = batch 37/37, retail 32/32 judged; HS collected = `hs_mod`
+32, total = `hs` 32) on x64soft with savestates off and with them on (a state every 2 s; that run gave the CLI its
+savestates through a wrapper, the script's own `--savestates` option came after it and ran on two records), and on
+x86p2002 with `--backend phys2002`; not run on render. `drive_host.py` on SR01_1_14_457_264: x64soft 35/35 checks,
+render 35/35, x86p2002 (2002 physics) 22/22, its savestate session included. The savestate gates of `docs/savestates.md`
+13 on these engines (compute: every state of all 37 references, the edited continuations and the IPC mode on all 37;
+render: read only on 37, continuations and pictures on 8) and the checks of 11.4 pass; the results are in
+`docs/savestates.md`, section "Built". Not rerun on these builds: GATE A against plain SimTool and GATE X (the
+byte-equality with the builds below stands for both), `events_vs_retail.py`, the render engine's savestate and
+picture gates on Linux (the Linux results of these engines are in `docs/savestates.md`, "Built").
 
 Builds with the `followers` count (section 3.2) `bts-x64soft-ba5ba279-bd37c8d6`, `bts-x86p2002-ba5ba279-5db8de66`
 and `bts-render-ba5ba279-0b70c1e8`, 2026-12-08, fresh builds (`runtime/engine/final5`): they replace the builds with
@@ -513,7 +542,7 @@ pass as well (drawing every tick 6/6, the view draw rule 6/6, 4/4 identical pict
 `--screen-modes 5`), and the 12 pictures of the view runs are byte-equal to those of the final2 render engine. Not
 re-run: `drive_host.py`, which fails the same way on the final2 and the recipe-2 engines (the engine refuses its
 shared block as "not a version 3 block"; the script writes `PROTO = 2` into the block's header, while the host
-requires protocol 3), and the comparison of
+requires protocol 3; fixed with the savestate protocol, whose builds above pass it), and the comparison of
 `--screen-modes 5 --no-default-mat` with the earlier verify runs, whose outputs no longer exist.
 
 Protocol 3 builds `bts-x64soft-ba5ba279-535005ae`, `bts-x86p2002-ba5ba279-42fcd085` and
@@ -991,6 +1020,19 @@ reported, besides the rows above: an alloc-dealloc mismatch during the compositi
 frees with `delete[]` a chunk `CreateCKStateChunk` made with `new`) and a null source to `memcpy` in
 `CKStateChunk.cpp`. Not changed: a fix there would be a patch of its own.
 
+The x64soft engine of the savestate protocol (`bts-x64soft-ba5ba279-41699a95`, the same id as the Windows build; GCC
+in the Linux build image, RelWithDebInfo, `-fsanitize=address,undefined -fno-sanitize=vptr`, ASan in recover mode,
+leak detection off) ran the continuation gate with the witness on SR01_1_14_457_264, HS09_6170_2_04_662 and
+HS11_6040_2_59_745 (3 gate processes each: 195 restores, 183 played and equal everywhere, 9 restored, 3 refused
+forward, none lost or differing; read only on 3/3) and `gate_savestate.py --ipc` on the same three (247 of 247
+checks: restores, the stale-state case and edits through the control stream, a refused and a lost restore, the lost
+engine exiting 0 at BYE without teardown). This was also the first run of `drive_host.py`'s POSIX path (a Unix
+socket and POSIX shared memory). AddressSanitizer reported nothing. UndefinedBehaviorSanitizer reported only the
+locations already listed above, in every process: TT Extra's `ExtraState` 7 (`Extra.cpp:919`), the IVP hash overflow
+(`ivp_mindist.cxx:455`), the misaligned loads and stores in `VxTimeProfilerSDL3.cpp`, `CKStateChunk.cpp` (1424, 1533)
+and `DatabaseManager.cpp:320`, and the null source of a `memcpy` in `CKStateChunk.cpp:1388`. Nothing in the host
+files, in the code patch `0009` adds, or in the protocol code.
+
 **TT Extra.** CK has one `CKBehaviorContext`, inside the `CKContext` (offset 0x1C0 in the retail `CK2.dll`).
 - The retail `CKBehavior::ExecuteFunction` (0x240048C4) passes that struct to the building block's function.
 - The retail `CKBehavior::CallCallbackFunction` (0x240049AE) writes `Behavior`, `CallbackMessage` and `CallbackArg`
@@ -1211,6 +1253,16 @@ final3's. The other states, drawn with both render engines in the batch view rul
 pixel-identical pictures (17/17): SR01 frames 120-230 (the fade-in and the tutorial box), 400, 700, 1000, 1500, 3000
 and LevelFinish 20587; SR03 deaths 1828-2451 and GameOver 18909; SR08 14700 and GameOver 14745. Not checked: the dark band against a retail picture (none was found); it follows the scripts (Menu_Pause
 shows `M_BlackScreen`).
+
+On 2026-12-09 the savestate protocol replaced the ids again (`bts-render-ba5ba279-a2aef565`,
+`bts-x64soft-ba5ba279-41699a95`, `bts-x86p2002-ba5ba279-c4f70c2b`, 5.1). On them, with savestates off: render without a
+window against x64soft 37/37 byte-equal (through `gate_host.py`'s runs), drawing every tick at 1280x720 on 6 records
+6/6 byte-equal to x64soft (SR01_1_14_457_264, HS04_6925_2_27_295, SR06_1_36_163_132, HS09_6170_2_04_662,
+HS11_6040_2_59_745, SR08_1_59_626_264, the view rule's records), the view draw rule on the same 6 records 6/6
+byte-equal with 2 pictures each, SR08 with `--screen-modes 5` byte-equal to x64soft's (LevelFinish at 32 984), the
+same frame in 3 processes 4/4 pixel-identical, and HS04_6925_2_27_295_esc's 13 menu frames plus 17 other states (SR01
+120-230, 400-3000 and 20587, SR03's deaths and GameOver, SR08 14700 and 14745) 30/30 pixel-identical to the previous
+render engine (commit `0c8390e`), its 4 runs byte-equal. Not re-run: the Linux row and the replay-speed row.
 
 The game-view step measured, on its build: frame 15000 of SR01 1 pixel 1 level off when only the target is drawn
 against every frame or every third frame drawn, frame 5000 identical in all three (not re-run here).

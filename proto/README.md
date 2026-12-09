@@ -42,7 +42,7 @@ core's failure message quotes that line.
 environment the core starts `Player.exe` with (`BTS_RETAIL_ENV_*`, `BTS_RETAIL_OPT_*`), the retail-only message range
 0x0200..0x02FF and `bts_retail_result` (`BTS_MSG_RETAIL_RESULT`, 128 bytes, sent right before every DONE). The mod
 otherwise speaks protocol 3 of `bts_proto.h` unchanged. It is a separate file because the engine build ids hash
-`bts_proto.h` and nothing else of this folder (docs/engine.md); a retail change must not rebuild the engines. It is
+`bts_proto.h` and `bts_savestate.h`, not this file (docs/engine.md); a retail change must not rebuild the engines. It is
 plain C (`tests/c_header.c` includes it and checks the size in C). docs/retail.md describes its use.
 
 `BTS_RETAIL_VERSION` changes whenever a layout or meaning in this header changes; `bts_retail_result.version`
@@ -51,3 +51,29 @@ carries it.
 | Retail version | Change |
 |---|---|
 | 1 | First version. |
+
+## bts_savestate.h
+
+`bts_savestate.h` adds savestates to protocol 3 without changing `bts_proto.h` or `BTS_PROTO_VERSION`: the HELLO
+flag `BTS_ENGINE_SAVESTATES` (bit 4 of `engine_flags`), the message range 0x0300..0x03FF and four messages. The engine
+sends `BTS_MSG_SAVED` (0x0301, `bts_msg_saved`, 40 bytes, then the frames its budget dropped) whenever it takes a
+state, also during a run, and `BTS_MSG_RESTORED` (0x0302, `bts_msg_restored`, 288 bytes) in answer to every
+`BTS_MSG_RESTORE` (0x0382, `bts_msg_restore`, 24 bytes). `BTS_MSG_SAVESTATE_CONFIG` (0x0381,
+`bts_msg_savestate_config`, 24 bytes) sets the interval, the budget and the verify after a restore; an engine keeps no
+state before it. The core sends CONFIG and RESTORE only to an engine that set the flag, and only between runs. A
+restore answers OK (the engine is at the state's frame and the next RUN plays from there), REFUSED (nothing changed)
+or LOST (the engine is unusable); the header states what each leaves behind. The x87-soft engines set the flag; the
+2002-physics engine and the retail mod do not, and the 2002-physics engine answers a RESTORE with REFUSED and
+changes nothing.
+
+States stay in the memory of the engine process that took them; nothing of a state crosses the pipe. The engine
+build copies this header beside `bts_proto.h` and hashes it into the engine build id (`engine/build/build_engine.py`),
+so a change here rebuilds the engines but not the retail mod. It is plain C (`tests/c_header.c` includes it, and the
+header checks its sizes in C and in C++).
+
+`BTS_SAVESTATE_VERSION` changes whenever a layout or meaning in this header changes; `bts_msg_savestate_config.version`
+carries it.
+
+| Savestate version | Change |
+|---|---|
+| 1 | First version, added in protocol 3. |

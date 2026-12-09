@@ -579,7 +579,8 @@ bool mesh_channels(const uint8_t *rec, size_t n, std::vector<std::pair<uint32_t,
     int32_t count = 0;
     if (n < kMeshHeader + 4) return false;
     std::memcpy(&count, rec + kMeshHeader, 4);
-    if (count < 0 || count > 16 || n < kMeshHeader + 4 + 8 * static_cast<size_t>(count)) return false;
+    // no bound of its own: the count must fit the record (a mesh holds as many channels as its owner added)
+    if (count < 0 || static_cast<size_t>(count) > (n - kMeshHeader - 4) / 8) return false;
     for (int c = 0; c < count; ++c) {
         uint32_t id = 0, uv = 0;
         std::memcpy(&id, rec + kMeshHeader + 4 + 8 * c, 4);
@@ -1950,6 +1951,10 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
     // each behaviour's inputs, outputs and graph data, each 3D entity's scene-graph node and current mesh, and the
     // stored hierarchies (the apply sets every parent through SetParent, detaching first, so a tree is always
     // reachable from any live hierarchy; SetParent refuses only a cycle or a place under a place).
+    // An object in a reason: its name and id (a gone or nameless object by its id).
+    auto named = [](CKObject *o, uint32_t id) {
+        return (o && o->GetName() ? std::string(o->GetName()) + " " : std::string()) + "(id " + std::to_string(id) + ")";
+    };
     {
         reader r{s.parts[CK_MESSAGES]};
         if (r.get<int>() != ctx->GetMessageManager()->GetMessageTypeCount()) {
@@ -1961,7 +1966,8 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
         reader r{s.parts[CK_BEHAVIOURS]};
         const int n = r.get<int>();
         for (int i = 0; i < n && !r.bad; ++i) {
-            CKObject *o = ctx->GetObject(r.get<uint32_t>());
+            const uint32_t bid = r.get<uint32_t>();
+            CKObject *o = ctx->GetObject(bid);
             r.get<CKDWORD>(), r.get<float>();
             const int ins = r.get<int>();
             r.at += static_cast<size_t>(ins > 0 ? ins : 0) * 4;
@@ -1972,8 +1978,7 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
             auto *b = o && o->GetClassID() == CKCID_BEHAVIOR ? static_cast<CKBehavior *>(o) : nullptr;
             if (!b || ins != b->m_InputArray.Size() || outs != b->m_OutputArray.Size() ||
                 (delayed < 0) != (b->m_GraphData == nullptr)) {
-                why = std::string("the inputs or outputs of the behaviour ") + (b && b->GetName() ? b->GetName() : "?") +
-                      " changed after the state";
+                why = "the inputs or outputs of the behaviour " + named(o, bid) + " changed after the state";
                 return false;
             }
         }
@@ -1999,13 +2004,11 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
             auto *e = o && CKIsChildClassOf(o, CKCID_3DENTITY) ? static_cast<RCK3dEntity *>(o) : nullptr;
             const bool node = node_at < r.b.size() && r.b[node_at] != 0;
             if (!e || node != (e->m_SceneGraphNode != nullptr)) {
-                why = std::string("the scene-graph node of the entity ") + (e && e->GetName() ? e->GetName() : "?") +
-                      " was made or dropped after the state";
+                why = "the scene-graph node of the entity " + named(o, id) + " was made or dropped after the state";
                 return false;
             }
             if (mesh != id_of(reinterpret_cast<CKObject *>(e->m_CurrentMesh))) {
-                why = std::string("the current mesh of the entity ") + (e->GetName() ? e->GetName() : "?") +
-                      " changed after the state";
+                why = "the current mesh of the entity " + named(o, id) + " changed after the state";
                 return false;
             }
         }

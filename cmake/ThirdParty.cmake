@@ -1,7 +1,9 @@
 # Third-party code, all from submodules under third_party/ (git submodule update --init). BallanceMMO is not
 # built here; engine/build/build_engine.py uses it.
 
-set(BTS_THIRD_PARTY ${CMAKE_CURRENT_LIST_DIR}/../third_party)
+if (NOT DEFINED BTS_THIRD_PARTY)
+    set(BTS_THIRD_PARTY ${CMAKE_CURRENT_LIST_DIR}/../third_party)
+endif ()
 
 # miniz: zlib-compatible streams for legacy .tas files, and PNG output.
 # The amalgamation is built by hand so that miniz's own CMake (install rules, examples) stays out.

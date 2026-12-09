@@ -156,6 +156,7 @@ def main() -> int:
                                            if p.is_file())
     if not a.plain:
         host_files.append(REPO / "proto" / "bts_proto.h")   # the host speaks the frozen contract
+        host_files.append(REPO / "proto" / "bts_savestate.h")   # and its savestate messages
     patches = [] if a.plain else patch_list(a.flavour)
     bmmo_commit = git(BMMO, "rev-parse", "HEAD").decode().strip()
     try:

@@ -22,6 +22,8 @@ btstudio channels
 btstudio quirks
 btstudio settings [KEY [VALUE]] [--unset KEY]
 btstudio check [--backend B] [--probe] [--level N] [--copy DIR] [--mod FILE]
+btstudio states <file.tas> --level N
+btstudio verify <file.tas> --level N
 btstudio repl
 btstudio help
 ```
@@ -36,7 +38,13 @@ btstudio help
   - `--timeout SECONDS` bounds a wait for runs (default: none; the core's own load and stall timeouts still end a hung
     engine). On a timeout the runs are cancelled and the command fails with `BTS_E_TIMEOUT` and `result` `null`. It
     also bounds each probe of `check --probe` (below);
-  - `--config-dir DIR` sets the directory of the user settings file (command line only, not on a REPL line).
+  - `--config-dir DIR` sets the directory of the user settings file (command line only, not on a REPL line);
+  - `--savestates off|on|SECONDS` keeps savestates while a record plays: the whole world every SECONDS of game time
+    (`on` = 2 s; 0.001 to 3600). After an edit behind the playhead the run continues from the newest savestate at or
+    before the edit instead of from frame 0 (docs/savestates.md). Default: the user setting `savestates`, else off.
+    Only the x87soft backend keeps savestates; `phys2002` always plays from frame 0;
+  - `--savestate-budget MB` bounds the savestates of the session's engines together (1 to 1048576; default: the
+    setting `savestate_budget_mb`, else 1024).
 - **Engine and game root**: `--engine` / `--game-root`, else the environment variables `BTS_ENGINE` /
   `BTS_GAME_ROOT`, else the user settings `engine.<backend>` / `game_root.<backend>` (`btstudio settings`), else, for
   the engine, the one bundled beside the core library (docs/core.md "Engine resolution"). When a command fails and
@@ -64,9 +72,15 @@ btstudio help
   The option sets the record's quirk before the command runs it: in a one-shot command for that run, in the REPL as
   an edit of the record (undoable, kept for later commands and saved with the project). A value out of range fails
   with `BTS_E_ARG`, a locked quirk or a value that is not a number or a switch word is a usage error.
-- **Simulation**: a command that needs a trace simulates the record's current version (from frame 0, phase 1) and
-  waits for the run. A one-shot command starts one engine per record and no spare. Runs stop at LevelFinish, plus the
-  SR timer's tail frames.
+- **Simulation**: a command that needs a trace simulates the record's current version (from frame 0, or after an edit
+  from a savestate, below) and waits for the run. A one-shot command starts one engine per record and no spare. Runs
+  stop at LevelFinish, plus the SR timer's tail frames.
+- **Savestates.** With savestates on, a run checks itself: the frames a continued run plays again up to the edit are
+  compared with the cached trace, and the engine checks its own restore. A difference, or a restore the engine
+  refused, lost or did not answer, makes the record play again from frame 0 by itself; a difference also turns
+  savestates off for that record for the rest of the session and shows as a `determinism` notice. Nothing is needed
+  from the user. With savestates off (the default), the commands' results are as without this option: the run
+  summary has no `run_start` or `savestates` field.
 - **Headless HS.** `hs_headless` is the score as the game counts it at the level end, at the last frame of a
   headless run: `hs_collected` (Points + Lives × LifeBonus + the level bonus, 100 × the level number) plus
   `hs_pending` (20 for each small score ball still flying to the ball). It is the game's final HS when the run
@@ -96,7 +110,9 @@ With `--json` every command prints exactly one line on stdout:
 
 - `error.code` is the name of the core's status code (`bts_status_name`: `BTS_E_ARG`, `BTS_E_IO`, `BTS_E_FORMAT`,
   `BTS_E_ENGINE`, `BTS_E_CANCELLED`, `BTS_E_NOT_FOUND`, `BTS_E_RANGE`, `BTS_E_TIMEOUT`, …), `usage`, `not_available`,
-  `not_ready` (`check`, `retail check`), `confirm` (`retail install` and `uninstall` without `--yes`) or `internal`. `error.message` is the core's message (`bts_last_error`) or the CLI's.
+  `not_ready` (`check`, `retail check`), `mismatch` (`verify`: the record played again from frame 0 differs from its
+  trace), `confirm` (`retail install` and `uninstall` without `--yes`) or `internal`. `error.message` is the core's
+  message (`bts_last_error`) or the CLI's.
 - When a run ended without completing (engine error, crash, stall, cancel), `result` still holds what is known (the
   run summary below), so a partial trace's frame count and the engine's error are both visible. After a `--timeout`
   it is `null`.
@@ -148,7 +164,9 @@ REPL's `wait` also use:
 | `determinism_errors`, `first_mismatch` | frames of a re-run that differed from the cached trace before the edit point, and the first one; never ignored |
 | `error` | the engine or run error, `""` if none |
 | `wall_s` | seconds from the start of the run(s) to the end of the wait, engine launch and boot included |
-| `notices[]` | `{kind, frame, text}`: `engine_error`, `determinism`, and engine `warning` / `error` log lines |
+| `run_start` | with savestates on: how the record's last run in this session started, `null` before its first run: `from_frame` (0, or the frame of the savestate it continued from), `from_savestate`, `restore_ms` (the restore's time, `null` for a run from frame 0), `reason` (why a run from frame 0 did not continue from a savestate, `null` when it did) and `reason_text`. Reasons: `first_run` (the record's first run in the session), `off` (savestates are off for the record: the session, the backend, or an earlier difference or restore that could not be put back), `no_state` (no savestate at or before the edit), `no_engine` (the engine that held the savestates ended, also while idle, or the record grew past it), `refused`, `lost`, `no_answer` (the restore did not happen; `reason_text` gives the engine's reason), `fault` (a check found the continued run wrong; `reason_text` says where) |
+| `savestates` | with savestates on: `enabled` (the record keeps and uses savestates now), `states`, `bytes`, `oldest_frame`, `newest_frame` (`null` if none), `restores` and `refusals` in this session, `last_restore_frame`, `last_restore_ms`, `last_refusal` (the reason, `""` if none), `check` (the check from frame 0 of the current version: `none`, `pending`, `passed`, `fault`) |
+| `notices[]` | `{kind, frame, text}`: `engine_error`, `determinism`, `restore_refused` (frame = the frame asked for, text = the reason), and engine `warning` / `error` log lines |
 
 ### trace
 
@@ -411,7 +429,9 @@ for completeness and cannot be set.
 The user settings (per machine, never in a project; docs/core.md). `btstudio settings` lists them, `settings KEY`
 shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` removes one. Keys: `game_root.x87soft`,
 `game_root.phys2002`, `engine.x87soft`, `engine.phys2002`, `pool_size`, `scratch_dir`, `language`,
-`engine.render` and `view.size` (the GUI's Game View), `key.*`. Result: `path` (the settings file), `values`.
+`engine.render` and `view.size` (the GUI's Game View), `key.*`, `savestates` (seconds of game time between
+savestates, or `off`), `savestate_budget_mb`, `savestate_homes` (idle engines that keep a record's savestates,
+default 2). Result: `path` (the settings file), `values`.
 
 ### check
 
@@ -461,6 +481,35 @@ backends:
       load_ms: 348
 ```
 
+### states
+
+`btstudio states <file.tas> --level N` simulates the record with savestates and lists what its engine holds; in the
+REPL, `states [RECORD]` reports the session's record as it is now, without running anything. Result: `record`,
+`interval_s` (the game time between savestates, `null` when off), then the fields of the summary's `savestates`
+object, `frames` (the frames of the states an edit could continue from now, ascending: the states the record's engine
+holds, without those after an edit not yet replayed; `[]` when none) and `run_start`.
+
+### verify
+
+`btstudio verify <file.tas> --level N` (in the REPL `verify [RECORD]`) plays the record's current version again from
+frame 0 on a fresh engine that keeps no savestates and compares every frame, every event and the run's end with its
+trace (`bts_session_verify`). The record is simulated first when its trace is not there or not current. With
+savestates on, a REPL session also makes this check by itself, when it is idle, after a run that continued from a
+savestate; `verify` asks for it at once and waits for it (`--timeout` bounds the wait).
+
+| Field | Meaning |
+|---|---|
+| `record`, `frames`, `trace_hash` | the record and its trace after the check |
+| `check` | `passed`, or `fault` when the check, or one the session made by itself while `verify` waited, found a difference |
+| `difference` | `{frame, text}`: the first difference found, `null` if none |
+| `wall_s` | seconds from the command to its result |
+| `savestates` | as in the run summary |
+
+Exit 0 when the check passed. A difference fails the command (exit 1, `error.code` `mismatch`, the result as above):
+the record was then played again from frame 0, its savestates are off for the rest of the session, and the trace the
+result reports is that replay's. A check that could not run (its engine failed) fails with `BTS_E_ENGINE`. With
+savestates off the command fails with `BTS_E_UNSUPPORTED`.
+
 ## The REPL
 
 `btstudio repl [global options]` reads one command per line from stdin and keeps one project, one session (its
@@ -482,17 +531,21 @@ engines, a booted spare engine, the traces) and the undo history between lines. 
 | `seek FRAME [RECORD]` | one frame of the trace | `record`, `frame`, `events[]` at that frame, `values` (every channel) |
 | `undo`, `redo` | one step of the edit history | `undone` / `redone` (the step's label), `undo_steps`, `redo_steps` |
 | `wait [RECORD...]` | waits until no run is going or due | `records[]`: run summaries of the records named, or of every record the session has simulated |
+| `status [RECORD...]` | where each run is now, without waiting | `busy` (a run or a restore is going or due), `records[]`: run summaries (without `wall_s`) of the records named, or of every record the session has simulated |
 
 - **Edits re-simulate.** After `sim`, the session follows the record: an `edit`, `undo` or `redo` that changes frames
-  the engine has already played restarts the run from frame 0 (debounced), and the old trace stays as stale frames
-  until the new run replaces them. `wait` (or any command that needs the trace) returns the new result. An edit past
+  the engine has already played restarts the run (debounced): from frame 0, or with savestates on from the newest
+  savestate at or before the first changed frame. The old trace stays as stale frames until the new run replaces them.
+  `wait` (or any command that needs the trace) returns the new result; its `run_start` says where the run started and,
+  when it started at frame 0, why. An edit past
   the LevelFinish of a finished run changes nothing and starts nothing. A new level (`--level N`, or `project record`
   with `level=` or `ball_order=`) makes the whole trace stale, so the next command that needs it runs the record
   again.
 - The re-run's frames before the edit point are checked against the cached trace; a difference shows as
   `determinism_errors` / `first_mismatch` and a `determinism` notice, and is a bug to report.
-- Global options given on a REPL line stay in force for later lines. Changing `--engine`, `--game-root` or
-  `--backend` (or the project's `backend` setting) closes the session and opens a new one; its traces are lost.
+- Global options given on a REPL line stay in force for later lines. Changing `--engine`, `--game-root`, `--backend`
+  (or the project's `backend` setting), `--savestates` or `--savestate-budget` closes the session and opens a new one;
+  its traces and savestates are lost.
 
 Example (an agent's edit-and-resimulate loop):
 
@@ -507,6 +560,18 @@ wait
 quit
 ```
 
+With savestates:
+
+```
+$ btstudio repl --json --savestates on --engine ENGINE --game-root GAME
+open run.tas --level 1
+sim
+edit --set-keys 20000:20100 right=1
+wait          # run_start: the savestate's frame and the restore's time, or frame 0 and why
+verify        # the check from frame 0: passed
+quit
+```
+
 ## Reference gate through the CLI
 
 `scripts/gate_reference.py` runs the design 8.6 reference gate on the path a user or agent takes: for every record in
@@ -516,8 +581,13 @@ run through the core, the control pipe and the shared block) and also runs the s
 
 ```
 python scripts/gate_reference.py --cli build/x64/bin/btstudio --engine ENGINE --game-root "$BTS_GAME_ROOT" \
-    --reference "$BTS_REFERENCE_DIR" --out runtime/gate/cli-x64 [--backend phys2002] [-j 3]
+    --reference "$BTS_REFERENCE_DIR" --out runtime/gate/cli-x64 [--backend phys2002] [-j 3] [--savestates 2]
 ```
+
+`--savestates off|on|SECONDS` is given to every `btstudio repl` the gate starts, so the CLI's runs keep savestates
+while they play (without it each REPL runs with its own empty settings folder: savestates off). The checks are the
+same: a run that keeps savestates must still equal the batch run. Each record's entry in `summary.json` keeps the run
+summary's `savestates` block, so a reader can see that states were kept.
 
 - **CLI = batch** (every record): every trace record byte for byte and the same count, the run summary (end reason, frames, finish frame, SR, TraceHash), the events, and the ball trace
   written as SimTool `--tas-trace` lines byte for byte against the batch `trace.txt`.
@@ -552,3 +622,56 @@ Measured on the same machine (other projects' processes running):
   1.47-1.49 s (3 times; the edited run ends in GameOver at 16 633 frames; frames before 10 940 byte-equal to the
   cache, determinism errors 0, and the whole run byte-equal to a batch run of the edited record); `undo`, then `wait`
   (the full 20 587 frames again, the original TraceHash): 1.91-2.01 s.
+
+Result, 2026-12-09, Windows x64, the engines of the savestate protocol (`bts-x64soft-ba5ba279-41699a95`,
+`bts-x86p2002-ba5ba279-c4f70c2b`), `pool_size` 1: **PASS 37/37 (CLI = batch 37/37; retail 32/32 judged; HS collected =
+`hs_mod` 32, total = `hs` 32)** with savestates off, the same with savestates on (a state every 2 s; every record's
+first run kept states, 27-121 per record, 2 269 in all; that run gave the CLI its savestates through a wrapper, before
+the script had `--savestates`), and the same on `--backend phys2002` (no state kept). The script's own `--savestates
+2` then ran on SR01_1_14_457_264 and HS09_6170_2_04_662: PASS 2/2 (38 and 28 states kept), PASS 2/2 without it.
+
+## Edits through savestates
+
+`scripts/gate_edits.py` checks the savestates on the path a user or agent takes. For every record of a reference
+folder (copied first: the session edits only the copy), one `btstudio repl --savestates SECONDS` session (default 2)
+simulates the record and applies `--edits` seeded edits one after another (default 3): an arrow key held or released
+for `--edit-frames` frames (default 50) from a seeded frame with the ball under the player's control in the current
+trace (between the BALLNAV on and off events, before a game over), at or after the first savestate, the opposite of
+the key's value there. After each edit the session waits, writes its raw trace and events and runs `verify`; then a
+fresh `btstudio repl --savestates off` simulates the edited record (written by `btstudio edit`, and compared byte for
+byte with the script's own model of the edit) from frame 0.
+
+```
+python scripts/gate_edits.py --cli build/x64/bin/btstudio --engine ENGINE --game-root "$BTS_GAME_ROOT" \
+    --reference "$BTS_REFERENCE_DIR" --out runtime/gate/edits [--only A,B] [--seed N] [--edits N] [-j 1]
+```
+
+- **Required on every edit**: the raw traces byte for byte, the events, and the run summary (state, end reason,
+  frames, finish frame, SR, Energy, HS, deaths, TraceHash, error, engine build) equal; no determinism notice or error
+  added in the session; no lost restore and no difference found by a check; `verify` passed (`--no-verify` leaves it
+  out). A restore the engine refused, or a replay from frame 0 for another reason, is counted, not failed.
+- **Reported** per edit: where the run started (the savestate's frame and the restore's time, or frame 0 and why), the
+  session's time from the edit to the end of its run, and the fresh process's run from frame 0 (engine start and boot
+  included); per record the edits continued from a savestate and the replays from frame 0 by reason. One record at a
+  time by default (`-j`): a session keeps up to three engines (its record's, a booted spare and the check from frame 0).
+
+Result, 2026-12-09, Windows x64, engine `bts-x64soft-ba5ba279-41699a95`, savestates every 2 s, `pool_size` 1, the
+session's default budget: **seed 1, all 37 references, 3 edits each: 111 of 111 edits equal, all 111 continued from a
+savestate, `verify` passed 111 of 111; seed 2, 8 records of 8 levels: 24 of 24, the same; seed 3 after a later fix
+of the core's restore wait, all 37: 111 of 111, the same**. No determinism notice, no
+replay from frame 0. The first changed frames reach 938-63 068 (seed 1) and the states restored 481-62 881, at most 915
+frames before the edit; the restores took 18.3 ms median and 70.3 ms at most (seed 1, two records at a time). On the
+2002 backend (`bts-x86p2002-ba5ba279-c4f70c2b`, 12 edits on 2 records over two runs) every edit replayed from frame 0
+with the reason `off` and was equal.
+
+Edit to complete in one session (`pool_size` 1, from `edit` to the end of its run; the same edit replayed from frame 0
+for comparison, trace hashes equal; other jobs on the machine):
+
+| Record | Edit at | Continued from | With savestates | Replayed from frame 0 |
+|---|---|---|---|---|
+| SR01_1_14_457_264 | 3 243 | 3 169 | 0.856 s | 1.225 s |
+| SR01_1_14_457_264 | 11 385 | 11 089 | 0.675 s | 2.398 s |
+| SR01_1_14_457_264 | 20 214 | 20 065 | 0.326 s | 3.320 s |
+| HS12_9670_4_24_849 | 6 342 | 6 241 | 1.248 s | 3.443 s |
+| HS12_9670_4_24_849 | 31 704 | 31 681 | 1.159 s | 7.671 s |
+| HS12_9670_4_24_849 | 54 249 | 54 241 | 1.869 s | 19.125 s |

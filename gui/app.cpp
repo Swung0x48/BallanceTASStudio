@@ -11,6 +11,8 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <utility>
 
@@ -72,6 +74,101 @@ const char* end_reason(int code) {
         case BTS_END_CANCELLED: return tr("cancelled", "已取消");
         default: return tr("error", "错误");
     }
+}
+
+// Why a restore did not happen, in the user's words: a short phrase for the run status and a sentence for the log and
+// tooltips. From the failure kind first, then from the engine's reason text (engine/host: the host's answers, the
+// restore's check and its apply), with one sentence for a reason not listed here.
+struct Why {
+    std::string brief, sentence;
+};
+Why restore_why(int32_t code, const std::string& text) {
+    auto has = [&](const char* s) { return text.find(s) != std::string::npos; };
+    auto why = [](const char* be, const char* bz, const char* se, const char* sz) { return Why{tr(be, bz), tr(se, sz)}; };
+    if (code == BTS_RESTORE_FAILURE_LOST)
+        return why("the savestate could not be put back", "即时存档无法恢复",
+                   "The engine began to put the savestate back and could not finish it exactly; that engine was closed.",
+                   "引擎开始恢复即时存档，但没能完全准确地恢复；这个引擎已关闭。");
+    if (code == BTS_RESTORE_FAILURE_NO_ANSWER)
+        return why("the engine did not answer", "引擎没有回应",
+                   "The engine did not answer the request to go back to the savestate in time, or it ended.",
+                   "引擎没有及时回应回到即时存档的请求，或者已经退出。");
+    if (has("keeps no savestates"))
+        return why("this engine keeps no savestates", "这个引擎不保存即时存档",
+                   "This engine keeps no savestates (the 2002 DLL backend never does).",
+                   "这个引擎不保存即时存档（2002 DLL 后端一律不保存）。");
+    if (has("no state at or before"))
+        return why("no savestate before the edit", "修改处之前没有即时存档",
+                   "The engine held no savestate at or before the edited frame.", "引擎在修改的帧及之前没有即时存档。");
+    if (has("an earlier restore failed"))
+        return why("an earlier restore had failed", "之前的恢复失败过",
+                   "An earlier return to a savestate failed in this engine, so it could not be used again.",
+                   "这个引擎之前恢复即时存档失败过，因此不能再用。");
+    if (has("ended with an error"))
+        return why("the engine's last run had failed", "引擎上一次模拟出错",
+                   "The engine's last run ended with an error, so its savestates could not be used.",
+                   "引擎上一次模拟以错误结束，所以它的即时存档不能使用。");
+    if (has("no level loaded"))
+        return why("the engine had no level loaded", "引擎没有载入关卡",
+                   "The engine had no level loaded, so it held no savestate.", "引擎没有载入关卡，所以没有即时存档。");
+    if (has("not made yet in the current world"))
+        return why("an object of the savestate does not exist yet", "即时存档中的物体尚未出现",
+                   "The savestate holds an object the game has not made yet at this point, and the engine cannot make "
+                   "it.",
+                   "即时存档中有一个游戏此时还没有创建的物体，引擎无法创建它。");
+    if (has("no savestate carries") || has("more than 256 nodes"))
+        return why("part of the game cannot be stored", "游戏的一部分无法保存",
+                   "At the savestate a script held data of its own that a savestate cannot carry.",
+                   "即时存档时，某个脚本持有即时存档无法保存的数据。");
+    if (has("made after the state") || has("made or dropped after the state") || has("destroyed after the state") ||
+        has("has no known birth") ||
+        has("has no entity") || has("objects of the scene") || has("holds no record of the"))
+        return why("an object was made or removed after the savestate", "即时存档之后有物体被创建或移除",
+                   "An object of the game was made or removed after the savestate in a way the engine cannot undo "
+                   "exactly.",
+                   "即时存档之后，游戏中有物体被创建或移除，引擎无法准确撤销。");
+    if (has("collision surface"))
+        return why("a collision shape changed after the savestate", "即时存档之后碰撞形状变了",
+                   "A collision shape of the level changed after the savestate in a way the engine cannot undo exactly.",
+                   "即时存档之后，关卡的碰撞形状发生了变化，引擎无法准确撤销。");
+    if (has("physics handle") || has("Set Physics Spring"))
+        return why("a physics link could not be made again", "物理连接无法重建",
+                   "At the savestate a script held a physics link (a spring, joint or force) that the engine cannot "
+                   "make again exactly.",
+                   "即时存档时，某个脚本持有的物理连接（弹簧、关节或力）无法被引擎准确重建。");
+    if (has("changed after the state") || has("changed its columns"))
+        return why("the game changed in a way a restore cannot undo", "游戏发生了恢复无法撤销的变化",
+                   "Part of the game changed after the savestate in a way the engine cannot undo exactly.",
+                   "即时存档之后，游戏的某部分发生了变化，引擎无法准确撤销。");
+    if (has("do not read back") || has("does not read back") || has("not a tree") || has("cannot be made"))
+        return why("the savestate could not be read", "即时存档无法读取",
+                   "The engine could not read its savestate back.", "引擎无法读回它的即时存档。");
+    if (has("short RESTORE") || has("unknown restore flags"))
+        return why("the engine did not understand the request", "引擎无法理解请求",
+                   "The engine did not understand the request to go back to a savestate (another version of the "
+                   "engine?).",
+                   "引擎无法理解回到即时存档的请求（引擎版本不同？）。");
+    return why("the engine could not use its savestate", "引擎无法使用即时存档",
+               "The engine could not go back to its savestate.", "引擎无法回到它的即时存档。");
+}
+
+// "42 MB", "0.4 MB", "1.2 GB": the size of the savestates held.
+std::string state_size(uint64_t bytes) {
+    char buf[32];
+    double mb = double(bytes) / (1024.0 * 1024.0);
+    if (mb >= 1024) std::snprintf(buf, sizeof buf, "%.1f GB", mb / 1024);
+    else if (mb >= 10 || mb == 0) std::snprintf(buf, sizeof buf, "%.0f MB", mb);
+    else std::snprintf(buf, sizeof buf, "%.1f MB", mb);
+    return buf;
+}
+
+// The setting "savestates": seconds of game time, or "off" (the core's rule: a positive number is on).
+bool savestates_setting_on() {
+    const char* v = nullptr;
+    if (bts_settings_get("savestates", &v) != BTS_OK || !v) return false;
+    char* end = nullptr;
+    double s = std::strtod(v, &end);
+    return *v && end && *end == 0 && s > 0 && s < 1e9;
 }
 
 }  // namespace
@@ -158,15 +255,86 @@ void App::poll() {
         for (int32_t i = 0; i < count; ++i) handle(notices[i]);
         if (count) ++changes;
     } while (count == 64);
+    update_savestates();
+}
+
+void App::update_savestates() {
+    if (!session || !ss_on_) return;
+    for (bts_record_id id : followed_) {
+        bts_savestate_info i{};
+        i.struct_size = sizeof i;
+        if (bts_session_savestates(session, id, &i) != BTS_OK) continue;
+        SavestateHeld& h = ss_[id].held;
+        h.enabled = i.enabled != 0, h.states = i.states, h.restores = i.restores, h.refusals = i.refusals;
+        h.check = i.check, h.bytes = i.bytes, h.oldest = i.oldest_frame, h.newest = i.newest_frame;
+        if (h.states > 0) ss_[id].seen_oldest = h.oldest;
+    }
+}
+
+const App::SavestateRun* App::savestate_run(bts_record_id id) const {
+    auto it = ss_.find(id);
+    return it == ss_.end() || it->second.run.how == SavestateRun::How::none ? nullptr : &it->second.run;
 }
 
 void App::handle(const bts_notice& n) {
     std::string who = n.record ? name(n.record) + ": " : "";
     switch (n.kind) {
-        case BTS_NOTICE_RUN_STARTED:
+        case BTS_NOTICE_RUN_STARTED: {
             run_start_[n.record] = now_s();
             log_line(0, who + tr("run started", "开始模拟"));
+            // After an edit: the run continued from a savestate (first = its frame) or replayed from frame 0. A first
+            // run, or any run of a session without savestates, says nothing.
+            auto it = ss_.find(n.record);
+            if (!ss_on_ || it == ss_.end()) break;
+            SavestateTrack& t = it->second;
+            const bool after_edit = t.edit_frame >= 0 || !t.why.empty() || t.restored >= 0;
+            if (n.first > 0) {
+                t.run = {SavestateRun::How::continued, n.first, t.restore_ms, "", ""};
+            } else if (!after_edit) {
+                t.run = {};  // a run from frame 0 with no edit behind it (Simulate again): nothing to say
+            } else {
+                SavestateRun r;
+                r.how = SavestateRun::How::replayed;
+                if (!t.why.empty()) {
+                    r.why = t.why, r.why_long = t.why_long;
+                } else if (t.fault) {
+                    r.why = tr("savestates are off for this record", "这个记录的即时存档已关闭");
+                    r.why_long = t.fault_lost
+                                     ? tr("Savestates are off for this record after a savestate could not be put back "
+                                          "exactly.",
+                                          "这个记录的一个即时存档无法准确恢复，它的即时存档已关闭。")
+                                     : tr("Savestates are off for this record after a continued run differed from its "
+                                          "replay.",
+                                          "这个记录的一次继续模拟与重放结果不一致，它的即时存档已关闭。");
+                } else if (!t.at_edit.enabled) {
+                    r.why = tr("this engine keeps no savestates", "这个引擎不保存即时存档");
+                    r.why_long = tr("This engine keeps no savestates (the 2002 DLL backend never does).",
+                                    "这个引擎不保存即时存档（2002 DLL 后端一律不保存）。");
+                } else if (const int64_t first = t.at_edit.states ? t.at_edit.oldest : t.seen_at_edit;
+                           first < 0 || (t.edit_frame >= 0 && first > t.edit_frame)) {
+                    // No state yet in this run, or the edit is before the first one.
+                    r.why = tr("no savestate before the edit", "修改处之前没有即时存档");
+                    r.why_long = first < 0 ? tr("No savestate was held yet when the record was edited.",
+                                                "修改记录时还没有保存任何即时存档。")
+                                           : std::string(tr("The edit is before the first savestate, at frame ",
+                                                            "修改处在第一个即时存档（第 ")) +
+                                                 ui::frames(first) + tr(".", " 帧）之前。");
+                } else {
+                    r.why = tr("its savestates were no longer held", "它的即时存档已不在");
+                    r.why_long = tr("The engine that held this record's savestates had ended or was needed for another "
+                                    "record, or the record had grown past what that engine could take.",
+                                    "保存这个记录即时存档的引擎已经结束或被别的记录占用，或者记录变长，超出了该引擎的容量。");
+                }
+                t.run = r;
+                log_line(1, who + tr("replayed from frame 0: ", "从第 0 帧重放：") + r.why_long);
+            }
+            t.edit_frame = -1;
+            t.seen_oldest = t.seen_at_edit = -1;  // the new run's states come with its SAVED messages
+            t.why.clear(), t.why_long.clear();
+            t.refusal = 0;
+            t.restored = -1, t.restore_ms = -1;
             break;
+        }
         case BTS_NOTICE_RUN_FINISHED: {
             double spent = run_start_.count(n.record) ? now_s() - run_start_[n.record] : 0;
             run_start_.erase(n.record);
@@ -193,17 +361,70 @@ void App::handle(const bts_notice& n) {
                 text += buf;
             }
             if (n.text && *n.text) text += std::string(" · ") + n.text;
+            if (auto it = ss_.find(n.record); it != ss_.end() && it->second.run.how == SavestateRun::How::continued)
+                text += tr(" · continued from frame ", " · 从第 ") + ui::frames(it->second.run.from) + tr("", " 帧继续");
             log_line(n.code == BTS_END_ERROR ? 3 : 1, text);
             break;
         }
         case BTS_NOTICE_CAUGHT_UP: log_line(0, who + tr("caught up with the input", "已追上输入")); break;
         case BTS_NOTICE_INVALIDATED:
             log_line(0, who + tr("stale from frame ", "过期自帧 ") + ui::frames(n.first));
+            if (ss_on_) {
+                SavestateTrack& t = ss_[n.record];
+                if (t.edit_frame < 0) t.at_edit = t.held, t.seen_at_edit = t.seen_oldest;  // the last poll's
+                t.edit_frame = t.edit_frame < 0 ? n.first : std::min(t.edit_frame, n.first);
+            }
             break;
         case BTS_NOTICE_DETERMINISM:
+            if (n.code == 1) {
+                // A savestate fault: the continued run (or the engine's check after its restore) differed; the core
+                // replays the record from frame 0 and keeps no more savestates for it in this session.
+                SavestateTrack& t = ss_[n.record];
+                const bool lost = t.refusal == BTS_RESTORE_FAILURE_LOST;
+                t.fault = true;
+                t.fault_lost = lost;
+                if (t.why.empty()) {
+                    t.why = tr("a continued run differed from its replay", "继续模拟与重放结果不一致");
+                    t.why_long = tr("A run that continued from a savestate did not equal its replay from frame 0.",
+                                    "从即时存档继续的模拟与从第 0 帧的重放结果不一致。");
+                }
+                SavestateFault f;
+                f.record = n.record, f.name = name(n.record), f.frame = n.first, f.lost = lost, f.detail = n.text;
+                savestate_faults.push_back(f);
+                log_line(2, who + (lost ? tr("a savestate could not be put back exactly at frame ",
+                                             "即时存档无法准确恢复，帧 ")
+                                        : tr("a run that continued from a savestate did not equal its replay from frame 0, "
+                                             "first at frame ",
+                                             "从即时存档继续的模拟与从第 0 帧的重放结果不一致，首次不同在帧 ")) +
+                                ui::frames(n.first) +
+                                tr("; the replay's result is shown, and savestates are off for this record until the "
+                                   "engines restart",
+                                   "；现在显示的是重放的结果，在引擎重启之前这个记录不再使用即时存档"));
+                log_line(0, who + n.text);
+                break;
+            }
             log_line(3, who + tr("determinism mismatch at frame ", "确定性不一致，帧 ") + ui::frames(n.first) + ": " +
                             n.text);
             break;
+        case BTS_NOTICE_RESTORED: {
+            SavestateTrack& t = ss_[n.record];
+            t.restored = n.first;
+            t.restore_ms = n.code / 1000.0;
+            char buf[160];
+            std::snprintf(buf, sizeof buf, tr("continued from the savestate of frame %s (put back in %.1f ms)",
+                                              "从第 %s 帧的即时存档继续（恢复用时 %.1f 毫秒）"),
+                          ui::frames(n.first).c_str(), n.code / 1000.0);
+            log_line(1, who + buf);
+            break;
+        }
+        case BTS_NOTICE_RESTORE_REFUSED: {
+            SavestateTrack& t = ss_[n.record];
+            Why w = restore_why(n.code, n.text ? n.text : "");
+            t.why = w.brief, t.why_long = w.sentence;
+            t.refusal = n.code;
+            log_line(0, who + tr("no restore for frame ", "未恢复到帧 ") + ui::frames(n.first) + ": " + n.text);
+            break;
+        }
         case BTS_NOTICE_ENGINE_ERROR: log_line(3, who + tr("engine error: ", "引擎错误：") + n.text); break;
         case BTS_NOTICE_LEVEL:
             log_line(0, tr("level data ready: level ", "关卡数据就绪：第 ") + std::to_string(n.code) + tr("", " 关"));
@@ -441,6 +662,7 @@ void App::remove_record(bts_record_id id) {
     if (end_record_ == id) cancel_play_to_end();  // its game reads the record
     if (!check(bts_record_remove(project, id), "remove record")) return;
     followed_.erase(id);
+    ss_.erase(id);
     drop_game_runs(id);
     ++changes;
 }
@@ -483,6 +705,10 @@ bool App::open_session() {
     std::string engine = engine_override(backend), root = game_root_override(backend);
     o.engine_path = engine.empty() ? nullptr : engine.c_str();
     o.game_root = root.empty() ? nullptr : root.c_str();
+    std::vector<const char*> args;
+    for (const std::string& a : opt_.engine_args) args.push_back(a.c_str());
+    o.engine_args = args.empty() ? nullptr : args.data();
+    o.engine_arg_count = static_cast<int32_t>(args.size());
     if (bts_session_open(project, &o, &session) != BTS_OK) {
         session = nullptr;
         session_error = bts_last_error();
@@ -491,6 +717,8 @@ bool App::open_session() {
     }
     session_backend_ = backend;
     session_error.clear();
+    ss_on_ = savestates_setting_on();  // the session reads the same setting (bts_session_options: 0 = the setting)
+    ss_.clear();
     // The session starts its engines with the first run; whether they came up shows in the run's lines.
     log_line(1, tr("starting engines, backend ", "正在启动引擎，后端 ") + backend);
     return true;
@@ -501,6 +729,8 @@ void App::close_session() {
     if (session) bts_session_close(session);
     session = nullptr;
     run_start_.clear();
+    ss_.clear();
+    ss_on_ = false;
     ++changes;
 }
 
@@ -591,7 +821,8 @@ void App::drop_overrides(bool engine, bool game_root, bool render_engine) {
     if (render_engine) opt_.render_engine.clear();
 }
 
-std::string App::status() {
+std::string App::status(bool* quiet) {
+    if (quiet) *quiet = false;
     if (end_record_) {
         char buf[200];
         std::snprintf(buf, sizeof buf, tr("Original game: playing %s to the end · %d%%", "原版游戏：正在把 %s 玩到结束 · %d%%"),
@@ -600,6 +831,14 @@ std::string App::status() {
     }
     if (!session && !run_setup_.ready && !followed_.empty()) return tr("Not set up", "尚未设置完成");
     if (!session) return session_error.empty() ? "" : tr("No engine (see Log)", "没有引擎（见日志）");
+    // How a record's last run after an edit began: " · continued from frame 3 168", " · replayed from frame 0: why".
+    auto after_edit = [&](bts_record_id id) -> std::string {
+        const SavestateRun* r = savestate_run(id);
+        if (!r) return "";
+        if (r->how == SavestateRun::How::continued)
+            return tr(" · continued from frame ", " · 从第 ") + ui::frames(r->from) + tr("", " 帧继续");
+        return tr(" · replayed from frame 0: ", " · 从第 0 帧重放：") + r->why;
+    };
     // The current record's run first, then any other running record.
     std::vector<bts_record_id> ids{record};
     ids.insert(ids.end(), followed_.begin(), followed_.end());
@@ -615,9 +854,72 @@ std::string App::status() {
         std::snprintf(buf, sizeof buf, tr("Simulating%s · %d%% · %s / %s · %.2f s", "模拟中%s · %d%% · %s / %s · %.2f 秒"),
                       who.c_str(), int(100 * ti.valid_frames / total), ui::frames(ti.valid_frames).c_str(),
                       ui::frames(total).c_str(), spent);
-        return buf;
+        return buf + after_edit(id);
     }
-    return busy() ? tr("Starting engines…", "正在启动引擎…") : "";
+    if (busy()) return tr("Starting engines…", "正在启动引擎…");
+    if (!ss_on_) return "";
+    // Idle: the current record's last run after an edit, and the savestates the session holds.
+    int32_t states = 0;
+    uint64_t bytes = 0;
+    bool any = false;
+    for (const auto& [id, t] : ss_)
+        if (followed_.count(id) && t.held.enabled) any = true, states += t.held.states, bytes += t.held.bytes;
+    std::string line = after_edit(record);
+    if (any) {
+        char buf[96];
+        std::snprintf(buf, sizeof buf, tr(" · states %d · %s", " · 即时存档 %d 个 · %s"), states, state_size(bytes).c_str());
+        line += buf;
+    }
+    if (line.empty()) return "";
+    line = line.substr(std::strlen(" · "));
+    // Capital first in English ("Continued from frame ...", "States 42 · 31 MB").
+    if (!line.empty() && line[0] >= 'a' && line[0] <= 'z') line[0] = char(line[0] - 'a' + 'A');
+    if (quiet) *quiet = true;
+    return line;
+}
+
+std::string App::status_tip() {
+    if (!session || !ss_on_) return "";
+    std::string out;
+    char buf[400];
+    auto it = ss_.find(record);
+    if (record && it != ss_.end()) {
+        const SavestateHeld& h = it->second.held;
+        const std::string who = name(record);
+        if (it->second.fault)
+            out += who + tr(": savestates are off for this record until the engines restart (Restart engines, a change "
+                            "of the settings or the backend, opening a project, or the next start of the program).",
+                            "：在引擎重启之前（重启引擎、更改设置或后端、打开工程，或下次启动程序），这个记录不再使用即时存档。");
+        else if (!h.enabled)
+            out += who + tr(": this engine keeps no savestates.", "：这个引擎不保存即时存档。");
+        else if (h.states > 0) {
+            std::snprintf(buf, sizeof buf, tr("%s: %d savestates, %s, from frame %s to %s.", "%s：%d 个即时存档，%s，从第 %s 帧到第 %s 帧。"),
+                          who.c_str(), h.states, state_size(h.bytes).c_str(), ui::frames(h.oldest).c_str(),
+                          ui::frames(h.newest).c_str());
+            out += buf;
+        } else {
+            out += who + tr(": no savestate held yet.", "：还没有即时存档。");
+        }
+        if (h.restores || h.refusals) {
+            std::snprintf(buf, sizeof buf, tr("\nRuns after an edit: %d continued from a savestate, %d replayed after a restore was not possible.",
+                                              "\n修改后的模拟：%d 次从即时存档继续，%d 次因无法恢复而重放。"),
+                          h.restores, h.refusals);
+            out += buf;
+        }
+        if (h.check == BTS_SAVESTATE_CHECK_PASSED)
+            out += tr("\nA replay from frame 0 gave the same result as the continued run.", "\n从第 0 帧重放的结果与继续模拟的结果相同。");
+        else if (h.check == BTS_SAVESTATE_CHECK_PENDING)
+            out += tr("\nA replay from frame 0 checks the continued run when an engine is free.", "\n有空闲引擎时，会从第 0 帧重放来检查继续模拟的结果。");
+        if (const SavestateRun* r = savestate_run(record); r && r->how == SavestateRun::How::replayed)
+            out += tr("\nThe last run after an edit replayed from frame 0: ", "\n修改后的上一次模拟从第 0 帧重放：") + r->why_long;
+        else if (r && r->how == SavestateRun::How::continued && r->restore_ms >= 0) {
+            std::snprintf(buf, sizeof buf, tr("\nThe last run after an edit continued from frame %s (put back in %.1f ms).",
+                                              "\n修改后的上一次模拟从第 %s 帧继续（恢复用时 %.1f 毫秒）。"),
+                          ui::frames(r->from).c_str(), r->restore_ms);
+            out += buf;
+        }
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

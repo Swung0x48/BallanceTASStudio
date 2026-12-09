@@ -4,7 +4,7 @@
 the same record and with the retail results.
 
     python scripts/gate_reference.py --cli BTSTUDIO --engine ENGINE --game-root GAME --reference DIR --out DIR
-        [--backend x87soft|phys2002] [-j N] [--only A,B]
+        [--backend x87soft|phys2002] [-j N] [--only A,B] [--savestates off|on|SECONDS]
 
 DIR (--reference) holds one directory per record: record.tas, meta.json, trace.txt (the retail ball trace).
 Per record:
@@ -19,6 +19,9 @@ Judged and not judged as in engine/tools/gate_simtool.py. CLI = batch is require
 Headless HS is shown, never judged, in two parts: the collected score (points + lives x life_bonus + 100 x level)
 against meta's hs_mod, and the total with the small score balls still in flight (20 each) against meta's hs, the
 game's final score.
+--savestates is given to every `btstudio repl` (default: not given, so the CLI's own default, off with the fresh
+config folder each record gets): the CLI run then keeps savestates while it plays and must still equal the batch run;
+the run summary's savestates block is kept in the record's summary entry (`savestates`).
 Writes OUT/<record>/ and OUT/summary.json, prints one row per record; exit 0 only when every required check passes.
 """
 import argparse
@@ -112,8 +115,9 @@ def run_batch(a, rec_dir, level, dest):
 def run_cli(a, rec_dir, level, dest):
     """The CLI's run: (sim reply, raw records, events reply)."""
     with open(dest / "cli.log", "w") as log:
-        repl = Repl([a.cli, "repl", "--json", "--engine", a.engine, "--game-root", a.game_root, "--backend", a.backend,
-                     "--config-dir", str(dest / "cfg")], log)
+        ss = ["--savestates", a.savestates] if a.savestates else []
+        repl = Repl([a.cli, "repl", "--json"] + ss + ["--engine", a.engine, "--game-root", a.game_root,
+                     "--backend", a.backend, "--config-dir", str(dest / "cfg")], log)
         try:
             opened = repl(f'open "{rec_dir / "record.tas"}" --level {level}')
             if not opened["ok"]:
@@ -147,7 +151,8 @@ def check_one(a, rec_dir):
          "sr_ms": s.get("sr_ms"), "trace_hash": s.get("trace_hash"), "hs_headless": s.get("hs_headless"),
          "hs_collected": s.get("hs_collected"), "hs_pending": s.get("hs_pending"),
          "determinism_errors": s.get("determinism_errors"), "engine_build": s.get("engine_build"),
-         "wall_s": s.get("wall_s"), "cli_seconds": round(cli_seconds, 2), "batch_rc": rc}
+         "wall_s": s.get("wall_s"), "cli_seconds": round(cli_seconds, 2), "batch_rc": rc,
+         "savestates": s.get("savestates")}
     (dest / "cli.trace.txt").write_text(text_lines(raw))
 
     # CLI against batch: the same engine build, the same input, the same stop rules.
@@ -220,6 +225,7 @@ def main():
     ap.add_argument("--backend", choices=["x87soft", "phys2002"], default="x87soft")
     ap.add_argument("-j", type=int, default=3, help="records at a time (each REPL keeps a spare engine booted)")
     ap.add_argument("--only")
+    ap.add_argument("--savestates", help="off, on or SECONDS, given to every btstudio repl (default: not given)")
     a = ap.parse_args()
     a.out = a.out.resolve()
     a.out.mkdir(parents=True, exist_ok=True)

@@ -13,10 +13,28 @@
 // ivp_time: the clock before the reset, which differs between the backends), --tail-frames N (after LevelFinish with
 // STOP_AT_FINISH, N more ticks with no trace record whose frames can still be the view's target: the host's SR tail).
 // The environment variable BTS_FAKE_NO_HELLO=1 acts as --no-hello (for a child process whose arguments a test cannot
-// give, such as the CLI's probe).
+// give, such as the CLI's probe), and BTS_FAKE_ENGINE_ARGS adds knobs (blank-separated) after the command line's.
+//
+// Savestates (proto/bts_savestate.h): the fake engine advertises BTS_ENGINE_SAVESTATES (not with --phys2002 or
+// --no-savestates) and keeps no state until a CONFIG with an interval. Its states are copies of its whole world taken
+// while it plays, at the frames the interval of game time gives, thinned under the CONFIG's budget by the smallest-gap
+// rule; it reports them with SAVED and answers RESTORE as the engine does (drop_after first, then the newest state at
+// or before frame_max; a refusal locks its runs, a lost restore locks runs and restores). A RUN after an OK restore
+// continues from the state; a RUN after a run that ended the level is refused unless a restore came between. Every
+// savestate message it receives, every RESTORE's fields and every answer is a debug LOG line ("fake engine: ..."), so
+// a test can see what the core sent. In the render mode a restore sets the view block's engine_frame to s - 1. Knobs:
+// --state-kb N (every state's size, default 100), --refuse-restore N / --lose-restore N (from the Nth restore on,
+// refuse / lose it), --refuse-forward (refuse a restore whose state is past the engine's frame, as the engine may),
+// --restore-delay-ms N (answer a restore that late: the core's timeout), --log-after-restore-kb N (N KB of debug
+// LOG lines in the same write as each restore's answer), --die-idle-ms N (after a
+// run, exit when no message comes for N ms), and, for runs that continue from a restore only:
+// --wrong-after-restore F (the ball's x 0.01 off on the frames from F on, or from the state on when F is -1; the
+// TraceHash follows the records), --wrong-hash-after-restore (the TraceHash alone is off),
+// --wrong-event-after-restore (an extra warning event at the state's frame). A run from frame 0 is always right.
 //
 // Built with BTS_FAKE_PLAYER defined it is bts_fake_player, the retail game's stand-in (Windows only): see player_main.
 #include "bts_proto.h"
+#include "bts_savestate.h"
 #ifdef BTS_FAKE_PLAYER
 #include "bts_retail.h"
 
@@ -32,6 +50,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -64,6 +83,7 @@ struct Options {
     bool digits = false;         // the fake player's digits knob: the frame number written on each picture
     long long nudge_at = -1;     // the fake player's nudge_at knob: this frame's ball x one float step further
     long long point_late_at = -1;  // the fake player's point_late_at knob: this frame's points one higher
+    int die_idle_ms = 0;           // --die-idle-ms: after a run, exit when no message comes for this long
 } opt;
 
 [[noreturn]] void die(const char* msg) {
@@ -301,6 +321,14 @@ uint64_t fnv(uint64_t h, const void* p, size_t n) {
 
 void sleep_us(int us) { std::this_thread::sleep_for(std::chrono::microseconds(us)); }
 
+[[maybe_unused]] void send_log(int32_t level, const std::string& text) {
+    std::vector<uint8_t> m(sizeof(bts_msg_log) + text.size());
+    bts_msg_log lg{level, uint32_t(text.size())};
+    std::memcpy(m.data(), &lg, sizeof lg);
+    std::memcpy(m.data() + sizeof lg, text.data(), text.size());
+    send_msg(BTS_MSG_LOG, m.data(), uint32_t(m.size()));
+}
+
 // The quirks of the LOAD move the ball's height, so a test can see that a run used them (TraceHash changes).
 double quirk_height(const bts_msg_load& load) {
     const uint32_t quirk_bits = BTS_LOAD_LEGACY_EDIT | BTS_LOAD_RESET_PRECISION | BTS_LOAD_ORIG_RANDOM |
@@ -312,23 +340,109 @@ double quirk_height(const bts_msg_load& load) {
 // completed the level and before that frame's record is published (the host's frame is about 23, the fake's 0).
 std::vector<uint8_t> g_level_pending;
 
-bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
-    bts_msg_done done{};
-    done.run_id = r.run_id;
-    done.finish_frame = -1;
-    done.sr_ms = -1;
-    uint64_t hash = 1469598103934665603ull;
-    double x = 0, y = height, z = 0, vx = 0, vz = 0, ivp = 0, next_psi = 1.0 / 66, game = 0, sr = 0;
+// The whole "world" of the fake: everything a frame reads from the frames before it. A savestate is a copy of it.
+struct Sim {
+    double x = 0, y = 2, z = 0, vx = 0, vz = 0, ivp = 0, next_psi = 1.0 / 66, game = 0, sr = 0;
     uint32_t psi = 0;
     int32_t sector = 1;
     bool finished = false;
+    uint64_t hash = 1469598103934665603ull;
+    int64_t frame = 0;          // the next frame to play (the trace records written)
+    int64_t finish_frame = -1;
+    double next_mark = -1;      // the game time of the next state (-1: none taken yet)
+};
+
+// Savestates (bts_savestate.h): the restore model of the core's tests. States are real copies of the Sim taken while
+// it plays, so a state that went stale after an edit of the input continues on the old input (as the engine's do).
+struct SavedState {
+    Sim sim;
+    uint64_t event_bytes = 0;
+    uint64_t bytes = 0;
+};
+struct Savestates {
+    bool capable = true;              // HELLO sets BTS_ENGINE_SAVESTATES
+    uint32_t interval_ms = 0;         // 0: keep none
+    uint64_t budget = 0;              // 0: no limit
+    uint32_t flags = 0;
+    uint64_t state_bytes = 100 << 10;  // --state-kb: the size every state reports
+    std::vector<std::pair<int64_t, SavedState>> states;  // ascending by frame
+    std::vector<int64_t> dropped;     // budget drops since the last SAVED
+    // Test knobs (applied to restores, counted from 1).
+    int refuse_from = 0, lose_from = 0, restores = 0;
+    int restore_delay_ms = 0;
+    int log_after_restore_kb = 0;     // this many KB of debug LOG lines in the same write as each RESTORED
+    bool refuse_forward = false;      // refuse a restore forward (a state past the engine's frame)
+    long long wrong_from = -2;        // a restored run's ball x off by 0.01 on frames >= this (-1: from the state on)
+    bool wrong_hash = false;          // a restored run's TraceHash starts off by one
+    bool wrong_event = false;         // a restored run adds a warning event at its first frame
+    // The engine's lock (bts_restore_outcome): after a refused restore every RUN is refused until one succeeds; after
+    // a lost one every RUN and RESTORE is.
+    bool locked = false, lost = false;
+    bool restored = false;            // the next RUN continues from a restored state
+} g_ss;
+
+uint64_t held_bytes() {
+    uint64_t total = 0;
+    for (auto& s : g_ss.states) total += s.second.bytes;
+    return total;
+}
+
+// Over the budget: drop the state whose removal leaves the smallest gap between its neighbours (ties: the older one;
+// never the oldest or the newest), as docs/savestates.md 7 says.
+void thin() {
+    while (g_ss.budget && held_bytes() > g_ss.budget && g_ss.states.size() > 2) {
+        size_t best = 1;
+        int64_t best_gap = INT64_MAX;
+        for (size_t k = 1; k + 1 < g_ss.states.size(); ++k) {
+            int64_t gap = g_ss.states[k + 1].first - g_ss.states[k - 1].first;
+            if (gap < best_gap) best_gap = gap, best = k;
+        }
+        g_ss.dropped.push_back(g_ss.states[best].first);
+        g_ss.states.erase(g_ss.states.begin() + long(best));
+    }
+}
+
+void capture(const Sim& sim) {
+    SavedState st;
+    st.sim = sim;
+    st.event_bytes = at(hdr()->event_bytes).load();
+    st.bytes = g_ss.state_bytes;
+    auto it = std::find_if(g_ss.states.begin(), g_ss.states.end(), [&](auto& s) { return s.first >= sim.frame; });
+    if (it != g_ss.states.end() && it->first == sim.frame) it->second = st;  // a capture at a held frame replaces it
+    else g_ss.states.insert(it, {sim.frame, st});
+    thin();
+    std::vector<uint8_t> m(sizeof(bts_msg_saved) + g_ss.dropped.size() * 8);
+    bts_msg_saved s{};
+    s.frame = sim.frame;
+    s.bytes = st.bytes;
+    s.total_bytes = held_bytes();
+    s.count = uint32_t(g_ss.states.size());
+    s.capture_us = 10;
+    s.dropped_count = uint32_t(g_ss.dropped.size());
+    std::memcpy(m.data(), &s, sizeof s);
+    if (!g_ss.dropped.empty()) std::memcpy(m.data() + sizeof s, g_ss.dropped.data(), g_ss.dropped.size() * 8);
+    g_ss.dropped.clear();
+    send_msg(BTS_MSG_SAVED, m.data(), uint32_t(m.size()));
+}
+
+// Plays from sim.frame. fresh: the run starts the level (frame 0's LEVEL_START and SR_START events). restored: the
+// run continues from a restored state (the wrong-after-restore knobs apply).
+bts_msg_done run_sim(const bts_msg_run& r, int32_t level, Sim& sim, bool fresh, bool restored) {
+    bts_msg_done done{};
+    done.run_id = r.run_id;
+    done.frames_played = sim.frame;
     bool wait = r.run_flags & BTS_RUN_WAIT_FOR_INPUT;
+    const long long wrong_from = restored && g_ss.wrong_from >= -1 ? std::max<long long>(g_ss.wrong_from, sim.frame) : -1;
+    if (restored && g_ss.wrong_hash) sim.hash ^= 1;
+    if (restored && g_ss.wrong_event) write_event(BTS_EV_WARNING, sim.frame, 77);
     // --frame-sleep-us paces against a deadline rather than sleeping once per frame, which Windows rounds up to its
     // timer tick (about 15.6 ms).
     auto next_frame = std::chrono::steady_clock::now();
-    write_event(BTS_EV_LEVEL_START, 0, level);
-    write_event(BTS_EV_SR_START, 0, 0);
-    for (uint64_t i = 0;; ++i) {
+    if (fresh) {
+        write_event(BTS_EV_LEVEL_START, 0, level);
+        write_event(BTS_EV_SR_START, 0, 0);
+    }
+    for (uint64_t i = uint64_t(sim.frame);; ++i) {
         for (;;) {
             if (at(hdr()->cancel_run_id).load() == uint64_t{r.run_id} + 1) {   // run id + 1 (protocol 3)
                 done.end_reason = BTS_END_CANCELLED;
@@ -363,91 +477,106 @@ bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
             std::snprintf(done.error, sizeof done.error, "trace area full");
             goto out;
         }
-        bts_input_frame f = read_input(i);
-        game += f.delta_ms;
-        ivp += f.delta_ms * 0.002;
-        uint16_t psis = 0;
-        while (ivp >= next_psi) {
-            double dt = 1.0 / 66;
-            double ax = ((f.keys & BTS_KEY_RIGHT) ? 30 : 0) - ((f.keys & BTS_KEY_LEFT) ? 30 : 0);
-            double az = ((f.keys & BTS_KEY_UP) ? 30 : 0) - ((f.keys & BTS_KEY_DOWN) ? 30 : 0);
-            vx = (vx + ax * dt) * 0.99;
-            vz = (vz + az * dt) * 0.99;
-            x += vx * dt;
-            z += vz * dt;
-            ++psi, ++psis;
-            next_psi += 1.0 / 66;
-        }
-        if (opt.jitter_from >= 0 && int64_t(i) >= opt.jitter_from) x += 1e-6 * double(pid());
-        if (!finished) sr += f.delta_ms;
-        int32_t s = std::clamp(1 + int32_t(std::floor(z / 50)), 1, 3);
-        if (s != sector) {
-            sector = s;
-            write_event(BTS_EV_SECTOR, int64_t(i), s);
-        }
-        bool finishing = !finished && z >= opt.finish_z;
-        if (finishing) {
-            finished = true;
-            done.finish_frame = int64_t(i) + 1;
-            write_event(BTS_EV_LEVEL_FINISH, int64_t(i), 0);
-        }
+        {
+            bts_input_frame f = read_input(i);
+            sim.game += f.delta_ms;
+            sim.ivp += f.delta_ms * 0.002;
+            uint16_t psis = 0;
+            while (sim.ivp >= sim.next_psi) {
+                double dt = 1.0 / 66;
+                double ax = ((f.keys & BTS_KEY_RIGHT) ? 30 : 0) - ((f.keys & BTS_KEY_LEFT) ? 30 : 0);
+                double az = ((f.keys & BTS_KEY_UP) ? 30 : 0) - ((f.keys & BTS_KEY_DOWN) ? 30 : 0);
+                sim.vx = (sim.vx + ax * dt) * 0.99;
+                sim.vz = (sim.vz + az * dt) * 0.99;
+                sim.x += sim.vx * dt;
+                sim.z += sim.vz * dt;
+                ++sim.psi, ++psis;
+                sim.next_psi += 1.0 / 66;
+            }
+            if (opt.jitter_from >= 0 && int64_t(i) >= opt.jitter_from) sim.x += 1e-6 * double(pid());
+            if (!sim.finished) sim.sr += f.delta_ms;
+            int32_t s = std::clamp(1 + int32_t(std::floor(sim.z / 50)), 1, 3);
+            if (s != sim.sector) {
+                sim.sector = s;
+                write_event(BTS_EV_SECTOR, int64_t(i), s);
+            }
+            bool finishing = !sim.finished && sim.z >= opt.finish_z;
+            if (finishing) {
+                sim.finished = true;
+                sim.finish_frame = int64_t(i) + 1;
+                write_event(BTS_EV_LEVEL_FINISH, int64_t(i), 0);
+            }
 
-        bts_trace_record rec{};
-        rec.frame = int64_t(i);
-        rec.delta_ms = f.delta_ms;
-        rec.keys = f.keys;
-        rec.game_time_ms = game;
-        rec.sr_ms = sr;
-        rec.ivp_time = i == 0 ? ivp + opt.ivp0 : ivp;
-        rec.psi_count = psi;
-        rec.psis_this_frame = psis;
-        rec.flags = BTS_TF_BALL | BTS_TF_IVP | BTS_TF_INGAME | BTS_TF_CAMERA | (finished ? BTS_TF_FINISHED : BTS_TF_SR_RUNNING);
-        rec.ball_type = BTS_BALL_WOOD;
-        rec.contact_count = rec.contact_total = 1;
-        rec.sector = sector;
-        rec.points = 1000 - int32_t(psi / 33);
-        rec.lives = 3;
-        rec.life_bonus = 200;
-        rec.followers = uint8_t(i % 7);  // small score balls in flight: any count, so the HS parts can be told apart
-        rec.ball_name = 6;
-        rec.ball_matrix[0] = rec.ball_matrix[4] = rec.ball_matrix[8] = 1;
-        rec.ball_matrix[9] = float(x), rec.ball_matrix[10] = float(y), rec.ball_matrix[11] = float(z);
-        if (int64_t(i) == opt.nudge_at) rec.ball_matrix[9] = std::nextafter(rec.ball_matrix[9], 1e30f);
-        if (int64_t(i) == opt.point_late_at) ++rec.points;
-        rec.ivp_pos[0] = x, rec.ivp_pos[1] = y, rec.ivp_pos[2] = z;
-        rec.ivp_quat[3] = 1;
-        rec.velocity[0] = float(vx), rec.velocity[2] = float(vz);
-        rec.camera_pos[0] = float(x), rec.camera_pos[1] = float(y + 30), rec.camera_pos[2] = float(z - 40);
-        rec.camera_dir[1] = -0.6f, rec.camera_dir[2] = 0.8f;
-        rec.contacts[0].other = 0;
-        rec.contacts[0].kind = BTS_CONTACT_FLOOR;
-        rec.contacts[0].normal[1] = -1;
-        rec.contacts[0].point[0] = float(x), rec.contacts[0].point[2] = float(z);
-        rec.contacts[0].pressure = 38;
-        if (!g_level_pending.empty()) {
-            send_msg(BTS_MSG_LEVEL, g_level_pending.data(), uint32_t(g_level_pending.size()));
-            g_level_pending.clear();
-        }
-        std::memcpy(g_shm + hdr()->trace_offset + i * sizeof rec, &rec, sizeof rec);
-        at(hdr()->trace_count).store(i + 1, std::memory_order_release);
-        view_frame(int64_t(i));
-        int64_t fi = int64_t(i);
-        hash = fnv(fnv(hash, &fi, 8), rec.ball_matrix, sizeof rec.ball_matrix);
-        done.frames_played = int64_t(i) + 1;
-        if (int64_t(i) == opt.gameover_at && !finished) {
-            write_event(BTS_EV_GAME_OVER, int64_t(i), 0);
-            if (r.run_flags & BTS_RUN_STOP_AT_GAMEOVER) {
-                done.end_reason = BTS_END_GAMEOVER;
+            const double x = sim.x, y = sim.y, z = sim.z;
+            bts_trace_record rec{};
+            rec.frame = int64_t(i);
+            rec.delta_ms = f.delta_ms;
+            rec.keys = f.keys;
+            rec.game_time_ms = sim.game;
+            rec.sr_ms = sim.sr;
+            rec.ivp_time = i == 0 ? sim.ivp + opt.ivp0 : sim.ivp;
+            rec.psi_count = sim.psi;
+            rec.psis_this_frame = psis;
+            rec.flags = BTS_TF_BALL | BTS_TF_IVP | BTS_TF_INGAME | BTS_TF_CAMERA |
+                        (sim.finished ? BTS_TF_FINISHED : BTS_TF_SR_RUNNING);
+            rec.ball_type = BTS_BALL_WOOD;
+            rec.contact_count = rec.contact_total = 1;
+            rec.sector = sim.sector;
+            rec.points = 1000 - int32_t(sim.psi / 33);
+            rec.lives = 3;
+            rec.life_bonus = 200;
+            rec.followers = uint8_t(i % 7);  // small score balls in flight: any count, so the HS parts can be told apart
+            rec.ball_name = 6;
+            rec.ball_matrix[0] = rec.ball_matrix[4] = rec.ball_matrix[8] = 1;
+            rec.ball_matrix[9] = float(x), rec.ball_matrix[10] = float(y), rec.ball_matrix[11] = float(z);
+            if (int64_t(i) == opt.nudge_at) rec.ball_matrix[9] = std::nextafter(rec.ball_matrix[9], 1e30f);
+            if (wrong_from >= 0 && int64_t(i) >= wrong_from) rec.ball_matrix[9] = float(x + 0.01);
+            if (int64_t(i) == opt.point_late_at) ++rec.points;
+            rec.ivp_pos[0] = x, rec.ivp_pos[1] = y, rec.ivp_pos[2] = z;
+            rec.ivp_quat[3] = 1;
+            rec.velocity[0] = float(sim.vx), rec.velocity[2] = float(sim.vz);
+            rec.camera_pos[0] = float(x), rec.camera_pos[1] = float(y + 30), rec.camera_pos[2] = float(z - 40);
+            rec.camera_dir[1] = -0.6f, rec.camera_dir[2] = 0.8f;
+            rec.contacts[0].other = 0;
+            rec.contacts[0].kind = BTS_CONTACT_FLOOR;
+            rec.contacts[0].normal[1] = -1;
+            rec.contacts[0].point[0] = float(x), rec.contacts[0].point[2] = float(z);
+            rec.contacts[0].pressure = 38;
+            if (!g_level_pending.empty()) {
+                send_msg(BTS_MSG_LEVEL, g_level_pending.data(), uint32_t(g_level_pending.size()));
+                g_level_pending.clear();
+            }
+            std::memcpy(g_shm + hdr()->trace_offset + i * sizeof rec, &rec, sizeof rec);
+            at(hdr()->trace_count).store(i + 1, std::memory_order_release);
+            view_frame(int64_t(i));
+            int64_t fi = int64_t(i);
+            sim.hash = fnv(fnv(sim.hash, &fi, 8), rec.ball_matrix, sizeof rec.ball_matrix);
+            sim.frame = int64_t(i) + 1;
+            done.frames_played = sim.frame;
+            // A state at the first frame boundary at which the summed deltas reach the next multiple of the interval:
+            // after frame i's record and events, before input frame i + 1 is read.
+            if (g_ss.interval_ms) {
+                if (sim.next_mark < 0) sim.next_mark = g_ss.interval_ms;
+                if (sim.game >= sim.next_mark) {
+                    while (sim.game >= sim.next_mark) sim.next_mark += g_ss.interval_ms;
+                    capture(sim);
+                }
+            }
+            if (int64_t(i) == opt.gameover_at && !sim.finished) {
+                write_event(BTS_EV_GAME_OVER, int64_t(i), 0);
+                if (r.run_flags & BTS_RUN_STOP_AT_GAMEOVER) {
+                    done.end_reason = BTS_END_GAMEOVER;
+                    goto out;
+                }
+            }
+            if (finishing && (r.run_flags & BTS_RUN_STOP_AT_FINISH)) {
+                for (int k = 1; k <= opt.tail_frames; ++k) {
+                    if (opt.tail_event && k == opt.tail_frames) write_event(BTS_EV_BALLNAV, int64_t(i) + k, 0);
+                    view_frame(int64_t(i) + k);
+                }
+                done.end_reason = BTS_END_FINISH;
                 goto out;
             }
-        }
-        if (finishing && (r.run_flags & BTS_RUN_STOP_AT_FINISH)) {
-            for (int k = 1; k <= opt.tail_frames; ++k) {
-                if (opt.tail_event && k == opt.tail_frames) write_event(BTS_EV_BALLNAV, int64_t(i) + k, 0);
-                view_frame(int64_t(i) + k);
-            }
-            done.end_reason = BTS_END_FINISH;
-            goto out;
         }
         if (opt.frame_sleep_us) {
             next_frame += std::chrono::microseconds(opt.frame_sleep_us);
@@ -455,9 +584,17 @@ bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
         }
     }
 out:
-    done.trace_hash = hash;
-    done.sr_ms = sr;
+    done.trace_hash = sim.hash;
+    done.sr_ms = sim.sr;
+    done.finish_frame = sim.finish_frame;
     return done;
+}
+
+// One run from frame 0 on a fresh world (the fake player's runs, and the fake engine's first run).
+bts_msg_done run(const bts_msg_run& r, int32_t level, double height) {
+    Sim sim;
+    sim.y = height;
+    return run_sim(r, level, sim, true, false);
 }
 
 #ifdef BTS_FAKE_PLAYER
@@ -703,10 +840,101 @@ int player_main() {
 #ifdef BTS_FAKE_PLAYER
 int main() { return player_main(); }
 #else
+namespace {
+
+void send_restored(uint32_t outcome, int64_t frame, uint64_t event_bytes, const std::string& reason) {
+    bts_msg_restored m{};
+    m.outcome = outcome;
+    m.restore_us = 1500;
+    m.frame = frame;
+    m.event_bytes = event_bytes;
+    m.states_held = uint32_t(g_ss.states.size());
+    std::snprintf(m.reason, sizeof m.reason, "%s", reason.c_str());
+    send_log(0, "fake engine: restored outcome " + std::to_string(outcome) + " frame " + std::to_string(frame) +
+                    " held " + std::to_string(g_ss.states.size()) + (reason.empty() ? "" : ": " + reason));
+    if (!g_ss.log_after_restore_kb) return send_msg(BTS_MSG_RESTORED, &m, sizeof m);
+    // Short LOG lines in the same write as the answer keep the core's reader busy after it handed the answer on.
+    const std::string text = "fake engine: a log line after the restore's answer";
+    const bts_msg_header rh{BTS_MSG_RESTORED, uint32_t(sizeof m)};
+    const bts_msg_header lh{BTS_MSG_LOG, uint32_t(sizeof(bts_msg_log) + text.size())};
+    const bts_msg_log lg{0, uint32_t(text.size())};
+    std::vector<uint8_t> buf;
+    auto put = [&](const void* d, size_t n) { buf.insert(buf.end(), (const uint8_t*)d, (const uint8_t*)d + n); };
+    put(&rh, sizeof rh), put(&m, sizeof m);
+    while (buf.size() < size_t(g_ss.log_after_restore_kb) << 10)
+        put(&lh, sizeof lh), put(&lg, sizeof lg), put(text.data(), text.size());
+    if (!write_all(buf.data(), buf.size())) std::exit(0);
+}
+
+void on_config(const std::vector<uint8_t>& p) {
+    bts_msg_savestate_config c{};
+    if (p.size() < sizeof c) return send_log(2, "fake engine: short savestate CONFIG ignored");
+    std::memcpy(&c, p.data(), sizeof c);
+    send_log(0, "fake engine: savestate CONFIG interval " + std::to_string(c.interval_ms) + " budget " +
+                    std::to_string(c.budget_bytes) + " flags " + std::to_string(c.flags));
+    if (!g_ss.capable) return send_log(2, "fake engine: this engine keeps no savestates; CONFIG ignored");
+    if (c.version != BTS_SAVESTATE_VERSION || c.reserved || (c.flags & ~BTS_SS_KNOWN_FLAGS))
+        return send_log(2, "fake engine: savestate CONFIG with another version or unknown fields ignored");
+    g_ss.interval_ms = c.interval_ms;
+    g_ss.budget = c.budget_bytes;
+    g_ss.flags = c.flags;
+    if (!c.interval_ms) g_ss.states.clear();  // a new budget thins at the next capture, which reports its drops
+}
+
+void on_restore(const std::vector<uint8_t>& p, bool last_run_error, Sim& sim, int64_t& consumed) {
+    bts_msg_restore m{};
+    if (p.size() < sizeof m) return send_restored(BTS_RESTORE_REFUSED, -1, 0, "short RESTORE");
+    std::memcpy(&m, p.data(), sizeof m);
+    send_log(0, "fake engine: RESTORE frame_max " + std::to_string(m.frame_max) + " drop_after " +
+                    std::to_string(m.drop_after));
+    if (!g_ss.capable) return send_restored(BTS_RESTORE_REFUSED, -1, 0, "this engine keeps no savestates");
+    if (m.drop_after >= 0)
+        std::erase_if(g_ss.states, [&](auto& s) { return s.first > m.drop_after; });
+    if (g_ss.lost) return send_restored(BTS_RESTORE_REFUSED, -1, 0, "the engine lost its world in an earlier restore");
+    ++g_ss.restores;
+    if (g_ss.restore_delay_ms) std::this_thread::sleep_for(std::chrono::milliseconds(g_ss.restore_delay_ms));
+    auto refuse = [&](const std::string& why) {
+        g_ss.locked = true;
+        send_restored(BTS_RESTORE_REFUSED, -1, 0, why);
+    };
+    if (last_run_error) return refuse("the last run ended with an error");
+    if (g_ss.refuse_from && g_ss.restores >= g_ss.refuse_from) return refuse("asked to refuse the restore");
+    const SavedState* st = nullptr;
+    for (auto& s : g_ss.states)
+        if (s.first <= m.frame_max) st = &s.second;
+    if (!st) return refuse("no state at or before frame " + std::to_string(m.frame_max));
+    if (g_ss.refuse_forward && st->sim.frame > consumed) return refuse("asked to refuse a restore forward");
+    if (g_ss.lose_from && g_ss.restores >= g_ss.lose_from) {
+        g_ss.lost = true;
+        g_ss.states.clear();
+        return send_restored(BTS_RESTORE_LOST, -1, 0, "asked to lose the restore");
+    }
+    const int64_t s = st->sim.frame;
+    at(hdr()->trace_count).store(uint64_t(s), std::memory_order_release);
+    at(hdr()->event_bytes).store(st->event_bytes, std::memory_order_release);
+    at(hdr()->frames_consumed).store(uint64_t(s), std::memory_order_release);
+    if (g_view) at(g_view->engine_frame).store(s - 1, std::memory_order_release);
+    sim = st->sim;
+    consumed = s;
+    g_ss.locked = false;
+    g_ss.restored = true;
+    send_restored(BTS_RESTORE_OK, s, st->event_bytes, "");
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
+    // BTS_FAKE_ENGINE_ARGS: more test knobs, blank-separated, after the command line's (for a child process whose
+    // engine arguments a test cannot give, such as the CLI's sessions).
+    std::vector<std::string> args(argv, argv + argc);
+    if (const char* e = std::getenv("BTS_FAKE_ENGINE_ARGS")) {
+        std::istringstream words(e);
+        for (std::string w; words >> w;) args.push_back(w);
+    }
+    argc = static_cast<int>(args.size());
     for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
-        const char* v = i + 1 < argc ? argv[i + 1] : "";
+        std::string a = args[size_t(i)];
+        const char* v = i + 1 < argc ? args[size_t(i) + 1].c_str() : "";
         if (a == "--pipe") opt.pipe = v, ++i;
         else if (a == "--shm") opt.shm = v, ++i;
         else if (a == "--studio-host") continue;
@@ -725,6 +953,17 @@ int main(int argc, char** argv) {
         else if (a == "--tail-frames") opt.tail_frames = std::atoi(v), ++i;
         else if (a == "--view-shm") opt.view_shm = v, ++i;
         else if (a == "--render") ++i;
+        else if (a == "--no-savestates") g_ss.capable = false;
+        else if (a == "--state-kb") g_ss.state_bytes = uint64_t(std::atoll(v)) << 10, ++i;
+        else if (a == "--refuse-restore") g_ss.refuse_from = std::atoi(v), ++i;
+        else if (a == "--lose-restore") g_ss.lose_from = std::atoi(v), ++i;
+        else if (a == "--restore-delay-ms") g_ss.restore_delay_ms = std::atoi(v), ++i;
+        else if (a == "--refuse-forward") g_ss.refuse_forward = true;
+        else if (a == "--log-after-restore-kb") g_ss.log_after_restore_kb = std::atoi(v), ++i;
+        else if (a == "--wrong-after-restore") g_ss.wrong_from = std::atoll(v), ++i;
+        else if (a == "--wrong-hash-after-restore") g_ss.wrong_hash = true;
+        else if (a == "--wrong-event-after-restore") g_ss.wrong_event = true;
+        else if (a == "--die-idle-ms") opt.die_idle_ms = std::atoi(v), ++i;
         else die(("unknown argument " + a).c_str());
     }
     if (opt.pipe.empty() || opt.shm.empty()) die("--pipe and --shm are required");
@@ -733,6 +972,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "fake engine: exiting early as asked\n");
         return opt.exit_early;
     }
+    if (opt.phys2002) g_ss.capable = false;  // the 2002 physics keeps no savestates
     connect_pipe();
     if (opt.no_hello)
         for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -749,6 +989,7 @@ int main(int argc, char** argv) {
     bts_msg_hello hello{};
     hello.proto_version = BTS_PROTO_VERSION;
     hello.engine_flags = opt.phys2002 ? BTS_ENGINE_PHYS2002 : BTS_ENGINE_X87_SOFT;
+    if (g_ss.capable) hello.engine_flags |= BTS_ENGINE_SAVESTATES;
     if (opt.phys2002)  // the 2002 physics_RT.dll (core/src/engine.hpp kPhys2002Sha256)
         std::snprintf(hello.physics_sha256, sizeof hello.physics_sha256, "%s",
                       "e72e4afcfa5c33a7d3d27776137f8c997b3c52d89d8a8a4745f1ca21e45893ec");
@@ -757,15 +998,30 @@ int main(int argc, char** argv) {
     send_msg(BTS_MSG_HELLO, &hello, sizeof hello);
 
     int32_t level = 0;
-    double height = 2;
+    Sim sim;
+    bool ran = false;
+    int32_t last_end = -1;
+    int64_t consumed = 0;
     uint32_t type;
     std::vector<uint8_t> p;
-    while (recv_msg(&type, p)) {
+    for (;;) {
+        // Between runs: a fake engine told to die while idle exits when nothing comes for that long after a run.
+        if (ran && opt.die_idle_ms > 0) {
+            auto idle_since = std::chrono::steady_clock::now();
+            while (!readable()) {
+                if (std::chrono::steady_clock::now() - idle_since > std::chrono::milliseconds(opt.die_idle_ms))
+                    std::_Exit(5);
+                sleep_us(1000);
+            }
+        }
+        if (!recv_msg(&type, p)) break;
+        if (type >= BTS_MSG_SAVESTATE_FIRST && type <= BTS_MSG_SAVESTATE_LAST)
+            send_log(0, "fake engine: savestate message " + std::to_string(type));
         if (type == BTS_MSG_LOAD && p.size() >= sizeof(bts_msg_load)) {
             bts_msg_load load;
             std::memcpy(&load, p.data(), sizeof load);
             level = load.level;
-            height = quirk_height(load);
+            sim.y = quirk_height(load);
             if (opt.boot_ms) std::this_thread::sleep_for(std::chrono::milliseconds(opt.boot_ms));
             bts_msg_loaded loaded{};
             loaded.ok = !opt.fail_load;
@@ -782,10 +1038,36 @@ int main(int argc, char** argv) {
         } else if (type == BTS_MSG_RUN && p.size() >= sizeof(bts_msg_run)) {
             bts_msg_run r;
             std::memcpy(&r, p.data(), sizeof r);
-            bts_msg_done d = run(r, level, height);
+            bts_msg_done d{};
+            // As the host: a RUN after a run that ended the level (or failed) is refused unless a restore came between;
+            // after a refused or lost restore every RUN is.
+            const bool ended = last_end == BTS_END_FINISH || last_end == BTS_END_GAMEOVER || last_end == BTS_END_ERROR;
+            if (g_ss.lost || g_ss.locked || (ran && ended && !g_ss.restored)) {
+                d.run_id = r.run_id;
+                d.end_reason = BTS_END_ERROR;
+                d.frames_played = consumed;
+                d.finish_frame = -1;
+                d.sr_ms = -1;
+                std::snprintf(d.error, sizeof d.error, "%s",
+                              g_ss.lost || g_ss.locked ? "the engine refuses runs until a restore succeeds"
+                                                       : "the level has ended");
+            } else {
+                const bool restored = g_ss.restored;
+                d = run_sim(r, level, sim, !ran, restored);
+                g_ss.restored = false;
+                ran = true;
+                consumed = sim.frame;
+            }
+            last_end = d.end_reason;
             send_msg(BTS_MSG_DONE, &d, sizeof d);
+        } else if (type == BTS_MSG_SAVESTATE_CONFIG) {
+            on_config(p);
+        } else if (type == BTS_MSG_RESTORE) {
+            on_restore(p, last_end == BTS_END_ERROR, sim, consumed);
         } else if (type == BTS_MSG_BYE) {
             break;
+        } else if (type >= BTS_MSG_SAVESTATE_FIRST && type <= BTS_MSG_SAVESTATE_LAST) {
+            send_log(2, "fake engine: unknown savestate message " + std::to_string(type));
         }
     }
     return 0;

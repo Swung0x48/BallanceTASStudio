@@ -106,8 +106,11 @@ This is the host's own command line (`engine/host/studio_host.h`).
   while input is outstanding, a cancel is pending or a batch run (no `BTS_RUN_WAIT_FOR_INPUT`) has not sent DONE, the
   core kills the process by its own handle or PID, keeps the partial trace and reports the stall. The stall clock starts again whenever the engine owes nothing, so a live run may
   wait for input for any time. Nothing is ever killed by name.
-- An engine runs one level and is then sent BYE. If it does not exit within 3 s it is killed by its handle or PID. An
-  engine retired before it has loaded (still starting, connecting or loading) is killed at once.
+- An engine runs one level. An engine that keeps savestates (HELLO sets `BTS_ENGINE_SAVESTATES`,
+  proto/bts_savestate.h) and was configured with an interval serves several runs: after each DONE it waits for a
+  CONFIG, a RESTORE or the next RUN. Every other engine is sent BYE after its run, as before. Either way, a retired
+  engine that does not exit within 3 s is killed by its handle or PID, and an engine retired before it has loaded
+  (still starting, connecting or loading) is killed at once.
 - Every run given to an engine ends with one DONE, made by the core with `BTS_END_ERROR` when the engine failed first.
 
 ### Edits ahead of the playhead
@@ -127,6 +130,28 @@ and the generations are made even again (all sequentially consistent). When the 
 the new version and `BTS_NOTICE_EDIT_AHEAD` is posted. Otherwise the run is cancelled and restarted. The fake engine
 reads in the host's order.
 
+### Savestates in the engine client
+
+`Engine` speaks proto/bts_savestate.h with an engine that advertises it, and sends nothing of it to any other.
+
+- `configure(interval_ms, budget_bytes)` is sent as CONFIG by the worker once the engine has loaded and is between runs
+  (before its first RUN, or after a DONE). With interval 0 the engine keeps nothing and the core forgets its states.
+  The core always sets `BTS_SS_VERIFY`: the engine checks every restore.
+- SAVED (also during a run) keeps the list of states the engine holds: the frame and its size, minus the budget drops
+  it lists. `state_frames()` and `state_bytes()` read it.
+- `restore(frame_max, drop_after)` is asynchronous: it only queues the RESTORE, and returns false when the engine is not
+  between runs (its last DONE not yet taken, a restore outstanding, failed, lost, or never configured). The worker sends
+  it and waits for RESTORED with the run's stall limit; no answer in time kills the process. The worker waits for the
+  answer to the RESTORE it sent; a restore asked again right after that answer was taken ends the wait, and the
+  worker sends it next. The answer arrives through `take()` as `EngineOutput::restored`: ok, refused, lost, or failed
+  (no answer, the engine ended, or an answer that does not fit the question). After ok the trace and event counters
+  start again at the state, and the next `start_run` writes the whole input and plays from there. The states after
+  `drop_after` are dropped from the core's list when the RESTORE is queued, as the engine drops them whatever the
+  outcome.
+- `mark_stale(k)` / `drop_after_for()` keep rule 1 of docs/savestates.md 7: the lowest first changed frame of every edit
+  since the engine's last RESTORE; the next RESTORE carries it as `drop_after`. `write_ahead` does not mark: the Game
+  View also uses it to release unchanged frames.
+
 ## Scheduler (design 8.3)
 
 - A session follows a record once `bts_session_simulate` has been called for it. `bts_session_cancel` stops the run and
@@ -138,10 +163,12 @@ reads in the host's order.
 - **An edit at frame k**:
   - if a run is going and the edit is ahead of its playhead, the edit goes into the shared block. `valid_frames` still
     drops to k (`BTS_NOTICE_INVALIDATED`), and the run takes its frames from k on instead of checking them;
-  - otherwise the run's engine is retired, `valid_frames` drops to k (`BTS_NOTICE_INVALIDATED`), and a new run is due
-    after the debounce (default 30 ms). Edits arriving faster than the debounce restart the run only once;
+  - otherwise the run's engine is retired (with savestates it stays the record's home, below), `valid_frames` drops
+    to k (`BTS_NOTICE_INVALIDATED`), and a new run is due after the debounce (default 30 ms). Edits arriving faster
+    than the debounce restart the run only once;
   - an edit past the end of a run that stopped at LevelFinish or GameOver changes nothing and starts nothing.
-- **Runs** replay from frame 0 (phase 1). Every frame below the run's start-time `valid_frames` (or below an edit made
+- **Runs** replay from frame 0, or with savestates continue from the newest savestate at or before the edit
+  (below). Every frame below the run's start-time `valid_frames` (or below an edit made
   ahead of it since) is compared with the cache field by field: fields whose validity flag is clear and contact slots
   past `contact_count` are skipped. A difference raises `BTS_NOTICE_DETERMINISM` with the frame and the first differing
   field (once per run). It is counted in `determinism_errors` / `first_mismatch`, and the trace takes the new run's
@@ -159,6 +186,57 @@ reads in the host's order.
 - **End of a run**: INPUT, FINISH, GAMEOVER or END_FRAME for the current version gives `COMPLETE`, and stale frames
   past the end are dropped. An ERROR gives `FAILED`; the partial trace is kept and the run is not retried
   automatically. A CANCELLED run that had played every frame (a released live run) counts as `COMPLETE`.
+- **Savestates** (docs/savestates.md 7, 10; off by default, settings below). A session with savestates on configures
+  every engine it starts for a record (`savestate_interval_ms`, else the setting `savestates`), with a budget of
+  `min(256 MB, session budget / (pool + 1 + homes))` per engine. The 2002-physics backend and an engine without the
+  capability get no savestate message. With savestates off the core sends no savestate message at all.
+- **Home engines.** The engine that played a record stays its home after FINISH, GAMEOVER, the end of the input or a
+  cancel (a user's cancel and a live run released after catching up included); it is retired after an error, a lost
+  restore, a change of the record's load key, the record's removal, a savestate fault, or when more than
+  `savestate_homes` (default 2) idle homes are kept (the least recently used goes). An idle home is drained at every
+  poll; one that died is dropped there without a notice.
+- **An edit behind the playhead** of a record whose engine keeps states cancels the run and waits for its DONE without
+  merging anything of it (no RUN_FINISHED); the engine stays home. After the debounce the run restarts with a RESTORE:
+  frame_max = the trace's `valid_frames` v, drop_after = the engine's `stale_from` (every edit since its last restore,
+  edits written ahead of a playhead included). It is sent only when the record still fits the engine's input and a
+  state at or before both exists. On OK at s the session posts `BTS_NOTICE_RESTORED` (first = s, code = µs) and starts
+  the run with `BTS_NOTICE_RUN_STARTED` first = s; frames [s, v) are checked. A refused, lost or unanswered restore
+  posts `BTS_NOTICE_RESTORE_REFUSED` (first = v, code = `bts_restore_failure`, text = the reason), retires the engine
+  and replays from frame 0 at once; a home that died, a record that grew past the engine's input, or no state before
+  v replay from frame 0 without a notice. An edit while a RESTORE is outstanding discards its answer the same way.
+- **Checks of a run that continued from a savestate.** (1) Frames [s, v) field by field as for every run, and their
+  events in order against the cached events of those frames (only for such runs; a run from frame 0 skips them as
+  before). (2) The engine's verify: a LOST answer. (3) The DONE's TraceHash against the core's FNV over the trace's
+  frames [0, frames played). (4) The re-check from frame 0: once the pool is idle, a COMPLETE version that a restored
+  run made is played again from frame 0 on a fresh engine that never gets a CONFIG, one at a time, and compared on every
+  frame, every event, the frame count, the end reason (not for a trace a released live run completed), the LevelFinish
+  frame, the SR and the TraceHash. It gives its engine to any run that needs one and starts again later; an edit of the
+  record cancels it. `bts_session_verify` asks for it as soon as the pool has room, whatever made the trace. A
+  difference found by any check posts `BTS_NOTICE_DETERMINISM` with code 1, turns savestates off for that record for
+  the rest of the session (`bts_savestate_info.enabled` 0), makes the trace stale from the frame found (from s for
+  checks 1 and 3) and replays the record from frame 0, whose run checks the frames before. A re-check that cannot run
+  (its engine fails) posts a warning log line and is not tried again for that version.
+- **Busy.** `bts_session_busy` counts runs and restores, not the automatic re-check, so a wait loop does not wait for
+  background work. The pool counts runs, restores under way and the re-check; idle homes hold memory only.
+- **What is held.** `bts_session_savestates` reports per record whether savestates are in use, the states its engine
+  holds (count, bytes, first and last frame), the restores and refusals of this session, the last restore's frame and
+  time, the last refusal's reason and the check from frame 0. `bts_session_savestate_frames(session, record, frames,
+  capacity, count)` lists the frames of the record's savestates that an edit could continue from now, ascending: the
+  states the engine holding the record's states has (the running engine, or the idle home engine between runs),
+  without those after its stale mark, the first frame edited since that engine last went back to a state. Those would
+  be dropped by the next restore's `drop_after` anyway (docs/savestates.md 7, rules 1 and 2), so the list is exactly
+  what the next restore chooses from. It is empty when the session keeps no savestates, the backend or the engine keeps
+  none, no engine holds the record's states (never simulated, the home retired, its input too small for the record
+  now) or a fault turned the record's savestates off. `*count` is always the number of such states; the first
+  `min(*count, capacity)` are written, so a call with `capacity` 0 and `frames` NULL gives the size, and a count above
+  the capacity says how large a buffer to pass. `BTS_E_ARG` for a NULL `count`, a negative `capacity`, or a NULL
+  `frames` with a capacity above 0. After an edit behind the playhead the list holds no frame past the edit until the
+  continued run takes states there again; after an edit ahead of the playhead it leaves out the states past that edit,
+  which the engine still holds, until its next restore. `bts_savestate_info.states` counts what the engine holds, so it
+  can be larger than this list.
+- **Tests.** `tests/test_savestate.cpp` runs the session's savestates against the fake engine's restore model
+  (docs/savestates.md 9, "Who follows"): every path above, each fault case ending with a trace equal to the replay from
+  frame 0 and savestates off for the record.
 
 ## Trace store (design 9)
 
@@ -294,7 +372,11 @@ never flipped).
   or `$XDG_CONFIG_HOME` (or `~/.config`)`/BallanceTASStudio`, or the directory given to `bts_init`. It is a flat JSON
   object of strings. Keys: `game_root.<backend>`, `engine.<backend>`, `pool_size`, `scratch_dir`,
   `language`, `engine.render` and `view.size` (the game view's render engine and the GUI's picture size),
-  `key.<action>`. A file that does not parse is never written over: every settings call fails with
+  `key.<action>`, and the savestate keys `savestates` (seconds of game time between states, or `off`, the default; a
+  value that is not a positive number is off), `savestate_budget_mb` (the states of a session's engines together,
+  default 1024) and `savestate_homes` (idle home engines kept, default 2). `bts_session_options.savestate_interval_ms`
+  (milliseconds; -1 off) and `savestate_budget_mb` override the first two; 0 means the setting. A file that does not
+  parse is never written over: every settings call fails with
   `BTS_E_FORMAT` (naming the file) until it is fixed. `bts_config_dir` names the directory even then, for a front end's own files.
 - **Project settings** (btstudio.h): `playback_speed` 0 means unlimited and `view.display_rate` 0 every picture; the
   other numbers are positive.
@@ -403,13 +485,63 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   change retries, playback included (a retry can fail again only after another 60 s). The failed engine is retired,
   not turned into the poser.
   `last_seek_ms` is the wall time from the last target change to its exact picture.
-- `bts_view_records` gives the current render run's trace records (tests and checks).
+- **Savestates** (docs/savestates.md 11; off by default). `bts_view_open` reads the settings `savestates`,
+  `savestate_budget_mb`, `savestate_homes` and `pool_size`: with savestates on, every render engine it starts is
+  configured with that interval and one engine's share of the budget, `min(256 MB, budget / (pool + 1 + homes))`, as a
+  session's engines are. A changed setting takes effect at the next `bts_view_open` (the GUI reopens the Game View when
+  one of these settings changes). Then:
+  - a seek back (a target at or behind the exact engine's frame, a target past a run that ended at LevelFinish or
+    GameOver, the replay of a target the engine passed undrawn), and a seek forward of more than 600 frames to a target
+    whose newest state lies more than 600 frames past the engine's frame inside the frames already played, restore the
+    exact engine instead of replaying from the load, when it holds a state at or before the target (and before every
+    edit since its last restore, and inside the records the view holds of this version). The view cancels the run
+    (an engine stopped at LevelFinish or GameOver needs no cancel), waits for its DONE, sends RESTORE (frame_max = the
+    target at that moment, drop_after = the engine's `stale_from`), and on OK at s starts a run with the input up to
+    the target, drawing only the target. Nothing the old run sends after the seek is shown; `set_target` during the
+    restore only moves the target, and the run from s goes to the target current when the answer comes.
+  - An answer whose state lies after the target (it moved back meanwhile), after an edit made while the RESTORE was on
+    its way, or past the records the view holds, is not played from: the view asks again. Every failure (no state, a
+    refusal (a refused restore forward is first asked again at the engine's own frame, below), a lost restore, no
+    answer within 10 s or the hang timeout if shorter, an engine that died or ended with an error) retires the engine
+    and replays from the load as without savestates: the user sees the same picture later, never a wrong one and never
+    a failure. An engine that dies while it waits after a run that ended at LevelFinish or GameOver keeps its picture;
+    the next seek replays.
+  - **An edit** (a new version of the same record) keeps the exact engine: its `stale_from` is lowered to the first
+    changed frame k, its records are cut at k, and a run that has not read frame k yet is given the changed frames
+    and goes on (an edit ahead of the playhead). Otherwise the target is reached by a restore to a state at or before
+    k, or by a replay. Another record, level, quirks or ball order retires both engines as before.
+  - **A refused restore forward.** The engine may refuse a restore to a state past its own frame (an object of the
+    later state not made yet). The refusal changed nothing but locks the engine's runs until a restore succeeds, so
+    the view asks once more, with frame_max = the engine's own frame (its last played frame + 1): a restore backward or
+    in place, from which the run plays forward to the target. Only when that fails too the engine is retired and the
+    target replayed from the load.
+  - **Fail closed for pictures.** A render run that continued from a state is checked against the session's trace like
+    any other. When it differs in the frames it wrote (at or after the lowest state that engine continued from), the
+    view does not go on showing it: its pictures (and preview) from that state on are dropped, the target is replayed
+    from the load, and the view restores nothing for that record for the rest of its life. It also restores nothing
+    for a record whose savestates the session has turned off after a fault. A difference in a run from the load is
+    shown as before (DIFFERS FROM TRACE).
+  - **The poser.** The first seek back after an exact engine starts still hands it over as the poser, as without
+    savestates, when previews are on, no poser exists and its ball is in play; later seeks back restore in place.
+    Previews for far jumps therefore come from the second seek on, as before.
+  - **Records.** A restore keeps the records the view holds past the state (they are of the same version) and the run
+    from s writes over them; the check compares only records below what the current run has written (or what lay
+    before its state), and goes back to s at each restore, so a run from a state is checked frame by frame against the
+    session's trace like any other.
+  - `last_seek_ms` covers the cancel, the restore and the run from the state.
+- `bts_view_records` gives the records of the current version the view's render engine has played: the current
+  run's, and, when that run continued from a savestate, the records before its state and those of earlier runs past
+  it that it has not played again yet (tests and checks).
 
 Measured in the GUI (Windows, D3D11, 960 x 720, other processes on the machine, a booted spare): a seek back in
 SR01_1_14_457_264 (20 590 frames) from 15 000 to 5 000 took 0.61-1.31 s and from 20 000 to 19 000 2.0 s; in
 HS04_6925_2_27_295 (47 818 frames, LevelFinish at 39 793) from 39 500 to 38 500 6.0 s and then to 20 000 4.3 s; in
 HS11_6040_2_59_745 (49 489 frames) from 49 000 to 47 000 7.9 s. A seek replays at about 4 500-7 800 frames per
-second; the preview arrives within a few UI frames. (These numbers are from the game-view step's build,
+second; the preview arrives within a few UI frames. With savestates on (2 s, the engines of
+docs/savestates.md's product gate, 960 x 720, no previews, one view at a time) the median seek back took 86 ms on
+SR01_1_14_457_264, 109 ms on SR06_1_36_163_132, 118 ms on HS04_6925_2_27_295_esc and 212 ms on HS12_9670_4_24_849,
+against 1 456, 1 542, 2 996 and 5 811 ms replaying from the load. (The numbers before these are from the game-view
+step's build,
 `bts-render-ba5ba279-b4f7dde3`.) The merged build (`bts-render-ba5ba279-bb22fa45`, GUI screenshot runs, the machine
 otherwise quiet): SR01 from the start to 15 000 1.56-1.58 s, then back to 5 000 0.56 s; HS04 to 30 000 4.4-4.5 s;
 HS04 to 45 000, past its LevelFinish, the last frame 39 792 after 5.4-5.6 s; the UI frame with an exact picture shown
@@ -761,6 +893,6 @@ variables; see the file).
 - Retail playback (§11): the comparison with the headless session in `bts_retail_poll` (`headless_difference`), and a
   spare game on a second copy. Retail has no savestates, so a seek back replays from the level's start, as the game
   view does without them (§8.5).
-- Savestates (§8.5): runs always replay from frame 0.
+- Savestates (docs/savestates.md): off by default; the default switch is a separate decision.
 - Reference lines from Ballrain benchmarks or Ballistics route files: `bts_trace_create` can carry a line, but no
   importer exists.

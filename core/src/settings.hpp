@@ -26,6 +26,14 @@ UserSettings& user_settings();
 void load_user_settings(const fs::path& config_dir);  // bts_init: this directory instead of the platform's
 std::mutex& settings_mutex();
 
+// The savestate settings (docs/savestates.md 12), read under settings_mutex(). interval_ms 0: off.
+struct SavestateSettings {
+    uint32_t interval_ms = 0;      // savestates: seconds of game time, or "off" (default)
+    uint64_t budget_mb = 1024;     // savestate_budget_mb
+    int homes = 2;                 // savestate_homes
+};
+SavestateSettings savestate_settings(const UserSettings& s);
+
 fs::path platform_config_dir();
 // The directory of the settings file in use (bts_init's, else the platform's), whether or not the file parses.
 fs::path user_config_dir();

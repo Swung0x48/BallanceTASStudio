@@ -3,6 +3,8 @@
 // writing one bts_trace_record per input frame (bts_proto.h). Two modes:
 //   --studio-host --batch --tas RAW --level N --root GAME --out DIR [--trace-text FILE] [--stop-at-gameover]
 //   --studio-host --pipe NAME --shm NAME --root GAME
+// In IPC mode the x64soft and render builds keep savestates as the core configures them (proto/bts_savestate.h); the
+// x86p2002 build keeps none and refuses every restore.
 // plus the accuracy switches of docs/engine.md 10 (--screen-modes N, --no-extra-x87, --no-default-mat; the other three
 // are SimTool's --tas-no-legacy, --tas-reset-precision and --tas-orig-random) and, in the x86p2002 build, --physics 2002 (the default: GAME/BuildingBlocks/physics_RT.dll, which must be the 2002
 // file) or --physics source.
@@ -27,7 +29,9 @@
 //   --ss-test LIST        test only, ";"-separated: globals@F=K/T (before frame F the gravity times K and the time
 //                         factor T, T < 0 kept), omit-globals (restores leave out the physics globals), tamper (the
 //                         first restore first checks the state with each of five stored fields altered: each must be
-//                         refused and the world must not change)
+//                         refused and the world must not change), omit-surfaces (restores leave the named collision
+//                         surfaces as they are and do not compare them), lose (every restore fails after its apply,
+//                         so the engine is lost). Also accepted in IPC mode, without --savestates
 //   --ss-edit RAW         after the run, the edited continuation: restore the newest state at or before the first
 //                         frame RAW changes and play RAW from there to its end. OUT/ then holds the edited run's
 //                         outputs (equal to a run of RAW from frame 0 without savestates), OUT/record/ the record's,
@@ -110,6 +114,9 @@ struct studio_pictures {
     // Returns true when it took the picture (the view then writes no PNG).
     bool (*sink)(int64_t frame, int width, int height, const std::vector<unsigned char> &rgba, double ms) = nullptr;
     bool (*save_png)(const std::string &path, int width, int height, const std::vector<unsigned char> &rgba) = nullptr;
+    // IPC with a view block: the host restored state `frame`, so the next frame played is `frame` (the view block's
+    // engine_frame becomes frame - 1). Null without a view block.
+    void (*restored)(int64_t frame) = nullptr;
 };
 extern studio_pictures g_studio_pictures;
 

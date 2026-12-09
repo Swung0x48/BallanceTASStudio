@@ -47,11 +47,13 @@ const char* kUsage =
     "                       line and the capture wait for the original game's picture\n"
     "  --input FILE         after the runs, play this input script, one step per frame (docs/gui.md)\n"
     "  --ask-level 0|1      ask for the level of an imported .tas (default: 1, and 0 in a --screenshot run,\n"
-    "                       which then takes a guessed level without asking)\n";
+    "                       which then takes a guessed level without asking)\n"
+    "  --engine-arg ARG     one more argument on every simulation engine's command line (repeat it for more)\n";
 
 struct Args {
     std::string file, screenshot, layout = "default", save_layout, config_dir, engine, game_root, focus, lang, input;
     std::string render_engine;
+    std::vector<std::string> engine_args;
     int level = 0, frames = 3, width = 1600, height = 1000, ask_level = -1;
     int64_t frame = -1;
     double timeout = 300;
@@ -75,6 +77,7 @@ bool parse(int argc, char** argv, Args& a) {
         else if (k == "--engine") a.engine = v;
         else if (k == "--game-root") a.game_root = v;
         else if (k == "--render-engine") a.render_engine = v;
+        else if (k == "--engine-arg") a.engine_args.push_back(v);
         else if (k == "--lang") a.lang = v;
         else if (k == "--screenshot") a.screenshot = v;
         else if (k == "--frames") a.frames = std::max(1, std::atoi(v));
@@ -326,7 +329,8 @@ int main(int argc, char** argv) {
         io.IniFilename = ini.c_str();
     }
 
-    auto app = std::make_unique<App>(AppOptions{window, a.engine, a.game_root, a.render_engine, a.ask_level < 0 ? !shot : a.ask_level != 0});
+    auto app = std::make_unique<App>(AppOptions{window, a.engine, a.game_root, a.render_engine, a.engine_args,
+                                                    a.ask_level < 0 ? !shot : a.ask_level != 0});
     if (!init_error.empty()) app->log_line(3, init_error);
     if (!a.lang.empty()) app->chinese = a.lang == "zh";
     shell::install(*app);

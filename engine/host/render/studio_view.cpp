@@ -260,6 +260,10 @@ void studio_view_install(int frame0_tick) {
             fail("the view block " + o.shm + " is not a version " + std::to_string(BTS_VIEW_VERSION) + " view block");
         }
         at(g_view->engine_frame).store(-1);
+        // After a restore to state s the next frame ticked is s: engine_frame goes back to s - 1 (it may go down), so
+        // the core's pacing and its drain agree. Drawing from s on follows the view block's target as before; the
+        // tick count the frames are numbered from is restored with the state.
+        g_studio_pictures.restored = [](int64_t s) { at(g_view->engine_frame).store(s - 1, std::memory_order_release); };
         at(g_view->attached).store(1, std::memory_order_release);
     }
 #if defined(__linux__)

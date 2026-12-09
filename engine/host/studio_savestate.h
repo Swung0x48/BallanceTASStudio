@@ -30,7 +30,8 @@ namespace bmmo::sim { class headless_engine; }
 namespace bts_ss {
 
 struct config {
-    double interval_ms = 2000;   // game time between states
+    double interval_ms = 2000;   // game time between states (0: none taken; the birth log still listens)
+    bool verify = true;          // after every restore, capture again and compare with the stored state
     // Gate and test switches (batch only):
     bool witness = false;        // keep the witness (ck_witness) with every state and compare it as the states are
     ck_options options;          // parts a restore leaves out (negative controls)
@@ -41,6 +42,10 @@ struct config {
                                  //   omit-globals   restores leave out the physics globals (a negative control)
                                  //   tamper         the first restore first checks the state with each of five stored
                                  //                  fields altered; each must be refused with the world unchanged
+                                 //   omit-surfaces  restores leave the named collision surfaces as they are (neither
+                                 //                  dropped nor made again) and do not compare them (a negative control)
+                                 //   lose           every restore fails after its apply, so the engine is lost (a
+                                 //                  negative control of the protocol's lost answer)
 };
 
 // Whether a test-switch list (config::test) is well formed; why not in `why`.
@@ -85,6 +90,14 @@ public:
 
     // Starts the physics event log's recipe listener: called before the level loads, so every body's birth is known.
     void start_birth_log();
+    // A new configuration (the protocol's CONFIG), from the next capture on: interval 0 drops every state and takes
+    // no more. Another interval than before makes the next state due at its next multiple after game_time_ms (the same
+    // interval keeps the mark it had). A lower budget thins the states at once; those drops go out with the next
+    // take_new_drops().
+    void configure(double interval_ms, size_t budget_bytes, bool verify, double game_time_ms);
+    bool keeping() const { return config_.interval_ms > 0; }
+    // The budget drops (dropped()) not handed out yet, oldest first.
+    std::vector<int64_t> take_new_drops();
     // After every frame f: the bodies made in it go into the birth log.
     void after_frame(int64_t f);
     // At the top of the frame loop, before frame `frame` is read: takes a state when the game time crossed the next
@@ -172,6 +185,14 @@ private:
     std::map<std::string, size_t> lifetime_;   // per body name, the index of its current life's birth in births_
     std::set<std::string> surface_names_;   // every collision surface name a birth has used (the physics' cache keys)
     std::unordered_map<uint64_t, std::weak_ptr<const bytes>> surface_pool_;   // compact surfaces the states hold, by FNV-1a
+    // Per surface name, the bytes and FNV-1a its compact surface had at the last capture: a capture compares the live
+    // bytes with them and hashes only bytes it has not seen.
+    struct surface_seen {
+        std::shared_ptr<const bytes> b;
+        uint64_t id = 0;
+    };
+    std::map<std::string, surface_seen> surface_seen_;
+    size_t drops_handed_ = 0;   // dropped_ entries take_new_drops() handed out
     double next_mark_;
     bool lost_ = false;
     std::string lost_reason_;
@@ -190,7 +211,7 @@ private:
         double factor;
     };
     std::vector<globals_change> globals_changes_;
-    bool omit_globals_ = false, tamper_ = false;
+    bool omit_globals_ = false, tamper_ = false, omit_surfaces_ = false, test_lose_ = false;
     void test_hooks(int64_t frame);
     void tamper_check(const state &s);
     // The gate's census (with the witness) of the blocks that read or write a scene's initial conditions: per

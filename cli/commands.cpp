@@ -160,8 +160,10 @@ const std::map<std::string, int> kArity = {
     {"--delete", 1},   {"--rate", 2},        {"--keep-time", 0}, {"--name", 1},     {"--unset", 1},
     {"--probe", 0},    {"--copy", 1},        {"--mod", 1},       {"--yes", 0},      {"--verify", 0},
     {"--trace-text", 1}, {"--events", 1},    {"--visible", 0},   {"--keep-focus", 0}, {"--run-delay-ms", 1},
-    {"--at", 1},       {"--pictures", 1},    {"--pause-ms", 1},  {"--size", 1},     {"--draw-all", 0}};
-const std::vector<std::string> kGlobal = {"--json", "--engine", "--game-root", "--backend", "--config-dir", "--timeout"};
+    {"--at", 1},       {"--pictures", 1},    {"--pause-ms", 1},  {"--size", 1},     {"--draw-all", 0},
+    {"--savestates", 1}, {"--savestate-budget", 1}};
+const std::vector<std::string> kGlobal = {"--json",    "--engine",     "--game-root",  "--backend",
+                                          "--config-dir", "--timeout", "--savestates", "--savestate-budget"};
 
 bool contains(const std::vector<std::string>& v, const std::string& s) {
     return std::find(v.begin(), v.end(), s) != v.end();
@@ -258,6 +260,22 @@ void apply_globals(Context& ctx, const Args& a) {
         ctx.backend = *v;
     }
     if (auto v = a.get("--timeout")) ctx.timeout_s = parse_double(*v, "--timeout");
+    if (auto v = a.get("--savestates")) {
+        if (*v == "off") {
+            ctx.savestate_ms = -1;
+        } else if (*v == "on") {
+            ctx.savestate_ms = 2000;
+        } else {
+            double seconds = parse_double(*v, "--savestates");
+            if (seconds < 0.001 || seconds > 3600) usage("--savestates is off, on or SECONDS (0.001 to 3600)");
+            ctx.savestate_ms = int32_t(std::max(1.0, std::round(seconds * 1000)));
+        }
+    }
+    if (auto v = a.get("--savestate-budget")) {
+        int64_t mb = parse_int(*v, "--savestate-budget");
+        if (mb < 1 || mb > 1048576) usage("--savestate-budget is MB, 1 to 1048576");
+        ctx.savestate_budget_mb = int32_t(mb);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -272,6 +290,7 @@ void Context::close_project() {
     project = nullptr;
     session_key.clear();
     current = 0;
+    runs.clear();
 }
 
 std::string env_utf8(const char* name) {
@@ -380,15 +399,19 @@ std::string setup_hint(Context& ctx, const std::string& backend) {
 
 bts_session* session(Context& ctx) {
     std::string backend = backend_of(ctx);
-    std::string key = ctx.engine + "|" + ctx.game_root + "|" + backend;
+    std::string key = ctx.engine + "|" + ctx.game_root + "|" + backend + "|" + std::to_string(ctx.savestate_ms) + "|" +
+                      std::to_string(ctx.savestate_budget_mb);
     if (ctx.session && key == ctx.session_key) return ctx.session;
     if (ctx.session) bts_session_close(ctx.session), ctx.session = nullptr;
+    ctx.runs.clear();
     bts_session_options o{};
     o.struct_size = sizeof o;
     o.backend = backend == "phys2002" ? BTS_BACKEND_PHYS2002 : BTS_BACKEND_X87SOFT;
     o.engine_path = ctx.engine.empty() ? nullptr : ctx.engine.c_str();
     o.game_root = ctx.game_root.empty() ? nullptr : ctx.game_root.c_str();
     o.spare = ctx.repl ? 0 : -1;  // a one-shot command runs each record once: a spare engine would only cost memory
+    o.savestate_interval_ms = ctx.savestate_ms;
+    o.savestate_budget_mb = ctx.savestate_budget_mb;
     if (bts_status st = bts_session_open(project(ctx), &o, &ctx.session); st != BTS_OK)
         throw Error{bts_status_name(st), bts_last_error() + setup_hint(ctx, backend)};
     ctx.session_key = key;
@@ -403,10 +426,81 @@ struct Note {
     std::string text;
 };
 
+// The record's savestates in the open session; none (and -1 frames) without a session.
+bts_savestate_info savestates_of(Context& ctx, bts_record_id id) {
+    bts_savestate_info i{};
+    i.struct_size = sizeof i;
+    i.oldest_frame = i.newest_frame = i.last_restore_frame = -1;
+    i.last_restore_ms = -1;
+    i.last_refusal = "";
+    if (ctx.session) check(bts_session_savestates(ctx.session, id, &i));
+    return i;
+}
+
+// A run of the record started at frame `first`: how, and when at frame 0 after an edit, why not from a savestate.
+void run_started(Context& ctx, bts_record_id id, int64_t first) {
+    RunStart& r = ctx.runs[id];
+    r.from = first;
+    r.reason.clear();
+    r.reason_text.clear();
+    if (first > 0) {
+        r.restore_ms = r.pending_ms;
+    } else {
+        r.restore_ms = -1;
+        if (r.refusal) {
+            const char* why = r.refusal == BTS_RESTORE_FAILURE_LOST        ? "lost"
+                              : r.refusal == BTS_RESTORE_FAILURE_NO_ANSWER ? "no_answer"
+                                                                           : "refused";
+            r.reason = why;
+            r.reason_text = std::string(r.refusal == BTS_RESTORE_FAILURE_LOST          ? "the restore failed: "
+                                        : r.refusal == BTS_RESTORE_FAILURE_NO_ANSWER ? "the engine did not answer the restore: "
+                                                                                     : "the engine refused the restore: ") +
+                            r.refusal_text;
+        } else if (!r.fault_text.empty()) {
+            r.reason = "fault";
+            r.reason_text = r.fault_text;
+        } else if (!r.started) {
+            r.reason = "first_run";
+            r.reason_text = "the record's first run in this session";
+        } else if (!savestates_of(ctx, id).enabled) {
+            r.reason = "off";
+            r.reason_text = r.lost    ? "an earlier restore could not be put back: savestates are off for this record"
+                            : r.fault ? "a check found a difference earlier: savestates are off for this record"
+                            : ctx.savestate_ms < 0          ? "savestates are off"
+                            : backend_of(ctx) == "phys2002" ? "the 2002 physics keeps no savestates"
+                                                            : "savestates are off, or the engine keeps none";
+        } else if (const int64_t oldest = r.held_states > 0 ? r.held_oldest : r.seen_oldest;
+                   oldest < 0 || (r.edit_frame >= 0 && oldest > r.edit_frame)) {
+            r.reason = "no_state";
+            r.reason_text = r.edit_frame >= 0 ? "no savestate at or before frame " + std::to_string(r.edit_frame)
+                                               : std::string("no savestate was held");
+        } else {
+            r.reason = "no_engine";
+            r.reason_text = "the engine that held the savestates could not continue (it ended, or the record no longer fits it)";
+        }
+    }
+    r.started = true;
+    r.edit_frame = -1;
+    r.seen_oldest = -1;  // the run's own states come with its polls
+    r.pending_ms = -1;
+    r.refusal = 0;
+    r.refusal_text.clear();
+    r.fault_text.clear();
+}
+
 void drain(Context& ctx, std::vector<Note>& notes) {
     bts_notice n[64];
     int32_t count = 0;
     do {
+        // What each record held before this poll: a replay from frame 0 that the poll starts is explained by it.
+        for (int32_t i = 0; i < bts_project_record_count(ctx.project); ++i) {
+            bts_record_id id = bts_project_record_at(ctx.project, i);
+            bts_savestate_info si = savestates_of(ctx, id);
+            RunStart& r = ctx.runs[id];
+            r.held_states = si.states;
+            r.held_oldest = si.oldest_frame;
+            if (si.states > 0) r.seen_oldest = si.oldest_frame;
+        }
         check(bts_session_poll(ctx.session, n, 64, &count));
         for (int32_t i = 0; i < count; ++i) {
             const bts_notice& x = n[i];
@@ -414,6 +508,24 @@ void drain(Context& ctx, std::vector<Note>& notes) {
             else if (x.kind == BTS_NOTICE_DETERMINISM) notes.push_back({x.record, "determinism", x.first, x.text});
             else if (x.kind == BTS_NOTICE_LOG && x.code >= 2)
                 notes.push_back({x.record, x.code == 2 ? "warning" : "error", -1, x.text});
+            else if (x.kind == BTS_NOTICE_RESTORE_REFUSED)
+                notes.push_back({x.record, "restore_refused", x.first, x.text});
+            if (!x.record) continue;
+            RunStart& r = ctx.runs[x.record];
+            if (x.kind == BTS_NOTICE_INVALIDATED) {
+                r.edit_frame = r.edit_frame < 0 ? x.first : std::min(r.edit_frame, x.first);
+            } else if (x.kind == BTS_NOTICE_RESTORED) {
+                r.pending_ms = x.code / 1000.0;
+            } else if (x.kind == BTS_NOTICE_RESTORE_REFUSED) {
+                r.refusal = x.code;
+                r.refusal_text = x.text;
+                r.lost = r.lost || x.code == BTS_RESTORE_FAILURE_LOST;
+            } else if (x.kind == BTS_NOTICE_DETERMINISM && x.code == 1) {
+                r.fault = true;
+                r.fault_text = x.text;
+            } else if (x.kind == BTS_NOTICE_RUN_STARTED) {
+                run_started(ctx, x.record, x.first);
+            }
         }
     } while (count == 64);
 }
@@ -476,6 +588,62 @@ yyjson_mut_val* quirks_json(Context& ctx, Out& out, bts_record_id id) {
     return o;
 }
 
+// The game time between savestates the session asks for in ms: --savestates, else the user setting savestates
+// (seconds, or off); -1 when off.
+int64_t savestate_interval(Context& ctx) {
+    if (ctx.savestate_ms != 0) return ctx.savestate_ms > 0 ? ctx.savestate_ms : -1;
+    const char* v = nullptr;
+    if (bts_settings_get("savestates", &v) != BTS_OK || !v || !*v) return -1;
+    char* end = nullptr;
+    double x = std::strtod(v, &end);
+    return *end == 0 && std::isfinite(x) && x > 0 ? std::max<int64_t>(1, std::llround(x * 1000)) : -1;
+}
+bool savestates_asked(Context& ctx) { return savestate_interval(ctx) > 0; }
+
+const char* check_name(int32_t c) {
+    switch (c) {
+        case BTS_SAVESTATE_CHECK_PENDING: return "pending";
+        case BTS_SAVESTATE_CHECK_PASSED: return "passed";
+        case BTS_SAVESTATE_CHECK_FAULT: return "fault";
+        default: return "none";
+    }
+}
+
+// How the record's last run started; null before its first run in this session.
+yyjson_mut_val* run_start_json(Context& ctx, Out& out, bts_record_id id) {
+    auto it = ctx.runs.find(id);
+    if (it == ctx.runs.end() || !it->second.started) return out.null();
+    const RunStart& r = it->second;
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "from_frame", r.from);
+    out.put(o, "from_savestate", r.from > 0);
+    out.put(o, "restore_ms", r.restore_ms >= 0 ? out.num(r.restore_ms) : out.null());
+    out.put(o, "reason", r.reason.empty() ? out.null() : out.str(r.reason));
+    out.put(o, "reason_text", r.reason_text);
+    return o;
+}
+
+// The record's savestates in the session (bts_session_savestates), added to o.
+void put_savestates(Context& ctx, Out& out, bts_record_id id, yyjson_mut_val* o) {
+    bts_savestate_info i = savestates_of(ctx, id);
+    out.put(o, "enabled", i.enabled != 0);
+    out.put(o, "states", i.states);
+    out.put(o, "bytes", int64_t(i.bytes));
+    out.put_opt(o, "oldest_frame", i.oldest_frame);
+    out.put_opt(o, "newest_frame", i.newest_frame);
+    out.put(o, "restores", i.restores);
+    out.put(o, "refusals", i.refusals);
+    out.put_opt(o, "last_restore_frame", i.last_restore_frame);
+    out.put(o, "last_restore_ms", i.last_restore_ms >= 0 ? out.num(i.last_restore_ms) : out.null());
+    out.put(o, "last_refusal", i.last_refusal ? i.last_refusal : "");
+    out.put(o, "check", check_name(i.check));
+}
+yyjson_mut_val* savestates_json(Context& ctx, Out& out, bts_record_id id) {
+    yyjson_mut_val* o = out.obj();
+    put_savestates(ctx, out, id, o);
+    return o;
+}
+
 // The result of a run: what `sim` prints, and each record's part of `compare` and `wait`.
 yyjson_mut_val* summary(Context& ctx, Out& out, bts_record_id id, const std::vector<Note>& notes, double wall_s) {
     bts_record_info ri = record_info(ctx, id);
@@ -528,6 +696,10 @@ yyjson_mut_val* summary(Context& ctx, Out& out, bts_record_id id, const std::vec
     out.put_opt(o, "first_mismatch", ti.first_mismatch);
     out.put(o, "error", ti.error);
     if (wall_s >= 0) out.put(o, "wall_s", wall_s);
+    if (savestates_asked(ctx)) {
+        out.put(o, "run_start", run_start_json(ctx, out, id));
+        out.put(o, "savestates", savestates_json(ctx, out, id));
+    }
     yyjson_mut_val* list = out.arr();
     for (const Note& n : notes) {
         if (n.record != id && n.record != 0) continue;
@@ -2119,20 +2291,16 @@ yyjson_mut_val* cmd_redo(Context& ctx, const Args& a, Out& out) {
     return history_step(ctx, out, false);
 }
 
+std::vector<bts_record_id> reported(Context& ctx, const Args& a);
+
 // Waits for the runs the session has going (edits re-simulate the records it follows) and reports the records named,
 // or every record the session has simulated.
 yyjson_mut_val* cmd_wait(Context& ctx, const Args& a, Out& out) {
-    std::vector<bts_record_id> ids;
-    for (const auto& name : a.pos) ids.push_back(resolve(ctx, a, &name));
+    std::vector<bts_record_id> ids = reported(ctx, a);
     yyjson_mut_val* list = out.arr();
     yyjson_mut_val* o = out.obj();
     out.put(o, "records", list);
     if (!ctx.session) return o;
-    if (a.pos.empty())
-        for (int32_t i = 0; i < bts_project_record_count(ctx.project); ++i) {
-            bts_record_id id = bts_project_record_at(ctx.project, i);
-            if (trace_info(trace_of(ctx, id)).state != BTS_TRACE_EMPTY) ids.push_back(id);
-        }
     std::vector<Note> notes;
     auto start = std::chrono::steady_clock::now();
     wait_idle(ctx, ids, notes);
@@ -2140,6 +2308,121 @@ yyjson_mut_val* cmd_wait(Context& ctx, const Args& a, Out& out) {
     for (bts_record_id id : ids) out.push(list, summary(ctx, out, id, notes, wall));
     for (bts_record_id id : ids) require_complete(ctx, id, o);
     return o;
+}
+
+// The records a REPL report covers: those named, or every record the session has simulated.
+std::vector<bts_record_id> reported(Context& ctx, const Args& a) {
+    std::vector<bts_record_id> ids;
+    for (const auto& name : a.pos) ids.push_back(resolve(ctx, a, &name));
+    if (a.pos.empty() && ctx.session)
+        for (int32_t i = 0; i < bts_project_record_count(ctx.project); ++i) {
+            bts_record_id id = bts_project_record_at(ctx.project, i);
+            if (trace_info(trace_of(ctx, id)).state != BTS_TRACE_EMPTY) ids.push_back(id);
+        }
+    return ids;
+}
+
+// wait's report without the wait: where each run is now and how it started.
+yyjson_mut_val* cmd_status(Context& ctx, const Args& a, Out& out) {
+    std::vector<bts_record_id> ids = reported(ctx, a);
+    std::vector<Note> notes;
+    if (ctx.session) drain(ctx, notes);
+    yyjson_mut_val* list = out.arr();
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "busy", ctx.session && bts_session_busy(ctx.session));
+    if (ctx.session)
+        for (bts_record_id id : ids) out.push(list, summary(ctx, out, id, notes, -1));
+    out.put(o, "records", list);
+    return o;
+}
+
+// The savestates the session holds for a record. One-shot: the record is simulated first.
+yyjson_mut_val* cmd_states(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() > 1) usage("states takes one record");
+    bts_record_id id = resolve(ctx, a, pos_or_null(a, 0));
+    std::vector<Note> notes;
+    if (!ctx.repl) simulated(ctx, out, id);
+    else if (ctx.session) drain(ctx, notes);
+    int64_t interval = savestate_interval(ctx);
+    yyjson_mut_val* r = out.obj();
+    out.put(r, "record", record_info(ctx, id).name);
+    out.put(r, "interval_s", interval > 0 ? out.num(double(interval) / 1000) : out.null());
+    put_savestates(ctx, out, id, r);
+    // The frames of the states an edit could continue from now (those after an edit not yet replayed left out).
+    yyjson_mut_val* frames = out.arr();
+    if (ctx.session) {
+        int32_t n = 0;
+        check(bts_session_savestate_frames(ctx.session, id, nullptr, 0, &n));
+        std::vector<int64_t> f(size_t(std::max(n, 0)));
+        if (n > 0) check(bts_session_savestate_frames(ctx.session, id, f.data(), n, &n));
+        for (size_t i = 0; i < f.size() && i < size_t(std::max(n, 0)); ++i) out.push(frames, out.integer(f[i]));
+    }
+    out.put(r, "frames", frames);
+    out.put(r, "run_start", run_start_json(ctx, out, id));
+    return r;
+}
+
+// Plays the record's current version again from frame 0 on a fresh engine and compares it with the trace. One-shot:
+// the record is simulated first.
+yyjson_mut_val* cmd_verify(Context& ctx, const Args& a, Out& out) {
+    if (a.pos.size() > 1) usage("verify takes one record");
+    bts_record_id id = resolve(ctx, a, pos_or_null(a, 0));
+    std::vector<Note> notes;
+    auto start = std::chrono::steady_clock::now();
+    auto spent = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+    // Nothing to do when the current version's trace is there. A check the session began by itself may end while this
+    // waits: what it finds counts too.
+    run_records(ctx, {id}, notes);
+    require_complete(ctx, id, summary(ctx, out, id, notes, -1));
+    if (bts_status st = bts_session_verify(ctx.session, id); st != BTS_OK) {
+        std::string hint = st == BTS_E_UNSUPPORTED ? " (turn them on with --savestates on)" : "";
+        throw Error{bts_status_name(st), bts_last_error() + hint};
+    }
+    const size_t first_note = notes.size();
+    int32_t result = BTS_SAVESTATE_CHECK_PENDING;
+    for (;;) {
+        drain(ctx, notes);
+        result = savestates_of(ctx, id).check;
+        if (result != BTS_SAVESTATE_CHECK_PENDING) break;
+        if (ctx.timeout_s > 0 && spent() > ctx.timeout_s)
+            fail("BTS_E_TIMEOUT", "the check did not end within --timeout " + number(ctx.timeout_s) + " s");
+        bts_session_wait(ctx.session, 200);
+    }
+    const Note* difference = nullptr;
+    const Note* warning = nullptr;
+    for (size_t i = 0; i < notes.size(); ++i) {
+        if (notes[i].record != id) continue;
+        if (notes[i].kind == "determinism" && !difference) difference = &notes[i];
+        if (notes[i].kind == "warning" && i >= first_note) warning = &notes[i];
+    }
+    if (difference) result = BTS_SAVESTATE_CHECK_FAULT;
+    const std::string name = record_info(ctx, id).name;
+    // A difference makes the session play the record again from frame 0: the trace the command reports is that one.
+    std::vector<Note> later;
+    if (result == BTS_SAVESTATE_CHECK_FAULT) wait_idle(ctx, {id}, later);
+    double wall = spent();
+    bts_trace_info ti = trace_info(trace_of(ctx, id));
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "record", name);
+    out.put(o, "check", check_name(result));
+    out.put(o, "frames", ti.frames);
+    out.put(o, "trace_hash", ti.state == BTS_TRACE_COMPLETE ? out.str(hex64(ti.trace_hash)) : out.null());
+    yyjson_mut_val* d = out.null();
+    if (difference) {
+        d = out.obj();
+        out.put_opt(d, "frame", difference->frame);
+        out.put(d, "text", difference->text);
+    }
+    out.put(o, "difference", d);
+    out.put(o, "wall_s", wall);
+    out.put(o, "savestates", savestates_json(ctx, out, id));
+    if (result == BTS_SAVESTATE_CHECK_PASSED) return o;
+    if (result == BTS_SAVESTATE_CHECK_FAULT)
+        throw Error{"mismatch", name + ": " + (difference ? difference->text : std::string("the check from frame 0 differs")) +
+                                    "; the record was played again from frame 0",
+                    kExitFailed, o};
+    throw Error{"BTS_E_ENGINE", name + ": the check from frame 0 could not run" + (warning ? ": " + warning->text : std::string()),
+                kExitFailed, o};
 }
 
 yyjson_mut_val* cmd_help(Context&, const Args&, Out& out) { return out.str(help_text()); }
@@ -2173,6 +2456,8 @@ const std::vector<Command>& commands() {
         {"quirks", false, {}, cmd_quirks},
         {"settings", false, {"--unset"}, cmd_settings},
         {"check", false, {"--probe", "--level", "--copy", "--mod"}, cmd_check},
+        {"states", false, {"--level"}, cmd_states},
+        {"verify", false, {"--level"}, cmd_verify},
         {"help", false, {}, cmd_help},
         {"open", true, {"--level"}, cmd_open},
         {"save", true, {}, cmd_save},
@@ -2180,6 +2465,7 @@ const std::vector<Command>& commands() {
         {"undo", true, {}, cmd_undo},
         {"redo", true, {}, cmd_redo},
         {"wait", true, {}, cmd_wait},
+        {"status", true, {}, cmd_status},
     };
     return list;
 }
@@ -2231,10 +2517,22 @@ const char* help_text() {
   btstudio check [--backend B] [--probe] [--level N] [--copy DIR] [--mod FILE]
                                  the engines, game folders, the game copy and (--probe) a test load;
                                  exit 0 when x87soft runs
-  btstudio repl                  one command per line; also open, save, seek, undo, redo, wait, quit
+  btstudio states <file.tas> --level N
+                                 the savestates held for the record: how many, their size, the first
+                                 and the last frame, restores and refusals
+  btstudio verify <file.tas> --level N
+                                 plays the record again from frame 0 on a fresh engine and compares
+                                 every frame, every event and the run's end with its trace
+  btstudio repl                  one command per line; also open, save, seek, undo, redo, wait, status,
+                                 quit (status: where each run is and how it started, without waiting)
 
 Ranges A:B are frames A to B-1. Global options: --json, --engine EXE, --game-root DIR,
---backend x87soft|phys2002, --timeout SECONDS, --config-dir DIR.
+--backend x87soft|phys2002, --timeout SECONDS, --config-dir DIR,
+--savestates off|on|SECONDS (on = a state every 2 s of game time; default: the setting savestates,
+else off): after an edit the run continues from the newest savestate at or before it instead of
+from frame 0, and wait, status and sim say which it did and why,
+--savestate-budget MB (all savestates of the session together; default: the setting
+savestate_budget_mb, else 1024).
 The game copy is --copy, else the setting retail.copy.
 Exit codes: 0 ok, 1 failed, 2 usage error, 3 not available.
 )";

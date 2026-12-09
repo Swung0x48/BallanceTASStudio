@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -73,6 +74,30 @@ struct Out {
     void push(yyjson_mut_val* a, yyjson_mut_val* v) { yyjson_mut_arr_append(a, v); }
 };
 
+// How the last run of a record started, from the session's notices (whichever command polls them): from frame 0 or
+// from a savestate, and why a run after an edit did not continue from one.
+struct RunStart {
+    bool started = false;      // a run of the record started in this session
+    int64_t from = -1;         // its first frame: 0, or the savestate's frame
+    double restore_ms = -1;    // the restore before it; -1 for a run from frame 0
+    std::string reason;        // why it started at frame 0 ("" when it continued from a savestate)
+    std::string reason_text;
+    bool fault = false;        // a check found a difference: the record's savestates are off in this session
+    bool lost = false;         // a restore could not be put back: the same
+    // Since the last run started:
+    int64_t edit_frame = -1;   // the lowest frame made stale
+    double pending_ms = -1;    // a restore that succeeded
+    int32_t refusal = 0;       // bts_restore_failure of a restore that did not happen, and its reason
+    std::string refusal_text;
+    std::string fault_text;
+    // The record's savestates before the latest poll.
+    int32_t held_states = 0;
+    int64_t held_oldest = -1;
+    // The first state's frame at the last poll that saw states since the last run started (-1: none): an engine that
+    // ended while idle holds none at the next poll, and this tells its loss from an edit before every state.
+    int64_t seen_oldest = -1;
+};
+
 // What one process (one-shot) or one REPL keeps between commands.
 struct Context {
     bool repl = false;
@@ -81,11 +106,14 @@ struct Context {
     std::string game_root;  // --game-root, else BTS_GAME_ROOT, else ""
     std::string backend;    // --backend, else the project's setting, else x87soft
     double timeout_s = 0;   // --timeout for waits on runs; 0 = none (the core's own load and stall timeouts apply)
+    int32_t savestate_ms = 0;         // --savestates: game time between states; 0 = the setting, -1 = off
+    int32_t savestate_budget_mb = 0;  // --savestate-budget; 0 = the setting
 
     bts_project* project = nullptr;
     bts_session* session = nullptr;
     std::string session_key;      // engine | game root | backend the session was opened with
     bts_record_id current = 0;    // the record a REPL command acts on when it names none
+    std::map<bts_record_id, RunStart> runs;  // of the open session
 
     ~Context();
     void close_project();
@@ -94,7 +122,8 @@ struct Context {
 std::string env_utf8(const char* name);
 bool file_exists(const std::string& path);
 
-// Takes the global options (--json, --engine, --game-root, --backend, --timeout) into the context.
+// Takes the global options (--json, --engine, --game-root, --backend, --timeout, --savestates, --savestate-budget)
+// into the context.
 void apply_globals(Context& ctx, const Args& args);
 // Runs one command (argv[0] is the command name). Returns the result; throws Error.
 yyjson_mut_val* run_command(Context& ctx, const std::vector<std::string>& argv, Out& out);

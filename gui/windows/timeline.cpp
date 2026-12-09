@@ -2,8 +2,9 @@
 // rate track the runs of equal delta, the marker and event lanes the project's markers and the trace's events, and the
 // event lane the first frame where the original game's ball differs from the headless run (App::game_verify). The
 // ruler scrubs the playhead over the cached trace. Drags move clips and clip edges (overwrite or ripple), paint keys
-// or select frames x tracks; every edit goes through the C API, and a drag is one undo step. The mouse and keys are
-// listed in docs/gui.md ("Timeline").
+// or select frames x tracks; every edit goes through the C API, and a drag is one undo step. With savestates in use a
+// thin bar above the ruler says where an edit would continue from a savestate (green) and where it would replay the
+// record from its start (red). The mouse and keys are listed in docs/gui.md ("Timeline").
 #include "windows/windows.hpp"
 
 #include "app.hpp"
@@ -38,6 +39,9 @@ const KeyDef kKeyDefs[kKeys] = {
 constexpr uint32_t kMoreBits = BTS_KEY_Q | BTS_KEY_ESC | BTS_KEY_ENTER;
 constexpr uint32_t kPaintBits = BTS_KEY_UP | BTS_KEY_DOWN | BTS_KEY_LEFT | BTS_KEY_RIGHT | BTS_KEY_SHIFT | BTS_KEY_SPACE;
 constexpr uint32_t kMarkerColour = 0x4aa8ff;
+// The savestate bar: darker than the Space clips' green (key_space) and the "game differs" red (col::error), so it reads
+// as a band of its own; each state's frame in the theme's brighter ok green.
+constexpr uint32_t kStateGreen = 0x3d8f5a, kStateRed = 0x9a3b42, kStateMark = ui::col::ok;
 constexpr double kMaxZoom = 48.0;  // pixels per frame
 constexpr int kSettleFrames = 6;   // the 2002 delta smoothing settles in about 5-6 frames (design 7.2)
 
@@ -104,6 +108,16 @@ struct State {
     int previewed_to = 0, previewed_mode = -1;
     bool preview_ok = false;
     bts_rate_report preview{};
+    // The savestate bar: the frames of the states an edit could continue from (bts_session_savestate_frames), fetched
+    // again only when what they come from moves (the session, the record, its version, the states held).
+    struct Held {
+        bts_session* session = nullptr;
+        bts_record_id record = 0;
+        uint64_t version = 0;
+        int32_t states = -1;
+        int64_t oldest = -1, newest = -1;
+        std::vector<int64_t> frames;
+    } held;
 } g;
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -158,6 +172,7 @@ double fps_of(float delta_ms) { return delta_ms > 0 ? 1000.0 / double(delta_ms) 
 
 struct Geo {
     float left = 0, x0 = 0, x1 = 0;          // window left, track area
+    float states_y0 = 0, states_y1 = 0;      // the savestate bar (empty when it is not shown)
     float ruler_y0 = 0, ruler_y1 = 0, bar_y0 = 0, bar_y1 = 0;
     double first = 0, zoom = 1;
     float x(double f) const { return x0 + float((f - first) * zoom); }
@@ -479,6 +494,7 @@ void header(App& app, const Geo& G, const Data& d) {
 
 struct Hit {
     enum Zone { none, label, ruler, lane, bar } zone = none;
+    bool states = false;             // on the savestate bar (part of the ruler: a press scrubs)
     int row = -1;
     int64_t frame = 0;
     const bts_clip* clip = nullptr;  // the clip under the mouse (key lanes)
@@ -490,7 +506,7 @@ struct Hit {
 
 Hit hit_test(const Geo& G, const std::vector<Row>& rows, const Data& d, ImVec2 m) {
     Hit h;
-    if (m.y >= G.ruler_y0 && m.y < G.ruler_y1 && m.x >= G.x0 && m.x < G.x1) h.zone = Hit::ruler;
+    if (m.y >= G.states_y0 && m.y < G.ruler_y1 && m.x >= G.x0 && m.x < G.x1) h.zone = Hit::ruler, h.states = m.y < G.ruler_y0;
     else if (m.y >= G.bar_y0 && m.y < G.bar_y1 && m.x >= G.x0 && m.x < G.x1) h.zone = Hit::bar;
     for (int i = 0; i < int(rows.size()) && h.zone == Hit::none; ++i)
         if (m.y >= rows[i].y0 && m.y < rows[i].y1) h.row = i, h.zone = m.x < G.x0 ? Hit::label : Hit::lane;
@@ -1186,8 +1202,103 @@ void draw_markers(ImDrawList* dl, const Geo& G, const Data& d, const Row& r) {
     }
 }
 
+// The savestate bar. Null when it is not shown: no session, savestates not in use for the record (off for the session,
+// an engine or backend that keeps none, off for the record after a fault), or no trace yet.
+const std::vector<int64_t>* held_states(App& app, const Data& d) {
+    State::Held& h = g.held;
+    bts_savestate_info i{};
+    i.struct_size = sizeof i;
+    bts_record_info ri{};
+    if (!app.session || !app.record || !d.trace || bts_session_savestates(app.session, app.record, &i) != BTS_OK ||
+        !i.enabled || bts_record_info_get(app.project, app.record, &ri) != BTS_OK) {
+        h = State::Held{};
+        return nullptr;
+    }
+    // The list moves with the states held and with every edit (the core leaves out the states an edit made stale).
+    if (h.session != app.session || h.record != app.record || h.version != ri.version || h.states != i.states ||
+        h.oldest != i.oldest_frame || h.newest != i.newest_frame) {
+        h.session = app.session, h.record = app.record, h.version = ri.version;
+        h.states = i.states, h.oldest = i.oldest_frame, h.newest = i.newest_frame;
+        int32_t n = 0;
+        h.frames.resize(size_t(std::max(i.states, 0)) + 16);
+        if (bts_session_savestate_frames(app.session, app.record, h.frames.data(), int32_t(h.frames.size()), &n) != BTS_OK)
+            n = 0;
+        if (n > int32_t(h.frames.size())) {  // more than the info counted (a state taken between the two calls)
+            h.frames.resize(size_t(n));
+            if (bts_session_savestate_frames(app.session, app.record, h.frames.data(), n, &n) != BTS_OK) n = 0;
+        }
+        h.frames.resize(size_t(std::clamp<int32_t>(n, 0, int32_t(h.frames.size()))));
+    }
+    return &h.frames;
+}
+
+// Where an edit at a frame would start from. Before the trace's valid frames: from the newest state at or before it
+// (green), else from the record's start (red). Past them: while a run is due or playing, frames it has not reached
+// (red, filling in as it plays); after a run that ended early (game over, cancelled), nothing.
+struct StatesAt {
+    int64_t valid = 0;
+    bool pending = false;
+};
+StatesAt states_at(const Data& d) {
+    StatesAt a;
+    a.valid = std::clamp<int64_t>(d.ti.valid_frames, 0, d.n);
+    a.pending = d.ti.state == BTS_TRACE_RUNNING || d.ti.state == BTS_TRACE_STALE;
+    return a;
+}
+
+void draw_states(ImDrawList* dl, const Geo& G, const Data& d, const std::vector<int64_t>& held) {
+    const StatesAt at = states_at(d);
+    const int64_t first = held.empty() ? at.valid : std::min(held.front(), at.valid);
+    const float y0 = G.states_y0, y1 = G.states_y1;
+    auto span = [&](int64_t a, int64_t b, ImU32 colour) {  // one rectangle per run of one colour
+        float xa = std::max(G.x(double(a)), G.x0), xb = std::min(G.x(double(b)), G.x1);
+        if (xb > xa) dl->AddRectFilled(ImVec2(xa, y0), ImVec2(xb, y1), colour);
+    };
+    span(0, d.n, ui::col::rgb(ui::col::field));
+    span(0, first, ui::col::rgb(kStateRed));
+    span(first, at.valid, ui::col::rgb(kStateGreen));
+    if (at.pending) span(at.valid, d.n, ui::col::rgb(kStateRed));
+    // Each state's own frame, when the states in view are at least a few pixels apart.
+    auto lo = std::lower_bound(held.begin(), held.end(), int64_t(std::floor(G.first)));
+    auto hi = std::upper_bound(held.begin(), held.end(), int64_t(std::ceil(G.first + G.visible())));
+    if (lo != held.begin()) --lo;
+    if (hi != held.end()) ++hi;
+    double gap = 1e18;
+    for (auto it = lo; it != hi && std::next(it) != hi; ++it) gap = std::min(gap, double(*std::next(it) - *it));
+    if (gap * G.zoom < ImGui::GetFontSize() * 0.3f) return;
+    const float w = std::max(1.0f, ImGui::GetFontSize() * 0.1f);
+    for (auto it = lo; it != hi; ++it) {
+        if (*it >= at.valid) break;
+        float xa = G.x(double(*it)), xb = std::max(G.x(double(*it + 1)), xa + w);
+        if (xb > G.x0 && xa < G.x1)
+            dl->AddRectFilled(ImVec2(std::max(xa, G.x0), y0), ImVec2(std::min(xb, G.x1), y1), ui::col::rgb(kStateMark));
+    }
+}
+
+void states_tooltip(const Data& d, const std::vector<int64_t>& held, int64_t f) {
+    const StatesAt at = states_at(d);
+    auto it = std::upper_bound(held.begin(), held.end(), f);
+    const int64_t s = it == held.begin() ? -1 : *std::prev(it);
+    char head[96], buf[256];
+    std::snprintf(head, sizeof head, tr("Frame %s", "第 %s 帧"), ui::frames(f).c_str());
+    if (f < at.valid && s >= 0)
+        std::snprintf(buf, sizeof buf, tr("Savestate at frame %s: an edit here continues from it.",
+                                          "第 %s 帧的即时存档：在这里编辑会从它继续。"),
+                      ui::frames(s).c_str());
+    else if (f < at.valid)
+        std::snprintf(buf, sizeof buf, "%s",
+                      tr("No savestate before this frame: an edit here replays the record from its start.",
+                         "这一帧之前没有即时存档：在这里编辑会从头重新模拟这个记录。"));
+    else if (at.pending)
+        std::snprintf(buf, sizeof buf, "%s", tr("The simulation has not reached this frame yet.", "模拟还没有到达这一帧。"));
+    else
+        std::snprintf(buf, sizeof buf, "%s", tr("The last run ended before this frame.", "上一次模拟在这一帧之前就结束了。"));
+    ImGui::SetTooltip("%s\n%s", head, buf);
+}
+
 void tooltip(const std::vector<Row>& rows, const Data& d, const Hit& h) {
     char buf[256];
+    if (h.zone == Hit::ruler && h.states && g.held.session) return states_tooltip(d, g.held.frames, h.frame);
     if (h.zone == Hit::ruler) {
         std::snprintf(buf, sizeof buf, tr("frame %s · %s", "帧 %s · %s"), ui::frames(h.frame).c_str(),
                       ui::seconds(game_ms(d, 0, h.frame + 1)).c_str());
@@ -1267,10 +1378,14 @@ void win::timeline(App& app) {
 
     ImVec2 top = ImGui::GetCursorScreenPos();
     avail = ImGui::GetContentRegionAvail();
+    const std::vector<int64_t>* held = held_states(app, d);
+    float states_h = held ? std::round(em * 0.4f) : 0, states_gap = held ? std::round(em * 0.2f) : 0;
     float ruler_h = em * 1.35f, bar_h = em * 0.75f;
-    float row_h = std::clamp((avail.y - ruler_h - bar_h - 6) / float(rows.size()), em * 1.15f, em * 1.85f);
-    G.ruler_y0 = top.y;
-    G.ruler_y1 = top.y + ruler_h;
+    float row_h = std::clamp((avail.y - states_h - states_gap - ruler_h - bar_h - 6) / float(rows.size()), em * 1.15f, em * 1.85f);
+    G.states_y0 = top.y;
+    G.states_y1 = top.y + states_h;
+    G.ruler_y0 = G.states_y1 + states_gap;
+    G.ruler_y1 = G.ruler_y0 + ruler_h;
     for (size_t i = 0; i < rows.size(); ++i)
         rows[i].y0 = G.ruler_y1 + row_h * float(i), rows[i].y1 = rows[i].y0 + row_h;
     G.bar_y0 = rows.back().y1 + 4;
@@ -1308,6 +1423,7 @@ void win::timeline(App& app) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float right = G.x1;
     dl->AddRectFilled(ImVec2(G.x0, G.ruler_y1), ImVec2(right, rows.back().y1), ui::col::rgb(ui::col::well));
+    if (held) draw_states(dl, G, d, *held);
     draw_ruler(dl, G, d);
     dl->PushClipRect(ImVec2(G.left, G.ruler_y1), ImVec2(right, rows.back().y1), true);
     for (const Row& r : rows) {

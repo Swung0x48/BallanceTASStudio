@@ -34,6 +34,10 @@ constexpr int kHangPollMs = 1000;
 // The engine resets the physics clock before this frame (bts_msg_load.reset_frame: the core always sends the default,
 // engine.cpp).
 constexpr int64_t kClockReset = 1;
+// The longest a restore of the exact engine (the cancel of its run, then the RESTORE's answer) may take before the view
+// gives up on it and replays from the load; the view's hang timeout when that is shorter. The engine's own stall
+// limit does not apply: the view's engines have none.
+constexpr int kRestoreWaitMs = 10000;
 
 // "bts-engine x87soft bts-render-ba5ba279-b4f7dde3" -> "ba5ba279": the BallanceMMO commit of a HELLO build string.
 std::string commit_of(const std::string& build) {
@@ -87,6 +91,8 @@ std::unique_ptr<ViewProc> bts_view::launch() {
                                                 "--view-shm", p->mem->name()});
     p->key = key_;
     p->engine = std::make_unique<Engine>(es, key_, static_cast<int64_t>(frames_.size()) + kInputHeadroom, false, signal_);
+    // Sent once it has loaded; an engine without savestates gets nothing and ends after its run as before.
+    if (savestates()) p->engine->configure(spec_.savestate_interval_ms, spec_.savestate_budget_bytes);
     return p;
 }
 
@@ -115,12 +121,10 @@ void bts_view::make_poser(std::unique_ptr<ViewProc> p) {
 void bts_view::start(int64_t frame) {
     target_at_ = Clock::now();
     if (exact_) {
-        // An engine in the level with the ball in play can pose; one still at the start would show the spawn effect.
-        bool can_pose = spec_.preview && !poser_ && !exact_->done && !exact_->records.empty() &&
-                        (exact_->records.back().flags & BTS_TF_INGAME);
+        const bool poses = can_pose(*exact_);
         // Its records serve the previews while they are of this version (set_target keeps an older version's prefix).
         if (exact_->version == version_ && exact_->records.size() > pose_records_.size()) pose_records_ = exact_->records;
-        if (can_pose) make_poser(std::move(exact_));
+        if (poses) make_poser(std::move(exact_));
         else retire(std::move(exact_));
     }
     if (spare_ && spare_->engine->idle() && spare_->key == key_ && spare_->engine->capacity() >= static_cast<int64_t>(frames_.size()))
@@ -142,6 +146,208 @@ void bts_view::start(int64_t frame) {
     want_preview_ = spec_.preview;
 }
 
+// An engine in the level with the ball in play can pose; one still at the start would show the spawn effect. Its
+// frame's record decides (the last one it played).
+bool bts_view::can_pose(ViewProc& p) const {
+    if (!spec_.preview || poser_ || p.done || p.phase != ViewProc::Phase::run || p.records.empty()) return false;
+    // Without savestates the records end at the engine's frame (the last one taken), as before.
+    size_t i = p.records.size() - 1;
+    if (savestates()) {
+        const int64_t played = at(p.h()->engine_frame).load(std::memory_order_acquire);
+        i = std::min(i, static_cast<size_t>(std::max<int64_t>(played, 0)));
+    }
+    return (p.records[i].flags & BTS_TF_INGAME) != 0;
+}
+
+// The newest state the engine holds at or before frame that a restore may use, or -1. Not after the records of this
+// version (the run from the state appends to them), not after an edit since the last restore (stale_from: the
+// restore's drop_after removes those states first). While the engine runs, the records it has played and the view has
+// not taken yet count (they come before its DONE); once it stopped, only the records taken.
+int64_t bts_view::restore_point(ViewProc& p, int64_t frame) const {
+    if (!restores() || !p.engine->savestates() || !p.error.empty() || p.dead || p.posing ||
+        at(p.h()->failed).load() || p.end_reason == BTS_END_ERROR ||
+        p.engine->capacity() < static_cast<int64_t>(frames_.size()))
+        return -1;
+    int64_t played = static_cast<int64_t>(p.records.size());
+    if (p.phase == ViewProc::Phase::run && !p.done)
+        played = std::max(played, std::min(at(p.h()->engine_frame).load(std::memory_order_acquire) + 1, p.cut));
+    const int64_t limit = std::min({frame, played, p.engine->stale_from()});
+    int64_t best = -1;
+    for (int64_t s : p.engine->state_frames())
+        if (s <= limit) best = s;
+    return best;
+}
+
+// Docs/savestates.md 11. The first seek back after the exact engine started still hands it over as the poser, as
+// without savestates (when it can pose); later ones restore it in place.
+void bts_view::seek(int64_t frame) {
+    if (exact_ && exact_->phase == ViewProc::Phase::run && !can_pose(*exact_) && restore_point(*exact_, frame) >= 0)
+        begin_restore();
+    else
+        start(frame);
+}
+
+// The target served is the one current when the RESTORE goes out (and again when its answer comes).
+void bts_view::begin_restore() {
+    ViewProc& e = *exact_;
+    target_at_ = Clock::now();
+    at(e.h()->target).store(-1, std::memory_order_release);  // the old run draws nothing more
+    e.answer.reset();
+    e.ask_max = Engine::kNoFrame;
+    e.asked_again = false;
+    waited_ = Clock::duration::zero();
+    want_preview_ = spec_.preview;
+    if (e.done) {
+        e.phase = ViewProc::Phase::ask;  // its run ended (FINISH or GAMEOVER): it waits between runs
+    } else {
+        e.phase = ViewProc::Phase::cancel;
+        e.engine->cancel();
+    }
+    advance_restore();
+}
+
+// Called after each drain of the exact engine. Every failure (no state, a refusal, a lost restore, a dead engine, the
+// engine's own error) ends in fall_back(): a refused engine changed nothing but refuses every run until a restore
+// succeeds, so it is retired, as the session does. The wait's limit is checked in poll.
+void bts_view::advance_restore() {
+    if (!exact_) return;
+    ViewProc& e = *exact_;
+    if (e.phase == ViewProc::Phase::cancel && !e.error.empty()) {
+        fall_back();  // it failed before its DONE came
+        return;
+    }
+    if (e.phase == ViewProc::Phase::ask) {
+        const int64_t max = std::min(drawn_target(), e.ask_max);
+        const int64_t point = max < 0 ? -1 : restore_point(e, max);
+        // The engine's frame: the next one it would play (its last played + 1). A state past it is a restore forward.
+        const int64_t own = at(e.h()->engine_frame).load(std::memory_order_acquire) + 1;
+        if (point < 0 || !e.engine->restore(max, e.engine->drop_after_for())) {
+            fall_back();
+            return;
+        }
+        e.own_frame = own;
+        e.forward = point > own;
+        e.ask_max = max;
+        e.phase = ViewProc::Phase::answer;
+        return;
+    }
+    if (e.phase != ViewProc::Phase::answer || !e.answer) return;
+    const RestoreResult r = *e.answer;
+    e.answer.reset();
+    if (r.outcome == RestoreResult::Outcome::ok) {
+        // The target moved back past the state, or an edit since the RESTORE went out made it stale (its drop_after
+        // did not know the edit): ask again with what is known now.
+        if (r.frame > drawn_target() || r.frame > e.engine->stale_from() || r.frame > static_cast<int64_t>(e.records.size())) {
+            e.phase = ViewProc::Phase::ask;
+            e.ask_max = Engine::kNoFrame;
+            advance_restore();
+            return;
+        }
+        run_from_state(r.frame);
+        return;
+    }
+    // A refused restore forward (the engine may refuse one, docs/savestates.md 6.3) changed nothing; a restore at or
+    // before the engine's own frame unlocks it, and the run from there plays forward to the target. Asked once.
+    if (r.outcome == RestoreResult::Outcome::refused && e.forward && !e.asked_again && e.own_frame > 0) {
+        e.asked_again = true;
+        e.phase = ViewProc::Phase::ask;
+        e.ask_max = e.own_frame;
+        advance_restore();
+        return;
+    }
+    fall_back();  // refused, lost, or no answer
+}
+
+// The engine is at state s (its view block's engine_frame is s - 1): a run from there to the target, drawing only it.
+void bts_view::run_from_state(int64_t s) {
+    ViewProc& e = *exact_;
+    const int64_t t = drawn_target();
+    bts_view_header* h = e.h();
+    e.seen = at(h->published).load(std::memory_order_acquire);  // a picture of the run before is not this run's
+    at(h->target).store(t, std::memory_order_release);
+    const int64_t n = t + 1;
+    e.engine->start_run(next_run_++, BTS_RUN_WAIT_FOR_INPUT | BTS_RUN_STOP_AT_FINISH | BTS_RUN_STOP_AT_GAMEOVER,
+                        std::vector<bts_frame>(frames_.begin(), frames_.begin() + n));
+    e.phase = ViewProc::Phase::run;
+    e.released = n;
+    e.version = version_;
+    e.cut = Engine::kNoFrame;
+    e.written = s;
+    e.first_state = std::min(e.first_state, s);
+    e.done = false;
+    e.end_reason = 0;
+    checked_ = std::min(checked_, s);  // the records from s are written again: checked again
+    progress_frame_ = -2;
+    stalled_ = Clock::duration::zero();
+    last_poll_ = Clock::now();
+}
+
+bool bts_view::restores() const {
+    return savestates() && !session_faulted_ && !faulted_.count({project_, record_});
+}
+
+// Fail closed for pictures: a render run that continued from a state and differs from the session's trace is not shown
+// on. Its pictures and records from its first state on go, the record is never restored again in this view, and the
+// target is replayed from the load (the replay is checked again from that state on).
+void bts_view::restore_fault() {
+    const int64_t from = exact_->first_state;
+    faulted_.insert({project_, record_});
+    for (auto it = cache_.lower_bound(from); it != cache_.end();) it = cache_.erase(it);
+    if (shown_ && shown_->frame >= from) shown_.reset();
+    if (preview_ && preview_->frame >= from) preview_.reset();
+    if (pose_records_.size() > static_cast<size_t>(from)) pose_records_.resize(static_cast<size_t>(from));
+    mismatch_frame_ = -1;
+    mismatch_field_.clear();
+    checked_ = std::min(checked_, from);
+    end_ = -1;  // found by the run that differed
+    end_tried_ = false;
+    retire(std::move(exact_));
+    start(drawn_target());
+}
+
+void bts_view::fall_back() {
+    const int64_t t = drawn_target();
+    if (exact_->version == version_ && exact_->records.size() > pose_records_.size()) pose_records_ = exact_->records;
+    retire(std::move(exact_));
+    start(t);
+}
+
+// An edit of the record (frames from keep changed) with savestates: the exact engine stays. Its states after keep are
+// stale from now on (the next RESTORE drops them), its records are cut at keep. A run that has not read frame keep
+// gets the changed frames and goes on; otherwise the target is reached by a restore (or a replay). False: savestates
+// cannot serve, start() as without them.
+bool bts_view::edit_in_place(int64_t keep) {
+    ViewProc& e = *exact_;
+    if (!restores() || !e.engine->savestates() || !e.error.empty() || e.dead || e.posing || at(e.h()->failed).load() ||
+        e.engine->capacity() < static_cast<int64_t>(frames_.size()))
+        return false;
+    e.engine->mark_stale(keep);
+    if (static_cast<int64_t>(e.records.size()) > keep) e.records.resize(static_cast<size_t>(keep));
+    e.written = std::min(e.written, keep);
+    e.cut = std::min(e.cut, keep);
+    if (e.phase != ViewProc::Phase::run) return true;  // the restore under way: its answer is checked against the edit
+    const int64_t frame = drawn_target();
+    const int64_t played = at(e.h()->engine_frame).load(std::memory_order_acquire);
+    bool goes_on = !e.done && keep > played && static_cast<int64_t>(frames_.size()) >= e.released;
+    if (goes_on && keep < e.released)
+        goes_on = e.engine->write_ahead(keep, frames_.data(), e.released, e.released) == Engine::Ahead::Written;
+    if (!goes_on) {
+        seek(frame);
+        return true;
+    }
+    e.version = version_;
+    e.cut = Engine::kNoFrame;  // the run reads the edited frames from here on
+    if (cache_.count(frame)) return true;  // its picture is from before the edit
+    if (frame <= played) {
+        seek(frame);
+        return true;
+    }
+    target_at_ = Clock::now();
+    at(e.h()->target).store(frame, std::memory_order_release);
+    release_to(frame);
+    return true;
+}
+
 // Raises the exact engine's input to frame + 1 (the target was written first).
 void bts_view::release_to(int64_t frame) {
     if (frame + 1 <= exact_->released) return;
@@ -156,7 +362,8 @@ void bts_view::release_to(int64_t frame) {
 // target that falls among them, but those ticks have no trace record and could never be checked: their pictures go,
 // and a target past the last record is past the end (PAST_END) like any other.
 void bts_view::note_end() {
-    if (end_ < 0 && exact_ && exact_->done && exact_->error.empty() && exact_->version == version_ &&
+    if (end_ < 0 && exact_ && exact_->done && exact_->phase == ViewProc::Phase::run && exact_->error.empty() &&
+        exact_->version == version_ &&
         !exact_->records.empty() && !at(exact_->h()->failed).load()) {
         end_ = static_cast<int64_t>(exact_->records.size()) - 1;
         cache_.erase(cache_.upper_bound(end_), cache_.end());
@@ -204,6 +411,7 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
         mismatch_frame_ = -1;
         mismatch_field_.clear();
         target_ = frame;
+        if (same && exact_ && edit_in_place(keep)) return;
         start(frame);
         return;
     }
@@ -222,13 +430,19 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
         return;
     }
     if (failed_ || cache_.count(frame)) return;
+    if (exact_ && exact_->phase != ViewProc::Phase::run) return;  // a restore under way: its run goes to the target
     if (!exact_ || exact_->done) {
-        start(frame);
+        seek(frame);
         return;
     }
     const int64_t played = at(exact_->h()->engine_frame).load(std::memory_order_acquire);
     if (frame <= played) {
-        start(frame);  // behind the engine: replay from the load
+        seek(frame);  // behind the engine: a restore, or a replay from the load
+        return;
+    }
+    // Far ahead inside the frames already played: a state more than kFarAhead frames on saves playing them.
+    if (!follow_ && frame - played > kFarAhead && restore_point(*exact_, frame) > played + 1 + kFarAhead) {
+        begin_restore();
         return;
     }
     at(exact_->h()->target).store(frame, std::memory_order_release);
@@ -238,10 +452,33 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
 
 void bts_view::drain(ViewProc& p) {
     EngineOutput o = p.engine->take();
-    if (!o.records.empty() && o.first_frame == static_cast<int64_t>(p.records.size()))
-        p.records.insert(p.records.end(), o.records.begin(), o.records.end());
-    if (o.done) p.done = true;
-    if (!o.error.empty()) p.error = o.error;
+    // A run cancelled for a restore still hands over the records it played (below an edit's frame); a run from a
+    // state writes over the records from s.
+    const size_t first = static_cast<size_t>(o.first_frame);
+    size_t n = o.records.size();
+    if (p.cut != Engine::kNoFrame) n = static_cast<size_t>(std::clamp<int64_t>(p.cut - o.first_frame, 0, static_cast<int64_t>(n)));
+    if ((p.phase == ViewProc::Phase::run || p.phase == ViewProc::Phase::cancel) && n > 0 && first <= p.records.size()) {
+        if (p.records.size() < first + n) p.records.resize(first + n);
+        std::copy(o.records.begin(), o.records.begin() + static_cast<std::ptrdiff_t>(n),
+                  p.records.begin() + static_cast<std::ptrdiff_t>(first));
+        p.written = std::max(p.written, static_cast<int64_t>(first + n));
+    }
+    const bool was_done = p.done;
+    if (o.done) {
+        p.end_reason = o.done_msg.end_reason;
+        if (p.phase == ViewProc::Phase::cancel) {
+            p.phase = ViewProc::Phase::ask;  // cancelled for a restore: no end of the record
+        } else {
+            p.done = true;
+        }
+    }
+    if (!o.error.empty()) {
+        // An engine that waits between runs (savestates) and fails there: its picture stands, the next seek replays.
+        if (savestates() && was_done && !o.done && p.phase == ViewProc::Phase::run && p.end_reason != BTS_END_ERROR)
+            p.dead = true;
+        else p.error = o.error;
+    }
+    if (o.restored) p.answer = o.restored;
     if (!p.unlinked && at(p.h()->attached).load(std::memory_order_acquire)) {
         p.mem->unlink();
         p.unlinked = true;
@@ -328,7 +565,7 @@ void bts_view::request_preview(bts_session* session) {
 // protocol 3 it does not depend on drawing), must be equal, frame by frame. The render engine is x87-soft: against a
 // 2002 session the clock before its reset (ivp_time of the frames before kClockReset) differs by design and is left
 // out (docs/engine.md 8.4: the only field that differs, on all 37 reference records); every other field is compared.
-void bts_view::check(bts_session* session) {
+bool bts_view::check(bts_session* session) {
     // Another session, or none: the verdict was against another trace (another backend, perhaps).
     const uint64_t serial = session ? session->serial : 0;
     if (serial != checked_session_) {
@@ -339,7 +576,7 @@ void bts_view::check(bts_session* session) {
     }
     bts_trace* tr = session && exact_ ? session->trace(record_) : nullptr;
     covered_ = 0;
-    if (!tr || tr->version != version_) return;
+    if (!tr || tr->version != version_ || exact_->version != version_) return false;
     if (checked_version_ != version_) checked_version_ = version_, checked_ = 0;
     if (mismatch_frame_ < 0 && !build_.empty() && !tr->engine_build.empty() &&
         commit_of(build_) != commit_of(tr->engine_build)) {
@@ -349,15 +586,20 @@ void bts_view::check(bts_session* session) {
     covered_ = tr->valid;
     static const int ivp_time = field_index("ivp_time");
     const bool phys2002 = session->backend_flag() == BTS_ENGINE_PHYS2002;
-    const int64_t n = std::min<int64_t>(static_cast<int64_t>(exact_->records.size()), tr->valid);
+    const int64_t n = std::min({static_cast<int64_t>(exact_->records.size()), tr->valid, exact_->written});
     for (; checked_ < n && mismatch_frame_ < 0; ++checked_) {
         const int skip = phys2002 && checked_ < kClockReset ? ivp_time : -1;
         std::string field = tr->differs(checked_, exact_->records[static_cast<size_t>(checked_)], skip);
-        if (!field.empty()) mismatch_frame_ = checked_, mismatch_field_ = field;
+        if (!field.empty()) {
+            mismatch_frame_ = checked_, mismatch_field_ = field;
+            return checked_ >= exact_->first_state;  // in frames a restored run wrote
+        }
     }
+    return false;
 }
 
 void bts_view::poll(bts_session* session, bts_view_status* out) {
+    session_faulted_ = session && project_ && session->savestates_faulted(record_);
     for (auto it = graveyard_.begin(); it != graveyard_.end();) it = (*it)->engine->worker_done() ? graveyard_.erase(it) : std::next(it);
     if (spare_) drain(*spare_);
     if (poser_) {
@@ -368,11 +610,20 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
     }
     if (exact_) {
         drain(*exact_);
+        advance_restore();  // may replace the exact engine (a failed restore replays from the load)
+        if (exact_->phase != ViewProc::Phase::run) {
+            // A restore that takes too long (a hung engine) is given up: the replay from the load serves the target.
+            const auto now = Clock::now();
+            waited_ += std::min<Clock::duration>(now - last_poll_, std::chrono::milliseconds(kHangPollMs));
+            last_poll_ = now;
+            if (waited_ > std::chrono::milliseconds(std::min(spec_.hang_ms, kRestoreWaitMs))) fall_back();
+        }
+        const bool restoring = exact_->phase != ViewProc::Phase::run;
         if (build_.empty()) build_ = exact_->engine->build();
         // engine_frame before the pictures: the engine publishes a frame's picture before it stores the frame.
         const int64_t played = at(exact_->h()->engine_frame).load(std::memory_order_acquire);
         auto pic = std::make_shared<ViewPicture>();
-        if (copy_picture(*exact_, *pic) && pic->kind == BTS_VIEW_PIC_EXACT && (end_ < 0 || pic->frame <= end_)) {
+        if (!restoring && copy_picture(*exact_, *pic) && pic->kind == BTS_VIEW_PIC_EXACT && (end_ < 0 || pic->frame <= end_)) {
             if (pic->frame == drawn_target())
                 last_seek_ms_ = std::chrono::duration<double, std::milli>(Clock::now() - target_at_).count();
             cache_[pic->frame] = pic;
@@ -383,7 +634,7 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
                 cache_.erase(drop);
             }
         }
-        const bool error = !exact_->error.empty() || at(exact_->h()->failed).load();
+        const bool error = !restoring && (!exact_->error.empty() || at(exact_->h()->failed).load());
         if (error && !failed_) {
             failed_ = true;
             message_ = failure_text(*exact_);
@@ -394,7 +645,7 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
         // tab, a suspended machine - gave the engine no chance to be seen moving). The poser is exempt (it never
         // finishes its frame).
         const auto now = Clock::now();
-        const bool owed = !exact_->done && exact_->released > played + 1;
+        const bool owed = !restoring && !exact_->done && exact_->released > played + 1;
         if (played != progress_frame_ || !owed) {
             progress_frame_ = played;
             stalled_ = Clock::duration::zero();
@@ -411,18 +662,20 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
         // The target passed without its picture (it was moved while the engine played it): replay to it.
         note_end();
         const int64_t want = drawn_target();
-        if (!failed_ && want >= 0 && played >= want && !exact_picture(want) && !exact_->done) start(want);
-        // A target past the run's end, found when the run stopped there: replay to the run's last frame, once.
-        else if (!failed_ && exact_->done && end_ >= 0 && target_ > end_ && !exact_picture(end_) && !end_tried_) {
+        if (restoring) {
+        } else if (!failed_ && want >= 0 && played >= want && !exact_picture(want) && !exact_->done) {
+            seek(want);
+        } else if (!failed_ && exact_->done && end_ >= 0 && target_ > end_ && !exact_picture(end_) && !end_tried_) {
+            // A target past the run's end, found when the run stopped there: to the run's last frame, once.
             end_tried_ = true;
-            start(end_);
+            seek(end_);
         }
     }
     request_preview(session);
     // A spare for the next restart, once the exact engine has delivered (it would compete with its boot).
     if (spec_.spare && !spare_ && exact_ && !failed_ && exact_picture(drawn_target()))
         spare_ = launch();
-    if (exact_) check(session);
+    if (exact_ && check(session)) restore_fault();
 
     // The picture to show: the target's exact one, its preview, or the last one shown.
     std::shared_ptr<ViewPicture> pick;

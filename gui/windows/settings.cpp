@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <array>
 #include <map>
@@ -317,6 +318,94 @@ void project_tab(App& app) {
     ui::note(tr("Min = max: the range of the route.", "最小 = 最大：使用路线自身的范围。"));
 }
 
+// A tooltip for the item above, wrapped to a readable width.
+void long_tip(const char* text) {
+    if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled) || !ImGui::BeginTooltip())
+        return;
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
+// The savestate rows of the user table: the switch, the interval and the memory budget (the user settings savestates,
+// seconds of game time or "off", and savestate_budget_mb). The session reads them when it opens, so a change restarts
+// the engines (true): the switch at once, a number when its field is left.
+bool savestate_rows(App& app) {
+    static double interval = 2.0;  // shown, and written when the switch goes on, while the setting is "off"
+    const double kDefaultInterval = 2.0, kMinInterval = 0.5, kMaxInterval = 600;
+    const int kDefaultBudget = 1024, kMinBudget = 64, kMaxBudget = 1 << 20;
+    const std::string value = user_setting("savestates");
+    char* end = nullptr;
+    double secs = std::strtod(value.c_str(), &end);
+    const bool on = !value.empty() && end && *end == 0 && secs > 0 && secs < 1e9;
+    if (on) interval = secs;
+    auto seconds_text = [](double s) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%g", s);
+        return std::string(buf);
+    };
+    const float em = ImGui::GetFontSize(), field = em * 6;
+    bool restart = false;
+
+    const char* switch_tip = tr("After an edit the simulation continues from a stored moment of the game near the edit "
+                                "instead of replaying the record from its start. Uses memory. Off by default. The 2002 DLL "
+                                "backend does not keep savestates.",
+                                "修改输入后，从修改处附近保存的时刻继续模拟，不必从头重放整个记录。会占用内存。默认关闭。"
+                                "2002 DLL 后端不保存即时存档。");
+    row_label(tr("Savestates", "即时存档"));
+    long_tip(switch_tip);
+    bool want = on;
+    if (ImGui::Checkbox(tr("On", "开启"), &want)) {
+        set_user_setting(app, "savestates", want ? seconds_text(interval) : "off");
+        restart = true;
+    }
+    long_tip(switch_tip);
+
+    const char* interval_tip = tr("Game time between two savestates. A shorter interval leaves less to simulate again after "
+                                  "an edit and uses more memory. Default 2 s.",
+                                  "两个即时存档之间的游戏时间。间隔越短，修改后需要重新模拟的越少，占用的内存越多。默认 2 秒。");
+    row_label(tr("Savestate interval", "即时存档间隔"));
+    long_tip(interval_tip);
+    ImGui::BeginDisabled(!on);
+    float f = float(interval);
+    ImGui::SetNextItemWidth(field);
+    ImGui::InputFloat("##ss_interval", &f, 0, 0, "%g");
+    long_tip(interval_tip);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        interval = std::isfinite(f) && f > 0 ? std::clamp(double(f), kMinInterval, kMaxInterval) : kDefaultInterval;
+        if (on) restart |= set_user_setting(app, "savestates", seconds_text(interval));
+    }
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(tr("s of game time", "秒（游戏时间）"));
+    ImGui::EndDisabled();
+
+    const char* budget_tip = tr("The most memory the savestates of all records may use together. When it is full, states "
+                                "are thinned out evenly, so an edit may have a little more to simulate again. Default "
+                                "1024 MB.",
+                                "所有记录的即时存档合计最多占用的内存。用满后会均匀地去掉一部分存档，修改后可能要多重新模拟一些。"
+                                "默认 1024 MB。");
+    row_label(tr("Savestate memory", "即时存档内存"));
+    long_tip(budget_tip);
+    ImGui::BeginDisabled(!on);
+    int budget = std::atoi(user_setting("savestate_budget_mb").c_str());
+    if (budget <= 0) budget = kDefaultBudget;
+    ImGui::SetNextItemWidth(field);
+    ImGui::InputInt("##ss_budget", &budget, 0, 0);
+    long_tip(budget_tip);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        budget = budget > 0 ? std::clamp(budget, kMinBudget, kMaxBudget) : kDefaultBudget;
+        if (set_user_setting(app, "savestate_budget_mb", budget == kDefaultBudget ? "" : std::to_string(budget)) && on)
+            restart = true;
+    }
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("MB");
+    ImGui::EndDisabled();
+    return restart;
+}
+
 void user_tab(App& app) {
     // The setup state, and the wizard one click away.
     const App::Setup& su = app.setup();
@@ -360,6 +449,7 @@ void user_tab(App& app) {
         if (ImGui::SliderInt("##pool", &pool, 0, 16, pool ? "%d" : tr("auto (cores - 2, at most 8)", "自动（核心数 - 2，最多 8）")))
             set_user_setting(app, "pool_size", pool ? std::to_string(pool) : "");
         if (ImGui::IsItemDeactivatedAfterEdit()) restart = true;
+        restart |= savestate_rows(app);
         row_label(tr("Scratch folder", "临时目录"));
         restart |= path_setting(app, "scratch_dir", Path::folder);
         row_label(tr("Language", "语言"));
@@ -369,8 +459,9 @@ void user_tab(App& app) {
         ImGui::EndTable();
     }
     if (restart) app.restart_session();
-    ui::note(tr("A change of an engine, a game folder, the processes or the scratch folder restarts the engines.",
-                "修改引擎、游戏目录、进程数或临时目录会重启引擎。"));
+    ui::note(tr("A change of an engine, a game folder, the processes, the savestates or the scratch folder restarts the "
+                "engines.",
+                "修改引擎、游戏目录、进程数、即时存档或临时目录会重启引擎。"));
 
     heading(tr("Key bindings", "快捷键"));
     if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {

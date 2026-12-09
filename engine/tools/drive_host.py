@@ -1,18 +1,36 @@
 #!/usr/bin/env python3
-"""Drive the Studio engine host over its IPC protocol (proto/bts_proto.h), standard library only.
+"""Drive the Studio engine host over its IPC protocol (proto/bts_proto.h and proto/bts_savestate.h), standard library
+only.
 
     python engine/tools/drive_host.py --exe ENGINE --root GAME --tas RAW --level N --batch DIR [--name PREFIX]
+        [--restore-at F] [--no-savestates]
 
-DIR is a batch run of the same record (gate_host.py's OUT/<record>: trace.bin, events.bin, level.bin). Three runs,
+DIR is a batch run of the same record (gate_host.py's OUT/<record>: trace.bin, events.bin, level.bin). Five or six sessions,
 each in its own engine process, as the core does it: create the shared block and the control stream, launch the
 engine, HELLO, LOAD, LOADED, RUN, (LEVEL,) DONE, BYE.
   1. straight: the whole record in the block, RUN with STOP_AT_FINISH; the trace records, the events and the level
      blob must equal the batch run's byte for byte.
-  2. edit ahead: frames [0, K) written correctly and [K, end) wrong, input_count K, RUN with WAIT_FOR_INPUT; once the
+  2. edit ahead: frames [0, K) written correctly and [K, end) wrong, input_count K, RUN with WAIT_FOR_INPUT (and the
+     record's length as end_frame, for a record that does not finish); once the
      engine waits at K the wrong frames are rewritten under the page seqlock (all at or after frames_consumed) and
      input_count raised: the result must again equal the batch run.
   3. cancel: RUN without a stop; a CANCEL once the engine passes frame C: DONE must say cancelled, and the records it
      wrote must equal the batch run's prefix.
+  4. a RUN to an end frame and a second RUN that continues; a LOAD with another ball order and a second LOAD refused.
+  5. savestates, on an engine that sets BTS_ENGINE_SAVESTATES in HELLO: CONFIG (a state every 2 s), a RUN cancelled
+     at C, RESTORE at or before --restore-at (the newest state at or before it; the block's trace_count,
+     frames_consumed and event_bytes are those of that state), the run to the end equal to the batch run; a RESTORE
+     after FINISH, input_count lowered (the run ends there) and raised again (the run continues to the end); a RESTORE
+     with no state at or before it (REFUSED, the block's counters
+     unchanged, the next RUN refused), then a RESTORE that succeeds and the run to the end; a CONFIG without the verify
+     (a RESTORE and the run to the end, equal); a CONFIG with half the
+     budget (the next RESTORE holds fewer states, the newest among them) and one with interval 0 (no state left); BYE
+     and exit code 0.
+     On an engine without the bit (x86p2002): CONFIG ignored, RESTORE answered REFUSED with "this engine keeps no
+     savestates", and the next RUN plays to the end equal to the batch run.
+  6. (--view WxH, the render engine) a picture of frame --view-frame drawn in a straight run with a view block, and
+     the same frame drawn by another engine after a restore to a state before it, nothing drawn before in either:
+     the view block's engine_frame is s - 1 right after the restore, and the two pictures are equal byte for byte.
 Windows: a named pipe \\\\.\\pipe\\NAME and a named file mapping. Elsewhere: a Unix socket and POSIX shared memory
 (written, not yet run on those platforms).
 """
@@ -41,7 +59,13 @@ LOAD, RUN, CANCEL, BYE = 0x101, 0x102, 0x103, 0x104
 STOP_AT_FINISH, WAIT_FOR_INPUT = 1, 4
 LEGACY_EDIT, EXPORT_LEVEL, EXTRA_X87, DEFAULT_MAT = 1, 8, 16, 32
 END_NAMES = {0: "input", 1: "finish", 2: "gameover", 3: "end_frame", 4: "cancelled", 5: "error"}
-SHM_MAGIC, PROTO = 0x4D535442, 2
+SHM_MAGIC, PROTO = 0x4D535442, 3   # BTS_PROTO_VERSION
+# proto/bts_savestate.h
+SAVED, RESTORED, SS_CONFIG, RESTORE = 0x301, 0x302, 0x381, 0x382
+ENGINE_SAVESTATES, SS_VERIFY, SAVESTATE_VERSION = 1 << 4, 1, 1
+SAVED_FMT = struct.Struct("<qQQIIII")          # bts_msg_saved, 40 bytes, then dropped_count x int64
+RESTORED_FMT = struct.Struct("<IIqQII256s")    # bts_msg_restored, 288 bytes
+OUTCOMES = {0: "ok", 1: "refused", 2: "lost"}
 RECORD, PAGE = 392, 4096
 HEADER = struct.Struct("<IIQQQQQQIIQQ48x")             # bts_shm_header up to the counters (128 bytes)
 C_INPUT, C_CONSUMED, C_TRACE, C_EVENTS, C_CANCEL = 128, 192, 256, 320, 384
@@ -97,6 +121,15 @@ class Block:
 
     def events(self):
         return bytes(self.mem[self.event_off:self.event_off + self.counter(C_EVENTS)])
+
+    def close(self):
+        """Releases the block (POSIX: also its name, so blocks do not pile up in /dev/shm)."""
+        if WIN:
+            self.mem.close()
+        else:
+            self.mem = None
+            self.shm.close()
+            self.shm.unlink()
 
 
 class Stream:
@@ -157,21 +190,26 @@ class Stream:
         else:
             self.sock.sendall(data)
 
-    def receive(self):
-        """The next message other than LOG (logs are printed)."""
+    def receive(self, timeout=600, on_saved=None, quiet=False):
+        """The next message other than LOG (logs are printed unless quiet) and SAVED (handed to on_saved)."""
         while True:
-            kind, payload = self.queue.get(timeout=600)
+            kind, payload = self.queue.get(timeout=timeout)
             if kind is None:
                 raise EOFError("the engine closed the stream")
+            if kind == SAVED and on_saved is not None:
+                on_saved(payload)
+                continue
             if kind != LOG:
                 return kind, payload
-            print("  engine log:", payload[8:].decode("utf-8", "replace"))
+            if not quiet:
+                print("  engine log:", payload[8:].decode("utf-8", "replace"))
 
     def close(self):
         if WIN:
             _winapi.CloseHandle(self.h)
         else:
-            self.sock.close()
+            if hasattr(self, "sock"):
+                self.sock.close()
             self.server.close()
             os.unlink(self.name)
 
@@ -241,6 +279,195 @@ def load(stream, level, ball_order=b"ckid"):
     return ok, loaded[8:].split(b"\0")[0].decode()
 
 
+class Engine:
+    """One engine process driven message by message (the savestate sessions): the shared block holds `frames`, the
+    first `initial_count` of them counted. SAVED messages are collected in `saved` whenever a message is awaited."""
+
+    def __init__(self, exe, root, tag, frames, log_dir, name="bts-drive", initial_count=None, args=(), quiet=True):
+        self.name = f"{name}-{os.getpid()}-{tag}"
+        self.block = Block(self.name, frames)
+        self.block.write_frames(0, frames)
+        self.block.counter(C_INPUT, len(frames) if initial_count is None else initial_count)
+        self.stream = Stream(self.name)
+        self.saved = []   # (frame, bytes, total_bytes, count, capture_us, [dropped frames])
+        self.quiet = quiet
+        self.proc = subprocess.Popen([exe, "--studio-host", "--pipe", self.stream.name, "--shm", self.block.name,
+                                      "--root", root] + list(args), stdout=subprocess.DEVNULL,
+                                     stderr=open(Path(log_dir) / f"ipc-{tag}.log", "w"))
+        self.stream.accept()
+        kind, hello = self.receive()
+        assert kind == HELLO, kind
+        self.hello_build = hello[16:144].split(b"\0")[0].decode()
+        _, self.engine_flags, _, _ = struct.unpack_from("<IIII", hello)
+        self.level = b""
+
+    def _saved(self, payload):
+        f, b, total, count, us, nd, _ = SAVED_FMT.unpack_from(payload)
+        drops = list(struct.unpack_from(f"<{nd}q", payload, SAVED_FMT.size)) if nd else []
+        self.saved.append((f, b, total, count, us, drops))
+
+    def receive(self, timeout=600):
+        return self.stream.receive(timeout, self._saved, self.quiet)
+
+    @property
+    def savestates(self):
+        return bool(self.engine_flags & ENGINE_SAVESTATES)
+
+    def load(self, level, ball_order=b"ckid"):
+        flags = LEGACY_EDIT | EXPORT_LEVEL | EXTRA_X87 | DEFAULT_MAT   # the default switches (docs/engine.md 10)
+        self.stream.send(LOAD, struct.pack("<iiiiiIIIiI128s", level, -1, -1, -1, -1, 0, flags, 0, -1, 0, ball_order))
+        kind, loaded = self.receive()
+        assert kind == LOADED, kind
+        ok, _ = struct.unpack_from("<II", loaded)
+        return ok, loaded[8:].split(b"\0")[0].decode()
+
+    def config(self, interval_ms, budget_bytes=0, flags=SS_VERIFY, version=SAVESTATE_VERSION, reserved=0):
+        self.stream.send(SS_CONFIG, struct.pack("<IIQII", version, int(interval_ms), int(budget_bytes), flags, reserved))
+
+    def run(self, run_id, flags, end_frame=-1, during=None, timeout=3600):
+        """A RUN and its DONE (fields as a dict); a LEVEL on the way is kept in self.level."""
+        self.stream.send(RUN, struct.pack("<IIq", run_id, flags, end_frame))
+        if during:
+            during(self)
+        kind, done = self.receive(timeout)
+        if kind == LEVEL:
+            self.level = done
+            kind, done = self.receive(timeout)
+        assert kind == DONE, kind
+        run_id, reason, played, finish, sr, trace_hash, err = DONE_FMT.unpack(done)
+        return {"run_id": run_id, "end": END_NAMES.get(reason, reason), "frames_played": played,
+                "finish_frame": finish, "sr_ms": sr, "trace_hash": f"{trace_hash:016x}",
+                "error": err.split(b"\0")[0].decode()}
+
+    def restore(self, frame_max, drop_after=-1, flags=0, timeout=600):
+        self.stream.send(RESTORE, struct.pack("<qqII", frame_max, drop_after, flags, 0))
+        kind, payload = self.receive(timeout)
+        assert kind == RESTORED, kind
+        outcome, us, frame, event_bytes, held, _, reason = RESTORED_FMT.unpack(payload)
+        return {"outcome": OUTCOMES.get(outcome, outcome), "restore_us": us, "frame": frame,
+                "event_bytes": event_bytes, "states_held": held, "reason": reason.split(b"\0")[0].decode()}
+
+    def counters(self):
+        return {"trace_count": self.block.counter(C_TRACE), "frames_consumed": self.block.counter(C_CONSUMED),
+                "event_bytes": self.block.counter(C_EVENTS)}
+
+    def write_input(self, first, frames, count):
+        """Rewrites input frames from `first` under the page seqlock and sets input_count (between runs)."""
+        if frames:
+            self.block.write_frames(first, frames)
+        self.block.counter(C_INPUT, count)
+
+    def bye(self, timeout=120):
+        self.stream.send(BYE)
+        return self.proc.wait(timeout=timeout)
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.kill()   # only the engine this session launched, by its handle
+        self.proc.wait()
+        self.stream.close()
+        self.block.close()
+
+
+class ViewBlock:
+    """The Game View's block (bts_proto.h, bts_view_header) as core/src/view.cpp makes it: the header, then two picture
+    slots of width x height x 4 bytes. Windows only (a named file mapping)."""
+    VIEW_MAGIC, VIEW_VERSION = 0x57565442, 1
+    TARGET, ENGINE_FRAME, PUBLISHED, SLOTS = 64, 136, 144, 192   # offsets of the fields read and written here
+
+    def __init__(self, name, width, height):
+        self.width, self.height = width, height
+        pixels = width * height * 4
+        first, slot = align(840), align(pixels)   # sizeof(bts_view_header) is 840
+        self.size = first + 2 * slot
+        self.name = name
+        self.mem = mmap.mmap(-1, self.size, tagname=name)
+        self.mem[:first] = bytes(first)
+        struct.pack_into("<IIQII", self.mem, 0, self.VIEW_MAGIC, self.VIEW_VERSION, self.size, width, height)
+        struct.pack_into("<q", self.mem, self.TARGET, -1)
+        struct.pack_into("<q", self.mem, self.ENGINE_FRAME, -1)
+        for i in range(2):
+            struct.pack_into("<Q", self.mem, self.SLOTS + 48 * i + 32, first + slot * i)   # the slot's offset
+
+    def target(self, frame):
+        struct.pack_into("<q", self.mem, self.TARGET, frame)
+
+    def engine_frame(self):
+        return struct.unpack_from("<q", self.mem, self.ENGINE_FRAME)[0]
+
+    def published(self):
+        return struct.unpack_from("<Q", self.mem, self.PUBLISHED)[0]
+
+    def picture(self):
+        """(frame, pixels) of the newest picture, or None."""
+        n = self.published()
+        if not n:
+            return None
+        at = self.SLOTS + 48 * ((n - 1) % 2)
+        seq, frame, w, h, _, _, offset = struct.unpack_from("<QqIIIIQ", self.mem, at)
+        if seq & 1:
+            return None
+        return frame, bytes(self.mem[offset:offset + w * h * 4])
+
+
+def view_session(a, frames, trace_bin, check):
+    """The render engine with a view block: a picture of frame t drawn in a straight run, and the same frame drawn
+    after a restore to a state before it (nothing drawn before either): the pictures are equal byte for byte, and the
+    view block's engine_frame is s - 1 right after the restore."""
+    w, h = (int(x) for x in a.view.split("x"))
+    n = len(trace_bin) // RECORD
+    t = a.view_frame
+    pics = []
+    for tag in ("view-straight", "view-restore"):
+        vb = ViewBlock(f"{a.name}-{os.getpid()}-{tag}-v", w, h)
+        e = Engine(a.exe, a.root, tag, frames, a.batch, a.name, args=["--render", a.view, "--view-shm", vb.name])
+        try:
+            e.load(a.level)
+            if tag == "view-straight":
+                vb.target(t)
+                d = e.run(1, STOP_AT_FINISH)
+                check("straight run with a view block ends as the batch run", d["frames_played"] == n and
+                      e.block.trace() == trace_bin, str(d))
+            else:
+                e.config(2000)
+                d = e.run(1, STOP_AT_FINISH)
+                # the SR tail's frames after the finish are ticked as well
+                check("engine_frame at the end of the run", vb.engine_frame() >= n - 1, str(vb.engine_frame()))
+                r = e.restore(t - 1)
+                s = r["frame"]
+                check("RESTORE before frame t", r["outcome"] == "ok", str(r))
+                check("engine_frame is s - 1 right after the restore", vb.engine_frame() == s - 1,
+                      f"{vb.engine_frame()} (s {s})")
+                vb.target(t)
+                d = e.run(2, STOP_AT_FINISH, t + 1)
+                check("the run from s draws frame t and stops after it", d["end"] == "end_frame" and
+                      vb.engine_frame() == t, f"{d['end']} engine_frame {vb.engine_frame()}")
+                check("its records equal the batch run's", e.block.trace() == trace_bin[:RECORD * (t + 1)])
+            pic = vb.picture()
+            check(f"{tag}: a picture of frame {t}", pic is not None and pic[0] == t, str(pic and pic[0]))
+            # a drawn scene, not a blank picture: many distinct pixel values
+            colours = len({pic[1][i:i + 4] for i in range(0, len(pic[1]), 4 * 97)}) if pic else 0
+            check(f"{tag}: the picture is not blank", colours >= 64, f"{colours} distinct pixels in a sample")
+            pics.append(pic[1] if pic else None)
+            check(f"{tag}: exit code 0", e.bye() == 0)
+        finally:
+            e.close()
+            vb.mem.close()
+    check(f"the picture of frame {t} after the restore equals the straight run's", pics[0] is not None and
+          pics[0] == pics[1], f"{sum(x != y for x, y in zip(pics[0] or b'', pics[1] or b''))} bytes differ")
+
+
+def event_bytes_before(events, frame):
+    """The length of the events of frames before `frame` in an events.bin (the event area at state `frame`)."""
+    at = 0
+    while at + 16 <= len(events):
+        size, _, f = struct.unpack_from("<IIq", events, at)
+        if f >= frame or size < 32:
+            break
+        at += size
+    return at
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", required=True)
@@ -252,6 +479,10 @@ def main():
     ap.add_argument("--edit-at", type=int, default=5000, help="K of the edit-ahead run")
     ap.add_argument("--cancel-at", type=int, default=3000, help="C of the cancel run")
     ap.add_argument("--physics", choices=["source", "2002"], help="passed to the engine (x86p2002 build)")
+    ap.add_argument("--restore-at", type=int, default=2000, help="the frame of the first RESTORE of session 5")
+    ap.add_argument("--no-savestates", action="store_true", help="skip session 5")
+    ap.add_argument("--view", help="WxH: session 6, the render engine with a view block (Windows)")
+    ap.add_argument("--view-frame", type=int, default=5000, help="the frame session 6 draws")
     a = ap.parse_args()
     a.exe = str(Path(a.exe).resolve())
     raw = Path(a.tas).read_bytes()
@@ -277,8 +508,12 @@ def main():
     # HELLO names the physics of the batch run (done.json): the flag and the DLL's sha256
     done = json.loads((batch / "done.json").read_text())
     want = (2, done["physics_sha256"]) if done["physics"] == "2002" else (1, "")
-    check("HELLO's physics equals the batch run's", (d["engine_flags"], d["physics_sha256"]) == want,
+    check("HELLO's physics equals the batch run's", (d["engine_flags"] & 0xF, d["physics_sha256"]) == want,
           f"flags {d['engine_flags']}, {d['pointer_bits']}-bit, sha256 '{d['physics_sha256'][:16]}'")
+    # the savestate capability: the x87-soft engines (with and without drawing), never the 2002 physics
+    check("HELLO's savestate bit", bool(d["engine_flags"] & ENGINE_SAVESTATES) == (done["physics"] != "2002" and
+                                                                                 "x86p2002" not in d["build"]),
+          f"flags {d['engine_flags']}")
 
     print("2. edit ahead of the playhead (WAIT_FOR_INPUT)")
     k = a.edit_at
@@ -295,7 +530,8 @@ def main():
         block.counter(C_INPUT, len(frames))
 
     mixed = frames[:k] + wrong[k:]
-    (d,), trace, events, _ = session(a, "edit", mixed, k, [(STOP_AT_FINISH | WAIT_FOR_INPUT, -1)], edit)
+    # end_frame at the record's end: a record that does not finish would otherwise wait for more input for ever
+    (d,), trace, events, _ = session(a, "edit", mixed, k, [(STOP_AT_FINISH | WAIT_FOR_INPUT, len(frames))], edit)
     print("  ", d)
     check("trace after the edit equals the batch run's", trace == trace_bin, f"{len(trace) // RECORD} records")
     check("events equal", events == events_bin)
@@ -328,11 +564,122 @@ def main():
     print("  ", d1)
     print("  ", d2)
     check("first RUN ends at end_frame", d1["end"] == "end_frame" and d1["frames_played"] == stop)
-    check("second RUN continues to the finish", d2["end"] == "finish" and d2["frames_played"] == len(trace_bin) // RECORD)
+    # (a record that does not finish ends with its input)
+    check("second RUN continues to the end", d2["end"] in ("finish", "input") and
+          d2["frames_played"] == len(trace_bin) // RECORD)
     check("records, events and level blob equal the batch run's",
           trace == trace_bin and events == events_bin and level == level_bin)
+    if not a.no_savestates:
+        print("5. savestates")
+        savestate_session(a, frames, trace_bin, events_bin, level_bin, check)
+    if a.view:
+        print("6. the view block after a restore")
+        view_session(a, frames, trace_bin, check)
     print("drive_host:", "PASS" if failures == 0 else f"FAIL ({failures})")
     return 1 if failures else 0
+
+
+def savestate_session(a, frames, trace_bin, events_bin, level_bin, check):
+    physics = ["--physics", a.physics] if a.physics else []
+    e = Engine(a.exe, a.root, "savestates", frames, a.batch, a.name, args=physics, quiet=False)
+    try:
+        ok, error = e.load(a.level)
+        if not ok:
+            raise RuntimeError("LOAD failed: " + error)
+        n = len(trace_bin) // RECORD
+        if not e.savestates:
+            print("   no savestates in HELLO: a RESTORE must be refused and change nothing")
+            e.config(2000)
+            r = e.restore(a.restore_at)
+            print("  ", r)
+            check("RESTORE refused: this engine keeps no savestates",
+                  r["outcome"] == "refused" and r["reason"] == "this engine keeps no savestates", r["reason"])
+            d = e.run(1, STOP_AT_FINISH)
+            print("  ", d)
+            check("the next RUN plays to the end", d["end"] in ("finish", "input") and d["frames_played"] == n)
+            check("records, events and level blob equal the batch run's",
+                  e.block.trace() == trace_bin and e.block.events() == events_bin and e.level == level_bin)
+            check("no SAVED message", not e.saved)
+            check("exit code 0", e.bye() == 0)
+            return
+        e.config(2000)
+        c = a.cancel_at
+
+        def cancel(eng):
+            while eng.block.counter(C_TRACE) < c:
+                time.sleep(0.001)
+            eng.stream.send(CANCEL, struct.pack("<II", 1, 0))
+
+        d = e.run(1, 0, -1, cancel)
+        print("  ", d)
+        check("first RUN cancelled after C", d["end"] == "cancelled" and d["frames_played"] >= c, str(d["frames_played"]))
+        states = [x[0] for x in e.saved]
+        check("SAVED during the run, each after its frame's record", bool(states) and states == sorted(states)
+              and states[-1] <= d["frames_played"], f"{len(states)} states, {states[:4]}...")
+        want = max((f for f in states if f <= a.restore_at), default=None)
+        r = e.restore(a.restore_at)
+        print("  ", r, e.counters())
+        k = e.counters()
+        check("RESTORE at or before the frame asked: the newest state there", r["outcome"] == "ok" and r["frame"] == want,
+              f"{r['outcome']} {r['frame']} (want {want}) {r['reason']}")
+        s = r["frame"]
+        check("the block's counters are the state's", k["trace_count"] == s and k["frames_consumed"] == s and
+              k["event_bytes"] == r["event_bytes"] == event_bytes_before(events_bin, s),
+              f"{k}, RESTORED event_bytes {r['event_bytes']}, batch {event_bytes_before(events_bin, s)}")
+        check("states held after the restore", r["states_held"] == len(states), f"{r['states_held']} / {len(states)}")
+        d = e.run(2, STOP_AT_FINISH)
+        print("  ", d)
+        check("the run from the state ends as the batch run", d["frames_played"] == n and d["end"] in ("finish", "input"))
+        check("records, events and level blob equal the batch run's",
+              e.block.trace() == trace_bin and e.block.events() == events_bin and e.level == level_bin)
+        held = sorted(set(x[0] for x in e.saved))
+        mid = held[len(held) // 2]
+        r = e.restore(mid)
+        print("  ", r)
+        check("RESTORE after FINISH", r["outcome"] == "ok" and r["frame"] == mid, f"{r['outcome']} {r['reason']}")
+        # between DONE and RUN the input belongs to the core, which may lower input_count (and raise it again)
+        e.write_input(0, [], mid + 100)
+        d = e.run(3, STOP_AT_FINISH)
+        check("with input_count lowered to s + 100 the run ends there", d["end"] == "input" and
+              d["frames_played"] == mid + 100, str(d))
+        e.write_input(0, [], len(frames))
+        d = e.run(30, STOP_AT_FINISH)
+        check("the run from it equals the batch run again", d["frames_played"] == n and
+              e.block.trace() == trace_bin and e.block.events() == events_bin, str(d))
+        before = e.counters()
+        r = e.restore(held[0] - 1)
+        print("  ", r)
+        check("RESTORE before the first state refused, nothing changed",
+              r["outcome"] == "refused" and r["frame"] == -1 and e.counters() == before and
+              r["states_held"] == len(held), f"{r['reason']}; {e.counters()}")
+        d = e.run(4, STOP_AT_FINISH)
+        check("the next RUN refused", d["end"] == "error" and e.counters() == before, d["error"])
+        r = e.restore(n)
+        check("a RESTORE that succeeds unlocks the engine", r["outcome"] == "ok" and r["frame"] == held[-1],
+              f"{r['outcome']} {r['frame']} {r['reason']}")
+        d = e.run(5, STOP_AT_FINISH)
+        check("and the run to the end equals the batch run", d["frames_played"] == n and
+              e.block.trace() == trace_bin and e.block.events() == events_bin, str(d))
+        # a CONFIG without the verify: a restore still restores (its verify capture is skipped)
+        e.config(2000, 0, 0)
+        third = held[len(held) // 3]
+        r = e.restore(third)
+        d = e.run(6, STOP_AT_FINISH)
+        check("CONFIG without the verify: RESTORE and the run to the end equal the batch run",
+              r["outcome"] == "ok" and r["frame"] == third and d["frames_played"] == n and
+              e.block.trace() == trace_bin and e.block.events() == events_bin, f"{r['outcome']} {r['frame']} {d}")
+        # a lower budget thins at once (never the oldest or the newest); interval 0 drops every state
+        total = e.saved[-1][2]
+        e.config(2000, total // 2)
+        r = e.restore(n)
+        check("CONFIG with half the budget: fewer states, the newest kept", r["outcome"] == "ok" and
+              1 < r["states_held"] < len(held) and r["frame"] == held[-1], f"{r['states_held']} of {len(held)}, {r['frame']}")
+        e.config(0)
+        r = e.restore(n)
+        check("CONFIG with interval 0: no state left", r["outcome"] == "refused" and r["states_held"] == 0, r["reason"])
+        check("exit code 0", e.bye() == 0)
+    finally:
+        e.close()
 
 
 if __name__ == "__main__":

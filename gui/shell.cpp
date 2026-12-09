@@ -122,9 +122,10 @@ void ini_write(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
 // Menus, toolbar, shortcuts
 
 // The run status, right-aligned to x1 (window x) after x0: a dot and the line, cut with "…" when short of room (the
-// whole line in a tooltip). Nothing when idle.
+// whole line in a tooltip, with what the savestates hold). Nothing when idle and there is nothing to report.
 void run_status(App& app, float x0, float x1) {
-    std::string status = app.status();
+    bool quiet = false;
+    std::string status = app.status(&quiet);
     if (status.empty()) return;
     ui::push_mono();
     float em = ImGui::GetFontSize(), dot = em * 0.28f, indent = em * 1.1f;  // the dot's radius, the text after it
@@ -133,13 +134,26 @@ void run_status(App& app, float x0, float x1) {
     ImVec2 p = ImGui::GetCursorScreenPos();  // the menu bar offsets SameLine, so the right end is taken from here
     float right = p.x + (x1 - start), ty = p.y + (fh - em) * 0.5f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddCircleFilled(ImVec2(p.x + dot, p.y + fh * 0.5f), dot, ui::col::rgb(app.busy() ? ui::col::accent : ui::col::error));
+    // Busy: accent; an idle line that only reports (the last run after an edit, the savestates held): dim; else a
+    // problem (not set up, no engine): error.
+    uint32_t colour = app.busy() ? ui::col::accent : quiet ? ui::col::faint : ui::col::error;
+    dl->AddCircleFilled(ImVec2(p.x + dot, p.y + fh * 0.5f), dot, ui::col::rgb(colour));
     ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(ui::col::dim));
     ImGui::RenderTextEllipsis(dl, ImVec2(p.x + indent, ty), ImVec2(right, ty + fh), right, status.c_str(), nullptr, nullptr);
     ImGui::PopStyleColor();
     ImGui::Dummy(ImVec2(std::max(1.0f, right - p.x), fh));
-    if (p.x + w > right) ui::tip(status.c_str());
+    const bool cut = p.x + w > right;
     ui::pop_font();
+    if (ImGui::IsItemHovered()) {
+        std::string tip = app.status_tip();
+        if (cut) tip = tip.empty() ? status : status + "\n\n" + tip;
+        if (!tip.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && ImGui::BeginTooltip()) {
+            ImGui::PushTextWrapPos(em * 34);
+            ImGui::TextUnformatted(tip.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    }
 }
 
 void menu_bar(App& app) {
@@ -454,6 +468,63 @@ void setup_banner(App& app) {
     ImGui::End();
 }
 
+// Under the toolbar while a savestate fault has not been dismissed: a run that continued from a savestate did not
+// equal its replay (or the state could not be put back), the replay's result is shown, and the record keeps no more
+// savestates. Nothing blocks or asks; Dismiss takes the newest away, and the next (older) one shows.
+void savestate_banner(App& app) {
+    if (app.savestate_faults.empty()) return;
+    const App::SavestateFault& f = app.savestate_faults.back();
+    char head[200];
+    if (f.lost)
+        std::snprintf(head, sizeof head, tr("%s: a savestate could not be put back exactly (frame %s). ",
+                                            "%s：即时存档无法准确恢复（第 %s 帧）。"),
+                      f.name.c_str(), ui::frames(f.frame).c_str());
+    else
+        std::snprintf(head, sizeof head, tr("%s: a run that continued from a savestate did not equal its replay from frame 0 "
+                                            "(first difference at frame %s). ",
+                                            "%s：从即时存档继续的模拟与从第 0 帧的重放结果不一致（第 %s 帧起不同）。"),
+                      f.name.c_str(), ui::frames(f.frame).c_str());
+    std::string msg = std::string(head) +
+                      tr("The replay's result is the one shown. Savestates are off for this record until the engines "
+                         "restart (Restart engines, a change of the settings or the backend, opening a project, or the "
+                         "next start of the program).",
+                         "现在显示的是重放的结果。在引擎重启之前（重启引擎、更改设置或后端、打开工程，或下次启动程序），这个记录"
+                         "不再使用即时存档。");
+    const size_t more = app.savestate_faults.size() - 1;
+    if (more) msg += std::string(tr(" (and ", "（另有 ")) + std::to_string(more) + tr(" earlier)", " 条更早的）");
+    float em = ImGui::GetFontSize();
+    ImVec2 pad(em * 0.7f, em * 0.35f);
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const char* show = tr("Show frame", "跳到该帧");
+    const char* dismiss = tr("Dismiss", "关闭提示");
+    const bool current = f.record == app.record;
+    float buttons = ImGui::CalcTextSize(dismiss).x + st.FramePadding.x * 2 +
+                    (current ? ImGui::CalcTextSize(show).x + st.FramePadding.x * 2 + st.ItemSpacing.x : 0);
+    // The text wraps in the width left of the buttons, and the bar grows to hold every line.
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float wrap = std::max(em * 8, vp->WorkSize.x - pad.x * 2 - buttons - em);
+    const float fh = ImGui::GetFrameHeight();
+    const float text_h = ImGui::CalcTextSize(msg.c_str(), nullptr, false, wrap).y;
+    const float bar_h = std::max(fh, text_h + st.FramePadding.y * 2);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, pad);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::col::vec(ui::col::warn_bg));
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;
+    bool open = ImGui::BeginViewportSideBar("##savestate_banner", vp, ImGuiDir_Up, bar_h + pad.y * 2, flags);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    if (!open) return ImGui::End();
+    float right = ImGui::GetWindowWidth() - pad.x - buttons;
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddText(nullptr, 0.0f, ImVec2(p.x, p.y + st.FramePadding.y),
+                                        ImGui::GetColorU32(ui::col::vec(ui::col::warn)), msg.c_str(), nullptr, wrap);
+    ImGui::Dummy(ImVec2(wrap, bar_h));
+    ImGui::SameLine(right);
+    if (current && ImGui::Button(show)) app.seek(f.frame);
+    if (current) ImGui::SameLine();
+    if (ImGui::Button(dismiss)) app.savestate_faults.pop_back();
+    ImGui::End();
+}
+
 void shortcuts(App& app) {
     bool typing = ImGui::GetIO().WantTextInput;
     // While the Timeline paints keys (set by it last frame), the arrow keys and Space are game keys, not shortcuts.
@@ -687,6 +758,7 @@ void draw(App& app) {
     menu_bar(app);
     toolbar(app);
     setup_banner(app);
+    savestate_banner(app);
     dock_space(app);
     for (Window& w : windows()) {
         w.visible = false;

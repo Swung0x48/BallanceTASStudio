@@ -63,14 +63,28 @@ Engine::~Engine() {
 
 void Engine::start_run(uint32_t run_id, uint32_t run_flags, const std::vector<bts_frame>& frames) {
     bts_shm_header* h = header();
-    std::memcpy(shm_->data() + h->input_offset, frames.data(), frames.size() * sizeof(bts_frame));
-    at(h->input_count).store(frames.size());
+    // The input area holds capacity() frames; the caller sizes the engine for the record, so this is a backstop.
+    const bool fits = static_cast<int64_t>(frames.size()) <= capacity_;
+    if (fits) {
+        std::memcpy(shm_->data() + h->input_offset, frames.data(), frames.size() * sizeof(bts_frame));
+        at(h->input_count).store(frames.size());
+    }
     bool failed;
     {
         std::lock_guard lock(mutex_);
         run_id_ = run_id;
         run_flags_ = run_flags;
         run_requested_ = true;
+        run_open_ = true;
+        done_taken_ = false;
+        between_ = false;
+        cancel_ = false;
+        if (!fits && !failed_) {
+            failed_ = true;
+            error_ = "the record has " + std::to_string(frames.size()) + " frames, more than the engine's input holds (" +
+                     std::to_string(capacity_) + ")";
+            stop_ = true;
+        }
         // The worker failed before it saw this run, so it made no DONE for it.
         failed = failed_;
         if (failed) end_with_error(out_, 0);
@@ -103,6 +117,63 @@ Engine::Ahead Engine::write_ahead(int64_t k, const bts_frame* frames, int64_t ol
     return Ahead::Written;
 }
 
+// ---- Savestates (proto/bts_savestate.h) ----
+
+bool Engine::savestates() const {
+    std::lock_guard lock(mutex_);
+    return ss_capable_;
+}
+
+void Engine::configure(uint32_t interval_ms, uint64_t budget_bytes, uint32_t flags) {
+    {
+        std::lock_guard lock(mutex_);
+        config_ = bts_msg_savestate_config{BTS_SAVESTATE_VERSION, interval_ms, budget_bytes, flags, 0};
+        config_pending_ = true;
+        keep_runs_ = interval_ms > 0;
+        if (!interval_ms) states_.clear();
+    }
+    cv_.notify_all();
+}
+
+bool Engine::between_runs_locked() const {
+    return ss_capable_ && between_ && done_taken_ && run_given_ && loaded_seen_ && !restore_untaken_ && !failed_ &&
+           !lost_ && !stop_;
+}
+
+bool Engine::between_runs() const {
+    std::lock_guard lock(mutex_);
+    return between_runs_locked();
+}
+
+bool Engine::restore(int64_t frame_max, int64_t drop_after) {
+    {
+        std::lock_guard lock(mutex_);
+        if (!between_runs_locked()) return false;
+        restore_msg_ = bts_msg_restore{frame_max, drop_after, 0, 0};
+        restore_pending_ = restore_waiting_ = restore_untaken_ = true;
+        // The engine drops these whatever the outcome; SAVED will not list them (bts_savestate.h).
+        if (drop_after >= 0) states_.erase(states_.upper_bound(drop_after), states_.end());
+    }
+    stale_from_ = kNoFrame;
+    cv_.notify_all();
+    return true;
+}
+
+std::vector<int64_t> Engine::state_frames() const {
+    std::lock_guard lock(mutex_);
+    std::vector<int64_t> v;
+    v.reserve(states_.size());
+    for (const auto& [frame, bytes] : states_) v.push_back(frame);
+    return v;
+}
+
+uint64_t Engine::state_bytes() const {
+    std::lock_guard lock(mutex_);
+    uint64_t total = 0;
+    for (const auto& [frame, bytes] : states_) total += bytes;
+    return total;
+}
+
 void Engine::cancel() {
     std::lock_guard lock(mutex_);
     if (run_requested_) at(header()->cancel_run_id).store(uint64_t{run_id_} + 1);   // run id + 1: 0 is "none"
@@ -119,6 +190,8 @@ EngineOutput Engine::take() {
     std::lock_guard lock(mutex_);
     EngineOutput o = std::move(out_);
     out_ = EngineOutput{};
+    if (o.done) done_taken_ = true;
+    if (o.restored) restore_untaken_ = false;
     return o;
 }
 
@@ -131,6 +204,7 @@ void Engine::push(const std::function<void(EngineOutput&)>& f) {
 }
 
 void Engine::end_with_error(EngineOutput& o, int64_t frames_played) {
+    run_open_ = false;
     o.done = true;
     o.done_msg = {};
     o.done_msg.run_id = run_id_;
@@ -198,6 +272,7 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
                 build_ = hello.build;
                 physics_sha256_ = hello.physics_sha256;
                 proto_version_ = hello.proto_version;
+                ss_capable_ = (hello.engine_flags & BTS_ENGINE_SAVESTATES) != 0;
             }
             hello_ = true;
             break;
@@ -237,7 +312,7 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
             if (payload.size() < sizeof d) fail(BTS_E_ENGINE, "short DONE");
             std::memcpy(&d, payload.data(), sizeof d);
             d.error[sizeof d.error - 1] = 0;
-            // An engine serves one run, so any other id is a protocol error.
+            // Only the current run can end, so any other id is a protocol error.
             if (d.run_id != run_id_) fail(BTS_E_ENGINE, "engine sent DONE for run " + std::to_string(d.run_id) +
                                                            ", not " + std::to_string(run_id_));
             copy_shared();
@@ -246,7 +321,101 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
                 o.done = true;
                 o.done_msg = d;
                 if (d.end_reason == BTS_END_ERROR) o.error = d.error;
+                run_open_ = false;
+                // An engine that keeps savestates waits for a RESTORE or another run; any other ends here.
+                between_ = keep_runs_ && ss_capable_ && !lost_;
+                if (between_) run_requested_ = false;
             });
+            break;
+        }
+        case BTS_MSG_SAVED: {
+            bts_msg_saved m{};
+            if (payload.size() < sizeof m) fail(BTS_E_ENGINE, "short SAVED");
+            std::memcpy(&m, payload.data(), sizeof m);
+            if (payload.size() < sizeof m + uint64_t{m.dropped_count} * sizeof(int64_t)) fail(BTS_E_ENGINE, "short SAVED");
+            size_t held;
+            {
+                std::lock_guard lock(mutex_);
+                for (uint32_t i = 0; i < m.dropped_count; ++i) {
+                    int64_t f;
+                    std::memcpy(&f, payload.data() + sizeof m + i * sizeof f, sizeof f);
+                    states_.erase(f);
+                }
+                states_[m.frame] = m.bytes;  // a capture at a held frame replaces it
+                held = states_.size();
+            }
+            if (held != m.count)
+                push([&](EngineOutput& o) {
+                    o.logs.emplace_back(2, "the engine reports " + std::to_string(m.count) + " savestates, the core counts " +
+                                               std::to_string(held));
+                });
+            break;
+        }
+        case BTS_MSG_RESTORED: {
+            bts_msg_restored m{};
+            if (payload.size() < sizeof m) fail(BTS_E_ENGINE, "short RESTORED");
+            std::memcpy(&m, payload.data(), sizeof m);
+            m.reason[sizeof m.reason - 1] = 0;
+            bts_msg_restore asked;
+            {
+                std::lock_guard lock(mutex_);
+                if (!restore_waiting_) {
+                    out_.logs.emplace_back(2, "the engine answered a restore that was not asked for");
+                    break;
+                }
+                asked = restore_msg_;
+            }
+            RestoreResult r;
+            r.restore_us = m.restore_us;
+            r.states_held = m.states_held;
+            r.reason = m.reason;
+            if (m.outcome == BTS_RESTORE_OK) {
+                // Fail closed: an answer that does not fit the question or the shared block ends the engine.
+                bts_shm_header* h = header();
+                const bool fits = m.frame >= 0 && m.frame <= asked.frame_max &&
+                                  (asked.drop_after < 0 || m.frame <= asked.drop_after) &&
+                                  static_cast<uint64_t>(m.frame) <= h->trace_capacity && m.event_bytes <= h->event_capacity &&
+                                  at(h->trace_count).load(std::memory_order_acquire) == static_cast<uint64_t>(m.frame) &&
+                                  at(h->event_bytes).load(std::memory_order_acquire) == m.event_bytes;
+                if (!fits)
+                    fail(BTS_E_ENGINE, "engine restored frame " + std::to_string(m.frame) + ", which does not fit the restore of frame " +
+                                           std::to_string(asked.frame_max) + " it was asked for");
+                r.outcome = RestoreResult::Outcome::ok;
+                r.frame = m.frame;
+                r.event_bytes = m.event_bytes;
+                seen_records_ = static_cast<uint64_t>(m.frame);
+                seen_event_bytes_ = m.event_bytes;
+                caught_up_ = false;
+            } else if (m.outcome == BTS_RESTORE_REFUSED) {
+                r.outcome = RestoreResult::Outcome::refused;
+            } else if (m.outcome == BTS_RESTORE_LOST) {
+                r.outcome = RestoreResult::Outcome::lost;
+            } else {
+                fail(BTS_E_ENGINE, "engine answered a restore with outcome " + std::to_string(m.outcome));
+            }
+            if (r.reason.empty() && r.outcome != RestoreResult::Outcome::ok) r.reason = "no reason given";
+            size_t held;
+            push([&](EngineOutput& o) {
+                if (r.outcome == RestoreResult::Outcome::ok) {
+                    // Output of the earlier run not yet taken is dropped: the next records start at s.
+                    o.records.clear();
+                    o.events.clear();
+                    o.first_frame = 0;
+                    o.caught_up = false;
+                }
+                if (r.outcome == RestoreResult::Outcome::lost) {
+                    lost_ = true;
+                    states_.clear();
+                }
+                held = states_.size();
+                o.restored = r;
+                restore_waiting_ = false;
+            });
+            if (r.outcome != RestoreResult::Outcome::lost && held != m.states_held)
+                push([&](EngineOutput& o) {
+                    o.logs.emplace_back(2, "the engine holds " + std::to_string(m.states_held) +
+                                               " savestates after a restore, the core counts " + std::to_string(held));
+                });
             break;
         }
         default:
@@ -294,12 +463,14 @@ void Engine::work() {
     if (!error.empty()) {
         if (process_ && !retail()) error += " (engine log: " + path_to_utf8(scratch_ / "engine.log") + ")";
         // Decided under one lock with start_run: a run given after this point gets its DONE there.
-        bool had_run;
+        bool had_run, had_restore;
         {
             std::lock_guard lock(mutex_);
             failed_ = true;
             error_ = error;
-            had_run = run_requested_ && !done_;
+            had_run = run_open_;
+            had_restore = restore_waiting_;
+            restore_waiting_ = restore_pending_ = false;
         }
         if (had_run) {
             try {
@@ -310,6 +481,13 @@ void Engine::work() {
         push([&](EngineOutput& o) {
             if (had_run) end_with_error(o, static_cast<int64_t>(seen_records_));
             else o.error = error;
+            if (had_restore) {
+                // A restore that got no answer: it timed out, the engine ended, or the answer was malformed.
+                RestoreResult r;
+                r.outcome = RestoreResult::Outcome::failed;
+                r.reason = error;
+                o.restored = r;
+            }
         });
     }
     if (process_) {
@@ -324,6 +502,16 @@ void Engine::work() {
     else if (retail()) fs::remove(scratch_, ec);  // nothing to keep: the game logs into its copy, and only if empty
     worker_done_ = true;
     signal_->notify();
+}
+
+void Engine::exited(const std::string& when) {
+    int code = process_->exit_code();
+    char hex[16];
+    std::snprintf(hex, sizeof hex, "0x%08X", static_cast<unsigned>(code));
+    // Negative codes are Windows exception codes (0xC0000005 is an access violation): shown in hex.
+    std::string text = who() + " exited with code " + (code < 0 ? std::string(hex) : std::to_string(code)) + " " + when;
+    if (!hello_ && spec_.game_root.empty() && !retail()) text += "; no game root was given";
+    fail(BTS_E_ENGINE, text);
 }
 
 void Engine::run_engine() {
@@ -342,15 +530,6 @@ void Engine::run_engine() {
     }
     pid_ = process_->pid();
 
-    auto exited = [&](const std::string& when) {
-        int code = process_->exit_code();
-        char hex[16];
-        std::snprintf(hex, sizeof hex, "0x%08X", static_cast<unsigned>(code));
-        // Negative codes are Windows exception codes (0xC0000005 is an access violation): shown in hex.
-        std::string text = who() + " exited with code " + (code < 0 ? std::string(hex) : std::to_string(code)) + " " + when;
-        if (!hello_ && spec_.game_root.empty() && !retail()) text += "; no game root was given";
-        fail(BTS_E_ENGINE, text);
-    };
     auto deadline = Clock::now() + std::chrono::milliseconds(spec_.load_timeout_ms);
     // In short slices, so a retired engine that never connects does not hold up its session's close.
     while (!channel_->accept(50, process_.get())) {
@@ -387,17 +566,84 @@ void Engine::run_engine() {
     if (!wait_for("LOADED", [&] { return loaded_ && !level_pending_; })) return;
     loaded_seen_ = true;
 
-    // Loaded: wait for a run (a spare engine waits here until it gets one).
+    // Loaded: wait for a run (a spare engine waits here until it gets one). An engine that keeps savestates comes
+    // back here after each DONE, for a CONFIG, a RESTORE or the next run; any other engine ends after its run.
     for (;;) {
-        {
-            std::unique_lock lock(mutex_);
-            cv_.wait_for(lock, std::chrono::milliseconds(50), [&] { return run_requested_ || stop_.load(); });
-            if (stop_) return;
-            if (run_requested_) break;
+        for (;;) {
+            bool config, restore, run;
+            {
+                std::unique_lock lock(mutex_);
+                cv_.wait_for(lock, std::chrono::milliseconds(50),
+                             [&] { return run_requested_ || stop_.load() || config_pending_ || restore_pending_; });
+                if (stop_) return;
+                config = config_pending_;
+                restore = restore_pending_;
+                run = run_requested_;
+            }
+            if (config) send_config();
+            if (restore) {
+                do_restore();
+                if (stop_) return;
+                continue;
+            }
+            if (run) break;
+            if (!pump(0) || !process_->running()) exited("while idle");
         }
-        if (!pump(0) || !process_->running()) exited("while idle");
+        play_run();
+        if (stop_ || !done_) return;
+        {
+            std::lock_guard lock(mutex_);
+            if (!between_) return;
+        }
+        done_ = false;
     }
+}
 
+void Engine::send_config() {
+    bts_msg_savestate_config c;
+    bool capable;
+    {
+        std::lock_guard lock(mutex_);
+        c = config_;
+        config_pending_ = false;
+        capable = ss_capable_;
+    }
+    // Without the capability nothing is sent: such an engine is used as one that never heard of savestates.
+    if (capable && !send(BTS_MSG_SAVESTATE_CONFIG, &c, sizeof c)) exited("while it was configured");
+}
+
+void Engine::do_restore() {
+    bts_msg_restore m;
+    {
+        std::lock_guard lock(mutex_);
+        m = restore_msg_;
+        restore_pending_ = false;
+    }
+    if (!send(BTS_MSG_RESTORE, &m, sizeof m)) exited("at a restore");
+    // The answer has the stall limit of a run: an engine that does not answer in time is killed.
+    auto start = Clock::now();
+    for (;;) {
+        bool open = pump(1);
+        {
+            // Answered. A RESTORE pending again was asked after this one's answer was taken (restore() needs that), and
+            // it set restore_waiting_ again: it is not this one's, so the caller's loop sends it.
+            std::lock_guard lock(mutex_);
+            if (!restore_waiting_ || restore_pending_) return;
+        }
+        if (stop_) return;
+        if (!open || !process_->running()) {
+            process_->wait(1000);
+            exited("during a restore");
+        }
+        if (ms_since(start) > spec_.stall_timeout_ms) {
+            process_->kill();
+            fail(BTS_E_ENGINE, who() + " did not answer a restore within " + std::to_string(spec_.stall_timeout_ms) +
+                                   " ms and was killed (PID " + std::to_string(process_->pid()) + ")");
+        }
+    }
+}
+
+void Engine::play_run() {
     bts_msg_run run{};
     {
         std::lock_guard lock(mutex_);
@@ -405,6 +651,7 @@ void Engine::run_engine() {
         run.run_flags = run_flags_;
     }
     run.end_frame = -1;
+    caught_up_ = false;
     if (!send(BTS_MSG_RUN, &run, sizeof run)) exited("at the start of the run");
     bool live = run.run_flags & BTS_RUN_WAIT_FOR_INPUT;
 

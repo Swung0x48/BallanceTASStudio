@@ -1,9 +1,14 @@
 // The game view against the fake engine's picture mode: a target forward, a seek back (a new run from the load), the
-// check against the session's trace, and an edit refusing the pictures past it.
+// check against the session's trace, and an edit refusing the pictures past it. With savestates on, seeks back restore
+// the render engine (docs/savestates.md 11), and every way a restore can fail ends in a replay from the load.
 #include "common.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
+#include <random>
+#include <set>
+#include <thread>
 
 namespace {
 
@@ -16,8 +21,11 @@ struct ViewHarness {
     std::string scratch = u8(test_dir() / "scratch");
 
     // keys_up_from >= 0: the up key held from that frame, so the ball reaches the fake engine's finish (LevelFinish).
-    // hang_ms > 0: the view's hang timeout (bts_view_options.hang_timeout_ms).
-    explicit ViewHarness(std::vector<std::string> view_args = {}, int64_t keys_up_from = -1, int32_t hang_ms = 0) {
+    // hang_ms > 0: the view's hang timeout (bts_view_options.hang_timeout_ms). savestates: the setting "savestates"
+    // while the view opens (the view reads it there; the session keeps the setting it had), "" = as set.
+    // preview: posed previews (the fake engine never answers a pose, but the poser rule applies).
+    explicit ViewHarness(std::vector<std::string> view_args = {}, int64_t keys_up_from = -1, int32_t hang_ms = 0,
+                         const char* savestates = "", bool preview = false) {
         REQUIRE_OK(bts_project_new(&p));
         REQUIRE_OK(bts_record_create(p, "r", 1, 3000, 264, &r));
         if (keys_up_from >= 0) REQUIRE_OK(bts_edit_set_keys(p, r, keys_up_from, 3000 - keys_up_from, BTS_KEY_UP, BTS_KEY_UP));
@@ -29,11 +37,14 @@ struct ViewHarness {
         vo.scratch_dir = scratch.c_str();
         vo.width = 64;
         vo.height = 48;
-        vo.preview = -1;  // the fake engine does not pose
+        vo.preview = preview ? 0 : -1;  // the fake engine does not pose
         vo.engine_args = argv.data();
         vo.engine_arg_count = int32_t(argv.size());
         vo.hang_timeout_ms = hang_ms;
-        REQUIRE_OK(bts_view_open(&vo, &v));
+        if (*savestates) REQUIRE_OK(bts_settings_set("savestates", savestates));
+        const bts_status opened = bts_view_open(&vo, &v);
+        if (*savestates) REQUIRE_OK(bts_settings_set("savestates", nullptr));
+        REQUIRE_OK(opened);
     }
     ~ViewHarness() {
         bts_view_close(v);
@@ -85,9 +96,9 @@ struct ViewHarness {
             bts_session_wait(s, 5);
         }
     }
-    // Waits for the exact picture of frame f and checks that it is that frame's.
-    void exact(int64_t f) {
-        REQUIRE_OK(bts_view_set_target(v, p, r, f, 0));
+    // Waits for the exact picture of frame f (of record rec, 0 = r) and checks that it is that frame's.
+    void exact(int64_t f, bts_record_id rec = 0) {
+        REQUIRE_OK(bts_view_set_target(v, p, rec ? rec : r, f, 0));
         until([&] { return st.state == BTS_VIEW_READY || st.state == BTS_VIEW_FAILED; });
         REQUIRE_MESSAGE(st.state == BTS_VIEW_READY, st.message);
         CHECK(st.frame == f);
@@ -97,6 +108,31 @@ struct ViewHarness {
         CHECK(st.rgba[0] == uint8_t(f));
         CHECK(st.rgba[1] == uint8_t(f >> 8));
         CHECK(st.rgba[3] == 255);
+    }
+
+    // The records the view holds of the record (bts_view_records).
+    int64_t records() {
+        const bts_trace_record* recs = nullptr;
+        int64_t n = -1;
+        REQUIRE_OK(bts_view_records(v, &recs, &n));
+        return n;
+    }
+    // Until the view holds n records (they come a little after the picture). A restore keeps the records past the
+    // target and a replay from the load starts them again, so a wrong one never gets there.
+    void wait_records(int64_t n) {
+        int64_t have = -1;
+        INFO("records: want " << n << ", have " << have);
+        until([&] { return (have = records()) == n; });
+        CHECK(records() == n);
+        idle(50);  // the engine's state list comes through the same worker as its records: let it catch up
+    }
+    // Until the session is idle and the view's run is checked against its trace up to the shown frame.
+    void checked() {
+        idle(100);  // the records the run wrote last reach the view
+        until([&] { return bts_session_busy(s) == 0; });
+        until([&] { return st.mismatch_frame >= 0 || (st.flags & BTS_VIEW_UNCHECKED) == 0; });
+        CHECK(st.mismatch_frame == -1);
+        CHECK((st.flags & BTS_VIEW_MISMATCH) == 0);
     }
 
 private:
@@ -297,4 +333,307 @@ TEST_CASE("view: a target in the SR tail after LevelFinish is past the run's end
     }
     h.exact(last);
     CHECK((h.st.flags & BTS_VIEW_UNCHECKED) == 0);
+}
+
+// ---- Savestates (docs/savestates.md 11): the fake render engine keeps a state every 0.5 s of game time (every 132
+// frames at 264 fps: states at frames 133, 265, ..., 397, ..., 925, ...). A restored seek back keeps the records the view holds past the target
+// (they are of the same version); a replay from the load starts them again, so the count tells the two apart.
+
+namespace {
+
+// The frames at which the fake engine takes its states for these frames and interval (its rule: after frame i, when
+// the summed deltas reach the next multiple of the interval, a state at i + 1).
+std::set<int64_t> state_marks(const std::vector<bts_frame>& frames, double interval_ms) {
+    std::set<int64_t> marks;
+    double game = 0, next = interval_ms;
+    for (size_t i = 0; i < frames.size(); ++i) {
+        game += frames[i].delta_ms;
+        if (game >= next) {
+            while (game >= next) next += interval_ms;
+            marks.insert(int64_t(i) + 1);
+        }
+    }
+    return marks;
+}
+
+}  // namespace
+
+TEST_CASE("view: with savestates a seek back restores the render engine") {
+    ViewHarness h({}, -1, 0, "0.5");
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2500);
+    h.wait_records(2501);
+    h.exact(400);  // restored from the state at 397: the records past it stay
+    CHECK(h.st.engine_frame == 400);
+    h.wait_records(2501);
+    h.exact(2500);  // the cache
+    h.exact(1000);
+    h.wait_records(2501);
+    h.exact(100);  // before the first state: a replay from the load
+    h.wait_records(101);
+    h.exact(2000);  // forward: the same run goes on
+    h.wait_records(2001);
+    h.checked();
+    // Repeated seeks, back and forward, to seeded targets inside the frames played.
+    std::mt19937 rng(20261209);
+    std::uniform_int_distribution<int64_t> pick(0, 2000);
+    for (int i = 0; i < 16; ++i) {
+        const int64_t t = pick(rng);
+        h.exact(t);
+        CHECK(h.st.engine_frame == t);
+        
+    }
+    h.exact(1999);
+    h.checked();
+    CHECK(h.st.last_seek_ms >= 0);
+}
+
+// The fake render engine plays at most 1000 frames/s here, so playing on from 400 to 2 300 takes
+// over 1.9 s; a restore to the state at 2245 plays 56 frames. The limit sits between the two.
+TEST_CASE("view: a far seek forward inside the frames played restores") {
+    ViewHarness h({"--frame-sleep-us", "1000"}, -1, 0, "0.5");
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2500);
+    h.wait_records(2501);  // the view learns the engine's states with its records
+    h.exact(400);
+    h.wait_records(2501);
+    h.exact(2300);
+    CHECK(h.st.last_seek_ms < 1200);
+    h.wait_records(2501);
+    h.exact(2400);  // near ahead: the run goes on
+    h.checked();
+}
+
+TEST_CASE("view: savestates off, or an engine without them, replays every seek back from the load") {
+    for (int mode = 0; mode < 2; ++mode) {
+        CAPTURE(mode);
+        ViewHarness h(mode ? std::vector<std::string>{"--no-savestates"} : std::vector<std::string>{}, -1, 0,
+                      mode ? "0.5" : "off");
+        h.until([&] { return bts_session_busy(h.s) == 0; });
+        h.exact(2500);
+        h.exact(400);
+        h.wait_records(401);
+        h.exact(300);
+        h.wait_records(301);
+        h.checked();
+    }
+}
+
+// A refusal, a lost restore, a restore with no answer and an engine that died while it waited after its run: each
+// ends in a replay from the load, with nothing failed.
+TEST_CASE("view: a restore that fails replays from the load") {
+    const std::vector<std::vector<std::string>> knobs = {
+        {"--refuse-restore", "1"}, {"--lose-restore", "1"}, {"--restore-delay-ms", "4000"}};
+    for (const auto& k : knobs) {
+        CAPTURE(k[0]);
+        ViewHarness h(k, -1, 1000, "0.5");  // the restore's wait is the hang timeout (1 s) here
+        h.until([&] { return bts_session_busy(h.s) == 0; });
+        h.exact(2500);
+        h.wait_records(2501);
+        h.exact(400);
+        h.wait_records(401);
+        h.exact(300);  // the replaying engine has the same knob
+        h.wait_records(301);
+        h.checked();
+    }
+    // The run stops at LevelFinish, and the engine waits there for a restore; it dies 200 ms later.
+    ViewHarness h({"--die-idle-ms", "200"}, 0, 0, "0.5");
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    bts_trace* t = nullptr;
+    REQUIRE_OK(bts_trace_get(h.s, h.r, &t));
+    bts_trace_info ti{};
+    REQUIRE_OK(bts_trace_info_get(t, &ti));
+    const int64_t last = ti.frames - 1;
+    REQUIRE(last > 400);
+    h.exact(last);
+    h.wait_records(last + 1);
+    h.idle(600);
+    CHECK(h.st.state == BTS_VIEW_READY);
+    CHECK(h.st.frame == last);
+    h.exact(last - 200);
+    h.wait_records(last - 199);
+    h.checked();
+}
+
+// A restore forward the engine refuses (here every one: --refuse-forward) changed nothing: the view asks once more at
+// the engine's own frame (400 + 1: the state at 397) and plays forward from there to the target, with no replay from
+// the load (which would leave 2301 records, not 2501).
+TEST_CASE("view: a refused restore forward is asked again at the engine's frame") {
+    ViewHarness h({"--frame-sleep-us", "1000", "--refuse-forward"}, -1, 0, "0.5");
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2500);
+    h.wait_records(2501);
+    h.exact(400);
+    h.wait_records(2501);
+    h.exact(2300);  // far ahead: the restore forward is refused, the one at 401 serves
+    h.wait_records(2501);
+    h.exact(1000);  // and back again: the engine restores as before
+    h.wait_records(2501);
+    h.checked();
+}
+
+// The same with many log lines right behind every restore's answer: the core's reader is still reading them when the view
+// takes the refusal and asks again. The second RESTORE must still go out and be answered (it once waited for an answer
+// to a message never sent, until the view's restore wait gave up and replayed from the load: 2301 records).
+TEST_CASE("view: a restore asked right after the last one's answer is sent") {
+    ViewHarness h({"--frame-sleep-us", "1000", "--refuse-forward", "--log-after-restore-kb", "32768"}, -1, 0, "0.5");
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2500);
+    h.wait_records(2501);
+    h.exact(400);
+    h.wait_records(2501);
+    h.exact(2300);
+    h.wait_records(2501);
+    h.checked();
+}
+
+// Fail closed for pictures: a render run that continued from a state and differs from the session's trace (here the
+// fake render engine's restored runs are wrong from the state on) is not shown on. The view replays the target from
+// the load and never restores that record again; the replays from the load are right.
+TEST_CASE("view: a restored render run that differs from the trace replays from the load, and restores end") {
+    ViewHarness h({"--wrong-after-restore", "-1"}, -1, 0, "0.5");
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2500);
+    h.wait_records(2501);
+    REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, 400, 0));
+    h.wait_records(401);  // the restored run (2501 records) differed: replayed from the load
+    h.exact(400);
+    h.checked();
+    h.exact(300);  // a seek back: no restore any more
+    h.wait_records(301);
+    h.exact(1000);
+    h.exact(500);
+    h.wait_records(501);
+    h.checked();
+}
+
+// The session turned the record's savestates off (its own engine's restored run was wrong): the view restores nothing
+// for that record either, although its render engine's restores are right.
+TEST_CASE("view: a record whose savestates the session turned off is not restored") {
+    ViewHarness h({}, -1, 0, "0.5");
+    REQUIRE_OK(bts_settings_set("savestates", "0.5"));
+    h.reopen({"--wrong-after-restore", "-1"});
+    REQUIRE_OK(bts_settings_set("savestates", nullptr));
+    bts_savestate_info ss{sizeof ss};
+    REQUIRE_OK(bts_session_savestates(h.s, h.r, &ss));
+    REQUIRE(ss.enabled == 1);
+    REQUIRE_OK(bts_edit_set_keys(h.p, h.r, 2000, 10, BTS_KEY_UP, BTS_KEY_UP));
+    h.until([&] {
+        bts_savestate_info i{sizeof i};
+        return bts_session_savestates(h.s, h.r, &i) == BTS_OK && i.enabled == 0 && bts_session_busy(h.s) == 0;
+    });
+    h.exact(2500);
+    h.wait_records(2501);
+    h.exact(400);
+    h.wait_records(401);  // a replay from the load
+    h.checked();
+}
+
+// The stale state only the view can reach: after a restore back the engine holds states ahead of its playhead; an edit
+// ahead of the playhead (here: the deltas from frame 1000 on doubled, so the states' frames move) makes those states
+// stale although the engine never played the edited frames. The next restore must drop them (drop_after = the
+// edit's frame): without it the old input's state at an old mark t would serve the seek to t and the run would
+// differ from the session's trace.
+TEST_CASE("view: an edit ahead of the playhead, then a seek back") {
+    ViewHarness h({}, -1, 0, "0.5");
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2500);
+    h.wait_records(2501);
+    h.exact(400);
+    h.wait_records(2501);
+    std::vector<bts_frame> f = frames_of(h.p, h.r);
+    const std::set<int64_t> old_marks = state_marks(f, 500);
+    for (size_t i = 1000; i < f.size(); ++i) f[i].delta_ms *= 2;
+    const std::set<int64_t> new_marks = state_marks(f, 500);
+    REQUIRE_OK(bts_edit_set_frames(h.p, h.r, 1000, int64_t(f.size()) - 1000, f.data() + 1000));
+    REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, 400, 0));
+    h.poll();
+    h.wait_records(1000);  // cut at the edit; the run waits at 400 and goes on with the new frames
+    h.exact(1500);
+    h.wait_records(1501);
+    h.idle(100);  // the states of the run to 1500 are known
+    // An old mark in (1000, 1500] that is no new mark, with a new mark before it.
+    int64_t target = -1;
+    for (int64_t m : old_marks)
+        if (m > 1000 && m <= 1500 && !new_marks.count(m) && new_marks.lower_bound(1001) != new_marks.end() &&
+            *new_marks.lower_bound(1001) < m)
+            target = m;
+    REQUIRE(target > 0);
+    h.exact(target);
+    h.wait_records(1501);
+    h.checked();
+    h.exact(1500);
+    h.checked();
+}
+
+// An edit while the RESTORE is on its way: its drop_after did not know the edit, so the state it answers with (925) is
+// after the edit (700) and must not be played from; the view asks again. Played from 925 the records would stop at
+// the edit (the run's records would not join them).
+TEST_CASE("view: an edit while a restore is on its way") {
+    ViewHarness h({"--restore-delay-ms", "500"}, -1, 0, "0.5");
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2500);
+    h.wait_records(2501);
+    REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, 1000, 0));
+    h.idle(150);
+    REQUIRE_OK(bts_edit_set_keys(h.p, h.r, 700, 10, BTS_KEY_UP, BTS_KEY_UP));
+    h.exact(1000);
+    h.wait_records(1001);
+    h.checked();
+}
+
+// An edit behind the playhead: the engine is restored to a state before the edit in place. Played at most 1000
+// frames/s (a replay to 2 900 measured 3.9 s), the restore to the state at 2641 plays 260 frames. The limit sits
+// between the two.
+TEST_CASE("view: an edit behind the playhead restores before it") {
+    ViewHarness h({"--frame-sleep-us", "1000"}, -1, 0, "0.5");
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2900);
+    h.wait_records(2901);
+    REQUIRE_OK(bts_edit_set_keys(h.p, h.r, 2700, 10, BTS_KEY_UP, BTS_KEY_UP));
+    h.exact(2900);
+    CHECK(h.st.last_seek_ms < 2000);
+    h.wait_records(2901);
+    h.checked();
+}
+
+TEST_CASE("view: a record switch starts another engine; its seeks back restore it") {
+    ViewHarness h({}, -1, 0, "0.5");
+    bts_record_id r2 = 0;
+    REQUIRE_OK(bts_record_create(h.p, "r2", 1, 3000, 264, &r2));
+    REQUIRE_OK(bts_edit_set_keys(h.p, r2, 0, 3000, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2500);
+    h.wait_records(2501);
+    h.exact(400);
+    h.wait_records(2501);
+    h.exact(2000, r2);  // another record: a new engine from the load
+    h.wait_records(2001);
+    h.exact(500, r2);
+    h.wait_records(2001);
+    h.exact(400);  // and back: a new engine again
+    h.wait_records(401);
+    h.exact(2000);
+    h.wait_records(2001);
+    h.exact(1200);
+    h.wait_records(2001);
+    h.checked();
+}
+
+// The poser rule: with previews on, the first seek back hands the exact engine over as the poser (a replay from the
+// load, as without savestates); the next ones restore.
+TEST_CASE("view: the first seek back still makes the poser") {
+    ViewHarness h({}, -1, 0, "0.5", true);
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2500);
+    h.wait_records(2501);
+    h.exact(400);
+    h.wait_records(401);
+    h.exact(1500);
+    h.wait_records(1501);
+    h.exact(600);
+    h.wait_records(1501);
+    h.exact(200);
+    h.wait_records(1501);
+    h.checked();
 }

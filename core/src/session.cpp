@@ -2,16 +2,20 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cstring>
 
 using bts::Engine;
 using bts::EngineOutput;
 using bts::Record;
+using bts::RestoreResult;
 
 namespace {
 // Room for frames appended while a run plays, so most edits ahead of the playhead fit the shared block.
 constexpr int64_t kInputHeadroom = 16384;
 constexpr int64_t kMinCapacity = 65536;
+// The most states one engine holds, whatever the session's budget (docs/savestates.md 1, 7).
+constexpr uint64_t kEngineStateBytes = 256ull << 20;
 
 // What a run of the record loads: an engine serves only runs with its key.
 bts::LoadKey load_key(const Record& r) { return {r.level, r.ball_order, r.quirks}; }
@@ -21,15 +25,67 @@ int64_t input_need(const Record& r, uint32_t sim_flags) {
     return static_cast<int64_t>(r.frames.size()) + (sim_flags & BTS_SIM_LIVE ? kInputHeadroom : 0);
 }
 
+uint32_t run_flags(uint32_t sim_flags) {
+    uint32_t flags = 0;
+    if (sim_flags & BTS_SIM_LIVE) flags |= BTS_RUN_WAIT_FOR_INPUT;
+    if (!(sim_flags & BTS_SIM_NO_STOP_AT_FINISH)) flags |= BTS_RUN_STOP_AT_FINISH;
+    if (!(sim_flags & BTS_SIM_NO_STOP_AT_GAMEOVER)) flags |= BTS_RUN_STOP_AT_GAMEOVER;
+    return flags;
+}
+
 uint64_t next_serial() {
     static std::atomic<uint64_t> n{0};
     return ++n;
 }
+
+uint64_t fnv(uint64_t h, const void* p, size_t n) {
+    for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 1099511628211ull;
+    return h;
+}
+
+// The engine's TraceHash (bts_msg_done) over the trace's frames [0, n): FNV-1a 64 over each record's frame index and
+// ball matrix.
+uint64_t trace_hash(const bts_trace& tr, int64_t n) {
+    uint64_t h = 1469598103934665603ull;
+    bts_trace_record rec;
+    for (int64_t f = 0; f < n; ++f) {
+        tr.get(f, &rec);
+        h = fnv(fnv(h, &rec.frame, sizeof rec.frame), rec.ball_matrix, sizeof rec.ball_matrix);
+    }
+    return h;
+}
+
+// "" when the event equals the cached one, else what differs.
+std::string event_differs(const bts_event& ev, const std::string& text, const bts_trace::Event& cached) {
+    if (ev.kind != cached.ev.kind || ev.frame != cached.ev.frame)
+        return "an event of kind " + std::to_string(ev.kind) + " at frame " + std::to_string(ev.frame) +
+               " where the cached trace has kind " + std::to_string(cached.ev.kind) + " at frame " +
+               std::to_string(cached.ev.frame);
+    if (ev.a != cached.ev.a || ev.b != cached.ev.b || text != cached.text)
+        return "the event of kind " + std::to_string(ev.kind) + " at frame " + std::to_string(ev.frame) +
+               " differs from the cached one";
+    return {};
+}
+
+const char* failure_text(RestoreResult::Outcome o) {
+    switch (o) {
+        case RestoreResult::Outcome::refused: return "the engine refused the restore: ";
+        case RestoreResult::Outcome::lost: return "the restore failed in the engine: ";
+        default: return "the engine did not answer the restore: ";
+    }
+}
 }  // namespace
 
-bts_session::bts_session(bts::Project* project, const bts::EngineSpec& spec, int pool_size, bool spare, int debounce_ms)
+bts_session::bts_session(bts::Project* project, const bts::EngineSpec& spec, int pool_size, bool spare, int debounce_ms,
+                         Savestates savestates)
     : serial(next_serial()), project_(project), spec_(spec), pool_size_(pool_size), keep_spare_(spare),
-      debounce_(debounce_ms), signal_(std::make_shared<bts::Signal>()) {
+      debounce_(debounce_ms), signal_(std::make_shared<bts::Signal>()), ss_(savestates) {
+    // Only the x87-soft engines keep savestates; the 2002-physics backend never gets a savestate message.
+    ss_on_ = ss_.interval_ms > 0 && ss_.budget_bytes > 0 && spec_.backend_flag == BTS_ENGINE_X87_SOFT;
+    ss_.homes = std::max(ss_.homes, 0);
+    // Every engine that can hold states at once: the pool, the spare and the idle homes (docs/savestates.md 7).
+    engine_budget_ = std::min(kEngineStateBytes, ss_.budget_bytes / uint64_t(std::max(pool_size_, 1) + 1 + ss_.homes));
+    if (ss_on_ && engine_budget_ == 0) engine_budget_ = 1;
     project_->listeners.push_back(this);
 }
 
@@ -37,8 +93,11 @@ bts_session::~bts_session() {
     std::erase(project_->listeners, this);
     // Tell every engine to stop first, then join them, so they shut down in parallel.
     std::vector<std::unique_ptr<Engine>> all = std::move(graveyard_);
-    for (auto& [id, t] : tracked_)
+    for (auto& [id, t] : tracked_) {
         if (t.run) all.push_back(std::move(t.run->engine));
+        if (t.home) all.push_back(std::move(t.home));
+    }
+    if (recheck_) all.push_back(std::move(recheck_->engine));
     if (spare_) all.push_back(std::move(spare_));
     for (auto& e : all) e->retire();
     all.clear();
@@ -99,7 +158,7 @@ void bts_session::cancel(int32_t record) {
     t.need_run = false;
     if (t.run && !t.run->ending) {
         t.run->ending = true;
-        t.run->engine->cancel();
+        if (!t.run->restoring) t.run->engine->cancel();  // a restore is answered first; the run is then not started
     }
 }
 
@@ -111,8 +170,150 @@ const bts_level* bts_session::level(int32_t level) const {
 }
 
 bool bts_session::busy() const {
+    // The automatic re-check from frame 0 does not count: it is background work that nothing waits for.
     return std::any_of(tracked_.begin(), tracked_.end(),
                        [](const auto& kv) { return kv.second.run || (kv.second.wanted && kv.second.need_run); });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Savestates (docs/savestates.md 7, 10)
+
+bool bts_session::keeps_states(const Tracked& t) const { return ss_on_ && !t.ss_fault && !t.no_capability; }
+
+void bts_session::to_home(Tracked& t, std::unique_ptr<Engine> engine) {
+    retire(std::move(t.home));
+    t.home = std::move(engine);
+    t.home_used = Clock::now();
+    // Idle homes hold memory only; past the limit the least recently used goes.
+    for (;;) {
+        Tracked* oldest = nullptr;
+        int homes = 0;
+        for (auto& [id, o] : tracked_)
+            if (o.home) {
+                ++homes;
+                if (!oldest || o.home_used < oldest->home_used) oldest = &o;
+            }
+        if (homes <= ss_.homes || !oldest) break;
+        retire(std::move(oldest->home));
+    }
+}
+
+// A check found a run that continued from a savestate wrong (or the engine's own check did): the record keeps no more
+// savestates in this session, and the caller replays it from frame 0.
+void bts_session::savestate_fault(Tracked& t, int64_t frame, const std::string& text) {
+    bts_trace& tr = *t.trace;
+    ++tr.determinism_errors;
+    if (tr.first_mismatch < 0 || frame < tr.first_mismatch) tr.first_mismatch = frame;
+    notify(BTS_NOTICE_DETERMINISM, t.record, frame, 1, 1, text + "; savestates are off for this record from now on");
+    t.ss_fault = true;
+    t.restored_version = 0;
+    retire(std::move(t.home));
+}
+
+// The trace from `frame` on cannot be trusted: it is stale, and a wanted record is played again (from frame 0 once its
+// savestates are off), its run checking the frames before `frame`.
+void bts_session::replay_from(Tracked& t, int64_t frame) {
+    bts_trace& tr = *t.trace;
+    if (frame < tr.valid) {
+        tr.invalidate(frame);
+        notify(BTS_NOTICE_INVALIDATED, t.record, frame);
+    }
+    tr.state = BTS_TRACE_STALE;
+    if (t.wanted) {
+        t.need_run = true;
+        t.due = Clock::now();
+    }
+}
+
+void bts_session::begin_run(Tracked& t, std::unique_ptr<Engine> engine, int64_t first, int64_t check_limit) {
+    const Record& r = project_->record(t.record);
+    Run run;
+    run.id = next_run_id_++;
+    run.version = r.version;
+    run.check_limit = check_limit;
+    run.live = t.flags & BTS_SIM_LIVE;
+    run.flags = run_flags(t.flags);
+    if (first > 0) {
+        // The run continues from state s = first: frames [s, check_limit) and their events are checked against the
+        // cache (docs/savestates.md 10, check 1).
+        run.restored_from = first;
+        for (const auto& e : t.trace->events)
+            if (e.ev.frame >= first && e.ev.frame < check_limit) run.expect.push_back(e);
+    }
+    engine->start_run(run.id, run.flags, r.frames);
+    run.engine = std::move(engine);
+    t.run = std::move(run);
+    t.caught_up = false;
+    t.trace->state = BTS_TRACE_RUNNING;
+    t.trace->version = r.version;
+    t.trace->level = r.level;
+    t.trace->level_data = level(r.level);
+    t.trace->error.clear();
+    notify(BTS_NOTICE_RUN_STARTED, t.record, first, 0, static_cast<int32_t>(t.run->id));
+}
+
+// The answer to a restore of a run that is still wanted (not discarded).
+void bts_session::restored(Tracked& t, const RestoreResult& rr) {
+    Run& run = *t.run;
+    run.restoring = false;
+    const Record& r = project_->record(t.record);
+    std::unique_ptr<Engine> engine = std::move(run.engine);
+    const int64_t v = run.frame_max;
+    const bool user_cancel = run.ending;
+    t.run.reset();
+    if (rr.outcome == RestoreResult::Outcome::ok) {
+        ++t.restores;
+        t.last_restore_frame = rr.frame;
+        t.last_restore_ms = rr.restore_us / 1000.0;
+        if (user_cancel) {
+            // Cancelled while the restore was under way: the engine stays home, no run starts.
+            bts_trace& tr = *t.trace;
+            tr.state = tr.version == r.version && tr.valid == static_cast<int64_t>(r.frames.size()) ? BTS_TRACE_COMPLETE
+                                                                                                   : BTS_TRACE_CANCELLED;
+            to_home(t, std::move(engine));
+            return;
+        }
+        notify(BTS_NOTICE_RESTORED, t.record, rr.frame, 0, static_cast<int32_t>(std::min<uint32_t>(rr.restore_us, INT32_MAX)));
+        begin_run(t, std::move(engine), rr.frame, v);
+        return;
+    }
+    // Refused, lost, no answer: the engine goes, and the record is played again from frame 0 on a fresh engine.
+    const int32_t code = rr.outcome == RestoreResult::Outcome::refused ? BTS_RESTORE_FAILURE_REFUSED
+                         : rr.outcome == RestoreResult::Outcome::lost  ? BTS_RESTORE_FAILURE_LOST
+                                                                       : BTS_RESTORE_FAILURE_NO_ANSWER;
+    ++t.refusals;
+    t.last_refusal = rr.reason;
+    notify(BTS_NOTICE_RESTORE_REFUSED, t.record, v, 0, code, rr.reason);
+    retire(std::move(engine));
+    // A lost restore is the engine's own check (or the restore itself) failing: the record's savestates go off.
+    if (rr.outcome == RestoreResult::Outcome::lost) savestate_fault(t, v, failure_text(rr.outcome) + rr.reason);
+    if (user_cancel) {
+        t.trace->state = BTS_TRACE_CANCELLED;
+        return;
+    }
+    start(t);
+}
+
+// The output of a run an edit cancelled (or of a restore an edit overtook): nothing of it is merged. When it has ended
+// (or the restore answered), its engine becomes the record's home again if it can still restore.
+void bts_session::merge_discarded(Tracked& t, EngineOutput& out) {
+    Run& run = *t.run;
+    const Record& r = project_->record(t.record);
+    bool ended = false, usable = false;
+    if (out.restored) {
+        run.restoring = false;
+        ended = true;
+        usable = out.restored->outcome == RestoreResult::Outcome::ok;
+        if (out.restored->outcome == RestoreResult::Outcome::lost) savestate_fault(t, run.frame_max, failure_text(out.restored->outcome) + out.restored->reason);
+    } else if (out.done && !run.restoring) {
+        ended = true;
+        usable = out.done_msg.end_reason != BTS_END_ERROR;
+    }
+    if (!ended) return;
+    std::unique_ptr<Engine> engine = std::move(run.engine);
+    t.run.reset();
+    if (usable && keeps_states(t) && engine->savestates() && engine->key() == load_key(r)) to_home(t, std::move(engine));
+    else retire(std::move(engine));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -124,13 +325,27 @@ void bts_session::record_changed(int32_t record, int64_t first, int64_t old_coun
     Tracked& t = it->second;
     const Record& r = project_->record(record);
     last_edited_ = record;
+    // Every edit reaches the engine that holds the record's states, which must drop the states after its first changed
+    // frame before its next restore chooses one (docs/savestates.md 7, rule 1).
+    if (t.run) t.run->engine->mark_stale(first);
+    if (t.home) {
+        t.home->mark_stale(first);
+        if (t.home->key() != load_key(r)) retire(std::move(t.home));  // its states are another key's
+    }
+    // The re-check from frame 0 plays an older version: an edit cancels it.
+    if (recheck_ && recheck_->record == record) drop_recheck(false);
+    t.check = BTS_SAVESTATE_CHECK_NONE;
+    t.check_forced = false;
+    t.restored_version = 0;
     // A run whose level, ball order or quirks changed cannot follow (set_load_key, set_quirk).
-    if (t.run && !t.run->ending && t.run->engine->key() == load_key(r) &&
+    if (t.run && !t.run->ending && !t.run->restoring && t.run->engine->key() == load_key(r) &&
         t.run->engine->write_ahead(first, r.frames.data(), old_count, new_count) == Engine::Ahead::Written) {
         // Ahead of the playhead: the running engine plays the edited frames, nothing restarts. Cached frames from
         // `first` on are stale all the same, and the run takes them instead of checking them.
         t.run->version = r.version;
         t.run->check_limit = std::min(t.run->check_limit, first);
+        std::erase_if(t.run->expect, [&](const bts_trace::Event& e) { return e.ev.frame >= first; });
+        t.run->expect_next = std::min(t.run->expect_next, t.run->expect.size());
         t.trace->version = r.version;
         t.caught_up = false;
         if (first < t.trace->valid) {
@@ -141,8 +356,17 @@ void bts_session::record_changed(int32_t record, int64_t first, int64_t old_coun
         return;
     }
     if (t.run) {
-        retire(std::move(t.run->engine));
-        t.run.reset();
+        // An engine that keeps the record's states is cancelled and waited for, and stays its home; any other goes.
+        Run& run = *t.run;
+        if (keeps_states(t) && run.engine->savestates() && run.engine->key() == load_key(r)) {
+            if (!run.discard) {
+                run.discard = run.ending = true;
+                if (!run.restoring) run.engine->cancel();
+            }
+        } else {
+            retire(std::move(run.engine));
+            t.run.reset();
+        }
     }
     t.trace->version = r.version;
     // A run that stopped at LevelFinish or GameOver never played the frames after it; editing them changes nothing.
@@ -165,6 +389,8 @@ void bts_session::record_removed(int32_t record) {
     auto it = tracked_.find(record);
     if (it == tracked_.end()) return;
     if (it->second.run) retire(std::move(it->second.run->engine));
+    retire(std::move(it->second.home));
+    if (recheck_ && recheck_->record == record) drop_recheck(false);
     tracked_.erase(it);
 }
 
@@ -191,9 +417,15 @@ void bts_session::take_level(EngineOutput& out) {
 void bts_session::merge(Tracked& t) {
     Run& run = *t.run;
     EngineOutput out = run.engine->take();
-    take_level(out);
+    take_level(out);  // also for a discarded run: the level blob comes only once
+    if (run.discard) return merge_discarded(t, out);
+    if (run.restoring) {
+        if (out.restored) restored(t, *out.restored);
+        return;
+    }
     bts_trace& tr = *t.trace;
     if (std::string b = run.engine->build(); !b.empty()) tr.engine_build = b;
+    const bool from_state = run.restored_from >= 0;
 
     int64_t n = static_cast<int64_t>(out.records.size());
     for (int64_t i = 0; i < n; ++i) {
@@ -203,6 +435,20 @@ void bts_session::merge(Tracked& t) {
             // Re-simulated frames before the edit point must equal the cache (design 8.3).
             std::string field = tr.differs(f, rec);
             if (field.empty()) continue;
+            if (from_state) {
+                // A run that continued from a savestate and differs: it cannot be trusted (check 1).
+                if (i) {
+                    tr.advance_valid(f);
+                    notify(BTS_NOTICE_TRACE, t.record, out.first_frame, i);
+                }
+                savestate_fault(t, f, "frame " + std::to_string(f) + " after the savestate of frame " +
+                                          std::to_string(run.restored_from) + ": " + field +
+                                          " differs from the cached trace");
+                retire(std::move(run.engine));
+                t.run.reset();
+                replay_from(t, f);
+                return;
+            }
             ++tr.determinism_errors;
             if (tr.first_mismatch < 0 || f < tr.first_mismatch) tr.first_mismatch = f;
             if (!run.mismatch_reported) {
@@ -218,6 +464,9 @@ void bts_session::merge(Tracked& t) {
         notify(BTS_NOTICE_TRACE, t.record, out.first_frame, n);
     }
 
+    // A restored run's events below the edit point are checked in order against the cache's (check 1).
+    std::string event_fault;
+    int64_t event_fault_frame = -1;
     for (size_t pos = 0; pos + sizeof(bts_event) <= out.events.size();) {
         bts_event ev;
         std::memcpy(&ev, out.events.data() + pos, sizeof ev);
@@ -228,9 +477,38 @@ void bts_session::merge(Tracked& t) {
         }
         std::string text(reinterpret_cast<const char*>(out.events.data() + pos + sizeof ev), ev.text_length);
         pos += ev.size;
-        if (ev.frame < run.check_limit) continue;  // the cache already has the events before the edit point
+        if (ev.frame < run.check_limit) {  // the cache already has the events before the edit point
+            if (from_state && event_fault.empty()) {
+                if (run.expect_next >= run.expect.size())
+                    event_fault = "an event of kind " + std::to_string(ev.kind) + " at frame " + std::to_string(ev.frame) +
+                                  " is not in the cached trace";
+                else
+                    event_fault = event_differs(ev, text, run.expect[run.expect_next++]);
+                if (!event_fault.empty()) event_fault_frame = ev.frame;
+            }
+            continue;
+        }
         if (ev.kind == BTS_EV_WARNING) notify(BTS_NOTICE_LOG, t.record, ev.frame, 0, 2, text);
         tr.add_event(ev, std::move(text));
+    }
+    // Once the run has played past the edit point every cached event before it must have come again.
+    const int64_t played = out.done ? out.done_msg.frames_played : out.first_frame + n;
+    if (from_state && event_fault.empty() && !run.events_checked && played >= run.check_limit) {
+        run.events_checked = true;
+        if (run.expect_next < run.expect.size()) {
+            const bts_trace::Event& missing = run.expect[run.expect_next];
+            event_fault_frame = missing.ev.frame;
+            event_fault = "the event of kind " + std::to_string(missing.ev.kind) + " at frame " +
+                          std::to_string(missing.ev.frame) + " did not come again";
+        }
+    }
+    if (!event_fault.empty()) {
+        const int64_t from = run.restored_from;
+        savestate_fault(t, event_fault_frame, "after the savestate of frame " + std::to_string(from) + ": " + event_fault);
+        retire(std::move(run.engine));
+        t.run.reset();
+        replay_from(t, from);
+        return;
     }
 
     if (out.caught_up) {
@@ -245,6 +523,13 @@ void bts_session::finish_run(Tracked& t, const bts_msg_done& d, const std::strin
     const Record& r = project_->record(t.record);
     bool current = t.run->version == r.version;
     int64_t frames = static_cast<int64_t>(r.frames.size());
+    const int64_t from_state = t.run->restored_from;
+    // A run that continued from a savestate reports the TraceHash of the whole run from frame 0; the cache's frames
+    // before the state and the run's after it must give the same (check 3).
+    bool hash_fault = false;
+    if (from_state >= 0 && d.end_reason != BTS_END_ERROR && d.frames_played > 0 && tr.valid >= d.frames_played &&
+        tr.count >= d.frames_played)
+        hash_fault = trace_hash(tr, d.frames_played) != d.trace_hash;
     tr.end_reason = d.end_reason;
     tr.finish_frame = d.finish_frame;
     tr.sr_ms = d.sr_ms;
@@ -279,8 +564,23 @@ void bts_session::finish_run(Tracked& t, const bts_msg_done& d, const std::strin
             notify(BTS_NOTICE_ENGINE_ERROR, t.record, d.frames_played, 0, 0, tr.error);
     }
     notify(BTS_NOTICE_RUN_FINISHED, t.record, d.frames_played, 0, d.end_reason, tr.error);
-    retire(std::move(t.run->engine));
+    std::unique_ptr<Engine> engine = std::move(t.run->engine);
     t.run.reset();
+    if (hash_fault) {
+        savestate_fault(t, from_state, "the run that continued from the savestate of frame " + std::to_string(from_state) +
+                                           " ended with another TraceHash than its frames give");
+        retire(std::move(engine));
+        replay_from(t, from_state);
+        return;
+    }
+    if (engine->loaded() && !engine->savestates()) t.no_capability = true;
+    // An engine that holds the record's states stays its home: after FINISH, GAMEOVER, the end of the input or a cancel,
+    // not after an error (docs/savestates.md 10).
+    if (keeps_states(t) && engine->savestates() && d.end_reason != BTS_END_ERROR && engine->key() == load_key(r))
+        to_home(t, std::move(engine));
+    else
+        retire(std::move(engine));
+    if (from_state >= 0 && current && tr.state == BTS_TRACE_COMPLETE) t.restored_version = r.version;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -290,34 +590,43 @@ void bts_session::start(Tracked& t) {
     const Record& r = project_->record(t.record);
     t.need_run = false;
     bts::LoadKey key = load_key(r);
-    bool live = t.flags & BTS_SIM_LIVE;
     int64_t need = input_need(r, t.flags);
+    // Every run on a home engine starts with a RESTORE (docs/savestates.md 7, rule 2): to the newest state at or before
+    // the trace's valid frames, after dropping every state after the first frame edited since its last restore.
+    if (std::unique_ptr<Engine> home = std::move(t.home)) {
+        const int64_t v = t.trace->valid;
+        const int64_t drop = home->drop_after_for();
+        bool fits = false;
+        if (keeps_states(t) && home->key() == key && home->capacity() >= need && home->savestates())
+            for (int64_t s : home->state_frames())
+                fits = fits || (s <= v && (drop < 0 || s <= drop));
+        // An engine that died while idle, lost its capacity or has no state to go back to goes silently.
+        if (fits && home->restore(v, drop)) {
+            Run run;
+            run.version = r.version;
+            run.check_limit = v;
+            run.frame_max = v;
+            run.live = t.flags & BTS_SIM_LIVE;
+            run.restoring = true;
+            run.engine = std::move(home);
+            t.run = std::move(run);
+            t.caught_up = false;
+            t.trace->state = BTS_TRACE_RUNNING;
+            t.trace->version = r.version;
+            t.trace->error.clear();
+            return;
+        }
+        retire(std::move(home));
+    }
     std::unique_ptr<Engine> engine;
     if (spare_ && spare_->idle() && spare_->key() == key && spare_->capacity() >= need) engine = std::move(spare_);
     if (!engine)
         engine = std::make_unique<Engine>(spec_, key, std::max(need + kInputHeadroom, kMinCapacity),
                                           !levels_.count(r.level), signal_);
-    uint32_t flags = 0;
-    if (live) flags |= BTS_RUN_WAIT_FOR_INPUT;
-    if (!(t.flags & BTS_SIM_NO_STOP_AT_FINISH)) flags |= BTS_RUN_STOP_AT_FINISH;
-    if (!(t.flags & BTS_SIM_NO_STOP_AT_GAMEOVER)) flags |= BTS_RUN_STOP_AT_GAMEOVER;
-
-    Run run;
-    run.id = next_run_id_++;
-    run.version = r.version;
-    // Phase 1 replays from frame 0; everything still valid is re-simulated and checked.
-    run.check_limit = t.trace->valid;
-    run.live = live;
-    engine->start_run(run.id, flags, r.frames);
-    run.engine = std::move(engine);
-    t.run = std::move(run);
-    t.caught_up = false;
-    t.trace->state = BTS_TRACE_RUNNING;
-    t.trace->version = r.version;
-    t.trace->level = r.level;
-    t.trace->level_data = level(r.level);
-    t.trace->error.clear();
-    notify(BTS_NOTICE_RUN_STARTED, t.record, 0, 0, static_cast<int32_t>(t.run->id));
+    // The engine keeps states while it plays, sent before its first run (an engine without the capability ignores it).
+    if (keeps_states(t)) engine->configure(ss_.interval_ms, engine_budget_);
+    // A replay from frame 0: everything still valid is re-simulated and checked.
+    begin_run(t, std::move(engine), 0, t.trace->valid);
 }
 
 void bts_session::schedule() {
@@ -329,6 +638,9 @@ void bts_session::schedule() {
         if (t.run) ++running, ending = ending || t.run->ending;
         if (t.wanted && t.need_run && !t.run && t.due <= now) ready.push_back(&t);
     }
+    // The re-check from frame 0 runs at background priority: it gives its engine to any run that needs one.
+    if (recheck_ && !ready.empty() && running + 1 >= pool_size_) drop_recheck(true);
+    if (recheck_) ++running;
     auto rank = [&](const Tracked* t) { return t->record == last_edited_ ? -1 : t->priority; };
     std::stable_sort(ready.begin(), ready.end(), [&](auto* a, auto* b) { return rank(a) < rank(b); });
     const Tracked* first = nullptr;
@@ -360,6 +672,126 @@ void bts_session::schedule() {
             spare_ = std::make_unique<Engine>(spec_, key, capacity, !levels_.count(r.level), signal_);
         }
     }
+    // The re-check from frame 0 (check 4), one at a time: one asked for by bts_session_verify as soon as the pool has
+    // room, otherwise a complete version that a restored run made, once the pool is idle.
+    if (!ss_on_ || recheck_) return;
+    bool waiting = false;
+    for (auto& [id, t] : tracked_) waiting = waiting || (t.wanted && t.need_run);
+    Tracked* pick = nullptr;
+    for (auto& [id, t] : tracked_) {
+        const Record& r = project_->record(t.record);
+        if (t.run || t.trace->state != BTS_TRACE_COMPLETE || t.trace->version != r.version) continue;
+        if (t.check == BTS_SAVESTATE_CHECK_PENDING && t.check_forced) {
+            if (running < pool_size_) {
+                pick = &t;
+                break;
+            }
+            continue;
+        }
+        const bool due = t.check == BTS_SAVESTATE_CHECK_PENDING ||
+                         (t.check == BTS_SAVESTATE_CHECK_NONE && t.restored_version == r.version && !t.ss_fault);
+        if (due && running == 0 && !waiting && !pick) pick = &t;
+    }
+    if (pick) start_recheck(*pick);
+}
+
+void bts_session::start_recheck(Tracked& t) {
+    const Record& r = project_->record(t.record);
+    // A fresh engine that never gets a CONFIG: it keeps no savestates and plays the version from frame 0.
+    auto engine = std::make_unique<Engine>(spec_, load_key(r),
+                                           std::max(static_cast<int64_t>(r.frames.size()) + kInputHeadroom, kMinCapacity),
+                                           false, signal_);
+    engine->start_run(next_run_id_++, run_flags(t.flags & ~uint32_t{BTS_SIM_LIVE}), r.frames);
+    Recheck rc;
+    rc.record = t.record;
+    rc.version = r.version;
+    rc.engine = std::move(engine);
+    recheck_ = std::move(rc);
+    t.check = BTS_SAVESTATE_CHECK_PENDING;
+}
+
+// again: the check is wanted still (its engine went to a run); otherwise an edit or the record's removal cancelled it.
+void bts_session::drop_recheck(bool again) {
+    if (!recheck_) return;
+    auto it = tracked_.find(recheck_->record);
+    if (it != tracked_.end() && !again) {
+        it->second.check = BTS_SAVESTATE_CHECK_NONE;
+        it->second.check_forced = false;
+    }
+    retire(std::move(recheck_->engine));
+    recheck_.reset();
+}
+
+void bts_session::drain_recheck() {
+    if (!recheck_) return;
+    Recheck& rc = *recheck_;
+    EngineOutput out = rc.engine->take();
+    take_level(out);
+    auto it = tracked_.find(rc.record);
+    if (it == tracked_.end() || it->second.trace->version != rc.version) return drop_recheck(false);
+    Tracked& t = it->second;
+    const bts_trace& tr = *t.trace;
+    std::string fault;
+    int64_t fault_frame = -1;
+    for (size_t i = 0; i < out.records.size() && fault.empty(); ++i) {
+        const int64_t f = out.first_frame + int64_t(i);
+        if (f >= tr.count) fault = "frame " + std::to_string(f) + " is past the end of the trace";
+        else if (std::string field = tr.differs(f, out.records[i]); !field.empty())
+            fault = "frame " + std::to_string(f) + ": " + field + " differs";
+        if (!fault.empty()) fault_frame = f;
+        rc.next_frame = f + 1;
+    }
+    for (size_t pos = 0; fault.empty() && pos + sizeof(bts_event) <= out.events.size();) {
+        bts_event ev;
+        std::memcpy(&ev, out.events.data() + pos, sizeof ev);
+        if (ev.size < sizeof ev || ev.size % 8 || pos + ev.size > out.events.size() || sizeof ev + ev.text_length > ev.size)
+            break;
+        std::string text(reinterpret_cast<const char*>(out.events.data() + pos + sizeof ev), ev.text_length);
+        pos += ev.size;
+        if (rc.next_event >= tr.events.size())
+            fault = "an event of kind " + std::to_string(ev.kind) + " at frame " + std::to_string(ev.frame) +
+                    " is not in the trace";
+        else
+            fault = event_differs(ev, text, tr.events[rc.next_event++]);
+        if (!fault.empty()) fault_frame = ev.frame;
+    }
+    if (fault.empty() && out.done) {
+        const bts_msg_done& d = out.done_msg;
+        if (d.end_reason == BTS_END_ERROR || d.end_reason == BTS_END_CANCELLED) {
+            // The check could not be made (the engine failed); that is no fault of the savestates.
+            notify(BTS_NOTICE_LOG, t.record, 0, 0, 2,
+                   "the check of the record from frame 0 could not run: " + (out.error.empty() ? std::string(d.error) : out.error));
+            t.check = BTS_SAVESTATE_CHECK_NONE;
+            t.check_forced = false;
+            t.restored_version = 0;  // not tried again for this version
+            retire(std::move(rc.engine));
+            recheck_.reset();
+            return;
+        }
+        const bool end_equal = tr.end_reason == BTS_END_CANCELLED || d.end_reason == tr.end_reason;
+        if (d.frames_played != tr.count) fault = "it played " + std::to_string(d.frames_played) + " frames, the trace has " + std::to_string(tr.count);
+        else if (!end_equal) fault = "it ended for another reason";
+        else if (d.finish_frame != tr.finish_frame) fault = "its LevelFinish frame differs";
+        else if (std::memcmp(&d.sr_ms, &tr.sr_ms, sizeof d.sr_ms) != 0) fault = "its SR time differs";
+        else if (d.trace_hash != tr.trace_hash) fault = "its TraceHash differs";
+        else if (rc.next_event != tr.events.size()) fault = "an event of the trace did not come";
+        if (!fault.empty()) fault_frame = std::max<int64_t>(t.last_restore_frame, 0);
+        if (fault.empty()) {
+            t.check = BTS_SAVESTATE_CHECK_PASSED;
+            t.check_forced = false;
+            retire(std::move(rc.engine));
+            recheck_.reset();
+            return;
+        }
+    }
+    if (fault.empty()) return;
+    // The trace a restored run made differs from the record played from frame 0: the savestates were wrong.
+    retire(std::move(rc.engine));
+    recheck_.reset();
+    savestate_fault(t, fault_frame, "the check from frame 0: " + fault);
+    t.check = BTS_SAVESTATE_CHECK_FAULT;
+    t.check_forced = false;
+    replay_from(t, std::min(fault_frame, t.trace->valid));
 }
 
 void bts_session::pump() {
@@ -372,8 +804,16 @@ void bts_session::pump() {
             retire(std::move(spare_));
         }
     }
-    for (auto& [id, t] : tracked_)
+    for (auto& [id, t] : tracked_) {
         if (t.run) merge(t);
+        if (t.home) {
+            // An idle home engine: its log lines, and its death (found here, or at the next edit) without a notice.
+            EngineOutput out = t.home->take();
+            take_level(out);
+            if (!out.error.empty() || t.home->worker_done()) retire(std::move(t.home));
+        }
+    }
+    drain_recheck();
     schedule();
 }
 
@@ -422,4 +862,58 @@ bts_status bts_session::wait(int32_t timeout_ms) {
     bool raised = signal_->cv.wait_until(lock, deadline, [&] { return signal_->raised; });
     signal_->raised = false;
     return raised || due ? BTS_OK : BTS_E_TIMEOUT;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The C API's savestate calls
+
+void bts_session::savestate_info(int32_t record, bts_savestate_info& o) {
+    o = bts_savestate_info{};
+    o.struct_size = sizeof o;
+    o.oldest_frame = o.newest_frame = o.last_restore_frame = -1;
+    o.last_restore_ms = -1;
+    o.last_refusal = "";
+    auto it = tracked_.find(record);
+    if (it == tracked_.end()) return;
+    const Tracked& t = it->second;
+    o.enabled = keeps_states(t);
+    o.restores = t.restores;
+    o.refusals = t.refusals;
+    o.check = t.check;
+    o.last_restore_frame = t.last_restore_frame;
+    o.last_restore_ms = t.last_restore_ms;
+    o.last_refusal = t.last_refusal.c_str();
+    const Engine* e = t.run ? t.run->engine.get() : t.home.get();
+    if (!o.enabled || !e) return;
+    std::vector<int64_t> frames = e->state_frames();
+    o.states = static_cast<int32_t>(frames.size());
+    o.bytes = e->state_bytes();
+    if (!frames.empty()) o.oldest_frame = frames.front(), o.newest_frame = frames.back();
+}
+
+// What the next restore could choose from (start(): the engine holding the record's states, its input large enough for
+// the record, and only the states at or before its stale mark, which that restore's drop_after keeps).
+std::vector<int64_t> bts_session::savestate_frames(int32_t record) const {
+    auto it = tracked_.find(record);
+    if (it == tracked_.end()) return {};
+    const Tracked& t = it->second;
+    const Engine* e = t.run ? t.run->engine.get() : t.home.get();
+    if (!keeps_states(t) || !e || e->capacity() < input_need(project_->record(record), t.flags)) return {};
+    std::vector<int64_t> frames = e->state_frames();
+    if (e->stale_from() != Engine::kNoFrame)
+        frames.erase(std::upper_bound(frames.begin(), frames.end(), e->stale_from()), frames.end());
+    return frames;
+}
+
+void bts_session::verify(int32_t record) {
+    if (!ss_on_) bts::fail(BTS_E_UNSUPPORTED, "this session keeps no savestates");
+    const Record& r = project_->record(record);
+    auto it = tracked_.find(record);
+    if (it == tracked_.end() || it->second.trace->state != BTS_TRACE_COMPLETE || it->second.trace->version != r.version)
+        bts::fail(BTS_E_NOT_READY, "record " + r.name + " has no complete trace of its current version");
+    Tracked& t = it->second;
+    if (recheck_ && recheck_->record == record) return;  // already being checked
+    t.check = BTS_SAVESTATE_CHECK_PENDING;
+    t.check_forced = true;
+    pump();
 }
