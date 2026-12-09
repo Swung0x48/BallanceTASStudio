@@ -2489,6 +2489,10 @@ yyjson_mut_val* run_command(Context& ctx, const std::vector<std::string>& argv, 
     Args a = parse_args(std::vector<std::string>(argv.begin() + 1, argv.end()), it->options);
     if (ctx.repl && a.has("--config-dir")) usage("--config-dir works only on the btstudio command line");
     apply_globals(ctx, a);
+    // A one-shot command plays each record once and exits: savestates would cost their capture time and memory for no
+    // later edit, so it keeps none unless --savestates is given. states and verify are about savestates and follow
+    // the setting, as the REPL does.
+    if (!ctx.repl && ctx.savestate_ms == 0 && it->fn != cmd_states && it->fn != cmd_verify) ctx.savestate_ms = -1;
     return it->fn(ctx, a, out);
 }
 
@@ -2536,9 +2540,10 @@ const char* help_text() {
 
 Ranges A:B are frames A to B-1. Global options: --json, --engine EXE, --game-root DIR,
 --backend x87soft|phys2002, --timeout SECONDS, --config-dir DIR,
---savestates off|on|SECONDS (on = a state every 2 s of game time; default: the setting savestates,
-else on): after an edit the run continues from the newest savestate at or before it instead of
-from frame 0, and wait, status and sim say which it did and why,
+--savestates off|on|SECONDS (on = a state every 2 s of game time; default in the REPL and for
+states and verify: the setting savestates, else on; any other one-shot command keeps none unless
+the option is given): after an edit the run continues from the newest savestate at or before it
+instead of from frame 0, and wait, status and sim say which it did and why,
 --savestate-budget MB (all savestates of the session together; default: the setting
 savestate_budget_mb, else 1024).
 The game copy is --copy, else the setting retail.copy.

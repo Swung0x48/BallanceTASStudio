@@ -908,7 +908,9 @@ reopens the Game View when one of these settings changes. In `core/src/view.cpp`
   `--savestate-budget MB` (1 to 1048576); the run summary gains `run_start` (where the record's last run started and,
   for a run from frame 0, why: `first_run`, `off`, `no_state`, `no_engine`, `refused`, `lost`, `no_answer`, `fault`)
   and `savestates`; `states` lists what is held, with the frames; `verify` asks for the re-check from frame 0 and
-  waits for it; the REPL's `status` says where each run is without waiting. One-shot `sim` needs nothing.
+  waits for it; the REPL's `status` says where each run is without waiting. The option's default is the setting in
+  the REPL and for the one-shot `states` and `verify`; any other one-shot command keeps no savestates unless the
+  option is given (it plays each record once).
   `scripts/gate_edits.py` checks edits through savestates on the CLI path, and `scripts/gate_reference.py
   --savestates` runs the reference gate with savestates on.
 - **GUI** (`docs/gui.md`, "Savestates"): Settings, User (`gui/windows/settings.cpp`, after "Engine processes"): a
@@ -1778,6 +1780,13 @@ empty read as the default too, in all four readers. Tests that assumed the old d
 `tests/test_session.cpp` run with savestates off, and the default cases of `tests/test_savestate.cpp` and
 `tests/test_cli.cpp` check that no setting, `on` and an empty value mean on and the setting `off` means off.
 Nothing of the engines changed; their gates are those of the step above.
+
+One-shot CLI commands: with the default on, every one-shot command that plays a record (`sim`, `trace`, `events`,
+`compare`, `map`) kept savestates while it played, paying their capture time (about 9 % on HS12, 16) and memory for
+no later edit. A one-shot command other than `states` and `verify` now keeps none unless `--savestates` is given,
+whatever the setting (`run_command` in `cli/commands.cpp`); the REPL, `states` and `verify` follow the setting as
+before. `tests/test_cli.cpp`'s default case checks the one-shot `sim` without the option (no `run_start`, also with
+the setting at a number), `states` and `verify` without it, and a REPL `sim` without it.
 
 ## Review points not taken
 

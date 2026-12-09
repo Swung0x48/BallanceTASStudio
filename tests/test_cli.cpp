@@ -439,21 +439,34 @@ TEST_CASE("savestates: wait, status and states say how a run started; verify re-
     CHECK(r.at(11).str("/result/run_start/reason") == "no_state");
 }
 
-TEST_CASE("savestates: on by default; the setting off, the options and the setting switch them; bad values are usage errors") {
+TEST_CASE("savestates: on by default in the REPL, states and verify; another one-shot command keeps none without the "
+          "option; bad values are usage errors") {
     std::string a = make_tas("cli_ss_off", 132, BTS_KEY_UP);
-    // No option, no setting: on.
-    CHECK(one({"sim", a, "--level", "1"}, 0).str("/result/run_start/reason") == "first_run");
-    // Off (the setting off, no option): the run summary is as before, and verify has nothing to check against.
-    REQUIRE(cli({"settings", "savestates", "off"}).exit == 0);
+    // No option, no setting. A one-shot sim plays the record once: no savestates, the run summary as before.
     Doc plain = one({"sim", a, "--level", "1"}, 0);
     CHECK(plain["/result/run_start"] == nullptr);
     CHECK(plain["/result/savestates"] == nullptr);
+    // states, verify and the REPL follow the default: on, a state every 2 s of game time.
+    Doc held = one({"states", a, "--level", "1"}, 0);
+    CHECK(held.num("/result/interval_s") == 2);
+    CHECK(held.num("/result/states") == 1);
+    CHECK(one({"verify", a, "--level", "1"}, 0).str("/result/check") == "passed");
+    Replies r(cli({"repl"}, "open " + shell_quote(a) + " --level 1\nsim\n"));
+    REQUIRE(r.run.out.size() == 3);
+    CHECK(r.at(2).str("/result/run_start/reason") == "first_run");
+    CHECK(yyjson_get_bool(r.at(2)["/result/savestates/enabled"]));
+    // The setting off: states holds none, and verify has nothing to check against.
+    REQUIRE(cli({"settings", "savestates", "off"}).exit == 0);
+    Doc none = one({"states", a, "--level", "1"}, 0);
+    CHECK(yyjson_is_null(none["/result/interval_s"]));
+    CHECK(none.num("/result/states") == 0);
     Doc no = one({"verify", a, "--level", "1"}, 1);
     CHECK(no.str("/error/code") == "BTS_E_UNSUPPORTED");
     CHECK(no.str("/error/message").find("--savestates on") != std::string::npos);
     // The setting on: as no setting.
     REQUIRE(cli({"settings", "savestates", "on"}).exit == 0);
-    CHECK(one({"sim", a, "--level", "1"}, 0).str("/result/run_start/reason") == "first_run");
+    CHECK(one({"states", a, "--level", "1"}, 0).num("/result/interval_s") == 2);
+    CHECK(one({"sim", a, "--level", "1"}, 0)["/result/run_start"] == nullptr);
     REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
 
     Doc on = one({"sim", a, "--level", "1", "--savestates", "on"}, 0);
@@ -476,12 +489,12 @@ TEST_CASE("savestates: on by default; the setting off, the options and the setti
     CHECK(few.num("/result/states") < many.num("/result/states"));
     CHECK(few.num("/result/bytes") <= 1 << 20);
 
-    // The setting switches them on; --savestates off wins over it.
+    // The setting gives states its interval, and a one-shot sim still keeps none without the option; --savestates off
+    // wins over the setting.
     REQUIRE(cli({"settings", "savestates", "0.5"}).exit == 0);
-    Doc set = one({"sim", a, "--level", "1"}, 0);
-    CHECK(yyjson_get_bool(set["/result/savestates/enabled"]));
+    CHECK(one({"sim", a, "--level", "1"}, 0)["/result/run_start"] == nullptr);
     CHECK(one({"states", a, "--level", "1"}, 0).num("/result/interval_s") == doctest::Approx(0.5));
-    CHECK(one({"sim", a, "--level", "1", "--savestates", "off"}, 0)["/result/run_start"] == nullptr);
+    CHECK(yyjson_is_null(one({"states", a, "--level", "1", "--savestates", "off"}, 0)["/result/interval_s"]));
     REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
 
     for (auto bad : std::vector<std::vector<std::string>>{{"--savestates", "0"}, {"--savestates", "maybe"},

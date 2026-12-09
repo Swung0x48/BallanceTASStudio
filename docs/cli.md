@@ -41,8 +41,11 @@ btstudio help
   - `--config-dir DIR` sets the directory of the user settings file (command line only, not on a REPL line);
   - `--savestates off|on|SECONDS` keeps savestates while a record plays: the whole world every SECONDS of game time
     (`on` = 2 s; 0.001 to 3600). After an edit behind the playhead the run continues from the newest savestate at or
-    before the edit instead of from frame 0 (docs/savestates.md). Default: the user setting `savestates`, else on (2 s).
-    Only the x87soft backend keeps savestates; `phys2002` always plays from frame 0;
+    before the edit instead of from frame 0 (docs/savestates.md). Default in the REPL and for the one-shot `states`
+    and `verify`: the user setting `savestates`, else on (2 s). Every other one-shot command keeps no savestates
+    unless the option is given, whatever the setting: it plays each record once and exits, so the states would cost
+    their capture time and memory for no later edit. Only the x87soft backend keeps savestates; `phys2002` always
+    plays from frame 0;
   - `--savestate-budget MB` bounds the savestates of the session's engines together (1 to 1048576; default: the
     setting `savestate_budget_mb`, else 1024).
 - **Engine and game root**: `--engine` / `--game-root`, else the environment variables `BTS_ENGINE` /
@@ -79,8 +82,9 @@ btstudio help
   compared with the cached trace, and the engine checks its own restore. A difference, or a restore the engine
   refused, lost or did not answer, makes the record play again from frame 0 by itself; a difference also turns
   savestates off for that record for the rest of the session and shows as a `determinism` notice. Nothing is needed
-  from the user. With savestates off (`--savestates off`, or the setting `off`), the commands' results are as
-  without this option: the run summary has no `run_start` or `savestates` field.
+  from the user. With savestates off (`--savestates off`, the setting `off`, or a one-shot command other than
+  `states` and `verify` without the option), the commands' results are as without this option: the run summary has
+  no `run_start` or `savestates` field.
 - **Headless HS.** `hs_headless` is the score as the game counts it at the level end, at the last frame of a
   headless run: `hs_collected` (Points + Lives × LifeBonus + the level bonus, 100 × the level number) plus
   `hs_pending` (20 for each small score ball still flying to the ball). It is the game's final HS when the run
@@ -483,8 +487,8 @@ backends:
 
 ### states
 
-`btstudio states <file.tas> --level N` simulates the record and lists the savestates its engine holds (none unless
-`--savestates` or the `savestates` setting turns them on); in the
+`btstudio states <file.tas> --level N` simulates the record and lists the savestates its engine holds (none when
+`--savestates off` or the setting `off` turns them off, and none on the 2002 backend); in the
 REPL, `states [RECORD]` reports the session's record as it is now, without running anything. Result: `record`,
 `interval_s` (the game time between savestates, `null` when off), then the fields of the summary's `savestates`
 object, `frames` (the frames of the states an edit could continue from now, ascending: the states the record's engine
