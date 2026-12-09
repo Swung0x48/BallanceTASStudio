@@ -1,6 +1,6 @@
 # Savestates for the x87-soft TAS engine — design
 
-Status: design of 2026-12-08, built through step S6 (2026-12-09): the engine side in batch mode and over the
+Status: design of 2026-12-08, built through step S7 (2026-12-09): the engine side in batch mode and over the
 protocol, the core, the CLI, the GUI and the Game View, gated on the engines `bts-x64soft-ba5ba279-41699a95`,
 `bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b` (section "Built"). Savestates are on by default
 (a state every 2 s of game time; step S7). Where the first version of this design and the code
@@ -1122,7 +1122,8 @@ others are marked with what the work did (**As built**), which is not a decision
    verify after every restore stays on as well.
 8. **Platforms.** Turn savestates on per platform only after that platform's own G1 run. Recommendation and default:
    yes; Windows first. **As built**: the engines that ship are gated on Windows; on Linux the x64soft engine's
-   savestate gates ran on six records and the product's edits on two (section "Built");
+   savestate gates ran on six records and the product's edits on two (section "Built"), and the render engine's
+   savestate and picture gates did not run there, so the Game View on Linux restores without a gate of its own;
    savestates are on by default on every platform and no switch is per platform.
 9. **Refusals the gate finds.** When G1 shows a class of object destroyed inside windows other than array cells and
    the shadow material, handle it (for example a chunk kept at destruction time) or accept the refusal and its replay

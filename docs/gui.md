@@ -1374,8 +1374,8 @@ On the GUI's own tree (34 pictures, every one looked at whole):
 - Settings → User with savestates off and on, English and Chinese: the three rows under "Engine processes", the
   interval and memory greyed while off, the restart note naming the savestates; the tooltips of the switch (English,
   Chinese) and of the memory (Chinese), wrapped, nothing cut. A click on the switch in a config without the setting
-  wrote `"savestates": "2"`; typing 5 into the interval and 512 into the memory (Enter) wrote `"savestates": "5"` and
-  `"savestate_budget_mb": "512"`.
+  wrote `"savestates": "2"` (savestates were off by default then; now that click writes `"off"`); typing 5 into the
+  interval and 512 into the memory (Enter) wrote `"savestates": "5"` and `"savestate_budget_mb": "512"`.
 - Real engine, no edit: SR01 simulated (20 587 frames, LevelFinish, TraceHash 9457cc005e379549), the idle status
   "States 38 · 54 MB" (Chinese "即时存档 38 个 · 54 MB").
 - Real engine, Shift on 6 000-6 049 with the playhead at 9 000: "continued from the savestate of frame 5 809", the run
