@@ -1198,7 +1198,7 @@ state, the witness): 94 513 later states compared, none differing. No restore ba
 record. Restores made 18 603 born objects go, 9 610 data-array cells again, revived 33 021 bodies, destroyed 63 457,
 reset 81 636 handle blocks, made 771 springs, parsed 361 Calculator expressions again, dropped 757 named collision
 surfaces the cache had gained after the state and made 15 again from the state's bytes (all 15 in restores forward).
-Restore median 9.6 ms, max 81.3 ms; verify median 34.6 ms, max 158.9 ms (witness on, 4 engines). Every outcome equals
+Restore median 9.6 ms, max 81.2 ms; verify median 34.6 ms, max 158.9 ms (witness on, 4 engines). Every outcome equals
 the same gate's run on the build before the named collision surfaces, restore by restore (`--compare`). HS08 and HS10
 are from a second run of the same gate (the first one's gate processes of those two records ended in
 `std::bad_alloc`).
@@ -1237,10 +1237,10 @@ every frame around the birth (HS11 at 7716 and 7717, HS02 at 12900, 14186, 14187
 **G4, edited continuations, 37/37** (`--g4 --stale-control --budget 256`; per record 3 seeded edits and the
 stale-state case): 111 of 111 edits byte-equal to a run of the edited record from frame 0, all 111 changing the run
 after k; every restore of the newest state at or before k, having dropped exactly the states after k; every process's
-own run of the record equal to `off`. Stale case 37 of 37 equal (the second restore dropped 11-106 stale states per
-record and restored one at or before k). Control (`--ss-keep-stale`): the stale state restored forward differs from
-the run from 0 on 36 records; on HS12 that restore forward is refused (a HUD copy), which proves nothing and is not
-counted. 1 755 captures replaced a state held at their frame (rule 3).
+own run of the record equal to `off`. Stale case 37 of 37 equal (the second restore dropped 11-106 states taken after
+Q per record, 12-106 in all, and restored one at or before k). Control (`--ss-keep-stale`): the stale state restored
+forward differs from the run from 0 on 36 records; on HS12 that restore forward is refused (a Material the earlier world has not made
+yet), which proves nothing and is not counted. 1 755 captures replaced a state held at their frame (rule 3).
 
 **Budget.** At 256 MB only HS12 (115 states kept, 20 dropped) and HS13 (121 kept, 10 dropped) thin, to a largest gap
 of 960 frames; the other 35 keep every state (largest gap one interval: 264, 480 or 528 frames). The gate replayed
@@ -1295,8 +1295,9 @@ frames in the straight run 3.6 / 24.2 ms); HS12 restore 11.6 / 25.9 ms, first pi
 17.9 ms). (A first one-process x64soft gate of HS12 ended in `std::bad_alloc`; the figures are from its repeat.) The
 named collision surfaces' hashing is about a third of a capture: the same runs on the engine before them gave SR01 5.2
 / 5.4 ms and HS12 7.4 / 7.6 ms per capture against 7.5 / 7.9 and 11.1 / 11.1 ms (about 7 % against 12 % of HS12's
-speed at a state every 2 s), and the per-engine baseline grows from 3.7-4.4 MB to 4.6-14.8 MB with the surfaces'
-shared bytes. Pictures without a restore are unchanged: SR01 frames 5000 and 15000 and HS04_6925_2_27_295 frames 12004
+speed at a state every 2 s), and the per-engine baseline grows with the surfaces' shared bytes: on the 37 references
+from 2.9-6.3 MB to 4.6-14.8 MB (SR01 3.79 to 6.30 MB, HS12 4.36 to 8.49 MB). Pictures without a restore are
+unchanged: SR01 frames 5000 and 15000 and HS04_6925_2_27_295 frames 12004
 and 30000 drawn by this render build and by step S1's are byte-equal, traces equal.
 
 **Not run or not exercised.** The core, the protocol (9) and everything after it. The render flavour's continuation
