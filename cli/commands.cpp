@@ -2442,38 +2442,46 @@ using Handler = yyjson_mut_val* (*)(Context&, const Args&, Out&);
 struct Command {
     const char* name;
     bool repl_only;
+    bool savestates;  // run as a one-shot command without --savestates: follows the setting (else it keeps none)
     std::vector<std::string> options;
     Handler fn;
 };
 
+// Whether the command follows the setting `savestates` when --savestates is not given. In the REPL every command
+// does. A one-shot command plays each record once and exits, so savestates would cost their capture time and memory
+// for no later edit: it keeps none, except the commands about savestates (the table's `savestates` column).
+bool follows_savestate_setting(const Context& ctx, const Command& c) { return ctx.repl || c.savestates; }
+
 const std::vector<Command>& commands() {
     static const std::vector<Command> list = {
-        {"info", false, {"--level"}, cmd_info},
-        {"sim", false, {"--level"}, cmd_sim},
-        {"trace", false, {"--level", "--fields", "--from", "--to", "--every", "--csv", "--raw"}, cmd_trace},
-        {"events", false, {"--level"}, cmd_events},
-        {"edit", false, {"--level", "--set-keys", "--insert", "--delete", "--rate", "--keep-time", "-o"}, cmd_edit},
-        {"compare", false, {"--level", "--splits", "--delta-curve"}, cmd_compare},
-        {"map", false, {"--level", "--png", "--colour", "--width"}, cmd_map},
-        {"render", false, {}, cmd_render},  // render refuses before looking at its arguments
-        {"retail", false, {"--level", "--copy", "--mod", "--yes", "--verify", "--raw", "--trace-text", "--events",
-                           "--visible", "--keep-focus", "--run-delay-ms", "--at", "--every", "--pictures", "--pause-ms",
-                           "--size", "--draw-all"}, cmd_retail},
-        {"project", false, {"--level", "--name", "--colour"}, cmd_project},
-        {"channels", false, {}, cmd_channels},
-        {"quirks", false, {}, cmd_quirks},
-        {"settings", false, {"--unset"}, cmd_settings},
-        {"check", false, {"--probe", "--level", "--copy", "--mod"}, cmd_check},
-        {"states", false, {"--level"}, cmd_states},
-        {"verify", false, {"--level"}, cmd_verify},
-        {"help", false, {}, cmd_help},
-        {"open", true, {"--level"}, cmd_open},
-        {"save", true, {}, cmd_save},
-        {"seek", true, {"--level"}, cmd_seek},
-        {"undo", true, {}, cmd_undo},
-        {"redo", true, {}, cmd_redo},
-        {"wait", true, {}, cmd_wait},
-        {"status", true, {}, cmd_status},
+        {"info", false, false, {"--level"}, cmd_info},
+        {"sim", false, false, {"--level"}, cmd_sim},
+        {"trace", false, false, {"--level", "--fields", "--from", "--to", "--every", "--csv", "--raw"}, cmd_trace},
+        {"events", false, false, {"--level"}, cmd_events},
+        {"edit", false, false, {"--level", "--set-keys", "--insert", "--delete", "--rate", "--keep-time", "-o"},
+         cmd_edit},
+        {"compare", false, false, {"--level", "--splits", "--delta-curve"}, cmd_compare},
+        {"map", false, false, {"--level", "--png", "--colour", "--width"}, cmd_map},
+        {"render", false, false, {}, cmd_render},  // render refuses before looking at its arguments
+        {"retail", false, false,
+         {"--level", "--copy", "--mod", "--yes", "--verify", "--raw", "--trace-text", "--events", "--visible",
+          "--keep-focus", "--run-delay-ms", "--at", "--every", "--pictures", "--pause-ms", "--size", "--draw-all"},
+         cmd_retail},
+        {"project", false, false, {"--level", "--name", "--colour"}, cmd_project},
+        {"channels", false, false, {}, cmd_channels},
+        {"quirks", false, false, {}, cmd_quirks},
+        {"settings", false, false, {"--unset"}, cmd_settings},
+        {"check", false, false, {"--probe", "--level", "--copy", "--mod"}, cmd_check},
+        {"states", false, true, {"--level"}, cmd_states},
+        {"verify", false, true, {"--level"}, cmd_verify},
+        {"help", false, false, {}, cmd_help},
+        {"open", true, true, {"--level"}, cmd_open},
+        {"save", true, true, {}, cmd_save},
+        {"seek", true, true, {"--level"}, cmd_seek},
+        {"undo", true, true, {}, cmd_undo},
+        {"redo", true, true, {}, cmd_redo},
+        {"wait", true, true, {}, cmd_wait},
+        {"status", true, true, {}, cmd_status},
     };
     return list;
 }
@@ -2489,10 +2497,7 @@ yyjson_mut_val* run_command(Context& ctx, const std::vector<std::string>& argv, 
     Args a = parse_args(std::vector<std::string>(argv.begin() + 1, argv.end()), it->options);
     if (ctx.repl && a.has("--config-dir")) usage("--config-dir works only on the btstudio command line");
     apply_globals(ctx, a);
-    // A one-shot command plays each record once and exits: savestates would cost their capture time and memory for no
-    // later edit, so it keeps none unless --savestates is given. states and verify are about savestates and follow
-    // the setting, as the REPL does.
-    if (!ctx.repl && ctx.savestate_ms == 0 && it->fn != cmd_states && it->fn != cmd_verify) ctx.savestate_ms = -1;
+    if (ctx.savestate_ms == 0 && !follows_savestate_setting(ctx, *it)) ctx.savestate_ms = -1;  // --savestates not given
     return it->fn(ctx, a, out);
 }
 

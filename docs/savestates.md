@@ -1784,7 +1784,8 @@ Nothing of the engines changed; their gates are those of the step above.
 One-shot CLI commands: with the default on, every one-shot command that plays a record (`sim`, `trace`, `events`,
 `compare`, `map`) kept savestates while it played, paying their capture time (about 9 % on HS12, 16) and memory for
 no later edit. A one-shot command other than `states` and `verify` now keeps none unless `--savestates` is given,
-whatever the setting (`run_command` in `cli/commands.cpp`); the REPL, `states` and `verify` follow the setting as
+whatever the setting (`follows_savestate_setting` and the command table's `savestates` column in
+`cli/commands.cpp`, so a new command states which it is); the REPL, `states` and `verify` follow the setting as
 before. `tests/test_cli.cpp`'s default case checks the one-shot `sim` without the option (no `run_start`, also with
 the setting at a number), `states` and `verify` without it, and a REPL `sim` without it.
 
