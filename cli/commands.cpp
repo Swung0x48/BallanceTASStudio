@@ -400,13 +400,17 @@ std::string setup_hint(Context& ctx, const std::string& backend) {
     return " (" + backend + " is not set up: see btstudio check; set it with " + fix_settings(backend, ri.problems) + ")";
 }
 
+void close_session(Context& ctx) {
+    if (ctx.session) bts_session_close(ctx.session), ctx.session = nullptr;
+    ctx.runs.clear();
+}
+
 bts_session* session(Context& ctx) {
     std::string backend = backend_of(ctx);
     std::string key = ctx.engine + "|" + ctx.game_root + "|" + backend + "|" + std::to_string(ctx.savestate_ms) + "|" +
                       std::to_string(ctx.savestate_budget_mb);
     if (ctx.session && key == ctx.session_key) return ctx.session;
-    if (ctx.session) bts_session_close(ctx.session), ctx.session = nullptr;
-    ctx.runs.clear();
+    close_session(ctx);
     bts_session_options o{};
     o.struct_size = sizeof o;
     o.backend = backend == "phys2002" ? BTS_BACKEND_PHYS2002 : BTS_BACKEND_X87SOFT;
@@ -600,7 +604,7 @@ int64_t savestate_interval(Context& ctx) {
     if (!v || !*v || !std::strcmp(v, "on")) return 2000;
     char* end = nullptr;
     double x = std::strtod(v, &end);
-    return *end == 0 && std::isfinite(x) && x > 0 ? std::max<int64_t>(1, std::llround(x * 1000)) : -1;
+    return *end == 0 && x > 0 && x < 1e9 ? std::max<int64_t>(1, std::llround(x * 1000)) : -1;  // the core's rule
 }
 bool savestates_asked(Context& ctx) { return savestate_interval(ctx) > 0; }
 
@@ -2033,18 +2037,23 @@ yyjson_mut_val* cmd_check(Context& ctx, const Args& a, Out& out) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Settings and projects
 
-yyjson_mut_val* cmd_settings(Context&, const Args& a, Out& out) {
+// The settings a session reads for its savestates when it opens (savestates, savestate_budget_mb, savestate_homes).
+bool savestate_setting(const std::string& key) { return key.rfind("savestate", 0) == 0; }
+
+yyjson_mut_val* cmd_settings(Context& ctx, const Args& a, Out& out) {
     if (a.pos.size() > 2) usage("settings [KEY [VALUE]] or settings --unset KEY");
-    bool changed = false;
-    if (const std::string* key = a.get("--unset")) {
-        check(bts_settings_set(key->c_str(), nullptr));
+    bool changed = false, reopen = false;
+    auto set = [&](const std::string& key, const char* value) {
+        check(bts_settings_set(key.c_str(), value));
         changed = true;
-    }
-    if (a.pos.size() == 2) {
-        check(bts_settings_set(a.pos[0].c_str(), a.pos[1].c_str()));
-        changed = true;
-    }
+        reopen |= savestate_setting(key);
+    };
+    if (const std::string* key = a.get("--unset")) set(*key, nullptr);
+    if (a.pos.size() == 2) set(a.pos[0], a.pos[1].c_str());
     if (changed) check(bts_settings_save());
+    // The REPL's session read the savestate settings when it opened and the commands read them now: close it, so
+    // both agree and the next run opens a session with the new values (as after a changed --savestates).
+    if (reopen) close_session(ctx);
     yyjson_mut_val* o = out.obj();
     out.put(o, "path", bts_settings_path());
     yyjson_mut_val* values = out.obj();

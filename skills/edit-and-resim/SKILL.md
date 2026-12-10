@@ -53,7 +53,10 @@ quit
 - The first line of output is the `repl` object (ready). Then exactly one JSON object per command line (none for
   blank, `#` and `quit` lines).
 - After `sim`, the session follows the record: an edit, `undo` or `redo` that changes played frames restarts the run
-  from frame 0. `wait` returns `result.records[]`, the run summaries of the new version (same fields as `sim`).
+  from the newest savestate at or before the edit (the REPL keeps savestates by default: the setting `savestates`,
+  else every 2 s of game time), or from frame 0 when there is none, with `--savestates off` and on the phys2002
+  backend. `wait` returns `result.records[]`, the run summaries of the new version (same fields as `sim`; with
+  savestates, `run_start` says where the run started and why).
 - `seek FRAME` gives every channel at one frame; `trace`, `events`, `compare` work on record names of the open project.
 - Nothing is written until `save` (the project and changed `.tas`), or `edit ... -o FILE`.
 

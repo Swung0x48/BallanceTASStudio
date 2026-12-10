@@ -589,16 +589,17 @@ TEST_CASE("savestates: off, nothing is sent; on by default; the settings switch 
         CHECK(h.logs("fake engine: savestate CONFIG interval 2000 ") == 1);
         CHECK(h.states(r).enabled == 1);
     }
-    // The settings: seconds of game time, or off.
-    REQUIRE_OK(bts_settings_set("savestates", "0.5"));
-    {
+    // The settings: seconds of game time (more milliseconds than 32 bits hold: the most they hold), or off.
+    for (auto [value, config] : {std::pair{"0.5", "interval 500 "}, std::pair{"5000000", "interval 4294967295 "}}) {
+        CAPTURE(value);
+        REQUIRE_OK(bts_settings_set("savestates", value));
         Harness::Options o{kFar};
         o.interval_ms = 0;
         Harness h(o);
         bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
         REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
         h.settle(r);
-        CHECK(h.logs("fake engine: savestate CONFIG interval 500 ") == 1);
+        CHECK(h.logs(std::string("fake engine: savestate CONFIG ") + config) == 1);
         CHECK(h.states(r).enabled == 1);
     }
     REQUIRE_OK(bts_settings_set("savestates", "off"));

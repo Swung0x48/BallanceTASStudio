@@ -463,10 +463,23 @@ TEST_CASE("savestates: on by default in the REPL, states and verify; another one
     Doc no = one({"verify", a, "--level", "1"}, 1);
     CHECK(no.str("/error/code") == "BTS_E_UNSUPPORTED");
     CHECK(no.str("/error/message").find("--savestates on") != std::string::npos);
-    // The setting on: as no setting.
-    REQUIRE(cli({"settings", "savestates", "on"}).exit == 0);
-    CHECK(one({"states", a, "--level", "1"}, 0).num("/result/interval_s") == 2);
-    CHECK(one({"sim", a, "--level", "1"}, 0)["/result/run_start"] == nullptr);
+    // The settings on and empty: as no setting. A number the core does not take (1e9 and up): off.
+    for (const char* value : {"on", ""}) {
+        REQUIRE(cli({"settings", "savestates", value}).exit == 0);
+        CHECK(one({"states", a, "--level", "1"}, 0).num("/result/interval_s") == 2);
+        CHECK(one({"sim", a, "--level", "1"}, 0)["/result/run_start"] == nullptr);
+    }
+    REQUIRE(cli({"settings", "savestates", "1e9"}).exit == 0);
+    CHECK(yyjson_is_null(one({"states", a, "--level", "1"}, 0)["/result/interval_s"]));
+    REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
+    // A REPL line that changes the setting closes the session: states then holds none, and the next run follows it.
+    Replies changed(cli({"repl"}, "open " + shell_quote(a) + " --level 1\nsim\nsettings savestates off\nstates\nsim\n"
+                                  "settings --unset savestates\nsim\n"));
+    REQUIRE(changed.run.out.size() == 8);
+    CHECK(changed.at(2).str("/result/run_start/reason") == "first_run");
+    CHECK(changed.at(4).num("/result/states") == 0);
+    CHECK(changed.at(5)["/result/run_start"] == nullptr);
+    CHECK(yyjson_get_bool(changed.at(7)["/result/savestates/enabled"]));
     REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
 
     Doc on = one({"sim", a, "--level", "1", "--savestates", "on"}, 0);

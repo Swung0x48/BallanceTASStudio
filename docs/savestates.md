@@ -1789,6 +1789,12 @@ whatever the setting (`follows_savestate_setting` and the command table's `saves
 before. `tests/test_cli.cpp`'s default case checks the one-shot `sim` without the option (no `run_start`, also with
 the setting at a number), `states` and `verify` without it, and a REPL `sim` without it.
 
+After the review of these commits: a `settings` line in the REPL that changes a savestate setting closes the
+session (the commands read the setting on every line and the session only when it opens, so they disagreed until
+the REPL ended); the CLI's reader takes a number only below 1e9, as the core and the GUI do; the core clamps the
+interval in milliseconds to 32 bits instead of overflowing above about 4.29e6 s; `tests/test_cli.cpp` checks the
+empty value, 1e9 and the changed setting in a REPL.
+
 ## Review points not taken
 
 - "`RCK3dEntity` is missing from the access patch's friend list": its members, and those of `CKSceneGraphNode` and

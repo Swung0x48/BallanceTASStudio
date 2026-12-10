@@ -490,7 +490,8 @@ backends:
 `btstudio states <file.tas> --level N` simulates the record and lists the savestates its engine holds (none when
 `--savestates off` or the setting `off` turns them off, and none on the 2002 backend); in the
 REPL, `states [RECORD]` reports the session's record as it is now, without running anything. Result: `record`,
-`interval_s` (the game time between savestates, `null` when off), then the fields of the summary's `savestates`
+`interval_s` (the game time between savestates the session asks for, `null` when off; the 2002 backend is asked too
+and keeps none: `enabled` false, `states` 0), then the fields of the summary's `savestates`
 object, `frames` (the frames of the states an edit could continue from now, ascending: the states the record's engine
 holds, without those after an edit not yet replayed; `[]` when none) and `run_start`.
 
@@ -550,7 +551,10 @@ engines, a booted spare engine, the traces) and the undo history between lines. 
   `determinism_errors` / `first_mismatch` and a `determinism` notice, and is a bug to report.
 - Global options given on a REPL line stay in force for later lines. Changing `--engine`, `--game-root`, `--backend`
   (or the project's `backend` setting), `--savestates` or `--savestate-budget` closes the session and opens a new one;
-  its traces and savestates are lost.
+  its traces and savestates are lost. So does `settings` on a REPL line when it changes `savestates`,
+  `savestate_budget_mb` or `savestate_homes`: the session is closed at once and the next run opens one with the new
+  value. The other settings a session reads when it opens (the engines, the game folders, `pool_size`, `scratch_dir`)
+  take effect when the next session opens: in a new REPL, or after one of the changes above.
 
 Example (an agent's edit-and-resimulate loop):
 

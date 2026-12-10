@@ -15,8 +15,9 @@ a GUI sit on the same C API.
   levels from your game copy. Two physics backends: x87-soft (x64, any platform) and the original 2002
   `physics_RT.dll` (Windows x86). The core talks to engines over a small wire format (`proto/bts_proto.h`): a control
   pipe and a shared memory block for inputs, trace records and events.
-- **Edits re-simulate.** Every edit is an undoable change; the scheduler re-runs the record from frame 0 and keeps
-  edits ahead of the playhead live. TraceHash identifies a run's ball trajectory.
+- **Edits re-simulate.** Every edit is an undoable change; the scheduler re-runs the record from the newest
+  savestate at or before the edit (from frame 0 when there is none or savestates are off) and keeps edits ahead of
+  the playhead live. TraceHash identifies a run's ball trajectory.
 - **Accuracy quirks.** The engine's accuracy fixes (display-mode count, score-ball arithmetic, the render manager's
   default material) are switches per record, so a record can be simulated as a given retail setup plays it.
 

@@ -121,7 +121,7 @@ SavestateSettings savestate_settings(const UserSettings& s) {
     double v;
     std::string every = s.get("savestates");
     if (every.empty() || every == "on") every = "2";
-    if (number(every, v)) out.interval_ms = static_cast<uint32_t>(std::max(1.0, v * 1000 + 0.5));
+    if (number(every, v)) out.interval_ms = static_cast<uint32_t>(std::clamp(v * 1000 + 0.5, 1.0, 4294967295.0));
     if (number(s.get("savestate_budget_mb"), v)) out.budget_mb = static_cast<uint64_t>(v);
     if (std::string h = s.get("savestate_homes"); h == "0") out.homes = 0;
     else if (number(h, v)) out.homes = static_cast<int>(std::min(v, 64.0));
