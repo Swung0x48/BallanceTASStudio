@@ -18,6 +18,8 @@ msvcp140.dll  msvcp140_2.dll  vcruntime140.dll  vcruntime140_1.dll    (Windows, 
 engine/x64soft/BallanceMMOSimTool.exe  BUILD_ID       x87-soft engine        + x64 msvcp140, vcruntime140, vcruntime140_1
 engine/render/BallanceMMOSimTool.exe   BUILD_ID       x87-soft with pictures (the Game View)   + the same x64 DLLs
 engine/x86p2002/BallanceMMOSimTool.exe BUILD_ID       Windows only: the 2002 DLL backend      + x86 msvcp140, vcruntime140
+mod/BTStudioIO.bmodp  BTStudioIO_start.exe  BTStudioIO_nofocus.dll  BUILD_ID    Windows only: the mod for playing
+                                                      in the original game, and its hidden start's two files
 LICENSE  THIRD_PARTY_NOTICES.md  licenses/            the Studio's license, the notices, every component's license text
 README.md                                             a short user README, English and Chinese
 docs/cli.md  docs/gui.md  skills/                     the references and the agent instructions
@@ -47,11 +49,16 @@ a folder, and checks the result for these kinds.
    map the source and the build directory with `-ffile-prefix-map`, and on Linux the programs get the RUNPATH
    `$ORIGIN` and link libstdc++ and libgcc statically (option `BTS_STATIC_LIBSTDCXX`, on by default). The `.pdb`
    files and the unstripped Linux binaries stay in the build tree.
-3. **The package.** From a clean, committed tree, the install:
+3. **The mod** (Windows). `python mod/build/build_mod.py --sdk 0314` (docs/retail.md "Building": it needs the BML+
+   and Virtools SDKs) leaves `runtime/mod/0314/` with the mod, the hidden start's two files and `BUILD_ID`. The
+   install takes that folder as `-DBTS_MOD_DIR=` (`package.py --mod`); without it the package has no mod and the
+   original game cannot be played until the user gives a mod file. The mod is loaded inside the game, so its
+   imports of `CK2.dll`, `VxMath.dll`, `BMLPlus.dll` and the x86 VC++ runtime are not looked for in the package.
+4. **The package.** From a clean, committed tree, the install:
 
    ```sh
    cmake -S . -B build/x64 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBTS_BUILD_GUI=ON \
-         -DBTS_ENGINE_DIR=runtime/engine -DBTS_INSTALL_ZIP=ON
+         -DBTS_ENGINE_DIR=runtime/engine -DBTS_MOD_DIR=runtime/mod/0314 -DBTS_INSTALL_ZIP=ON
    cmake --build build/x64
    cmake --install build/x64 --prefix out/BallanceTASStudio
    ```

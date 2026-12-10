@@ -892,8 +892,8 @@ simulates with its own engines only.
   `SkipOpening=1` in `Bin/Player.ini`, choose the folder, and Install puts the mod in;
 - the game copy (a path field with Browse…; in Settings the setting `retail.copy`, in the wizard a field saved at
   Finish) and the mod file (`retail.mod`; empty means the setting's, else the one bundled beside the core: the line
-  under it says which file is used and its build id, or that none is found, which is the default of a package: it
-  does not contain the mod);
+  under it says which file is used and its build id, or that none is found; a package brings the mod in `mod/`
+  beside the core library);
 - the copy check, run on a worker thread whenever the copy or the mod changes (`setup::GameCopy::get`; it reads and
   hashes about 20 MB): a headline from the core's `ok` ("This game copy is ready to play", or how many items need
   attention), the versions (BallancePlayer, BML+, the mod installed with its build, another build, or none),
@@ -935,6 +935,17 @@ simulates with its own engines only.
   disabled with a tooltip while no record is open) and which source the Game View shows, then what playback in the
   original game does (hidden and muted, up to the playhead, edits ahead of the game apply as it plays, an edit of
   frames it played or a step back past its kept pictures starts a new game that catches up without drawing).
+
+**The wizard installs the mod at Finish, and says so first.** When `retail.copy` is not set, the page's folder starts
+as the Ballance folder chosen on the first page: a player's game folder that has BallancePlayer and BML+ is the
+folder the original game plays in, and a separate copy is only for those who want their game left as it is. While
+the folder can take the mod and has not got this build of it (or is still being checked), the page shows a switch,
+on by default: "Install the mod BTStudioIO into this folder when I press Finish", with what that writes (one file,
+`ModLoader/Mods/BTStudioIO.bmodp`, nothing else) and that the mod does nothing while the user plays the game
+themselves. Finish then asks the core for the install plan and installs unless the plan refuses (no BML+ or another
+release of it, a mod that also drives the game, a game of that folder running); the outcome is a Log line, and the
+last page's summary names the folder and the install. With the switch off, or where it was never shown, Finish
+installs nothing. The page's Install and Remove buttons stay as they are.
 
 **The wizard and Finish.** The page opens with the setting `retail.copy` in its field (the field takes the keyboard,
 so a script types the path), checks it as it is typed, and offers Install and Remove into that copy at once (an

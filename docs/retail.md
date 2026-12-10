@@ -85,7 +85,8 @@ sources.
 ## Game copies
 
 The Studio never plays in a game folder it was not given, and changes a copy only by installing or removing
-`ModLoader/Mods/BTStudioIO.bmodp`, after asking (S2, S3). A copy needs BallancePlayer, the 2002 `physics_RT.dll`,
+`ModLoader/Mods/BTStudioIO.bmodp`, after asking (S2, S3; the GUI's setup wizard installs it at Finish into the
+folder its page names, after saying so on that page with a switch: docs/gui.md "Setting up the original game"). A copy needs BallancePlayer, the 2002 `physics_RT.dll`,
 BML+ and `Bin/Player.ini` with `FullScreen=0`; BallrainIO, TASSupport and BallanceTAS must not be installed in it.
 `retail install` refuses a copy with one of them, or with a BML+ release other than the mod build's, so the mod is not
 put where it would not load or could not play (retail-fixall0). It does not refuse a folder by its path: a game

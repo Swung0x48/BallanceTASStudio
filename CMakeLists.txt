@@ -66,6 +66,8 @@ endif ()
 # and one list says what a package holds. <dir> must not exist or be empty; nothing is deleted.
 set(BTS_ENGINE_DIR "" CACHE PATH
     "The built engines for the install: one folder per flavour, as engine/build/build_engine.py leaves them")
+set(BTS_MOD_DIR "" CACHE PATH
+    "Windows: the built mod for the original game, as mod/build/build_mod.py leaves it (empty: a package without it)")
 option(BTS_INSTALL_ZIP "The install also writes the archive beside the prefix" OFF)
 option(BTS_INSTALL_ALLOW_DIRTY "The install accepts a working tree with changes (not for a published package)" OFF)
 find_package(Python3 COMPONENTS Interpreter)
@@ -75,6 +77,10 @@ if (BTS_INSTALL_ZIP)
 endif ()
 if (BTS_INSTALL_ALLOW_DIRTY)
     list(APPEND _bts_package_args --allow-dirty)
+endif ()
+set(_bts_mod_args "")
+if (NOT BTS_MOD_DIR STREQUAL "")
+    set(_bts_mod_args "--mod \"${BTS_MOD_DIR}\"")
 endif ()
 # What cannot work is said at install time; the checks are made here, where if() knows ON and OFF.
 if (NOT BTS_BUILD_GUI)
@@ -88,7 +94,7 @@ else ()
         execute_process(
             COMMAND \"${Python3_EXECUTABLE}\" -B \"${CMAKE_SOURCE_DIR}/scripts/package.py\"
                     --build \"${CMAKE_BINARY_DIR}\" --engines \"${BTS_ENGINE_DIR}\"
-                    --prefix \"\${CMAKE_INSTALL_PREFIX}\" ${_bts_package_args}
+                    --prefix \"\${CMAKE_INSTALL_PREFIX}\" ${_bts_mod_args} ${_bts_package_args}
             RESULT_VARIABLE _bts_install_result)
         if (NOT _bts_install_result EQUAL 0)
             message(FATAL_ERROR \"the install did not pass (scripts/package.py, docs/packaging.md)\")

@@ -369,6 +369,8 @@ void Wizard::open(App& app, std::function<void()> then) {
     use2002_ = touched2002_ = false;
     copy_ = user_setting("retail.copy");
     mod_.clear();
+    copy_shown_ = install_offered_ = false;
+    install_mod_ = true;
     game_copy_.recheck();
     for (int k = 0; k < 3; ++k) {
         pick_[k].clear();
@@ -475,6 +477,23 @@ void Wizard::finish(App& app) {
     app.drop_overrides(!pick_[BTS_ENGINE_KIND_X87SOFT].empty(), true, !pick_[BTS_ENGINE_KIND_RENDER].empty());
     app.log_line(1, tr("setup finished: settings saved", "设置完成：已保存设置"));
     app.engine_settings_changed();  // with a session open the engines restart on the user's word, as after Settings
+#if defined(_WIN32)
+    // The mod, as the original game's page said it would be: the core's plan decides, and refuses a folder it cannot
+    // go into (no BML+, a mod that also drives the game, a game of that folder running).
+    if (install_offered_ && install_mod_ && !copy_.empty() && !app.game_running()) {
+        const std::string copy = absolute(copy_), mod = mod_.empty() ? "" : absolute(mod_);
+        const char* plan = nullptr;
+        const char* mod_arg = mod.empty() ? nullptr : mod.c_str();
+        if (bts_retail_install_plan(copy.c_str(), mod_arg, &plan) != BTS_OK)
+            app.log_line(2, std::string(tr("original game: the mod was not installed: ", "原版游戏：模组未安装：")) + bts_last_error());
+        else if (copy_gate::plan_refused(plan ? plan : ""))
+            app.log_line(2, tr("original game: the mod was not installed: ", "原版游戏：模组未安装：") + std::string(plan));
+        else if (bts_retail_install(copy.c_str(), mod_arg) != BTS_OK)
+            app.log_line(2, std::string(tr("original game: the mod was not installed: ", "原版游戏：模组未安装：")) + bts_last_error());
+        else
+            app.log_line(1, std::string(tr("original game: the mod BTStudioIO is installed in ", "原版游戏：BTStudioIO 模组已安装到 ")) + copy);
+    }
+#endif
     close(app);
 }
 
@@ -820,22 +839,20 @@ void game_copy_dialog(App& app, GameCopy& gc) {
 }  // namespace
 
 void game_copy_text() {
-    text(tr("The original game plays in a game copy: a separate Ballance folder, copied from your game, with BallancePlayer, "
-            "BML+ and the physics_RT.dll of 2002, which only this Studio uses. Your own game folder is never changed: "
-            "the Studio writes nothing but its mod BTStudioIO, only into the copy chosen here, and only after you confirm.",
-            "原版游戏在一个原版游戏目录中运行：它是从你的游戏复制出来的单独的 Ballance 目录，装有 BallancePlayer、BML+ 和 "
-            "2002 年的 physics_RT.dll，只供本软件使用。你自己的游戏目录不会被修改：本软件只会把它的 BTStudioIO 模组写入这里"
-            "选择的目录，而且要先经你确认。"));
+    text(tr("The original game plays in a Ballance folder that has BallancePlayer, BML+ and the physics_RT.dll of 2002: "
+            "your game folder if it has them, or a separate copy of it made for the Studio. The Studio writes one thing "
+            "into the folder chosen here, its mod BTStudioIO, and says so before it does; it changes nothing else there.",
+            "原版游戏在一个装有 BallancePlayer、BML+ 和 2002 年 physics_RT.dll 的 Ballance 目录中运行：可以是你的游戏目录"
+            "（如果它具备这些），也可以是专门为本软件复制出来的一份。本软件只会向这里选择的目录写入一样东西：它的 "
+            "BTStudioIO 模组，写入之前会先告诉你；目录里的其他内容不会改动。"));
     // Each step is one the check below looks for, so the check then says which are still missing.
-    ui::note(tr("To make one: copy your whole Ballance folder to a new folder. Install BallancePlayer into the new folder, "
-                "then the BML+ release the mod is made for (the check below says which, if the copy has another). Put "
-                "the physics_RT.dll of the 2002 game into its BuildingBlocks folder. In its Bin/Player.ini set "
-                "FullScreen=0, a 4:3 size such as 1440 x 1080 and SkipOpening=1. Then choose the new folder here: the "
-                "check lists what is still missing, and Install puts the mod in.",
-                "制作方法：把你的整个 Ballance 目录复制到一个新目录。在新目录中安装 BallancePlayer，再安装模组所需版本的 "
-                "BML+（如果装的不是这个版本，下面的检查会写出需要的版本）。把 2002 年游戏的 physics_RT.dll 放进它的 "
-                "BuildingBlocks 目录。在它的 Bin/Player.ini 中设置 FullScreen=0、4:3 的分辨率（例如 1440 x 1080）和 "
-                "SkipOpening=1。然后在这里选择这个新目录：下面的检查会列出还缺少什么，模组用“安装”按钮装入。"));
+    ui::note(tr("What the folder needs (the check below lists what is still missing): BallancePlayer, the BML+ release the "
+                "mod is made for, the physics_RT.dll of the 2002 game in its BuildingBlocks folder, and in its "
+                "Bin/Player.ini FullScreen=0, a 4:3 size such as 1440 x 1080 and SkipOpening=1. To keep your own game as "
+                "it is, copy the whole Ballance folder to a new folder, prepare that one and choose it here.",
+                "这个目录需要具备（下面的检查会列出还缺少什么）：BallancePlayer、模组所需版本的 BML+、BuildingBlocks 目录中 "
+                "2002 年游戏的 physics_RT.dll，以及 Bin/Player.ini 中的 FullScreen=0、4:3 的分辨率（例如 1440 x 1080）和 "
+                "SkipOpening=1。如果不想改动自己的游戏，可以把整个 Ballance 目录复制到一个新目录，在新目录里准备好，再在这里选择它。"));
 }
 
 void windows_only_text() {
@@ -1023,8 +1040,31 @@ void Wizard::page_retail(App& app) {
             "game's own pictures in the Game View.",
             "可选：本软件也可以在原版游戏（Ballance 本身）中隐藏地播放记录，并在游戏画面窗口中显示游戏自己的画面。"));
     game_copy_text();
+    // The Ballance folder chosen on the first page is the one the original game plays in, unless another is typed.
+    if (!copy_shown_ && copy_.empty()) copy_ = root_;
+    copy_shown_ = true;
     heading(tr("Game copy", "原版游戏目录"));
     if (path_field(app, "wiz_copy", copy_, true, entered_) && can_go_on(app)) go(app, 1);
+    // Finish installs the mod where it can go and is not yet (the right build of it): said here first, right under
+    // the folder, with a switch. While the folder is still being checked the switch shows too.
+    {
+        const GameCopy::Check* r = copy_.empty() ? nullptr : game_copy_.get(copy_, mod_);
+        const bool can = r && r->error.empty() && r->mod_state != 1 && !r->bml_version.empty() && r->bml_supported &&
+                         r->conflicts.empty();
+        if (!copy_.empty() && game_copy_.resolved_mod(mod_).exists && (!r || can)) {
+            install_offered_ = true;
+            ImGui::Checkbox(tr("Install the mod BTStudioIO into this folder when I press Finish",
+                               "点“完成”时把 BTStudioIO 模组安装到这个目录"),
+                            &install_mod_);
+            ui::note(tr("Finish then writes one file into this folder, ModLoader/Mods/BTStudioIO.bmodp, and nothing else. "
+                        "The mod does nothing while you play the game yourself. Without it the Studio cannot play in "
+                        "the original game; its own engines need no mod.",
+                        "“完成”时会向这个目录写入一个文件：ModLoader/Mods/BTStudioIO.bmodp，不改动其他任何内容。"
+                        "你自己玩游戏时这个模组不起作用。没有它，本软件无法在原版游戏中播放；本软件自己的引擎不需要模组。"));
+        } else {
+            install_offered_ = false;
+        }
+    }
     heading(tr("Mod file (BTStudioIO.bmodp)", "模组文件（BTStudioIO.bmodp）"));
     path_field(app, "wiz_mod", mod_, false, false);
     if (mod_.empty())
@@ -1102,6 +1142,8 @@ void Wizard::page_check(App& app) {
             if (!pick_[k].empty()) saved += std::string(tr(", and the engine ", "，以及引擎 ")) + absolute(pick_[k]);
 #if defined(_WIN32)
         if (!copy_.empty()) saved += std::string(tr(", the game copy for the original game ", "，原版游戏使用的原版游戏目录 ")) + absolute(copy_);
+        if (!copy_.empty() && install_offered_ && install_mod_)
+            saved += tr(" (the mod BTStudioIO is installed into it)", "（BTStudioIO 模组会安装到其中）");
         if (!mod_.empty()) saved += std::string(tr(", the mod file ", "，模组文件 ")) + absolute(mod_);
 #endif
         saved += tr(". Bundled engines are found by themselves and are not written into the settings.",

@@ -191,6 +191,9 @@ private:
     Probe probes_[3];
     bool probed_[3] = {};                     // part of this check
     std::string copy_, mod_;                  // the original game's page: the game copy and a chosen mod, as typed
+    // The page was shown once (its folder starts as the game folder chosen before); Finish installs the mod into
+    // it: the page said so with this switch on it, and the user left it on.
+    bool copy_shown_ = false, install_offered_ = false, install_mod_ = true;
     GameCopy game_copy_;
 
     std::string engine_for(App& app, int kind) const;  // what the wizard would start: a pick, else the option

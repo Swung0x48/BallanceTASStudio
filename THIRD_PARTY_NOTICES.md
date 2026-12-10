@@ -106,6 +106,12 @@ Notes.
 
 ## 5. Binary packages
 
+- **The mod BTStudioIO** (`mod/` in a Windows package; source in `mod/`). It is the Studio's own code, built against
+  the headers and import libraries of BML+ (BallanceModLoaderPlus, MIT; https://github.com/doyaGu/BallanceModLoaderPlus)
+  and of the Virtools SDK 2.1, and it is loaded by BML+ inside the user's game. It links `BMLPlus.dll`, `CK2.dll`
+  and `VxMath.dll` dynamically and a package holds none of them. What code of those headers ends up inside the
+  binary (inline functions, templates) was not listed (assumption: declarations and trivial inline code only).
+
 `scripts/package.py` (docs/packaging.md) builds a package that holds the programs, the engines and the files below.
 
 - **License texts.** A package has no source trees, so the script copies every license file named in sections 1 and 2

@@ -71,6 +71,11 @@ LICENSES = [
 
 # What never goes into a package: build by-products, test programs, records and every kind of game file (the user
 # points the Studio at their own game copy; THIRD_PARTY_NOTICES.md section 4).
+# The original game's mod (Windows): <dir of the core library>/mod/, where the core looks for it (docs/retail.md).
+MOD_FILES = ["BTStudioIO.bmodp", "BTStudioIO_start.exe", "BTStudioIO_nofocus.dll", "BUILD_ID"]
+# What the mod imports from the game it is loaded into: never beside it in a package.
+MOD_HOST_DLLS = {"ck2.dll", "vxmath.dll", "bmlplus.dll", "vcruntime140.dll", "msvcp140.dll"}
+
 FORBIDDEN_EXT = {".pdb", ".ilk", ".lib", ".exp", ".obj", ".o", ".a", ".dmp",
                  ".nmo", ".cmo", ".tdb", ".tas", ".bin"}
 FORBIDDEN_NAMES = ["*_tests*", "bts_fake_engine*", "physics_rt.dll", "vxmath.dll", "player.exe", "ck2*.dll",
@@ -107,6 +112,9 @@ point it at (the folder with `base.cmo`, `Database.tdb` and `3D Entities`).
 - Start `btstudio-gui{exe}`. At the first start, and whenever something it needs is missing, the setup wizard asks
   for your game folder and checks it. You can leave it and open it again later.
 - The engines come with the package (`engine/`); nothing needs to be set for them.
+- Playing a record in the original game (optional, Windows) needs the mod BTStudioIO in the game folder. The mod
+  comes with the package (`mod/`); the setup wizard's page "Original game" tells you before it installs it (one
+  file, `ModLoader/Mods/BTStudioIO.bmodp`) and lists what else that folder needs (BallancePlayer, BML+).
 - The command line is `btstudio{exe}`: `btstudio help`, and `btstudio check --probe` to test the setup.
   References: `docs/cli.md`, `docs/gui.md`. Instructions for AI agents: `skills/`.
 - Settings are kept per user, not in this folder.
@@ -131,6 +139,9 @@ the complete source of everything in this package; `engine/build/build_engine.py
 - 运行 `btstudio-gui{exe}`。第一次启动时，以及缺少必需的设置时，设置向导会让你选择游戏目录并检查它。
   向导可以中途关闭，之后再打开。
 - 引擎随包附带（`engine/`），不需要另外设置。
+- 在原版游戏中播放记录（可选，仅 Windows）需要在游戏目录里安装 BTStudioIO 模组。模组随包附带（`mod/`）；设置向导的
+  “原版游戏”一页会先告诉你再安装（只写入一个文件 `ModLoader/Mods/BTStudioIO.bmodp`），并列出该目录还需要什么
+  （BallancePlayer、BML+）。
 - 命令行程序是 `btstudio{exe}`：`btstudio help`；`btstudio check --probe` 检查设置是否可用。
   参考文档：`docs/cli.md`、`docs/gui.md`。给 AI agent 的说明：`skills/`。
 - 设置按用户保存，不写进这个目录。
@@ -327,7 +338,7 @@ POSIX_ALLOWED = ("/usr/", "/build/gcc-")
 
 def is_binary(path):
     with open(path, "rb") as f:
-        return f.read(4) in (b"\x7fELF",) or Path(path).suffix.lower() in (".exe", ".dll")
+        return f.read(4) in (b"\x7fELF",) or Path(path).suffix.lower() in (".exe", ".dll", ".bmodp")
 
 
 def build_paths(path, roots):
@@ -386,7 +397,7 @@ def check_package(root, windows=WINDOWS, roots=()):
     system_seen = set()
     for rel in rels:
         p = root / rel
-        if windows and p.suffix.lower() in (".exe", ".dll"):
+        if windows and p.suffix.lower() in (".exe", ".dll", ".bmodp"):
             info = pe_info(p)
             if info is None:
                 errors.append(f"{rel}: not a PE file")
@@ -402,6 +413,8 @@ def check_package(root, windows=WINDOWS, roots=()):
                                       f"{other[0] if other else 'not a PE file'}")
                 elif API_SET.match(low) or (low in WINDOWS_SYSTEM and not VC_RUNTIME.match(low)):
                     system_seen.add(low)
+                elif p.suffix.lower() == ".bmodp" and low in MOD_HOST_DLLS:
+                    pass  # the game's own DLLs and the runtime BML+ brings: the mod is loaded inside the game
                 elif VC_RUNTIME.match(low):
                     errors.append(f"{rel} imports {dll}, a VC++ runtime DLL that is not beside it")
                 else:
@@ -618,6 +631,16 @@ def assemble(args):
         for folder in [stage] + [stage / "engine" / f for f in FLAVOURS]:
             add_runtime(folder, redist)
 
+    mod_id = None
+    if args.mod:
+        if not WINDOWS:
+            raise Fail("--mod: the original game's mod is for Windows packages")
+        for part in MOD_FILES:
+            if not (Path(args.mod) / part).is_file():
+                raise Fail(f"--mod: {Path(args.mod) / part} is missing (mod/build/build_mod.py makes the folder)")
+            copy(Path(args.mod) / part, stage / "mod" / part)
+        mod_id = (Path(args.mod) / "BUILD_ID").read_text().splitlines()[0].strip()
+
     for rel in ("LICENSE", "THIRD_PARTY_NOTICES.md", "docs/cli.md", "docs/gui.md"):
         copy(REPO / rel, stage / rel)
     for p in sorted((REPO / "skills").rglob("*")):
@@ -633,10 +656,10 @@ def assemble(args):
     files = [{"path": rel, "size": (stage / rel).stat().st_size, "sha256": sha256(stage / rel)}
              for rel in files_of(stage)]
     manifest = {"name": name, "version": version, "platform": "win-x64" if WINDOWS else "linux-x64",
-                "commit": commit, "dirty": dirty, "engines": build_ids, "files": files}
+                "commit": commit, "dirty": dirty, "engines": build_ids, "mod": mod_id, "files": files}
     (stage / "MANIFEST.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
 
-    errors = check_package(stage, roots=[Path(args.build).resolve()] +
+    errors = check_package(stage, roots=[Path(args.build).resolve()] + ([Path(args.mod).resolve()] if args.mod else []) +
                            [find_engine(args.engines, f)[1].parent.resolve() for f in FLAVOURS])
     if errors:
         raise Fail("the package fails its checks (left in " + str(stage) + ", do not ship it):\n  " +
@@ -644,7 +667,8 @@ def assemble(args):
     stage.rename(final)
     total = sum(f["size"] for f in files)
     print(f"package {final}: {len(files) + 1} files, {total / 1048576:.1f} MB; commit {commit[:12]}"
-          f"{' (dirty)' if dirty else ''}; engines {', '.join(build_ids.values())}")
+          f"{' (dirty)' if dirty else ''}; engines {', '.join(build_ids.values())}"
+          f"{'; mod ' + mod_id if mod_id else '; no mod'}")
     if args.zip:
         archive = make_archive(final, name)
         print(f"archive {archive}: {archive.stat().st_size / 1048576:.1f} MB")
@@ -680,6 +704,8 @@ def main():
     ap.add_argument("--out", help="directory the package folder (and archive) goes into")
     ap.add_argument("--prefix", help="the package folder itself, in place of --out (an install prefix); it must not "
                                      "exist or be empty, and the archive goes beside it")
+    ap.add_argument("--mod", help="Windows: the folder of the original game's mod as mod/build/build_mod.py leaves it "
+                                  "(BTStudioIO.bmodp, BTStudioIO_start.exe, BTStudioIO_nofocus.dll, BUILD_ID)")
     ap.add_argument("--name", help="package name (default BallanceTASStudio-<version>-<platform>)")
     ap.add_argument("--zip", action="store_true", help="also write a .zip (Windows) or .tar.gz (Linux)")
     ap.add_argument("--msvc-redist", help="MSVC redist folder VC/Redist/MSVC/<version> (default: from vcvarsall's "
