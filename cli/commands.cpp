@@ -2701,6 +2701,7 @@ instead of from frame 0, and wait, status and sim say which it did and why,
 --savestate-budget MB (all savestates of the session together; default: the setting
 savestate_budget_mb, else 1024).
 The game copy is --copy, else the setting retail.copy.
+btstudio --version prints the version.
 Exit codes: 0 ok, 1 failed, 2 usage error, 3 not available.
 )";
 }

@@ -214,6 +214,10 @@ int repl(Context& ctx) {
 }
 
 int run(std::vector<std::string> args) {
+    if (args.size() == 1 && args[0] == "--version") {
+        std::printf("btstudio %s\n", BTS_VERSION);
+        return kExitOk;
+    }
     // --config-dir must reach bts_init before anything reads the settings.
     std::string config_dir;
     for (size_t i = 0; i + 1 < args.size(); ++i)

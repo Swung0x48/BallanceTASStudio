@@ -656,7 +656,7 @@ void dialogs(App& app) {
     ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     title = std::string(tr("About", "关于")) + "###about";
     if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextColored(ui::col::vec(ui::col::bright), "Ballance TAS Studio");
+        ImGui::TextColored(ui::col::vec(ui::col::bright), "Ballance TAS Studio %s", BTS_VERSION);
         ImGui::Text("libbtstudio API %u · Dear ImGui %s · ImPlot %s", bts_api_version(), IMGUI_VERSION, IMPLOT_VERSION);
         ui::note(tr("An editor, simulator and analysis tool for Ballance TAS records.",
                     "Ballance TAS 记录的编辑、模拟与分析工具。"));

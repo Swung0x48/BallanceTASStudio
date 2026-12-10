@@ -100,11 +100,15 @@ python engine/build/build_engine.py --flavour render      # x87-soft with pictur
 The engine and the programs are built so that no path of the build machine stays in them (docs/engine.md 1,
 docs/packaging.md). The Linux package is built in a container from `scripts/linux/` (Ubuntu 22.04, GCC 13).
 
-A package puts the programs, the engines and the runtime files they need into one folder (details in
+The install puts the programs, the core library, the engines, the runtime files they need, the licences, the
+references and the skills into one folder to publish, and checks it (details in
 [docs/packaging.md](docs/packaging.md)):
 
 ```sh
-python scripts/package.py --build build/x64 --engines runtime/engine --out out/pkg --zip
+cmake -S . -B build/x64 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBTS_BUILD_GUI=ON \
+      -DBTS_ENGINE_DIR=runtime/engine -DBTS_INSTALL_ZIP=ON
+cmake --build build/x64
+cmake --install build/x64 --prefix out/BallanceTASStudio     # and out/BallanceTASStudio-<version>-<platform>.zip
 ```
 
 Simulating needs a copy of the retail game (the 2004 `Player.exe` with its 2002 physics DLL and the 13 original

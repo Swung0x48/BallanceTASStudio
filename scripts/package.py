@@ -2,7 +2,11 @@
 """Assembles a binary package of Ballance TAS Studio (docs/packaging.md).
 
     python scripts/package.py --build BUILD_DIR --engines ENGINES_DIR --out OUT_DIR [--zip] [--allow-dirty]
+    python scripts/package.py --build BUILD_DIR --engines ENGINES_DIR --prefix DIR [--zip] [--allow-dirty]
     python scripts/package.py --check PACKAGE_DIR        # only the checks, on an existing package folder
+
+--out makes OUT_DIR/<name>; --prefix fills exactly DIR (what `cmake --install BUILD_DIR --prefix DIR` runs), and its
+archive goes beside DIR, with <name> as the folder inside it.
 
 BUILD_DIR/bin holds the GUI, the CLI and the core library. ENGINES_DIR holds one folder per engine flavour, either as
 engine/build/build_engine.py leaves it (<flavour>/build/BallanceMMOServer/BallanceMMOSimTool[.exe] with
@@ -86,6 +90,9 @@ WINDOWS_SYSTEM = {
 API_SET = re.compile(r"^(api|ext)-ms-", re.I)
 VC_RUNTIME = re.compile(r"^(vcruntime|msvcp|concrt|vccorlib|vcomp|mfc)\d", re.I)
 
+# Where the source of a published package is offered (THIRD_PARTY_NOTICES.md, section 3).
+SOURCE_URL = "https://github.com/Swung0x48/BallanceTASStudio"
+
 USER_README = """\
 # Ballance TAS Studio {version}
 
@@ -107,6 +114,10 @@ point it at (the folder with `base.cmo`, `Database.tdb` and `3D Entities`).
 Licences: `LICENSE` (the Studio), `THIRD_PARTY_NOTICES.md` and `licenses/` (the components inside).
 `MANIFEST.json` lists every file with its sha256 and the source commit.
 
+Source: {source} at the commit `MANIFEST.json` names. That tree, with the engine source its submodule pins, is
+the complete source of everything in this package; `engine/build/build_engine.py` builds the engines from it
+(`THIRD_PARTY_NOTICES.md`, section 3).
+
 # Ballance TAS Studio {version}（中文）
 
 *Ballance* TAS 记录（legacy `.tas`）的编辑、模拟和分析工具。它用原版游戏的逻辑和物理模拟记录，显示每一帧的状态，
@@ -126,6 +137,9 @@ Licences: `LICENSE` (the Studio), `THIRD_PARTY_NOTICES.md` and `licenses/` (the 
 
 许可证：`LICENSE`（Studio 本身）、`THIRD_PARTY_NOTICES.md` 和 `licenses/`（包含的第三方组件）。
 `MANIFEST.json` 列出每个文件的 sha256 和源码提交。
+
+源码：{source}，对应 `MANIFEST.json` 里的提交。这个源码树连同其子模块固定的引擎源码，就是本包全部内容的
+完整源码；引擎由其中的 `engine/build/build_engine.py` 构建（见 `THIRD_PARTY_NOTICES.md` 第 3 节）。
 """
 
 
@@ -571,11 +585,17 @@ def assemble(args):
         raise Fail("the working tree has changes; commit them, or pass --allow-dirty for a package that is not "
                    "to be published")
     name = args.name or f"BallanceTASStudio-{version}-{'win-x64' if WINDOWS else 'linux-x64'}"
-    out = Path(args.out)
-    final, stage = out / name, out / (name + ".partial")
+    if args.prefix:
+        final = Path(args.prefix).resolve()
+        stage = final.with_name(final.name + ".partial")
+        if final.is_dir() and not any(final.iterdir()):
+            final.rmdir()  # an empty install prefix: the finished folder takes its place
+    else:
+        out = Path(args.out)
+        final, stage = out / name, out / (name + ".partial")
     for p in (final, stage):
         if p.exists():
-            raise Fail(f"{p} exists already; choose another --out or --name (this script deletes nothing)")
+            raise Fail(f"{p} exists already; choose another --out, --name or --prefix (this script deletes nothing)")
     stage.mkdir(parents=True)
 
     bindir = Path(args.build) / "bin"
@@ -608,7 +628,7 @@ def assemble(args):
             raise Fail(f"licence text {src} is missing; check out the submodules (git submodule update --init "
                        f"--recursive third_party/BallanceMMO, except vcpkg and GameNetworkingSockets)")
         copy(REPO / src, stage / "licenses" / dest)
-    (stage / "README.md").write_text(USER_README.format(version=version, exe=EXE), encoding="utf-8")
+    (stage / "README.md").write_text(USER_README.format(version=version, exe=EXE, source=SOURCE_URL), encoding="utf-8")
 
     files = [{"path": rel, "size": (stage / rel).stat().st_size, "sha256": sha256(stage / rel)}
              for rel in files_of(stage)]
@@ -632,6 +652,9 @@ def assemble(args):
 
 def make_archive(folder, name):
     rels = files_of(folder)
+    for ext in (".zip", ".tar.gz"):
+        if (folder.parent / (name + ext)).exists():
+            raise Fail(f"{folder.parent / (name + ext)} exists already (this script deletes nothing)")
     if WINDOWS:
         path = folder.parent / (name + ".zip")
         with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED) as z:
@@ -655,6 +678,8 @@ def main():
     ap.add_argument("--build", help="build directory (its bin/ holds the GUI, the CLI and the core library)")
     ap.add_argument("--engines", help="directory with one folder per engine flavour")
     ap.add_argument("--out", help="directory the package folder (and archive) goes into")
+    ap.add_argument("--prefix", help="the package folder itself, in place of --out (an install prefix); it must not "
+                                     "exist or be empty, and the archive goes beside it")
     ap.add_argument("--name", help="package name (default BallanceTASStudio-<version>-<platform>)")
     ap.add_argument("--zip", action="store_true", help="also write a .zip (Windows) or .tar.gz (Linux)")
     ap.add_argument("--msvc-redist", help="MSVC redist folder VC/Redist/MSVC/<version> (default: from vcvarsall's "
@@ -672,8 +697,8 @@ def main():
                 raise Fail("the package fails its checks:\n  " + "\n  ".join(errors))
             print(f"{args.check}: every check passes")
         else:
-            if not (args.build and args.engines and args.out):
-                ap.error("--build, --engines and --out are needed (or --check DIR)")
+            if not (args.build and args.engines and (args.out or args.prefix)) or (args.out and args.prefix):
+                ap.error("--build, --engines and one of --out and --prefix are needed (or --check DIR)")
             assemble(args)
     except Fail as e:
         print("error:", e, file=sys.stderr)

@@ -124,8 +124,11 @@ Notes.
 - **IVP (note 1).** Every engine in a package (`x64soft`, `render`, `x86p2002`) contains the IVP physics source's
   code, shipped on the terms note 1 names (the license of Ballanced BuildingBlocks, whose text is in `licenses/`).
 - **LGPL-2.1 (note 2).** Every engine in a package contains the Bochs numerics. A published package must come with the
-  corresponding source and the means to relink, as note 2 says. The package's `MANIFEST.json` records the commit of the
-  tree it was packaged from; how the source is offered with a published package is not settled here.
+  corresponding source and the means to relink, as note 2 says. A published package offers them as the Studio's
+  public repository at the commit its `MANIFEST.json` records (the package's `README.md` names the repository, and
+  the release's tag points at that commit): that tree, with the engine source its BallanceMMO submodule pins and
+  `engine/patches/` and `engine/host/`, is the complete source of the engines, and
+  `engine/build/build_engine.py` builds and links them from it.
 - **Linux.** The Linux programs and engines link libstdc++ and libgcc statically (the top-level `CMakeLists.txt`
   and `engine/build/build_engine.py`; docs/packaging.md "Linux"), compiled by an unmodified GCC 13, so no
   `libstdc++.so.6` or `libgcc_s.so.1` is shipped. Under the GCC Runtime Library Exception (GPL-3.0 with that

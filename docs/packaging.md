@@ -2,9 +2,11 @@
 
 A package is one folder (and optionally one archive) that a user unpacks and runs: the GUI, the CLI, the core library
 and the engines, with no setting needed for the engines. The user adds only their own game copy, through the setup
-wizard or `btstudio settings`. `scripts/package.py` assembles and checks it.
+wizard or `btstudio settings`. `cmake --install` makes it (the install prefix is the package); `scripts/package.py`
+assembles and checks it, for the install and when called by hand.
 
-**No package has been published yet.** See "Before publishing" below for what is open.
+Published: v1.0 for Windows x64 (the GitHub release of the tag `v1.0`). See "Before publishing" below for what was
+settled for it and what stays open.
 
 ## Layout
 
@@ -45,7 +47,21 @@ a folder, and checks the result for these kinds.
    map the source and the build directory with `-ffile-prefix-map`, and on Linux the programs get the RUNPATH
    `$ORIGIN` and link libstdc++ and libgcc statically (option `BTS_STATIC_LIBSTDCXX`, on by default). The `.pdb`
    files and the unstripped Linux binaries stay in the build tree.
-3. **The package.** From a clean, committed tree:
+3. **The package.** From a clean, committed tree, the install:
+
+   ```sh
+   cmake -S . -B build/x64 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBTS_BUILD_GUI=ON \
+         -DBTS_ENGINE_DIR=runtime/engine -DBTS_INSTALL_ZIP=ON
+   cmake --build build/x64
+   cmake --install build/x64 --prefix out/BallanceTASStudio
+   ```
+
+   The install rule (top-level `CMakeLists.txt`) runs `scripts/package.py --build <build> --engines
+   <BTS_ENGINE_DIR> --prefix <prefix>`, so the prefix is the package folder itself: the layout above, with
+   `MANIFEST.json`, checked. `BTS_ENGINE_DIR` is the folder of step 1; `BTS_INSTALL_ZIP=ON` also writes the archive
+   beside the prefix (`<name>.zip` or `.tar.gz`, with `<name>` as the folder inside it); `BTS_INSTALL_ALLOW_DIRTY=ON`
+   accepts a tree with changes. The prefix must not exist or be empty. An install that fails a check stops with an
+   error and leaves `<prefix>.partial` to look at. The script alone does the same:
 
    ```sh
    python scripts/package.py --build build/x64 --engines runtime/engine --out out/pkg --zip
@@ -122,7 +138,11 @@ Open points, as THIRD_PARTY_NOTICES.md states them:
   reserved" and no license file of its own, is treated as the `physics_RT` source it is a part of (the license of
   Ballanced BuildingBlocks, Apache-2.0). Every engine contains IVP; this point no longer blocks a package.
 - **LGPL-2.1 (note 2):** the Bochs numerics are statically linked into every engine; a binary must be accompanied by
-  the corresponding source and the means to relink. How that source is offered with a package is not settled.
+  the corresponding source and the means to relink. Settled for v1.0: a published package names where its source
+  is (the package's `README.md`: the repository, at the commit `MANIFEST.json` records, which the release's tag
+  points at); that tree, with the engine source its submodule pins and `engine/patches/` and `engine/host/`, is
+  the complete source, and `engine/build/build_engine.py` rebuilds and relinks the engines from it. The release
+  page says the same.
 - **bgfx (note 3):** what bgfx and bimg bundle was not checked file by file for the render engine.
 - **Visual C++ runtime (section 5):** shipped under Microsoft's Distributable Code terms, unmodified.
 

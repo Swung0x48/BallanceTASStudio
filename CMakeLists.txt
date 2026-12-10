@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BallanceTASStudio VERSION 0.1.0 LANGUAGES C CXX)
+project(BallanceTASStudio VERSION 1.0.0 LANGUAGES C CXX)
 
 # The engine (engine/) is not part of this build: it is built from the pinned BallanceMMO tree by
 # engine/build/build_engine.py, with its own toolchain and architecture. This tree builds the core library,
@@ -44,6 +44,9 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif ()
 endif ()
 
+# The programs say which version they are (btstudio --version, the GUI's About).
+add_compile_definitions(BTS_VERSION="${PROJECT_VERSION}")
+
 include(cmake/ThirdParty.cmake)
 
 add_subdirectory(core)
@@ -54,4 +57,41 @@ endif ()
 if (BTS_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif ()
+
+# ---- Install: the folder to publish (docs/packaging.md) -------------------------------------------------------------
+# `cmake --install <build> --prefix <dir>` fills <dir> with the package: the GUI, the CLI and the core library, the
+# engines of BTS_ENGINE_DIR, the runtime libraries they need, the licences, the references and the skills, with
+# MANIFEST.json, and checks it. scripts/package.py does the work, so the install and the script give the same folder
+# and one list says what a package holds. <dir> must not exist or be empty; nothing is deleted.
+set(BTS_ENGINE_DIR "" CACHE PATH
+    "The built engines for the install: one folder per flavour, as engine/build/build_engine.py leaves them")
+option(BTS_INSTALL_ZIP "The install also writes the archive beside the prefix" OFF)
+option(BTS_INSTALL_ALLOW_DIRTY "The install accepts a working tree with changes (not for a published package)" OFF)
+find_package(Python3 COMPONENTS Interpreter)
+set(_bts_package_args "")
+if (BTS_INSTALL_ZIP)
+    list(APPEND _bts_package_args --zip)
+endif ()
+if (BTS_INSTALL_ALLOW_DIRTY)
+    list(APPEND _bts_package_args --allow-dirty)
+endif ()
+# What cannot work is said at install time; the checks are made here, where if() knows ON and OFF.
+if (NOT BTS_BUILD_GUI)
+    install(CODE "message(FATAL_ERROR \"the install needs the GUI: configure with -DBTS_BUILD_GUI=ON\")")
+elseif (BTS_ENGINE_DIR STREQUAL "")
+    install(CODE "message(FATAL_ERROR \"the install needs the built engines: configure with -DBTS_ENGINE_DIR=<folder>\")")
+elseif (NOT Python3_EXECUTABLE)
+    install(CODE "message(FATAL_ERROR \"the install needs Python 3 (scripts/package.py)\")")
+else ()
+    install(CODE "
+        execute_process(
+            COMMAND \"${Python3_EXECUTABLE}\" -B \"${CMAKE_SOURCE_DIR}/scripts/package.py\"
+                    --build \"${CMAKE_BINARY_DIR}\" --engines \"${BTS_ENGINE_DIR}\"
+                    --prefix \"\${CMAKE_INSTALL_PREFIX}\" ${_bts_package_args}
+            RESULT_VARIABLE _bts_install_result)
+        if (NOT _bts_install_result EQUAL 0)
+            message(FATAL_ERROR \"the install did not pass (scripts/package.py, docs/packaging.md)\")
+        endif ()
+    ")
 endif ()
