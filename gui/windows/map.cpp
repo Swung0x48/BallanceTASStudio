@@ -611,7 +611,8 @@ void legend(ImDrawList* dl, ImRect area, const Route* coloured, const Named& sol
         x += items[i].w + gap;
         widest = std::max(widest, x - gap);
     }
-    if (!rows) return;
+    // No legend where it would bury the map (a small panel at a large interface scale).
+    if (!rows || float(rows) * line_h + pad * 2 > area.GetHeight() * 0.4f) return;
     ImVec2 box_min(area.Min.x + fs * 0.6f, area.Max.y - fs * 0.6f - float(rows) * line_h - pad * 2);
     ImVec2 box_max(box_min.x + widest + pad * 2, area.Max.y - fs * 0.6f);
     dl->AddRectFilled(box_min, box_max, ui::col::rgb(kBackground, 204), 4.0f);
@@ -675,11 +676,14 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
         ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", sub);
         ImGui::SameLine();
     }
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - w));
+    // In a panel too narrow for one row (a large interface scale) the buttons go on a second row and the combo takes
+    // what the first one has.
+    const bool one_row = avail >= w;
+    if (one_row) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - w);
 
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", colour_label);
     ImGui::SameLine(0, st.ItemInnerSpacing.x);
-    ImGui::SetNextItemWidth(combo_w);
+    ImGui::SetNextItemWidth(one_row ? combo_w : std::clamp(ImGui::GetContentRegionAvail().x, fs * 4.0f, combo_w));
     const Colouring& now = kColourings[g.colouring];
     if (ImGui::BeginCombo("##map_colour", tr(now.en, now.zh))) {
         for (int i = 0; i < int(std::size(kColourings)); ++i) {
@@ -694,7 +698,7 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
         ImGui::EndCombo();
     }
 
-    ImGui::SameLine();
+    if (one_row) ImGui::SameLine();
     if (ImGui::Button(routes_label)) ImGui::OpenPopup("##map_routes");
     ui::tip(tr("Records whose routes the map shows (the current record always)", "地图显示哪些记录的路线（当前记录总是显示）"));
     if (ImGui::BeginPopup("##map_routes")) {

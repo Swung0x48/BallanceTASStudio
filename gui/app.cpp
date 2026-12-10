@@ -179,8 +179,13 @@ App::App(AppOptions options) : opt_(std::move(options)) {
     bts_project_new(&project);
     const char* lang = nullptr;
     chinese = bts_settings_get("language", &lang) == BTS_OK && lang && std::string(lang) == "zh";
-    if (const char* v = nullptr; bts_settings_get("ui.scale", &v) == BTS_OK && v)
-        if (float f = float(std::atof(v)); f >= kMinScale && f <= kMaxScale) ui_scale = f;
+    if (const char* v = nullptr; bts_settings_get("ui.scale", &v) == BTS_OK && v && *v) {
+        float f = float(std::atof(v));
+        if (f >= kMinScale * 100 && f <= kMaxScale * 100) f /= 100;  // a percent, as the slider shows it
+        if (f >= kMinScale && f <= kMaxScale) ui_scale = f;
+        else log_line(2, tr("the setting ui.scale is not a scale from 0.75 to 2 and is not used: ",
+                            "设置 ui.scale 不是 0.75 到 2 之间的缩放值，未采用：") + std::string(v));
+    }
     refresh_setup();
 }
 
@@ -733,6 +738,7 @@ void App::close_session() {
     drop_comparisons(true);
     if (session) bts_session_close(session);
     session = nullptr;
+    ++engine_generation_;
     engine_settings_wait_ = false;
     engine_settings_problem_.clear();
     run_start_.clear();
@@ -772,29 +778,66 @@ void App::cancel(bts_record_id id) {
 }
 
 void App::restart_session() {
-    std::set<bts_record_id> again = followed_;
     close_session();
+    start_followed();
+}
+
+void App::start_followed() {
+    const std::set<bts_record_id> again = followed_;  // simulate() adds to it
     refresh_setup();
     session_error.clear();
     for (bts_record_id id : again) simulate(id);
 }
 
+namespace {
+std::string setting_text(const std::string& key) {
+    const char* v = nullptr;
+    return bts_settings_get(key.c_str(), &v) == BTS_OK && v ? v : "";
+}
+// A setting's positive number as the core reads it (savestate_settings); false when it is none.
+bool setting_number(const std::string& key, double* v) {
+    const std::string text = setting_text(key);
+    char* end = nullptr;
+    *v = std::strtod(text.c_str(), &end);
+    return !text.empty() && end && *end == 0 && *v > 0 && *v < 1e9;
+}
+// The process count and the savestate settings as the engines read them, so that two ways of writing one value
+// (unset, "on" and "2"; "2.0"; a budget of 1024 and none) compare equal: the count or "auto", then "off" or the
+// seconds, the budget in MB and the idle homes.
+std::string pool_text() {
+    const int pool = std::atoi(setting_text("pool_size").c_str());
+    return pool > 0 ? std::to_string(pool) : "auto";
+}
+std::string savestates_text() {
+    const std::string every = setting_text("savestates");
+    double seconds = 2, budget = 1024, homes = 2;
+    if (!every.empty() && every != "on" && !setting_number("savestates", &seconds)) return "off";
+    if (!setting_number("savestate_budget_mb", &budget)) budget = 1024;
+    if (setting_text("savestate_homes") == "0") homes = 0;
+    else if (!setting_number("savestate_homes", &homes)) homes = 2;
+    char t[96];
+    std::snprintf(t, sizeof t, "%g|%.0f|%.0f", seconds, std::floor(budget), std::floor(std::min(homes, 64.0)));
+    return t;
+}
+}  // namespace
+
 std::string App::engine_settings(const std::string& backend) const {
-    auto get = [](const std::string& key) {
-        const char* v = nullptr;
-        return std::string(bts_settings_get(key.c_str(), &v) == BTS_OK && v ? v : "");
-    };
     const std::string engine = engine_override(backend), root = game_root_override(backend);
-    std::string s = (engine.empty() ? get("engine." + backend) : engine) + "|" +
-                    (root.empty() ? get("game_root." + backend) : root) + "|" + get("pool_size") + "|" + get("scratch_dir");
-    if (backend == "phys2002") return s;  // keeps no savestates
-    const std::string every = get("savestates");  // unset and "on" are the default, 2 s
-    return s + "|" + (every.empty() || every == "on" ? "2" : every) + "|" + get("savestate_budget_mb") + "|" +
-           get("savestate_homes");
+    std::string s = (engine.empty() ? setting_text("engine." + backend) : engine) + "|" +
+                    (root.empty() ? setting_text("game_root." + backend) : root) + "|" + pool_text() + "|" +
+                    setting_text("scratch_dir");
+    return backend == "phys2002" ? s : s + "|" + savestates_text();  // the 2002 backend keeps no savestates
+}
+
+std::string App::view_settings() const {
+    return (opt_.game_root.empty() ? setting_text("game_root.x87soft") : opt_.game_root) + "|" + pool_text() + "|" +
+           savestates_text();
 }
 
 void App::engine_settings_changed() {
-    if (!session) return restart_session();
+    // No session: nothing simulates, so nothing is disturbed by taking the settings at once (an open Game View
+    // keeps its engine: it waits for the user like a session).
+    if (!session) return start_followed();
     const bool wait = engine_settings(session_backend_) != session_settings_;
     if (wait && !engine_settings_wait_)
         log_line(1, tr("settings saved: the change takes effect when the engines restart (Settings, or Simulate > "

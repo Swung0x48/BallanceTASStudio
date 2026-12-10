@@ -172,6 +172,12 @@ struct App {
     // and the records that waited for it are simulated.
     void engine_settings_changed();
     bool engine_settings_wait() const { return engine_settings_wait_; }
+    // What the Game View's render engine reads of the settings the session reads too (the x87-soft game folder or
+    // --game-root, the process count, the savestate settings), as the engines read them: equal texts, equal engines.
+    // An open view keeps what it opened with until engine_generation() moves: the count of the times the engines
+    // were closed (Restart engines, another backend, another project).
+    std::string view_settings() const;
+    uint64_t engine_generation() const { return engine_generation_; }
     // While a change waits: why the session's backend could not run with the settings as they are now ("" when
     // it could). setup() and run_setup() keep describing what the running session started with.
     const std::string& engine_settings_problem() const { return engine_settings_problem_; }
@@ -386,6 +392,8 @@ private:
     std::string engine_settings(const std::string& backend) const;
     std::string session_settings_;
     bool engine_settings_wait_ = false;  // they differ now
+    uint64_t engine_generation_ = 0;
+    void start_followed();  // checks the setup again and simulates the followed records
     std::string engine_settings_problem_;
     std::set<bts_record_id> followed_;
     std::map<bts_record_id, double> run_start_;

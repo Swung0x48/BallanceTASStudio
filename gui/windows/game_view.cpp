@@ -36,7 +36,10 @@ struct State {
 
     bts_view* view = nullptr;
     std::string opened;       // engine | game root | size the view was opened with
-    std::string root, pool, savestates;  // what it opened with of the settings the session reads too
+    // What it opened with of the settings the session reads too (App::view_settings), its game folder among them,
+    // and the engines' generation then: kept until the user restarts the engines.
+    std::string root, shared;
+    uint64_t engines_started = 0;
     std::string open_error;   // why it could not open (for `opened`)
     bts_view_status st{};
     int drawn_frame = -2;     // the UI frame (ImGui frame count) the window was last drawn in
@@ -81,18 +84,16 @@ void update_view(App& app) {
     }
     std::string exe = app.options().render_engine.empty() ? user_setting("engine.render") : app.options().render_engine;
     std::string root = app.options().game_root.empty() ? user_setting("game_root.x87soft") : app.options().game_root;
-    // The savestate settings too: the view reads them when it opens (its render engine's interval and budget share).
-    std::string pool = user_setting("pool_size"),
-                savestates = user_setting("savestates") + "|" + user_setting("savestate_budget_mb") + "|" +
-                             user_setting("savestate_homes");
-    // These follow the session: while a change of the settings waits for the user's restart of the engines, an open
-    // view keeps what it opened with.
-    if (g.view && app.engine_settings_wait()) root = g.root, pool = g.pool, savestates = g.savestates;
-    std::string size = view_size(), key = exe + "|" + root + "|" + size + "|" + savestates + "|" + pool;
+    // The game folder, the process count and the savestate settings (the view reads them when it opens, for its
+    // render engine's interval and budget share) follow the engines: an open view keeps what it opened with until
+    // the user restarts the engines, whatever the settings say meanwhile.
+    std::string shared = app.view_settings();
+    if (g.view && g.engines_started == app.engine_generation()) root = g.root, shared = g.shared;
+    std::string size = view_size(), key = exe + "|" + size + "|" + shared;
     if (g.view && key != g.opened) close_view();
     if (!g.view && key != g.opened) {
         g.opened = key;
-        g.root = root, g.pool = pool, g.savestates = savestates;
+        g.root = root, g.shared = shared, g.engines_started = app.engine_generation();
         g.open_error.clear();
         int w = 0, h = 0;
         std::sscanf(size.c_str(), "%dx%d", &w, &h);
@@ -593,11 +594,19 @@ void picture_area(App& app, ImVec2 size) {
         ImVec2 s1 = ImGui::CalcTextSize(line1);
         float wrap = std::max(size.x - ImGui::GetFontSize() * 2, 50.0f);
         ImVec2 s2 = ImGui::CalcTextSize(first.text.c_str(), nullptr, false, wrap);
-        float cy = p.y + size.y * 0.5f, gap = ImGui::GetFontSize() * 0.15f;
-        dl->AddText(ImVec2(p.x + (size.x - s1.x) * 0.5f, cy - s1.y - gap), ui::col::rgb(ui::col::soft), line1);
-        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x + (size.x - s2.x) * 0.5f, cy + gap),
+        // The two texts and the buttons under them as one block, centred in the box and never above its top: a long
+        // reason at a large interface scale must not run out of the box over what is drawn below it.
+        const float fs = ImGui::GetFontSize(), gap = fs * 0.15f;
+        const bool buttons = original || no_game_folder(app) || !g.view;
+        const float block = s1.y + gap * 2 + s2.y + (buttons ? fs * 0.8f + ImGui::GetFrameHeight() : 0);
+        const float top = std::max(p.y + fs * 0.5f, p.y + (size.y - block) * 0.5f);
+        dl->PushClipRect(p, ImVec2(p.x + size.x, p.y + size.y), true);
+        dl->AddText(ImVec2(p.x + (size.x - s1.x) * 0.5f, top), ui::col::rgb(ui::col::soft), line1);
+        dl->AddText(ImGui::GetFont(), fs, ImVec2(p.x + (size.x - s2.x) * 0.5f, top + s1.y + gap * 2),
                     ui::col::rgb(first.colour), first.text.c_str(), nullptr, wrap);
-        float below = cy + gap + s2.y + ImGui::GetFontSize() * 0.8f;
+        dl->PopClipRect();
+        // The buttons stay inside the box too, over the text if the box is that small.
+        float below = std::min(top + s1.y + gap * 2 + s2.y + fs * 0.8f, p.y + size.y - ImGui::GetFrameHeight() - fs * 0.3f);
         // A missing game folder or render engine: the ways to set it, under the message.
         if (!original && (no_game_folder(app) || !g.view)) {
             const ImGuiStyle& st = ImGui::GetStyle();
@@ -665,6 +674,10 @@ void win::game_view(App& app) {
     ImGui::PopTextWrapPos();
     controls(app);
     install_dialog(app);
+}
+
+bool win::engines_wait(const App& app) {
+    return app.engine_settings_wait() || (g.view && g.shared != app.view_settings());
 }
 
 void win::game_view_engines(std::vector<bts_engine_state>& out) {

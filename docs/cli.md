@@ -559,7 +559,10 @@ engines, a booted spare engine, the traces) and the undo history between lines. 
 - A `settings` line never restarts the engines. The session reads its engine, the game folder, `pool_size`,
   `scratch_dir` and the savestate settings (`savestates`, `savestate_budget_mb`, `savestate_homes`) when it opens;
   a line that changes what a session would read of them while one is open is saved, leaves the session alone and
-  says so in its result's `note`. Until the engines restart, the commands keep reporting what the open session
+  says so in its result's `note`. The values are compared as the engines read them, and only those the session
+  reads count: a row of the other backend, a row an option overrides (`--engine`, `--game-root`, `--savestates`,
+  `--savestate-budget`), a savestate row on a 2002 session, or a value put back to what the session started with
+  has no note. Until the engines restart, the commands keep reporting what the open session
   does (`states`' `interval_s`, the summary's `run_start` and `savestates`). `restart` closes the session (result:
   `closed`, whether one was open): its engines stop, its traces and savestates are lost, and the next run opens a
   session with the settings as they are now.

@@ -193,7 +193,7 @@ void win::engines(App& app) {
                           "没有模拟引擎在运行：后端尚未设置完成（见“设置”）。"));
     }
     // Changed settings the running engines did not read (as in Settings): nothing restarts until the user says so.
-    if (app.engine_settings_wait())
+    if (win::engines_wait(app))
         ImGui::TextColored(ui::col::vec(ui::col::warn), "%s",
                            tr("Changed settings take effect when the engines restart; every record is then simulated again.",
                               "已修改的设置需要重启引擎才能生效；重启后会重新模拟所有记录。"));

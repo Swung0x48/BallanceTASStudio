@@ -423,7 +423,7 @@ void user_tab(App& app) {
         if (!r.ready) ui::note(r.message.c_str());
     }
     // Changed settings the running engines did not read: nothing restarts until the user says so.
-    if (app.engine_settings_wait()) {
+    if (win::engines_wait(app)) {
         ImGui::TextColored(ui::col::vec(ui::col::warn), "%s",
                            tr("Changed settings take effect when the engines restart; every record is then simulated again.",
                               "已修改的设置需要重启引擎才能生效；重启后会重新模拟所有记录。"));
@@ -478,8 +478,9 @@ void user_tab(App& app) {
         static int scale_held = -1;  // the slider's value while it is held: the layout must not move under the mouse
         int percent = scale_held >= 0 ? scale_held : int(app.ui_scale * 100 + 0.5f);
         ImGui::SetNextItemWidth(-1);
-        if (ImGui::SliderInt("##ui_scale", &percent, int(App::kMinScale * 100), int(App::kMaxScale * 100), "%d%%"))
-            scale_held = (percent + 2) / 5 * 5;  // steps of 5 %
+        const int lowest = int(App::kMinScale * 100), highest = int(App::kMaxScale * 100);
+        if (ImGui::SliderInt("##ui_scale", &percent, lowest, highest, "%d%%", ImGuiSliderFlags_AlwaysClamp))
+            scale_held = std::clamp((percent + 2) / 5 * 5, lowest, highest);  // steps of 5 %, a typed value too
         long_tip(scale_tip);
         if (scale_held >= 0 && !ImGui::IsItemActive()) {
             app.ui_scale = std::clamp(float(scale_held) / 100, App::kMinScale, App::kMaxScale);

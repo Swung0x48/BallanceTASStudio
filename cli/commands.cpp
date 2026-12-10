@@ -406,6 +406,7 @@ void close_session(Context& ctx) {
 }
 
 int64_t savestate_setting_interval(Context& ctx);
+std::string session_reads(Context& ctx);
 
 bts_session* session(Context& ctx) {
     std::string backend = backend_of(ctx);
@@ -425,6 +426,7 @@ bts_session* session(Context& ctx) {
         throw Error{bts_status_name(st), bts_last_error() + setup_hint(ctx, backend)};
     ctx.session_key = key;
     ctx.session_savestate_ms = savestate_setting_interval(ctx);  // what the core read just now, by the same rule
+    ctx.session_reads = session_reads(ctx);
     return ctx.session;
 }
 
@@ -2052,39 +2054,46 @@ std::string setting(const std::string& key) {
     return bts_settings_get(key.c_str(), &v) == BTS_OK && v ? v : "";
 }
 
-// What a session opened now would read of the savestate settings: the interval (--savestates wins over the
-// setting), the budget unless --savestate-budget gives it, and the idle home engines.
-std::string savestates_read(Context& ctx) {
-    return std::to_string(savestate_setting_interval(ctx)) + "|" +
-           (ctx.savestate_budget_mb ? "" : setting("savestate_budget_mb")) +
-           "|" + setting("savestate_homes");
+// A setting's positive number as the core reads it (savestate_settings); `none` when it is not one.
+double setting_number(const std::string& key, double none) {
+    const std::string text = setting(key);
+    char* end = nullptr;
+    const double v = std::strtod(text.c_str(), &end);
+    return !text.empty() && end && *end == 0 && v > 0 && v < 1e9 ? v : none;
 }
 
-// The other settings a session reads when it opens: its engines, the game folders, the processes, the scratch folder.
-bool engine_setting(const std::string& key) {
-    return key == "engine.x87soft" || key == "engine.phys2002" || key.rfind("game_root.", 0) == 0 || key == "pool_size" ||
-           key == "scratch_dir";
+// What a session opened now would read of the options and the settings, as the engines read them (two ways of
+// writing one value compare equal): the engine and the game folder of its backend (the option, else the setting),
+// the process count, the scratch folder and, on x87-soft, the savestate interval with its budget and idle homes.
+std::string session_reads(Context& ctx) {
+    const std::string backend = backend_of(ctx);
+    const int pool = std::atoi(setting("pool_size").c_str());
+    std::string s = (ctx.engine.empty() ? setting("engine." + backend) : ctx.engine) + "|" +
+                    (ctx.game_root.empty() ? setting("game_root." + backend) : ctx.game_root) + "|" +
+                    (pool > 0 ? std::to_string(pool) : "auto") + "|" + setting("scratch_dir");
+    if (backend == "phys2002") return s;  // keeps no savestates
+    const int64_t every = savestate_setting_interval(ctx);
+    if (every < 0) return s + "|off";
+    const double budget = ctx.savestate_budget_mb ? ctx.savestate_budget_mb : setting_number("savestate_budget_mb", 1024);
+    const double homes = setting("savestate_homes") == "0" ? 0 : std::min(setting_number("savestate_homes", 2), 64.0);
+    return s + "|" + std::to_string(every) + "|" + std::to_string(int64_t(budget)) + "|" + std::to_string(int64_t(homes));
 }
 
 yyjson_mut_val* cmd_settings(Context& ctx, const Args& a, Out& out) {
     if (a.pos.size() > 2 || (a.has("--unset") && !a.pos.empty())) usage("settings [KEY [VALUE]] or settings --unset KEY");
-    const std::string savestates = savestates_read(ctx);
-    bool changed = false, later = false;
-    auto set = [&](const std::string& key, const char* value) {
-        const std::string old = setting(key);
-        check(bts_settings_set(key.c_str(), value));
-        changed = true;
-        later |= engine_setting(key) && setting(key) != old;
-    };
-    if (const std::string* key = a.get("--unset")) set(*key, nullptr);
-    if (a.pos.size() == 2) set(a.pos[0], a.pos[1].c_str());
+    const std::string before = ctx.session ? session_reads(ctx) : "";
+    bool changed = false;
+    if (const std::string* key = a.get("--unset")) check(bts_settings_set(key->c_str(), nullptr)), changed = true;
+    if (a.pos.size() == 2) check(bts_settings_set(a.pos[0].c_str(), a.pos[1].c_str())), changed = true;
     if (changed) check(bts_settings_save());
-    later |= savestates_read(ctx) != savestates;
+    // The line changed what a session would read, and that is not what the open one read.
+    const std::string now = ctx.session ? session_reads(ctx) : "";
+    const bool later = now != before && now != ctx.session_reads;
     yyjson_mut_val* o = out.obj();
     out.put(o, "path", bts_settings_path());
     // Nothing restarts the REPL's engines but the user's word: the open session keeps what it started with, and the
     // commands keep reporting that.
-    if (later && ctx.session)
+    if (later)
         out.put(o, "note", "saved; the open session keeps the settings it started with: the change takes effect when "
                            "the engines restart (the REPL command restart, or a new btstudio repl)");
     yyjson_mut_val* values = out.obj();

@@ -494,11 +494,20 @@ TEST_CASE("savestates: on by default in the REPL, states and verify; another one
     // an engine setting left as it is.
     Replies kept(cli({"repl", "--savestates", "0.5"}, "open " + shell_quote(a) + " --level 1\nsim\n"
                                                       "settings savestates 7\nsettings --unset savestates\n"
-                                                      "settings --unset pool_size\nstates\n"));
-    REQUIRE(kept.run.out.size() == 7);
+                                                      "settings --unset pool_size\nstates\n"
+                                                      "settings pool_size 3\nsettings pool_size 0\n"
+                                                      "settings engine.phys2002 none\n"));
+    REQUIRE(kept.run.out.size() == 10);
     CHECK(kept.at(3)["/result/note"] == nullptr);
     CHECK(kept.at(5)["/result/note"] == nullptr);
     CHECK(kept.at(6).num("/result/states") >= 3);
+    // A value put back to what the session read (0 is the automatic count it started with) waits for nothing, and
+    // neither does a row of the backend the session does not run.
+    CHECK(kept.at(7)["/result/note"] != nullptr);
+    CHECK(kept.at(8)["/result/note"] == nullptr);
+    CHECK(kept.at(9)["/result/note"] == nullptr);
+    REQUIRE(cli({"settings", "--unset", "pool_size"}).exit == 0);
+    REQUIRE(cli({"settings", "--unset", "engine.phys2002"}).exit == 0);
     CHECK(one({"settings", "--unset", "savestates", "pool_size", "3"}, 2).str("/error/code") == "usage");
     REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
 

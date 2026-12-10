@@ -1026,16 +1026,17 @@ void keyboard(App& app, Data& d, Geo& G, bool focused) {
 
 void draw_ruler(ImDrawList* dl, const Geo& G, const Data& d) {
     dl->AddLine(ImVec2(G.x0, G.ruler_y1 - 0.5f), ImVec2(G.x1, G.ruler_y1 - 0.5f), ui::col::rgb(ui::col::field_hover));
-    // Ticks every 1, 2 or 5 x 10^k frames, labels at least 80 px apart.
-    double raw = 80.0 / G.zoom, step = 1;
+    // Ticks every 1, 2 or 5 x 10^k frames, labels at least 5 em apart and never closer than the widest is wide.
+    const float size = ImGui::GetFontSize() * 0.85f;
+    const float widest = ui::font_mono()->CalcTextSizeA(size, FLT_MAX, 0, ui::frames(d.n).c_str()).x;
+    double raw = std::max(ImGui::GetFontSize() * 5.0f, widest + size) / G.zoom, step = 1;
     while (step < raw) {
         if (step * 2 >= raw) { step *= 2; break; }
         if (step * 5 >= raw) { step *= 5; break; }
         step *= 10;
     }
     double minor = step / (std::fmod(step, 5.0) == 0 ? 5 : 2);
-    if (minor < 1 || minor * G.zoom < 6) minor = step;
-    float size = ImGui::GetFontSize() * 0.85f;
+    if (minor < 1 || minor * G.zoom < size * 0.45f) minor = step;
     double last = std::min(G.first + G.visible(), double(d.n));
     for (double f = std::floor(G.first / minor) * minor; f <= last; f += minor) {
         float x = G.x(f);
@@ -1045,7 +1046,7 @@ void draw_ruler(ImDrawList* dl, const Geo& G, const Data& d) {
                     ui::col::rgb(major ? ui::col::dim : ui::col::faint));
         if (!major) continue;
         std::string t = ui::frames(int64_t(f));
-        dl->AddText(ui::font_mono(), size, ImVec2(x + 3, G.ruler_y0 + 1), ui::col::rgb(ui::col::dim), t.c_str());
+        dl->AddText(ui::font_mono(), size, ImVec2(x + size * 0.22f, G.ruler_y0 + 1), ui::col::rgb(ui::col::dim), t.c_str());
     }
 }
 

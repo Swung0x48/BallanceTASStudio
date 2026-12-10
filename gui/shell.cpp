@@ -273,7 +273,11 @@ void label(const char* text) {
 void toolbar(App& app) {
     float em = ImGui::GetFontSize();  // sizes in font sizes, so they follow the display scale
     ImVec2 pad(em * 0.7f, em * 0.43f);
-    float h = ImGui::GetFrameHeight() + pad.y * 2;
+    // The bar wraps: a group that does not fit the window's width starts a new row (a large interface scale, a
+    // narrow window). A group's width and the number of rows are last frame's.
+    static float widths[8];
+    static int rows = 1;
+    float h = ImGui::GetFrameHeight() * float(rows) + ImGui::GetStyle().ItemSpacing.y * float(rows - 1) + pad.y * 2;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, pad);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::col::vec(ui::col::panel));
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;
@@ -281,6 +285,19 @@ void toolbar(App& app) {
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
     if (!open) return ImGui::End();
+    int group = 0, row = 1;
+    const float edge = ImGui::GetWindowWidth() - pad.x;
+    auto begin = [&](float gap) {  // the next group, `gap` after the one before (below 0: the usual spacing)
+        if (group > 0) {
+            ImGui::SameLine(0, gap);
+            if (ImGui::GetCursorPosX() + widths[group] > edge) ImGui::NewLine(), ++row;
+        }
+        ImGui::BeginGroup();
+    };
+    auto end = [&] {
+        ImGui::EndGroup();
+        widths[group++] = ImGui::GetItemRectSize().x;
+    };
 
     // Workspaces (the mockups' Edit / Compare / Retail switch): they bring their windows to the front. Compare is lit
     // while the Compare window is in view, however it got there; Original game while the Game View is in view with the
@@ -290,6 +307,7 @@ void toolbar(App& app) {
         comparing |= std::strcmp(w.id, "compare") == 0 && w.visible;
         original |= std::strcmp(w.id, "game_view") == 0 && w.visible && app.original_game();
     }
+    begin(0);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.15f, 0));
     if (ui::toggle_button(tr("Edit", "编辑"), !comparing && !original, ui::Toggle::segment))
         app.focus = {"game_view", "timeline", "frame_inspector"};
@@ -301,9 +319,10 @@ void toolbar(App& app) {
                "playhead (the game runs hidden and muted).",
                "在原版游戏中播放记录：游戏画面显示你的原版游戏目录在播放头处的画面（游戏隐藏并静音运行）。"));
     ImGui::PopStyleVar();
-    ImGui::SameLine(0, em);
+    end();
 
     // Record
+    begin(em);
     bts_record_info cur = app.current();
     char cur_label[160];
     std::snprintf(cur_label, sizeof cur_label, tr("%s · Level %d", "%s · 第 %d 关"), cur.id ? cur.name : "-", cur.level);
@@ -320,14 +339,15 @@ void toolbar(App& app) {
         }
         ImGui::EndCombo();
     }
-    ImGui::SameLine();
     // The record runs with non-default accuracy quirks: a badge that opens the Accuracy window.
     if (cur.id && win::accuracy_changed(app, cur.id)) {
-        if (win::accuracy_badge(app, cur.id)) open_window(app, "accuracy");
         ImGui::SameLine();
+        if (win::accuracy_badge(app, cur.id)) open_window(app, "accuracy");
     }
+    end();
 
     // Backend (a project setting; the session restarts on a change)
+    begin(-1);
     std::string backend = app.project_setting("backend");
     label(tr("Backend", "后端"));
     ImGui::SetNextItemWidth(em * 8.5f);
@@ -340,9 +360,10 @@ void toolbar(App& app) {
 #endif
         ImGui::EndCombo();
     }
-    ImGui::SameLine();
+    end();
 
     // Rate of new frames
+    begin(-1);
     double rate = std::atof(app.project_setting("default_rate").c_str());
     if (rate <= 0) rate = 264;
     label(tr("New frames", "新帧"));
@@ -353,11 +374,13 @@ void toolbar(App& app) {
                 app.set_project_setting("default_rate", std::to_string(fps));
         ImGui::EndCombo();
     }
-    ImGui::SameLine(0, em);
+    end();
 
+    begin(em);
     ui::transport(app, "##transport");
-    ImGui::SameLine(0, em * 0.7f);
+    end();
 
+    begin(em * 0.7f);
     double speed = app.playback_speed();
     label(tr("Speed", "速度"));
     ImGui::SetNextItemWidth(em * 8.5f);
@@ -366,8 +389,9 @@ void toolbar(App& app) {
             if (ImGui::Selectable(ui::speed_label(s).c_str(), speed == s)) app.set_playback_speed(s);
         ImGui::EndCombo();
     }
-    ImGui::SameLine(0, em * 0.85f);
+    end();
 
+    begin(em * 0.85f);
     // Frame and game time at the playhead, in a slot as wide as the record's last frame needs, so what follows does
     // not move with the playhead.
     const bts_frame* frames = nullptr;
@@ -384,9 +408,16 @@ void toolbar(App& app) {
     };
     ImGui::AlignTextToFramePadding();
     ui::push_mono();
-    float text_end = ImGui::GetCursorPosX() + ImGui::CalcTextSize(frame_text(n, total_ms).c_str()).x;
+    const float slot = ImGui::CalcTextSize(frame_text(n, total_ms).c_str()).x;
+    float text_end = ImGui::GetCursorPosX() + slot;
     ImGui::TextColored(ui::col::vec(ui::col::bright), "%s", frame_text(app.frame, game_ms).c_str());
+    // The slot's whole width is the group's, so the group does not change rows as it plays (inside a group SameLine
+    // counts from the group's start).
+    ImGui::SameLine(slot, 0);
+    ImGui::Dummy(ImVec2(0, 0));
     ui::pop_font();
+    end();
+    rows = row;
 
     // Run status, right-aligned after the frame; when the toolbar leaves less than a whole status line (about 24 em),
     // the menu bar shows it instead (decided per record and width, so it does not move during a run).

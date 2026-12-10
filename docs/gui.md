@@ -241,7 +241,12 @@ A drag is one undo step: `bts_edit_begin` at the start, edits while dragging, `b
   "Interface scale", 75 % to 200 % in steps of 5 %, the user setting `ui.scale`, default 100 %) multiplies the
   display's. The shell applies the product between frames (`applied` in `gui/main.cpp`), so the slider takes effect
   when it is let go, with no restart; while it is held the layout does not move under the mouse. In a screenshot run
-  the product is `--scale` times the setting.
+  the product is `--scale` times the setting. A value typed into the slider is clamped to its range; a `ui.scale`
+  written by hand as a percent (75 to 200) is read as one, and any other value outside 0.75 to 2 is not used and
+  the Log says so. At large scales the windows give way instead of cutting things off: the toolbar wraps, the
+  Map's buttons go on a second row and its legend is left out where it would cover more than 40 % of the map, the
+  Timeline's ruler spaces its labels by their width, and the Game View's "no picture" text and buttons stay inside
+  the picture box.
 
 ### The Game View's picture source
 
@@ -812,15 +817,18 @@ empty game folder or scratch folder row says "not set" once, in its field. Every
   and why (the top line and the banner keep describing what the session started with). The line goes away when
   the engines restart, or when the settings are put back to what the session read (the savestate switch off and
   on again, the slider back). The note under the table says that the engines never restart by themselves. The
-  process slider is saved when it is let go. A row a command-line option overrides in this run does not wait: the
-  option stays in force after a restart too; nor does a row of the backend that is not running, or a savestate
-  row on a 2002 project. The setup wizard's Finish follows the same rule. While no session is open (the backend
-  not set up yet, or nothing simulated) there is nothing to disturb: the setup is checked again and the records
-  that waited for it are simulated. What still restarts the engines by itself: a change of the project's backend
-  (toolbar, Settings → Project, undo), which no session can outlive, and opening another project. The render
-  engine row and the picture size reopen the Game View at once; for the x87-soft game folder, the process count
-  and the savestate settings an open Game View keeps what it opened with while the change waits, and reopens
-  with the session.
+  process slider is saved when it is let go. The values are compared as the engines read them (`App::engine_settings`,
+  `App::view_settings`), so another way of writing the same value does not wait: savestates unset, `on` and `2`, a
+  budget of 1024 and none, a process count of 0 and none. A row a command-line option overrides in this run does
+  not wait: the option stays in force after a restart too; nor does a row of the backend that is not running. The
+  setup wizard's Finish follows the same rule. While no session is open (the backend not set up yet, or nothing
+  simulated) nothing simulates: the setup is checked again and the records that waited for it are simulated. What
+  still restarts the engines by itself: a change of the project's backend (toolbar, Settings → Project, undo), which
+  no session can outlive, and opening another project. The Game View's render engine follows the same rule on
+  its own account: the render engine row and the picture size reopen it at once, but for the x87-soft game folder,
+  the process count and the savestate settings an open view keeps what it opened with until the engines restart
+  (`App::engine_generation`), and while they differ from the settings the waiting line shows (`win::engines_wait`),
+  also on a 2002 project and with no session open.
 
 **Scripts.** The wizard is a modal, centred, with the same size rules at every window size, so coordinates are stable
 for a size. Its path field takes the keyboard when a page opens, so `text PATH`, `probe`, `key Enter` goes on. The
@@ -952,6 +960,9 @@ are closed until they are asked for.
 - The toolbar's Edit and Compare buttons bring those windows to the front; Compare is lit while the Compare window
   is in view. Original game makes the original game the Game View's source and brings the Game View to the front; it
   is lit while the Game View is in view with that source (Edit is lit otherwise).
+- The toolbar wraps: a group (the workspaces, Record, Backend, New frames, the transport, Speed, the frame readout)
+  that does not fit the window's width starts a new row, and the bar grows by a row (a large interface scale, a
+  narrow window). At 100 % and 1600 px it is one row.
 - The frame and game time sit in a slot as wide as the record's last frame needs, so nothing moves with the playhead.
   The run status ("Simulating · 44% · 9 216 / 20 590 · 0.12 s", with the record's name only when it is not the
   current one) is right-aligned after it, as in the mockup, when the toolbar has room for a whole line (about 24 em);

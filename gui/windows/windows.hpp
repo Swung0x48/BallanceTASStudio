@@ -36,6 +36,9 @@ void timeline_end_paint(App& app);
 // The Game View's render engines and picture: dropped when the window is closed (the shell) and at exit (main). The
 // original game is the App's: it closes it itself when the window is closed (App::game_view_open).
 void game_view_close();
+// A changed setting waits for the user's restart of the engines: the session's (App::engine_settings_wait) or the
+// open Game View's own.
+bool engines_wait(const App& app);
 // The Game View's render engine processes now (bts_view_engines; none while no view is open), for the Engines window.
 void game_view_engines(std::vector<bts_engine_state>& out);
 // Whether the Game View has nothing more coming for the playhead: its exact picture is shown (with checked: and
