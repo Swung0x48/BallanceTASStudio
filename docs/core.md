@@ -371,7 +371,8 @@ never flipped).
 - **User settings**: `settings.json` in `%APPDATA%/BallanceTASStudio`, `~/Library/Application Support/BallanceTASStudio`
   or `$XDG_CONFIG_HOME` (or `~/.config`)`/BallanceTASStudio`, or the directory given to `bts_init`. It is a flat JSON
   object of strings. Keys: `game_root.<backend>`, `engine.<backend>`, `pool_size`, `scratch_dir`,
-  `language`, `engine.render` and `view.size` (the game view's render engine and the GUI's picture size),
+  `language`, `engine.render` and `view.size` (the game view's render engine and the GUI's picture size), `ui.scale`
+  (the GUI's interface scale, a factor from 0.75 to 2; the core only stores it),
   `key.<action>`, and the savestate keys `savestates` (seconds of game time between states, or `off`; unset, empty
   and `on` are 2; any other value that is not a positive number is off), `savestate_budget_mb` (the states of a session's engines together,
   default 1024) and `savestate_homes` (idle home engines kept, default 2). `bts_session_options.savestate_interval_ms`

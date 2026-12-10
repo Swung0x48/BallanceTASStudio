@@ -237,6 +237,11 @@ A drag is one undo step: `bts_edit_begin` at the start, edits while dragging, `b
   start, not on first need.
 - The display scale is read at start, and again when the window moves to a display with another scale
   (`SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED`): sizes and font scale follow.
+- The interface scale: the base font is 16 px at scale 1 (`ui::set_scale`), and the user's scale (Settings → User,
+  "Interface scale", 75 % to 200 % in steps of 5 %, the user setting `ui.scale`, default 100 %) multiplies the
+  display's. The shell applies the product between frames (`applied` in `gui/main.cpp`), so the slider takes effect
+  when it is let go, with no restart; while it is held the layout does not move under the mouse. In a screenshot run
+  the product is `--scale` times the setting.
 
 ### The Game View's picture source
 
@@ -794,6 +799,8 @@ empty game folder or scratch folder row says "not set" once, in its field. Every
   `--render-engine` on the render engine row) first shows the option's value greyed with a "given on the command line"
   mark and its own status, then the line "This run uses the value of --engine. The setting below takes effect in a run
   started without it.", then the setting's field as usual.
+- *Interface scale*, the last row: a slider from 75 % to 200 % for the size of the text and the controls, applied
+  when it is let go; 100 % removes the setting.
 - **When a change takes effect: the engines restart only on the user's word.** The session reads the engine
   (x87-soft, 2002), the game folder, the process count, the scratch folder and the savestate settings only when it
   opens, and a restart throws away its traces and savestates and simulates every record again. So a change of one

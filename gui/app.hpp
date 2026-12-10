@@ -94,6 +94,10 @@ struct App {
 
     // ---- GUI preferences (kept in the layout ini, not in the core) --------------------------------------------------
     bool chinese = false;            // UI language; the user setting "language"
+    // The interface scale the user chose, on top of the display's own: the user setting "ui.scale", 0.75 to 2.
+    // The shell applies it between frames.
+    float ui_scale = 1.0f;
+    static constexpr float kMinScale = 0.75f, kMaxScale = 2.0f;
     std::vector<std::string> recent; // recently opened files, newest first
 
     // ---- Once per UI frame (the shell calls these) ------------------------------------------------------------------

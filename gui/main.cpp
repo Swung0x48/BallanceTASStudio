@@ -335,7 +335,8 @@ int main(int argc, char** argv) {
     if (!a.lang.empty()) app->chinese = a.lang == "zh";
     shell::install(*app);
     if (a.layout != "default") ImGui::LoadIniSettingsFromDisk(a.layout.c_str());
-    ui::setup(scale);
+    float applied = scale * app->ui_scale;  // the display's scale and the user's (Settings)
+    ui::setup(applied);
     // The language can change from the menu or Settings; fonts change only between frames.
     auto apply_language = [&] {
         if (ui::chinese() != app->chinese && !ui::set_chinese(app->chinese))
@@ -400,7 +401,7 @@ int main(int argc, char** argv) {
             // Moved to a display with another scale: sizes and fonts follow (between frames).
             if (e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) {
                 float s = SDL_GetDisplayContentScale(SDL_GetDisplayForWindow(window));
-                if (s > 0 && s != scale) ui::set_scale(scale = s);
+                if (s > 0) scale = s;
             }
             if (e.type == SDL_EVENT_QUIT ||
                 (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window)))
@@ -423,6 +424,7 @@ int main(int argc, char** argv) {
         app->advance(double(now - last) * 1e-9);
         last = now;
         apply_language();
+        if (applied != scale * app->ui_scale) ui::set_scale(applied = scale * app->ui_scale);
         if (std::string t = window_title(*app); t != title) SDL_SetWindowTitle(window, (title = t).c_str());
 
         bool scripted = shot && waited && script_step(script, *app);

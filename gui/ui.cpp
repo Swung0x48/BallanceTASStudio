@@ -147,7 +147,7 @@ void set_scale(float scale) {
     s.DockingSeparatorSize = 4;
     s.WindowMenuButtonPosition = ImGuiDir_None;
     s.SeparatorTextBorderSize = 1;
-    s.FontSizeBase = 14.0f;
+    s.FontSizeBase = 16.0f;
     apply_colours();
     s.ScaleAllSizes(scale);
     s.FontScaleDpi = scale;

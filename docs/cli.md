@@ -433,7 +433,8 @@ for completeness and cannot be set.
 The user settings (per machine, never in a project; docs/core.md). `btstudio settings` lists them, `settings KEY`
 shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` removes one (one of these per line). Keys: `game_root.x87soft`,
 `game_root.phys2002`, `engine.x87soft`, `engine.phys2002`, `pool_size`, `scratch_dir`, `language`,
-`engine.render` and `view.size` (the GUI's Game View), `key.*`, `savestates` (seconds of game time between
+`engine.render` and `view.size` (the GUI's Game View), `ui.scale` (the GUI's interface scale, 0.75 to 2), `key.*`,
+`savestates` (seconds of game time between
 savestates, or `off`; unset or `on`: 2), `savestate_budget_mb`, `savestate_homes` (idle engines that keep a record's savestates,
 default 2). Result: `path` (the settings file), `values`, and in a REPL with an open session `note` when the line
 changed a setting the session read when it opened (the session keeps what it started with until `restart`).

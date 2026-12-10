@@ -470,6 +470,24 @@ void user_tab(App& app) {
         if (ImGui::RadioButton("English", !app.chinese)) app.chinese = false, set_user_setting(app, "language", "en");
         ImGui::SameLine();
         if (ImGui::RadioButton(ui::cjk() ? "中文" : "Chinese", app.chinese)) app.chinese = true, set_user_setting(app, "language", "zh");
+        row_label(tr("Interface scale", "界面缩放"));
+        const char* scale_tip = tr("The size of the text and the controls, on top of the display's own scaling. Applied when "
+                                   "the slider is let go. Default 100%.",
+                                   "文字和控件的大小，在显示器自身缩放的基础上再调整。松开滑块后生效。默认 100%。");
+        long_tip(scale_tip);
+        static int scale_held = -1;  // the slider's value while it is held: the layout must not move under the mouse
+        int percent = scale_held >= 0 ? scale_held : int(app.ui_scale * 100 + 0.5f);
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::SliderInt("##ui_scale", &percent, int(App::kMinScale * 100), int(App::kMaxScale * 100), "%d%%"))
+            scale_held = (percent + 2) / 5 * 5;  // steps of 5 %
+        long_tip(scale_tip);
+        if (scale_held >= 0 && !ImGui::IsItemActive()) {
+            app.ui_scale = std::clamp(float(scale_held) / 100, App::kMinScale, App::kMaxScale);
+            char text[16];
+            std::snprintf(text, sizeof text, "%g", double(scale_held) / 100);
+            set_user_setting(app, "ui.scale", scale_held == 100 ? "" : text);
+            scale_held = -1;
+        }
         ImGui::EndTable();
     }
     ui::note(tr("A change of an engine, a game folder, the processes, the savestates or the scratch folder takes effect "

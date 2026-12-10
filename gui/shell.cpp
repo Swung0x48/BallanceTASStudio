@@ -60,7 +60,7 @@ void build_default_layout(ImGuiID dock, ImGuiViewport* vp) {
     ImGui::DockBuilderSplitNode(dock, ImGuiDir_Down, 0.36f, &bottom, &top);
     ImGui::DockBuilderSplitNode(top, ImGuiDir_Left, 0.55f, &game, &rest);
     ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.42f, &dash, &map);
-    ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Right, 0.20f, &inspector, &timeline);
+    ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Right, 0.23f, &inspector, &timeline);
     ImGui::DockBuilderDockWindow("###game_view", game);
     ImGui::DockBuilderDockWindow("###compare", game);
     ImGui::DockBuilderDockWindow("###settings", game);

@@ -179,6 +179,8 @@ App::App(AppOptions options) : opt_(std::move(options)) {
     bts_project_new(&project);
     const char* lang = nullptr;
     chinese = bts_settings_get("language", &lang) == BTS_OK && lang && std::string(lang) == "zh";
+    if (const char* v = nullptr; bts_settings_get("ui.scale", &v) == BTS_OK && v)
+        if (float f = float(std::atof(v)); f >= kMinScale && f <= kMaxScale) ui_scale = f;
     refresh_setup();
 }
 
