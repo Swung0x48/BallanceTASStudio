@@ -408,10 +408,15 @@ void close_session(Context& ctx) {
 int64_t savestate_setting_interval(Context& ctx);
 std::string session_reads(Context& ctx);
 
+// The options a session is opened with: another value closes the open one and opens a new one.
+std::string session_key(Context& ctx) {
+    return ctx.engine + "|" + ctx.game_root + "|" + backend_of(ctx) + "|" + std::to_string(ctx.savestate_ms) + "|" +
+           std::to_string(ctx.savestate_budget_mb);
+}
+
 bts_session* session(Context& ctx) {
     std::string backend = backend_of(ctx);
-    std::string key = ctx.engine + "|" + ctx.game_root + "|" + backend + "|" + std::to_string(ctx.savestate_ms) + "|" +
-                      std::to_string(ctx.savestate_budget_mb);
+    std::string key = session_key(ctx);
     if (ctx.session && key == ctx.session_key) return ctx.session;
     close_session(ctx);
     bts_session_options o{};
@@ -2086,9 +2091,10 @@ yyjson_mut_val* cmd_settings(Context& ctx, const Args& a, Out& out) {
     if (const std::string* key = a.get("--unset")) check(bts_settings_set(key->c_str(), nullptr)), changed = true;
     if (a.pos.size() == 2) check(bts_settings_set(a.pos[0].c_str(), a.pos[1].c_str())), changed = true;
     if (changed) check(bts_settings_save());
-    // The line changed what a session would read, and that is not what the open one read.
+    // The line changed what a session would read, that is not what the open one read, and the open one stays (an
+    // option given on this line that the session is opened with makes the next command open a new one anyway).
     const std::string now = ctx.session ? session_reads(ctx) : "";
-    const bool later = now != before && now != ctx.session_reads;
+    const bool later = now != before && now != ctx.session_reads && session_key(ctx) == ctx.session_key;
     yyjson_mut_val* o = out.obj();
     out.put(o, "path", bts_settings_path());
     // Nothing restarts the REPL's engines but the user's word: the open session keeps what it started with, and the
@@ -2142,6 +2148,10 @@ yyjson_mut_val* cmd_engines(Context& ctx, const Args& a, Out& out) {
         out.put(o, "engines", list);
         return o;
     }
+    // As status does: take what the engines have sent, so the rows are of now (a run's frame, a run that was due,
+    // engines that have gone).
+    std::vector<Note> notes;
+    drain(ctx, notes);
     bts_session_info si{};
     si.struct_size = sizeof si;
     check(bts_session_get_info(ctx.session, &si));

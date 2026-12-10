@@ -72,6 +72,10 @@ const char* role_name(int32_t role) {
 }
 
 std::string activity_text(const bts_engine_state& e) {
+    // A Game View engine keeps its run open at the playhead: it is at a frame, not on its way through the record.
+    if (e.activity == BTS_ENGINE_PLAYING && e.role >= BTS_ENGINE_ROLE_VIEW)
+        return e.frame < 0 ? tr("waiting", "等待")
+                           : std::string(tr("at frame ", "位于第 ")) + ui::frames(e.frame) + tr("", " 帧");
     switch (e.activity) {
         case BTS_ENGINE_STARTING: return tr("starting", "启动中");
         case BTS_ENGINE_LOADING: return tr("loading the level", "加载关卡");
@@ -116,13 +120,18 @@ void session_block() {
     label_value(tr("Game folder", "游戏目录"), g.root);
     label_value(tr("Scratch folder", "临时目录"), g.scratch);
     char t[200];
-    std::snprintf(t, sizeof t, tr("at most %d simulations at a time%s", "最多同时 %d 个模拟%s"), g.info.pool_size,
-                  g.info.spare ? tr(", and one engine loaded ahead", "，另有一个预先加载的引擎") : "");
+    std::snprintf(t, sizeof t,
+                  g.info.pool_size == 1 ? tr("at most %d simulation at a time%s", "最多同时 %d 个模拟%s")
+                                        : tr("at most %d simulations at a time%s", "最多同时 %d 个模拟%s"),
+                  g.info.pool_size, g.info.spare ? tr(", and one engine loaded ahead", "，另有一个预先加载的引擎") : "");
     label_value(tr("Processes", "进程"), t);
     if (g.info.savestate_interval_ms > 0)
         std::snprintf(t, sizeof t,
-                      tr("one every %g s of game time · %s for all records · at most %s per engine · %d idle engines kept",
-                         "每 %g 秒游戏时间一个 · 所有记录合计 %s · 每个引擎最多 %s · 保留 %d 个空闲引擎"),
+                      g.info.savestate_homes == 1
+                          ? tr("one every %g s of game time · %s for all records · at most %s per engine · %d idle engine kept",
+                               "每 %g 秒游戏时间一个 · 所有记录合计 %s · 每个引擎最多 %s · 保留 %d 个空闲引擎")
+                          : tr("one every %g s of game time · %s for all records · at most %s per engine · %d idle engines kept",
+                               "每 %g 秒游戏时间一个 · 所有记录合计 %s · 每个引擎最多 %s · 保留 %d 个空闲引擎"),
                       g.info.savestate_interval_ms / 1000.0, megabytes(g.info.savestate_budget_bytes).c_str(),
                       megabytes(g.info.engine_budget_bytes).c_str(), g.info.savestate_homes);
     else
@@ -135,9 +144,14 @@ void session_block() {
 
 void engine_table(const App& app) {
     const float em = ImGui::GetFontSize();
+    // At least the header and every row high, so that in a small panel the window scrolls instead of the table
+    // shrinking to a sliver.
+    const float rows = ImGui::GetTextLineHeightWithSpacing() * float(g.rows.size() + 1) + ImGui::GetStyle().ScrollbarSize +
+                       ImGui::GetStyle().CellPadding.y * 2;
     if (!ImGui::BeginTable("engines", 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollX |
                                              ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
-                                             ImGuiTableFlags_SizingFixedFit))
+                                             ImGuiTableFlags_SizingFixedFit,
+                           ImVec2(0, std::max(ImGui::GetContentRegionAvail().y, rows))))
         return;
     ImGui::TableSetupScrollFreeze(1, 1);
     ImGui::TableSetupColumn(tr("Engine", "引擎"), ImGuiTableColumnFlags_WidthFixed, em * 11.0f);
@@ -202,11 +216,16 @@ void win::engines(App& app) {
     int states = 0;
     for (const Row& r : g.rows) memory += r.e.memory_bytes, state_bytes += r.e.state_bytes, states += r.e.states;
     char t[200];
-    std::snprintf(t, sizeof t, tr("%d engine processes · %s of memory · %d savestates (%s)", "%d 个引擎进程 · 占用内存 %s · %d 个即时存档（%s）"),
-                  int(g.rows.size()), megabytes(memory).c_str(), states, megabytes(state_bytes).c_str());
+    const char* total = g.rows.size() == 1
+                            ? tr("%d engine process · %s of memory · savestates held: %d (%s)",
+                                 "%d 个引擎进程 · 占用内存 %s · %d 个即时存档（%s）")
+                            : tr("%d engine processes · %s of memory · savestates held: %d (%s)",
+                                 "%d 个引擎进程 · 占用内存 %s · %d 个即时存档（%s）");
+    std::snprintf(t, sizeof t, total, int(g.rows.size()), megabytes(memory).c_str(), states, megabytes(state_bytes).c_str());
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(t);
-    if (g.session) {
+    // The button wherever something can restart: a session, or a Game View whose settings wait.
+    if (g.session || win::engines_wait(app)) {
         ImGui::SameLine();
         if (ImGui::SmallButton(tr("Restart engines", "重启引擎"))) app.restart_session(), g.read_at = -1;
         ui::tip(tr("Stops the simulation engines and starts them again with the current settings. Every record is "

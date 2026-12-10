@@ -36,6 +36,9 @@ void timeline_end_paint(App& app);
 // The Game View's render engines and picture: dropped when the window is closed (the shell) and at exit (main). The
 // original game is the App's: it closes it itself when the window is closed (App::game_view_open).
 void game_view_close();
+// Called each UI frame while the Game View is open but not drawn (a hidden tab): it still follows a restart of the
+// engines.
+void game_view_hidden(const App& app);
 // A changed setting waits for the user's restart of the engines: the session's (App::engine_settings_wait) or the
 // open Game View's own.
 bool engines_wait(const App& app);

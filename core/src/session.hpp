@@ -72,6 +72,8 @@ private:
         bool discard = false;
         int64_t frame_max = 0;        // restoring: the frame asked for (the trace's valid frames then)
         int64_t restored_from = -1;   // s when the run continues from a savestate, else -1
+        int64_t played = 0;           // how far the engine has played (bts_session_engines); the trace's valid count
+                                      // stays at the edit point while a replay checks the frames before it
         std::vector<bts_trace::Event> expect;  // a restored run: the cached events of frames [s, check_limit), in order
         size_t expect_next = 0;
         bool events_checked = false;

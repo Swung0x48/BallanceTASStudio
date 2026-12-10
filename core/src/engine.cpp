@@ -142,7 +142,8 @@ bts_engine_state engine_state(const Engine& e, int32_t role) {
     s.frame = s.frames = -1;
     s.states = static_cast<int32_t>(e.state_frames().size());
     s.state_bytes = e.state_bytes();
-    s.memory_bytes = os::process_memory(s.pid);
+    // Not of a process that ended: its handle would still answer on Windows, and its id may be another process's by now.
+    s.memory_bytes = s.activity == BTS_ENGINE_ENDED ? 0 : os::process_memory(s.pid);
     s.build = "";
     return s;
 }

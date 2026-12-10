@@ -678,8 +678,11 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
     }
     // In a panel too narrow for one row (a large interface scale) the buttons go on a second row and the combo takes
     // what the first one has.
-    const bool one_row = avail >= w;
-    if (one_row) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - w);
+    // The combo gives way first: one row as long as it keeps 5 em.
+    const float spare = combo_w - fs * 5.0f;
+    const bool one_row = avail >= w - spare;
+    if (one_row && avail < w) combo_w -= w - avail;
+    if (one_row) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - w));
 
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", colour_label);
     ImGui::SameLine(0, st.ItemInnerSpacing.x);
@@ -698,6 +701,11 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
         ImGui::EndCombo();
     }
 
+    // The next control: on this row when the whole header fits, else on this row only while it fits the panel.
+    auto next = [&](float width) {
+        ImGui::SameLine();
+        if (!one_row && width > ImGui::GetContentRegionAvail().x) ImGui::NewLine();
+    };
     if (one_row) ImGui::SameLine();
     if (ImGui::Button(routes_label)) ImGui::OpenPopup("##map_routes");
     ui::tip(tr("Records whose routes the map shows (the current record always)", "地图显示哪些记录的路线（当前记录总是显示）"));
@@ -729,7 +737,7 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
         ImGui::EndPopup();
     }
 
-    ImGui::SameLine();
+    next(button_w(layers_label));
     if (ImGui::Button(layers_label)) ImGui::OpenPopup("##map_layers");
     if (ImGui::BeginPopup("##map_layers")) {
         ImGui::Checkbox(tr("Floors and rails", "地面和钢轨"), &g.layers.floors);
@@ -740,10 +748,10 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
         ImGui::Checkbox(tr("Camera direction", "视角方向"), &g.layers.camera);
         ImGui::EndPopup();
     }
-    ImGui::SameLine();
+    next(ImGui::GetFrameHeight() + st.ItemInnerSpacing.x + ImGui::CalcTextSize(follow_label).x);
     ImGui::Checkbox(follow_label, &g.follow);
     ui::tip(tr("Keep the ball in the middle", "让球保持在中间"));
-    ImGui::SameLine();
+    next(button_w(fit_label));
     if (ImGui::Button(fit_label)) g.moved = false, g.follow = false;
     ui::tip(tr("Show the whole level", "显示整关"));
 }

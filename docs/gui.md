@@ -828,7 +828,8 @@ empty game folder or scratch folder row says "not set" once, in its field. Every
   its own account: the render engine row and the picture size reopen it at once, but for the x87-soft game folder,
   the process count and the savestate settings an open view keeps what it opened with until the engines restart
   (`App::engine_generation`), and while they differ from the settings the waiting line shows (`win::engines_wait`),
-  also on a 2002 project and with no session open.
+  also on a 2002 project and with no session open. A restart reaches the view while its tab is hidden too
+  (`win::game_view_hidden`): with other settings its engine ends then, and the view opens again when it is drawn.
 
 **Scripts.** The wizard is a modal, centred, with the same size rules at every window size, so coordinates are stable
 for a size. Its path field takes the keyboard when a page opens, so `text PATH`, `probe`, `key Enter` goes on. The
@@ -962,7 +963,7 @@ are closed until they are asked for.
   is lit while the Game View is in view with that source (Edit is lit otherwise).
 - The toolbar wraps: a group (the workspaces, Record, Backend, New frames, the transport, Speed, the frame readout)
   that does not fit the window's width starts a new row, and the bar grows by a row (a large interface scale, a
-  narrow window). At 100 % and 1600 px it is one row.
+  narrow window). At 100 % and 1600 px it is one row, in English and in Chinese.
 - The frame and game time sit in a slot as wide as the record's last frame needs, so nothing moves with the playhead.
   The run status ("Simulating · 44% · 9 216 / 20 590 · 0.12 s", with the record's name only when it is not the
   current one) is right-aligned after it, as in the mockup, when the toolbar has room for a whole line (about 24 em);
@@ -991,8 +992,9 @@ running, and changes nothing but through its one button.
 - **One row per engine process** (`bts_session_engines`, and `bts_view_engines` for the Game View's render
   engines): what it is for (a simulation, an idle engine that keeps a record's savestates, the spare, the check
   from frame 0, one that is ending, the Game View's exact, spare and preview engines), the record and the level,
-  what it is doing (starting, loading the level, playing with the percentage and the frames, going back to a
-  savestate, waiting, ended), the savestates it holds and their size, its memory (private bytes on Windows, the
+  what it is doing (starting, loading the level, playing with the percentage and the frames it has played, going
+  back to a savestate, waiting, ended; a Game View engine: the frame it is at), the savestates it holds and their
+  size, its memory (private bytes on Windows, the
   resident set on Linux; "–" where the system does not tell), its process id and its build.
 - With no session: "No simulation engine is running: no record has been simulated yet.", or that the backend is
   not set up. The Game View's engines are listed whether a session is open or not.

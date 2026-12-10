@@ -735,14 +735,15 @@ typedef struct bts_engine_state {
     int32_t level;          /* the level it is loaded with */
     bts_record_id record;   /* the record it serves; 0 if none */
     uint64_t pid;           /* its process id; 0 before the process started */
-    int64_t frame;          /* run, check: frames of the record played and taken so far; view: frames its run has
+    int64_t frame;          /* run, check: how far the engine has played the record, as of the last poll (a run that
+                               continued from a savestate starts at that state); view: the last frame its run has
                                written; -1 otherwise */
     int64_t frames;         /* run, check: the record's frames; -1 otherwise */
     int32_t states;         /* savestates it holds */
     uint32_t reserved;
     uint64_t state_bytes;   /* their size, as the budget counts it */
     uint64_t memory_bytes;  /* the process's private memory now (Windows: private bytes; Linux: resident set);
-                               0 when unknown */
+                               0 when unknown, and for a process that ended */
     const char* build;      /* its build string; "" before it said hello. Valid until the next call for the same
                                session or view */
 } bts_engine_state;

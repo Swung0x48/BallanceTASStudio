@@ -815,8 +815,10 @@ std::string savestates_text() {
     if (!setting_number("savestate_budget_mb", &budget)) budget = 1024;
     if (setting_text("savestate_homes") == "0") homes = 0;
     else if (!setting_number("savestate_homes", &homes)) homes = 2;
+    // The interval in whole milliseconds, as the core takes it.
     char t[96];
-    std::snprintf(t, sizeof t, "%g|%.0f|%.0f", seconds, std::floor(budget), std::floor(std::min(homes, 64.0)));
+    std::snprintf(t, sizeof t, "%.0f|%.0f|%.0f", std::floor(std::clamp(seconds * 1000 + 0.5, 1.0, 4294967295.0)),
+                  std::floor(budget), std::floor(std::min(homes, 64.0)));
     return t;
 }
 }  // namespace

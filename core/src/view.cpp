@@ -77,7 +77,7 @@ void bts_view::engines(std::vector<bts_engine_state>& out) {
         if (!p || !p->engine) return;
         bts_engine_state s = engine_state(*p->engine, role);
         if (role == BTS_ENGINE_ROLE_VIEW || role == BTS_ENGINE_ROLE_VIEW_PREVIEW) s.record = record_;
-        if (role == BTS_ENGINE_ROLE_VIEW) s.frame = p->written;
+        if (role == BTS_ENGINE_ROLE_VIEW) s.frame = p->written - 1;  // the last frame its run has written; -1: none
         engine_builds_.push_back(p->engine->build());
         out.push_back(s);
     };

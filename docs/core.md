@@ -224,7 +224,8 @@ reads in the host's order.
   setting changed since then is not in it. `bts_session_engines(session, out, capacity, count)` lists the engine
   processes now as `bts_engine_state`: the role (a run, an idle home, the spare, the re-check, one retired and still
   ending), the activity (starting, loading, playing, restoring, waiting, ended; `Engine::activity`), the record and
-  the level, the process id, for a run or a re-check the frames taken so far and the record's length, the
+  the level, the process id, for a run or a re-check how far the engine has played (as of the last poll) and the
+  record's length, the
   savestates held and their bytes, the process's private memory (`os::process_memory`: private bytes on Windows,
   the resident set on Linux, 0 on macOS) and the build string. `bts_view_engines` does the same for a game view's
   exact, spare and preview engines. Each call asks the operating system for every process's memory: a few times a

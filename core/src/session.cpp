@@ -236,7 +236,7 @@ void bts_session::begin_run(Tracked& t, std::unique_ptr<Engine> engine, int64_t 
     if (first > 0) {
         // The run continues from state s = first: frames [s, check_limit) and their events are checked against the
         // cache (docs/savestates.md 10, check 1).
-        run.restored_from = first;
+        run.restored_from = run.played = first;
         for (const auto& e : t.trace->events)
             if (e.ev.frame >= first && e.ev.frame < check_limit) run.expect.push_back(e);
     }
@@ -495,6 +495,7 @@ void bts_session::merge(Tracked& t) {
     // publishes a frame's record before that frame's events, so a batch that ends with the record of the frame before
     // the edit point may not hold its events yet: decide on DONE, or once a later record shows they were published.
     const int64_t played = out.done ? out.done_msg.frames_played : out.first_frame + n;
+    run.played = std::max(run.played, played);
     const bool past_edit = out.done ? played >= run.check_limit : played > run.check_limit;
     if (from_state && event_fault.empty() && !run.events_checked && past_edit) {
         run.events_checked = true;
@@ -930,8 +931,8 @@ void bts_session::info(bts_session_info& o) {
     o.backend = spec_.backend_flag == BTS_ENGINE_PHYS2002 ? BTS_BACKEND_PHYS2002 : BTS_BACKEND_X87SOFT;
     o.pool_size = pool_size_;
     o.spare = keep_spare_;
-    o.savestate_homes = ss_.homes;
     if (ss_on_) {
+        o.savestate_homes = ss_.homes;
         o.savestate_interval_ms = static_cast<int32_t>(std::min<uint32_t>(ss_.interval_ms, INT32_MAX));
         o.savestate_budget_bytes = ss_.budget_bytes;
         o.engine_budget_bytes = engine_budget_;
@@ -945,7 +946,7 @@ void bts_session::info(bts_session_info& o) {
 void bts_session::engines(std::vector<bts_engine_state>& out) {
     out.clear();
     engine_builds_.clear();
-    // frame: how far the record's trace is (a run), or the re-check; -1 for an engine that plays nothing.
+    // frame: how far the run or the re-check has played; -1 for an engine that plays nothing.
     auto add = [&](Engine* e, int32_t role, int32_t record, int64_t frame) {
         if (!e) return;
         bts_engine_state s = bts::engine_state(*e, role);
@@ -955,7 +956,7 @@ void bts_session::engines(std::vector<bts_engine_state>& out) {
         out.push_back(s);
     };
     for (auto& [id, t] : tracked_) {
-        if (t.run) add(t.run->engine.get(), BTS_ENGINE_ROLE_RUN, id, t.trace ? t.trace->valid : 0);
+        if (t.run) add(t.run->engine.get(), BTS_ENGINE_ROLE_RUN, id, t.run->played);
         add(t.home.get(), BTS_ENGINE_ROLE_HOME, id, -1);
     }
     if (recheck_) add(recheck_->engine.get(), BTS_ENGINE_ROLE_CHECK, recheck_->record, recheck_->next_frame);

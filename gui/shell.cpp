@@ -327,7 +327,7 @@ void toolbar(App& app) {
     char cur_label[160];
     std::snprintf(cur_label, sizeof cur_label, tr("%s · Level %d", "%s · 第 %d 关"), cur.id ? cur.name : "-", cur.level);
     label(tr("Record", "记录"));
-    ImGui::SetNextItemWidth(em * 13);
+    ImGui::SetNextItemWidth(em * 12);
     if (ImGui::BeginCombo("##record", cur.id ? cur_label : tr("(none)", "（无）"))) {
         for (int32_t i = 0; i < bts_project_record_count(app.project); ++i) {
             bts_record_info r = app.info(bts_project_record_at(app.project, i));
@@ -367,7 +367,7 @@ void toolbar(App& app) {
     double rate = std::atof(app.project_setting("default_rate").c_str());
     if (rate <= 0) rate = 264;
     label(tr("New frames", "新帧"));
-    ImGui::SetNextItemWidth(em * 13);
+    ImGui::SetNextItemWidth(em * 11.5f);
     if (ImGui::BeginCombo("##rate", ui::rate_label(rate).c_str())) {
         for (int fps : ui::kRates)
             if (ImGui::Selectable(ui::rate_label(fps).c_str(), rate == fps))
@@ -810,6 +810,7 @@ void draw(App& app) {
         if (w.draw == win::game_view) {
             app.game_view_open = w.open;  // a closed Game View has no game (App::poll closes it)
             if (!w.open) win::game_view_close();
+            else if (!w.visible) win::game_view_hidden(app);
         }
     // After the windows, so that a window opened this frame exists. One a frame: only the last focus of a frame picks
     // the front tab of its dock node. Not while the wizard is up: a focus would take the keys from its modal.

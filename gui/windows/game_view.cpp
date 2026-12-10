@@ -110,6 +110,8 @@ void update_view(App& app) {
         }
     }
     if (!g.view) return;
+    // The engines restarted and the view's settings are still what it opened with: it stays, and keeps them from here.
+    g.root = root, g.shared = shared, g.engines_started = app.engine_generation();
     if (app.record) bts_view_set_target(g.view, app.project, app.record, app.frame, app.playing ? BTS_VIEW_FOLLOW : 0);
     g.st.struct_size = sizeof g.st;
     double seek_ms = g.st.last_seek_ms;
@@ -674,6 +676,14 @@ void win::game_view(App& app) {
     ImGui::PopTextWrapPos();
     controls(app);
     install_dialog(app);
+}
+
+void win::game_view_hidden(const App& app) {
+    if (!g.view || g.engines_started == app.engine_generation()) return;
+    // The engines restarted while the view was not drawn: with other settings its engine ends now (and the view
+    // opens again when it is drawn), with the same ones it stays.
+    if (g.shared != app.view_settings()) close_view(), g.opened.clear();
+    else g.engines_started = app.engine_generation();
 }
 
 bool win::engines_wait(const App& app) {
