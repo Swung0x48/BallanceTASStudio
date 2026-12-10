@@ -117,7 +117,9 @@ point it at (the folder with `base.cmo`, `Database.tdb` and `3D Entities`).
   file, `ModLoader/Mods/BTStudioIO.bmodp`) and lists what else that folder needs (BallancePlayer, BML+).
 - The command line is `btstudio{exe}`: `btstudio help`, and `btstudio check --probe` to test the setup.
   References: `docs/cli.md`, `docs/gui.md`. Instructions for AI agents: `skills/`.
-- Settings are kept per user, not in this folder.
+- Settings are kept per user, not in this folder. So are the snapshots that let a record continue from where it
+  was instead of being simulated from its start: the folder `snapshots` beside the settings, at most 1 GB unless
+  Settings says otherwise (one compressed file per record while it is closed).
 
 Licences: `LICENSE` (the Studio), `THIRD_PARTY_NOTICES.md` and `licenses/` (the components inside).
 `MANIFEST.json` lists every file with its sha256 and the source commit.
@@ -144,7 +146,8 @@ the complete source of everything in this package; `engine/build/build_engine.py
   （BallancePlayer、BML+）。
 - 命令行程序是 `btstudio{exe}`：`btstudio help`；`btstudio check --probe` 检查设置是否可用。
   参考文档：`docs/cli.md`、`docs/gui.md`。给 AI agent 的说明：`skills/`。
-- 设置按用户保存，不写进这个目录。
+- 设置按用户保存，不写进这个目录。快照也是：它让记录再次打开时从上次的位置继续，而不是从头模拟，保存在设置旁边的
+  `snapshots` 目录，默认最多占 1 GB，可在“设置”里修改（记录关闭时每条记录是一个压缩文件）。
 
 许可证：`LICENSE`（Studio 本身）、`THIRD_PARTY_NOTICES.md` 和 `licenses/`（包含的第三方组件）。
 `MANIFEST.json` 列出每个文件的 sha256 和源码提交。

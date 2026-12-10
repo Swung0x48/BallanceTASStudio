@@ -5,8 +5,9 @@ and the engines, with no setting needed for the engines. The user adds only thei
 wizard or `btstudio settings`. `cmake --install` makes it (the install prefix is the package); `scripts/package.py`
 assembles and checks it, for the install and when called by hand.
 
-Published: v1.0 for Windows x64 (the GitHub release of the tag `v1.0`). See "Before publishing" below for what was
-settled for it and what stays open.
+Published: v1.0 (2026-12-09) and v1.1 (2026-12-10) for Windows x64 (the GitHub releases of the tags `v1.0` and
+`v1.1`). v1.1 holds the mod for the original game and the engines of the snapshot store. See "Before publishing"
+below for what was settled and what stays open.
 
 ## Layout
 
@@ -165,6 +166,9 @@ builds that count the small score balls (`bts-x64soft-ba5ba279-bd37c8d6`, `bts-r
 (`bts-x64soft-ba5ba279-41699a95`, `bts-render-ba5ba279-a2aef565`, `bts-x86p2002-ba5ba279-c4f70c2b`) were
 searched for the repository's path and the build user's name: neither is in the three executables
 (`package.py --check` was not run on them).
+The builds of the snapshot store (`bts-x64soft-ba5ba279-14b8ba71`, `bts-render-ba5ba279-36263ec8`,
+`bts-x86p2002-ba5ba279-479d28b9`, 2026-12-10) are the ones in the v1.1 package: the package's check passed on them and
+a scan of the unpacked package found neither path nor name.
 The drive-letter strings `package.py` notes in it are the game code's literals (`C:\Programme\Virtools Dev 2.0\`,
 `C:\Temp\`) and binary data that the pattern matches (`F:\|F` in every engine, more in the x86 one); a Windows package with these engines
 and the programs gets no note naming the repository (2026-12-08, `package.py --zip` and `--check` on an unzipped
