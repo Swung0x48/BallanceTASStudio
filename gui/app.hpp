@@ -167,6 +167,9 @@ struct App {
     // again and the records that waited for it are simulated.
     void engine_setting_changed(const std::string& key);
     bool engine_settings_wait() const { return engine_settings_wait_; }
+    // While a change waits: why the session's backend could not run with the settings as they are now ("" when
+    // it could). setup() and run_setup() keep describing what the running session started with.
+    const std::string& engine_settings_problem() const { return engine_settings_problem_; }
     // The record is followed but not simulated because the project's backend is not set up (Records: "failed").
     bool blocked(bts_record_id id) const;
     bool busy();                     // a run is running or due
@@ -374,6 +377,7 @@ private:
     std::string override_backend_;   // the backend --engine / --game-root belong to ("" = not bound yet)
     std::string session_backend_;
     bool engine_settings_wait_ = false;  // a setting changed that the running session did not read
+    std::string engine_settings_problem_;
     std::set<bts_record_id> followed_;
     std::map<bts_record_id, double> run_start_;
     // Savestates per record: what the session held at the last poll, and what happened since the last edit, so the

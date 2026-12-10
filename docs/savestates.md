@@ -830,7 +830,8 @@ The render engine keeps states like a compute engine; the Game View uses them fo
 picture gate G6 passed in step S2). With savestates off the view sends no CONFIG and seeks back by replay
 as before. The view reads the settings `savestates`, `savestate_budget_mb`, `savestate_homes` and `pool_size` when it
 opens (`bts_view_open`) and gives its render engine one engine's share of the budget, as a session does (7); the GUI
-reopens the Game View when one of these settings changes. In `core/src/view.cpp`:
+reopens the Game View when a savestate setting changes (a changed `pool_size` waits for the next engine start while
+a session is open). In `core/src/view.cpp`:
 
 - **Seek back to t, or forward more than one interval inside the range already played**, when the exact engine has a
   state at or before t: cancel its run and wait for DONE (or take its done state: an engine that ended with FINISH or

@@ -445,11 +445,15 @@ void user_tab(App& app) {
         path_setting(app, "engine.phys2002", Path::engine, BTS_ENGINE_KIND_PHYS2002);
 #endif
         row_label(tr("Engine processes", "引擎进程数"));
-        int pool = std::atoi(user_setting("pool_size").c_str());
+        static int held = -1;  // the slider's value while it is held: saved when it is let go, and only if it differs
+        int pool = held >= 0 ? held : std::atoi(user_setting("pool_size").c_str());
         ImGui::SetNextItemWidth(-1);
         if (ImGui::SliderInt("##pool", &pool, 0, 16, pool ? "%d" : tr("auto (cores - 2, at most 8)", "自动（核心数 - 2，最多 8）")))
-            set_user_setting(app, "pool_size", pool ? std::to_string(pool) : "");
-        if (ImGui::IsItemDeactivatedAfterEdit()) app.engine_setting_changed("pool_size");
+            held = pool;
+        if (held >= 0 && !ImGui::IsItemActive()) {
+            if (set_user_setting(app, "pool_size", held ? std::to_string(held) : "")) app.engine_setting_changed("pool_size");
+            held = -1;
+        }
         savestates_changed = savestate_rows(app);
         row_label(tr("Scratch folder", "临时目录"));
         path_setting(app, "scratch_dir", Path::folder);
@@ -464,12 +468,18 @@ void user_tab(App& app) {
                 "engines start: Simulate > Restart engines, or the next start of the program. A change of the "
                 "savestates restarts the engines at once.",
                 "修改引擎、游戏目录、进程数或临时目录后，下次启动引擎时生效：“模拟”菜单的“重启引擎”，或下次启动程序。"
-                "修改即时存档会立刻重启引擎。"));
+                "修改即时存档设置会立刻重启引擎。"));
     if (app.engine_settings_wait()) {
         ImGui::TextColored(ui::col::vec(ui::col::warn), "%s",
-                           tr("Changed settings are waiting for the next engine start.", "有修改过的设置在等待下次启动引擎。"));
+                           tr("Changed settings take effect the next time the engines start.", "已修改的设置将在下次启动引擎时生效。"));
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Restart engines", "重启引擎"))) app.restart_session();
+        const bool restart = ImGui::SmallButton(tr("Restart engines", "重启引擎"));
+        if (!app.engine_settings_problem().empty()) {
+            ImGui::TextColored(ui::col::vec(ui::col::error), "%s",
+                               tr("With these settings the engines will not start:", "按现在的设置，引擎将无法启动："));
+            ui::note(app.engine_settings_problem().c_str());
+        }
+        if (restart) app.restart_session();
     }
 
     heading(tr("Key bindings", "快捷键"));

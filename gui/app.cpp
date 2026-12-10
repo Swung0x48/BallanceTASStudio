@@ -731,6 +731,7 @@ void App::close_session() {
     if (session) bts_session_close(session);
     session = nullptr;
     engine_settings_wait_ = false;
+    engine_settings_problem_.clear();
     run_start_.clear();
     ss_.clear();
     ss_on_ = false;
@@ -780,6 +781,13 @@ void App::engine_setting_changed(const std::string& key) {
     // engine.<backend> and game_root.<backend>: the running session read only its own backend's.
     const size_t dot = key.find('.');
     if (dot != std::string::npos && key.substr(dot + 1) != session_backend_) return refresh_setup();
+    // A row a command-line option overrides in this run: the option stays in force after a restart too, and the row
+    // says so.
+    if ((key.rfind("engine.", 0) == 0 && !engine_override(session_backend_).empty()) ||
+        (key.rfind("game_root.", 0) == 0 && !game_root_override(session_backend_).empty()))
+        return;
+    const Setup next = ready(session_backend_);
+    engine_settings_problem_ = next.ready ? "" : next.message;
     if (!engine_settings_wait_)
         log_line(1, tr("settings saved: a changed engine, game folder, process count or scratch folder takes effect "
                        "the next time the engines start (Simulate > Restart engines, or the next start of the "

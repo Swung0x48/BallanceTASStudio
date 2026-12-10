@@ -431,7 +431,7 @@ for completeness and cannot be set.
 ### settings
 
 The user settings (per machine, never in a project; docs/core.md). `btstudio settings` lists them, `settings KEY`
-shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` removes one. Keys: `game_root.x87soft`,
+shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` removes one (one of these per line). Keys: `game_root.x87soft`,
 `game_root.phys2002`, `engine.x87soft`, `engine.phys2002`, `pool_size`, `scratch_dir`, `language`,
 `engine.render` and `view.size` (the GUI's Game View), `key.*`, `savestates` (seconds of game time between
 savestates, or `off`; unset or `on`: 2), `savestate_budget_mb`, `savestate_homes` (idle engines that keep a record's savestates,
@@ -552,11 +552,13 @@ engines, a booted spare engine, the traces) and the undo history between lines. 
   `determinism_errors` / `first_mismatch` and a `determinism` notice, and is a bug to report.
 - Global options given on a REPL line stay in force for later lines. Changing `--engine`, `--game-root`, `--backend`
   (or the project's `backend` setting), `--savestates` or `--savestate-budget` closes the session and opens a new one;
-  its traces and savestates are lost. So does `settings` on a REPL line when it changes `savestates`,
-  `savestate_budget_mb` or `savestate_homes`: the session is closed at once and the next run opens one with the new
-  value. The other settings a session reads when it opens (the engines, the game folders, `pool_size`, `scratch_dir`)
-  leave the open session alone and take effect when the next session opens: in a new REPL, or after one of the
-  changes above. The `settings` line that changes one while a session is open says so in its result's `note`.
+  its traces and savestates are lost. So do `open` and `project new`, and `settings` on a REPL line when it changes
+  what a session reads of `savestates`, `savestate_budget_mb` or `savestate_homes` (a value the options override, or
+  one that reads the same as before, changes nothing): the session is closed at once and the next run opens one with
+  the new value. The other settings a session reads when it opens (the engines, the game folders, `pool_size`,
+  `scratch_dir`) leave the open session alone and take effect when a session next opens: in a new REPL, or after
+  one of the changes above. The `settings` line that changes one while a session is open says so in its result's
+  `note`.
 
 Example (an agent's edit-and-resimulate loop):
 

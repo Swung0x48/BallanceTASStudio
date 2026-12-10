@@ -690,8 +690,11 @@ up the run itself), and neither does a complete configuration. There is no "firs
 Setup wizard…, Help → Setup wizard…, the button at the top of Settings → User, the banner, and the Game View's
 message. The answer is cached in `App::setup()` (x87-soft, which the wizard and the Game View need) and
 `App::run_setup()` (the project's backend, the one simulations use; the same answer on x87-soft), refreshed at start,
-when a project opens, when the project's backend changes (toolbar, Settings, undo), by every `restart_session()` (which
-every change of an engine or game folder in Settings makes) and when the wizard closes, never per frame. For the 2002
+when a project opens, when the project's backend changes (toolbar, Settings, undo), by every `restart_session()`, by a
+change in Settings of an engine or game folder of the backend that is not running, and when the wizard closes, never
+per frame. A change of the running backend's engine or game folder does not refresh it (the answer keeps describing
+what the session started with); the waiting line in Settings says when the engines would not start with the settings
+as they are now. For the 2002
 backend `bts_backend_ready` covers a missing `game_root.phys2002`, a missing engine, and a folder whose
 `physics_RT.dll` is not the 2002 file.
 
@@ -763,8 +766,9 @@ window on screen.
 when the user chose an engine on the Engines page, and on Windows `retail.copy` when the original game's page has a
 copy and `retail.mod` when a mod file was chosen there. It never writes a bundled engine's path: an empty engine setting
 means the bundled one. The command-line options the written values replace (`--game-root`, and `--engine` /
-`--render-engine` for a chosen engine) stop overriding them for the rest of the run, the engines restart, and the
-command-line file opens.
+`--render-engine` for a chosen engine) stop overriding them for the rest of the run, the engines restart when no
+session is open (with one open the changed values wait for the next engine start, as after a change in Settings), and
+the command-line file opens.
 
 **Basis of the game folder text.** The engine opens `base.cmo` and the other files under the game folder and changes
 its working directory to `<root>/Bin` (`third_party/BallanceMMO/BallanceMMOServer/sim/headless_engine.cpp:126-147`);
@@ -792,10 +796,15 @@ empty game folder or scratch folder row says "not set" once, in its field. Every
 - **When a change takes effect.** A changed engine (x87-soft, 2002), game folder, process count or scratch folder
   is saved at once and leaves running engines alone: the session reads these settings only when it opens, and a
   restart would throw away its traces and savestates and simulate every record again. The change takes effect the
-  next time the engines start: Simulate → Restart engines, a change of the backend or of a savestate setting, the
-  setup wizard's Finish, opening a project, or the next start of the program. The note under the table says so;
-  after such a change a line in the warning colour, "Changed settings are waiting for the next engine start.", with a
-  **Restart engines** button stays until the engines restart, and the Log gets one line. While no session is open
+  next time the engines start: Simulate → Restart engines, a change of the backend or of a savestate setting,
+  opening a project, or the next start of the program. The note under the table says so;
+  after such a change a line in the warning colour, "Changed settings take effect the next time the engines start.",
+  with a **Restart engines** button stays until the engines restart, and the Log gets one line; when the backend
+  could not run with the settings as they are now, a red line under it says "With these settings the engines will not
+  start:" and why (the top line and the banner keep describing what the session started with). The process slider
+  is saved when it is let go, and only when its value differs. A row a command-line option overrides in this run
+  does not wait: the option stays in force after a restart too. The setup wizard's Finish follows the same rule
+  while a session is open, and restarts the engines only when none is. While no session is open
   (the backend not set up yet, or nothing simulated) there is nothing to wait for: the setup is checked again and
   the records that waited for it are simulated. A setting of the backend that is not running changes nothing that
   runs and does not wait. The render engine row and the picture size reopen the Game View at once, as before; for

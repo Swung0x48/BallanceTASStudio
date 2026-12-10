@@ -489,7 +489,7 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   `savestate_budget_mb`, `savestate_homes` and `pool_size`: with savestates on, every render engine it starts is
   configured with that interval and one engine's share of the budget, `min(256 MB, budget / (pool + 1 + homes))`, as a
   session's engines are. A changed setting takes effect at the next `bts_view_open` (the GUI reopens the Game View when
-  one of these settings changes). Then:
+  a savestate setting changes; a changed `pool_size` waits for the next engine start while a session is open). Then:
   - a seek back (a target at or behind the exact engine's frame, a target past a run that ended at LevelFinish or
     GameOver, the replay of a target the engine passed undrawn), and a seek forward of more than 600 frames to a target
     whose newest state lies more than 600 frames past the engine's frame inside the frames already played, restore the

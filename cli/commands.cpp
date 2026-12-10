@@ -604,7 +604,8 @@ int64_t savestate_interval(Context& ctx) {
     if (!v || !*v || !std::strcmp(v, "on")) return 2000;
     char* end = nullptr;
     double x = std::strtod(v, &end);
-    return *end == 0 && x > 0 && x < 1e9 ? std::max<int64_t>(1, std::llround(x * 1000)) : -1;  // the core's rule
+    // The core's rule (savestate_settings): a number below 1e9, in milliseconds that fit 32 bits.
+    return *end == 0 && x > 0 && x < 1e9 ? std::clamp<int64_t>(std::llround(x * 1000), 1, 4294967295) : -1;
 }
 bool savestates_asked(Context& ctx) { return savestate_interval(ctx) > 0; }
 
@@ -2037,8 +2038,19 @@ yyjson_mut_val* cmd_check(Context& ctx, const Args& a, Out& out) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Settings and projects
 
-// The settings a session reads for its savestates when it opens (savestates, savestate_budget_mb, savestate_homes).
-bool savestate_setting(const std::string& key) { return key.rfind("savestate", 0) == 0; }
+// A user setting as text ("" when it is not set).
+std::string setting(const std::string& key) {
+    const char* v = nullptr;
+    return bts_settings_get(key.c_str(), &v) == BTS_OK && v ? v : "";
+}
+
+// What a session opened now would read of the savestate settings: the interval (--savestates wins over the
+// setting), the budget unless --savestate-budget gives it, and the idle home engines.
+std::string savestates_read(Context& ctx) {
+    return std::to_string(savestate_interval(ctx)) + "|" + (ctx.savestate_budget_mb ? "" : setting("savestate_budget_mb")) +
+           "|" + setting("savestate_homes");
+}
+
 // The other settings a session reads when it opens: its engines, the game folders, the processes, the scratch folder.
 bool engine_setting(const std::string& key) {
     return key == "engine.x87soft" || key == "engine.phys2002" || key.rfind("game_root.", 0) == 0 || key == "pool_size" ||
@@ -2046,27 +2058,29 @@ bool engine_setting(const std::string& key) {
 }
 
 yyjson_mut_val* cmd_settings(Context& ctx, const Args& a, Out& out) {
-    if (a.pos.size() > 2) usage("settings [KEY [VALUE]] or settings --unset KEY");
-    bool changed = false, reopen = false, later = false;
+    if (a.pos.size() > 2 || (a.has("--unset") && !a.pos.empty())) usage("settings [KEY [VALUE]] or settings --unset KEY");
+    const std::string savestates = savestates_read(ctx);
+    bool changed = false, later = false;
     auto set = [&](const std::string& key, const char* value) {
+        const std::string old = setting(key);
         check(bts_settings_set(key.c_str(), value));
         changed = true;
-        reopen |= savestate_setting(key);
-        later |= engine_setting(key);
+        later |= engine_setting(key) && setting(key) != old;
     };
     if (const std::string* key = a.get("--unset")) set(*key, nullptr);
     if (a.pos.size() == 2) set(a.pos[0], a.pos[1].c_str());
     if (changed) check(bts_settings_save());
-    // The REPL's session read the savestate settings when it opened and the commands read them now: close it, so
-    // both agree and the next run opens a session with the new values (as after a changed --savestates).
-    if (reopen) close_session(ctx);
+    // The REPL's session read the savestate settings when it opened and the commands read them on every line: when
+    // what a session reads of them has changed, close it, so both agree and the next run opens a session with the
+    // new values (as after a changed --savestates).
+    if (savestates_read(ctx) != savestates) close_session(ctx);
     yyjson_mut_val* o = out.obj();
     out.put(o, "path", bts_settings_path());
     // An engine setting leaves the REPL's open session alone: the session keeps the values it started with.
     if (later && ctx.session)
         out.put(o, "note", "saved; the open session keeps the engines, game folders, process count and scratch folder "
-                           "it started with: the change takes effect when the next session opens (the next btstudio "
-                           "repl)");
+                           "it started with: the change takes effect when a session next opens (a new btstudio repl, "
+                           "or a line that reopens the session)");
     yyjson_mut_val* values = out.obj();
     if (a.pos.size() == 1) {
         const char* v = nullptr;
