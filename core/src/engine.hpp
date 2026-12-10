@@ -139,6 +139,8 @@ public:
     const fs::path& scratch() const { return scratch_; }
     // The process id once started (0 before), from any thread.
     uint64_t pid() const { return pid_; }
+    // What the process is doing now (bts_engine_activity), for an inspector.
+    int32_t activity() const;
 
     // ---- Savestates (proto/bts_savestate.h). Every call is on the API thread; the worker sends the messages. ----
 
@@ -249,5 +251,9 @@ private:
     bool caught_up_ = false;
     std::thread thread_;
 };
+
+// An engine's row for bts_session_engines / bts_view_engines: everything but the record, the frames and the build
+// text, which the caller knows or keeps.
+bts_engine_state engine_state(const Engine& e, int32_t role);
 
 }  // namespace bts

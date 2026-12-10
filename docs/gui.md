@@ -111,7 +111,7 @@ btstudio-gui <reference dir>/SR01_1_14_457_264/record.tas --engine <engine> --ga
 | `gui/verify.hpp` | how the GUI reads the verify of the original game's trace (the verdict, the frame of a difference, the known late point, the stale rule), without ImGui, so `tests/test_game_trace.cpp` checks it |
 | `gui/gl.hpp`, `gl.cpp` | RGBA textures for pictures (`gl::Texture`), the off-screen target |
 | `gui/windows/windows.hpp` | the window functions |
-| `gui/windows/<name>.cpp` | one window each: `timeline`, `frame_inspector`, `game_view`, `map`, `dashboard`, `compare`, `records`, `settings`, `accuracy`, `log` |
+| `gui/windows/<name>.cpp` | one window each: `timeline`, `frame_inspector`, `game_view`, `map`, `dashboard`, `compare`, `records`, `settings`, `accuracy`, `log`, `engines` |
 
 ## The frame
 
@@ -945,8 +945,9 @@ its tests ran), the 1280 × 800 size. Checks: "Checks of the original game's set
 
 ## Default layout and toolbar
 
-The Main mockup: Game View (with Compare, Settings and Accuracy as tabs), Map and Dashboard on top; Timeline (with Records and
-Log as tabs) and Frame Inspector below. View → Reset layout restores it.
+The Main mockup: Game View (with Compare, Settings and Accuracy as tabs), Map and Dashboard on top; Timeline (with Records,
+Log and Engines as tabs) and Frame Inspector below. View → Reset layout restores it. Settings, Accuracy and Engines
+are closed until they are asked for.
 
 - The toolbar's Edit and Compare buttons bring those windows to the front; Compare is lit while the Compare window
   is in view. Original game makes the original game the Game View's source and brings the Game View to the front; it
@@ -962,6 +963,30 @@ Log as tabs) and Frame Inspector below. View → Reset layout restores it.
 - The Records window's level and colour and Settings' ball-ball contact order are record properties, which the core
   does not undo (`bts_record_set`); the level menu and the contact-order note say so. A colour is set once, when the
   colour picker's drag ends.
+
+## Engines
+
+The Engines window (`gui/windows/engines.cpp`; View → Engines, Simulate → Engines…, `--focus engines`) shows what is
+running, and changes nothing but through its one button.
+
+- **What the session runs with** (`bts_session_get_info`): the backend, the engine, the game folder and the scratch
+  folder as the session resolved them when it opened, how many simulations run at a time and whether one engine is
+  kept loaded ahead, and the savestates (the interval, the memory for all records, one engine's share, the idle
+  engines kept; "off", or that the 2002 DLL backend keeps none). These are the values in force: a setting changed
+  since then is not in them, and the waiting line of Settings → User shows here too while one waits.
+- **A line of totals**: the engine processes, their memory together, the savestates they hold and their size; and
+  the **Restart engines** button (the same as Simulate → Restart engines; its tooltip says that every record is
+  simulated again).
+- **One row per engine process** (`bts_session_engines`, and `bts_view_engines` for the Game View's render
+  engines): what it is for (a simulation, an idle engine that keeps a record's savestates, the spare, the check
+  from frame 0, one that is ending, the Game View's exact, spare and preview engines), the record and the level,
+  what it is doing (starting, loading the level, playing with the percentage and the frames, going back to a
+  savestate, waiting, ended), the savestates it holds and their size, its memory (private bytes on Windows, the
+  resident set on Linux; "–" where the system does not tell), its process id and its build.
+- With no session: "No simulation engine is running: no record has been simulated yet.", or that the backend is
+  not set up. The Game View's engines are listed whether a session is open or not.
+- The window reads the core about three times a second, not every frame: each read asks the operating system for
+  every process's memory. The original game (Player.exe) is not an engine of the session and is not listed.
 
 ## Savestates
 

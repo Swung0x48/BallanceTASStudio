@@ -2100,6 +2100,81 @@ yyjson_mut_val* cmd_settings(Context& ctx, const Args& a, Out& out) {
     return o;
 }
 
+const char* engine_role_name(int32_t role) {
+    switch (role) {
+        case BTS_ENGINE_ROLE_RUN: return "run";
+        case BTS_ENGINE_ROLE_HOME: return "home";
+        case BTS_ENGINE_ROLE_SPARE: return "spare";
+        case BTS_ENGINE_ROLE_CHECK: return "check";
+        case BTS_ENGINE_ROLE_ENDING: return "ending";
+        default: return "other";
+    }
+}
+const char* engine_activity_name(int32_t activity) {
+    switch (activity) {
+        case BTS_ENGINE_STARTING: return "starting";
+        case BTS_ENGINE_LOADING: return "loading";
+        case BTS_ENGINE_PLAYING: return "playing";
+        case BTS_ENGINE_RESTORING: return "restoring";
+        case BTS_ENGINE_WAITING: return "waiting";
+        default: return "ended";
+    }
+}
+
+// What the REPL's session runs with and its engine processes now. Starts nothing: without a session, session is
+// null and the list is empty.
+yyjson_mut_val* cmd_engines(Context& ctx, const Args& a, Out& out) {
+    if (!a.pos.empty()) usage("engines takes no arguments");
+    const double mb = 1024.0 * 1024.0;
+    yyjson_mut_val* o = out.obj();
+    yyjson_mut_val* list = out.arr();
+    if (!ctx.session) {
+        out.put(o, "session", out.null());
+        out.put(o, "engines", list);
+        return o;
+    }
+    bts_session_info si{};
+    si.struct_size = sizeof si;
+    check(bts_session_get_info(ctx.session, &si));
+    yyjson_mut_val* s = out.obj();
+    out.put(s, "backend", si.backend == BTS_BACKEND_PHYS2002 ? "phys2002" : "x87soft");
+    out.put(s, "engine", si.engine_path);
+    out.put(s, "game_root", si.game_root);
+    out.put(s, "scratch_dir", si.scratch_dir);
+    out.put(s, "pool_size", si.pool_size);
+    out.put(s, "spare", si.spare != 0);
+    yyjson_mut_val* ss = out.obj();
+    out.put(ss, "interval_s", si.savestate_interval_ms > 0 ? out.num(si.savestate_interval_ms / 1000.0) : out.null());
+    out.put(ss, "budget_mb", double(si.savestate_budget_bytes) / mb);
+    out.put(ss, "engine_budget_mb", double(si.engine_budget_bytes) / mb);
+    out.put(ss, "homes", si.savestate_homes);
+    out.put(s, "savestates", ss);
+    out.put(o, "session", s);
+
+    int32_t n = 0;
+    check(bts_session_engines(ctx.session, nullptr, 0, &n));
+    std::vector<bts_engine_state> rows(size_t(std::max(n, 0)));
+    if (n > 0) check(bts_session_engines(ctx.session, rows.data(), n, &n));
+    rows.resize(std::min(rows.size(), size_t(std::max(n, 0))));
+    for (const bts_engine_state& e : rows) {
+        yyjson_mut_val* r = out.obj();
+        out.put(r, "role", engine_role_name(e.role));
+        out.put(r, "activity", engine_activity_name(e.activity));
+        out.put(r, "record", e.record ? out.str(record_info(ctx, e.record).name) : out.null());
+        out.put(r, "level", e.level);
+        out.put(r, "pid", int64_t(e.pid));
+        out.put_opt(r, "frame", e.frame);
+        out.put_opt(r, "frames", e.frames);
+        out.put(r, "states", e.states);
+        out.put(r, "state_mb", double(e.state_bytes) / mb);
+        out.put(r, "memory_mb", e.memory_bytes ? out.num(double(e.memory_bytes) / mb) : out.null());
+        out.put(r, "build", e.build);
+        out.push(list, r);
+    }
+    out.put(o, "engines", list);
+    return o;
+}
+
 // Closes the REPL's session: its engines stop, and its traces and savestates go with it. The next run opens a session
 // with the settings as they are now.
 yyjson_mut_val* cmd_restart(Context& ctx, const Args& a, Out& out) {
@@ -2533,6 +2608,7 @@ const std::vector<Command>& commands() {
         {"wait", true, true, {}, cmd_wait},
         {"status", true, true, {}, cmd_status},
         {"restart", true, true, {}, cmd_restart},
+        {"engines", true, true, {}, cmd_engines},
     };
     return list;
 }
@@ -2592,9 +2668,10 @@ const char* help_text() {
                                  plays the record again from frame 0 on a fresh engine and compares
                                  every frame, every event and the run's end with its trace
   btstudio repl                  one command per line; also open, save, seek, undo, redo, wait, status,
-                                 restart, quit (status: where each run is and how it started, without
-                                 waiting; restart: stop the engines, so the next run starts them with the
-                                 settings as they are now)
+                                 engines, restart, quit (status: where each run is and how it started,
+                                 without waiting; engines: what the session runs with and its engine
+                                 processes now; restart: stop the engines, so the next run starts them
+                                 with the settings as they are now)
 
 Ranges A:B are frames A to B-1. Global options: --json, --engine EXE, --game-root DIR,
 --backend x87soft|phys2002, --timeout SECONDS, --config-dir DIR,

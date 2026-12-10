@@ -41,7 +41,8 @@ add_executable(btstudio-gui
         windows/records.cpp
         windows/settings.cpp
         windows/accuracy.cpp
-        windows/log.cpp)
+        windows/log.cpp
+        windows/engines.cpp)
 target_include_directories(btstudio-gui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(btstudio-gui PRIVATE btstudio bts_imgui bts_miniz)
 set_target_properties(btstudio-gui PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE OFF)

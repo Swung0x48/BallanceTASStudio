@@ -71,6 +71,7 @@ void build_default_layout(ImGuiID dock, ImGuiViewport* vp) {
     ImGui::DockBuilderDockWindow("###frame_inspector", inspector);
     ImGui::DockBuilderDockWindow("###records", timeline);
     ImGui::DockBuilderDockWindow("###log", timeline);
+    ImGui::DockBuilderDockWindow("###engines", timeline);
     ImGui::DockBuilderFinish(dock);
 }
 
@@ -80,7 +81,9 @@ void dock_space(App& app) {
     if (g_reset_layout || !ImGui::DockBuilderGetNode(dock)) {
         build_default_layout(dock, vp);
         if (g_reset_layout)
-            for (Window& w : windows()) w.open = std::strcmp(w.id, "settings") != 0 && std::strcmp(w.id, "accuracy") != 0;
+            for (Window& w : windows())
+                w.open = std::strcmp(w.id, "settings") != 0 && std::strcmp(w.id, "accuracy") != 0 &&
+                         std::strcmp(w.id, "engines") != 0;
         // The tabs in front once the windows exist (the next frame); requests made before (--focus) come after.
         app.focus.insert(app.focus.begin(), {"game_view", "timeline"});
         g_reset_layout = false;
@@ -224,6 +227,7 @@ void menu_bar(App& app) {
         if (ImGui::MenuItem(tr("Simulate all records", "模拟全部记录"))) app.simulate_all();
         if (ImGui::MenuItem(tr("Cancel run", "取消模拟"), nullptr, false, have)) app.cancel(app.record);
         ImGui::Separator();
+        if (ImGui::MenuItem(tr("Engines…", "引擎…"))) open_window(app, "engines");
         if (ImGui::MenuItem(tr("Restart engines", "重启引擎"))) app.restart_session();
         ImGui::EndMenu();
     }
@@ -644,6 +648,7 @@ std::vector<Window>& windows() {
         {"compare", "Compare", "对比", win::compare, 0, true},
         {"records", "Records", "记录", win::records, 0, true},
         {"log", "Log", "日志", win::log, 0, true},
+        {"engines", "Engines", "引擎", win::engines, 0, false},
         {"settings", "Settings", "设置", win::settings, 0, false},
         {"accuracy", "Accuracy", "精确度", win::accuracy, 0, false},
     };

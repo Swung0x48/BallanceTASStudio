@@ -49,6 +49,9 @@ struct bts_session final : bts::ProjectListener {
         return it != tracked_.end() && it->second.ss_fault;
     }
     void verify(int32_t record);
+    // bts_session_get_info and bts_session_engines. The texts stay valid until the next call of the same function.
+    void info(bts_session_info& out);
+    void engines(std::vector<bts_engine_state>& out);
 
     void record_changed(int32_t record, int64_t first, int64_t old_count, int64_t new_count) override;
     void record_removed(int32_t record) override;
@@ -148,4 +151,5 @@ private:
     bool ss_on_ = false;
     uint64_t engine_budget_ = 0;  // CONFIG's budget: the session's, split over the engines that can hold states
     std::optional<Recheck> recheck_;
+    std::vector<std::string> info_texts_, engine_builds_;  // info() and engines()' texts
 };

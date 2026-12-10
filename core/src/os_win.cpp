@@ -1,6 +1,7 @@
 #include "os.hpp"
 
 #include <windows.h>
+#include <psapi.h>
 #include <tlhelp32.h>
 
 #include <algorithm>
@@ -353,6 +354,17 @@ std::unique_ptr<Process> spawn(const fs::path& exe, const std::vector<std::strin
         }
     }
     return process;
+}
+
+uint64_t process_memory(uint64_t pid) {
+    if (!pid) return 0;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, static_cast<DWORD>(pid));
+    if (!h) return 0;
+    PROCESS_MEMORY_COUNTERS_EX c{};
+    c.cb = sizeof c;
+    const bool ok = K32GetProcessMemoryInfo(h, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&c), sizeof c);
+    CloseHandle(h);
+    return ok ? static_cast<uint64_t>(c.PrivateUsage) : 0;
 }
 
 std::vector<uint64_t> processes_of(const fs::path& exe) {

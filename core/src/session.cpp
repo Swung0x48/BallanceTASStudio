@@ -920,3 +920,46 @@ void bts_session::verify(int32_t record) {
     t.check_forced = true;
     pump();
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The C API's inspector calls
+
+void bts_session::info(bts_session_info& o) {
+    o = bts_session_info{};
+    o.struct_size = sizeof o;
+    o.backend = spec_.backend_flag == BTS_ENGINE_PHYS2002 ? BTS_BACKEND_PHYS2002 : BTS_BACKEND_X87SOFT;
+    o.pool_size = pool_size_;
+    o.spare = keep_spare_;
+    o.savestate_homes = ss_.homes;
+    if (ss_on_) {
+        o.savestate_interval_ms = static_cast<int32_t>(std::min<uint32_t>(ss_.interval_ms, INT32_MAX));
+        o.savestate_budget_bytes = ss_.budget_bytes;
+        o.engine_budget_bytes = engine_budget_;
+    }
+    info_texts_ = {bts::path_to_utf8(spec_.exe), bts::path_to_utf8(spec_.game_root), bts::path_to_utf8(spec_.scratch_dir)};
+    o.engine_path = info_texts_[0].c_str();
+    o.game_root = info_texts_[1].c_str();
+    o.scratch_dir = info_texts_[2].c_str();
+}
+
+void bts_session::engines(std::vector<bts_engine_state>& out) {
+    out.clear();
+    engine_builds_.clear();
+    // frame: how far the record's trace is (a run), or the re-check; -1 for an engine that plays nothing.
+    auto add = [&](Engine* e, int32_t role, int32_t record, int64_t frame) {
+        if (!e) return;
+        bts_engine_state s = bts::engine_state(*e, role);
+        s.record = record;
+        if (frame >= 0) s.frame = frame, s.frames = static_cast<int64_t>(project_->record(record).frames.size());
+        engine_builds_.push_back(e->build());
+        out.push_back(s);
+    };
+    for (auto& [id, t] : tracked_) {
+        if (t.run) add(t.run->engine.get(), BTS_ENGINE_ROLE_RUN, id, t.trace ? t.trace->valid : 0);
+        add(t.home.get(), BTS_ENGINE_ROLE_HOME, id, -1);
+    }
+    if (recheck_) add(recheck_->engine.get(), BTS_ENGINE_ROLE_CHECK, recheck_->record, recheck_->next_frame);
+    add(spare_.get(), BTS_ENGINE_ROLE_SPARE, 0, -1);
+    for (auto& e : graveyard_) add(e.get(), BTS_ENGINE_ROLE_ENDING, 0, -1);
+    for (size_t i = 0; i < out.size(); ++i) out[i].build = engine_builds_[i].c_str();
+}

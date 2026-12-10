@@ -606,6 +606,51 @@ TEST_CASE("savestates: off, nothing is sent; on by default; the settings switch 
     REQUIRE_OK(bts_settings_set("savestates", nullptr));
 }
 
+TEST_CASE("engines: what the session runs with, and its engine processes") {
+    Harness h({kFar});
+    bts_session_info si{sizeof si};
+    REQUIRE_OK(bts_session_get_info(h.s, &si));
+    CHECK(si.backend == BTS_BACKEND_X87SOFT);
+    CHECK(si.pool_size >= 1);
+    CHECK(si.savestate_interval_ms > 0);
+    CHECK(si.engine_budget_bytes > 0);
+    CHECK(si.engine_budget_bytes <= si.savestate_budget_bytes);
+    CHECK(std::string(si.engine_path).find("bts_fake_engine") != std::string::npos);
+    CHECK(std::string(si.scratch_dir).size() > 0);
+
+    bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
+    REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+    h.settle(r);
+    bts_engine_state e[8]{};
+    int32_t n = 0;
+    REQUIRE_OK(bts_session_engines(h.s, e, 8, &n));
+    REQUIRE(n >= 1);
+    REQUIRE(n <= 8);
+    // The record's engine waits with its savestates.
+    const bts_engine_state* home = nullptr;
+    for (int32_t i = 0; i < n; ++i)
+        if (e[i].role == BTS_ENGINE_ROLE_HOME && e[i].record == r) home = &e[i];
+    REQUIRE(home);
+    const bts_savestate_info held = h.states(r);
+    CHECK(home->activity == BTS_ENGINE_WAITING);
+    CHECK(home->pid != 0);
+    CHECK(home->level == 1);
+    CHECK(home->frame == -1);
+    CHECK(home->states == held.states);
+    CHECK(home->states > 0);
+    CHECK(home->state_bytes == held.bytes);
+    CHECK(std::string(home->build).size() > 0);
+#if defined(_WIN32) || defined(__linux__)
+    CHECK(home->memory_bytes > 0);
+#endif
+    // The count alone, and a buffer that holds fewer.
+    int32_t m = 0;
+    REQUIRE_OK(bts_session_engines(h.s, nullptr, 0, &m));
+    CHECK(m == n);
+    CHECK(bts_session_engines(h.s, nullptr, 1, &m) == BTS_E_ARG);
+    CHECK(bts_session_engines(h.s, e, -1, &m) == BTS_E_ARG);
+}
+
 TEST_CASE("savestates: an engine without the capability and the 2002 backend get no savestate message") {
     SUBCASE("an x87-soft engine that keeps none") {
         const auto args = far_with({"--no-savestates"});

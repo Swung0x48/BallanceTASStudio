@@ -239,6 +239,17 @@ std::unique_ptr<Process> spawn(const fs::path&, const std::vector<std::string>&,
 }
 
 std::vector<uint64_t> processes_of(const fs::path&) { return {}; }
+uint64_t process_memory(uint64_t pid) {
+#ifdef __linux__
+    // /proc/<pid>/statm: total and resident pages.
+    std::ifstream f("/proc/" + std::to_string(pid) + "/statm");
+    uint64_t total = 0, resident = 0;
+    if (pid && f >> total >> resident) return resident * static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+#else
+    (void)pid;
+#endif
+    return 0;
+}
 std::string file_version(const fs::path&) { return ""; }
 uint64_t current_pid() { return static_cast<uint64_t>(getpid()); }
 

@@ -70,6 +70,24 @@ const std::vector<bts_trace_record>& bts_view::records() const {
     return exact_ ? exact_->records : none;
 }
 
+void bts_view::engines(std::vector<bts_engine_state>& out) {
+    out.clear();
+    engine_builds_.clear();
+    auto add = [&](ViewProc* p, int32_t role) {
+        if (!p || !p->engine) return;
+        bts_engine_state s = engine_state(*p->engine, role);
+        if (role == BTS_ENGINE_ROLE_VIEW || role == BTS_ENGINE_ROLE_VIEW_PREVIEW) s.record = record_;
+        if (role == BTS_ENGINE_ROLE_VIEW) s.frame = p->written;
+        engine_builds_.push_back(p->engine->build());
+        out.push_back(s);
+    };
+    add(exact_.get(), BTS_ENGINE_ROLE_VIEW);
+    add(spare_.get(), BTS_ENGINE_ROLE_VIEW_SPARE);
+    add(poser_.get(), BTS_ENGINE_ROLE_VIEW_PREVIEW);
+    for (auto& p : graveyard_) add(p.get(), BTS_ENGINE_ROLE_ENDING);
+    for (size_t i = 0; i < out.size(); ++i) out[i].build = engine_builds_[i].c_str();
+}
+
 std::unique_ptr<ViewProc> bts_view::launch() {
     auto p = std::make_unique<ViewProc>();
     const uint64_t pixels = uint64_t(spec_.width) * uint64_t(spec_.height) * 4;

@@ -46,6 +46,9 @@ std::unique_ptr<Process> spawn(const fs::path& exe, const std::vector<std::strin
 // The process ids of the running processes whose executable is this file (fs::equivalent), read only; empty off
 // Windows.
 std::vector<uint64_t> processes_of(const fs::path& exe);
+// The private memory of a process now, in bytes (Windows: private bytes; Linux: the resident set); 0 when it cannot
+// be read (no such process, macOS).
+uint64_t process_memory(uint64_t pid);
 // The FileVersion string of a Windows binary ("" if it has none, and off Windows).
 std::string file_version(const fs::path& file);
 uint64_t current_pid();

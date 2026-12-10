@@ -693,6 +693,64 @@ BTS_API bts_status bts_session_savestate_frames(bts_session* session, bts_record
  * keeps no savestates. */
 BTS_API bts_status bts_session_verify(bts_session* session, bts_record_id record);
 
+/* ---- What the session runs with, and its engine processes now (an inspector's view; nothing here changes a run) -- */
+
+typedef struct bts_session_info {
+    uint32_t struct_size;
+    int32_t backend;                  /* bts_backend */
+    int32_t pool_size;                /* runs at a time */
+    int32_t spare;                    /* 1: one engine is kept loaded ahead of the next run */
+    int32_t savestate_interval_ms;    /* game time between savestates; 0: the session keeps none */
+    int32_t savestate_homes;          /* idle engines kept for their records' savestates, at most */
+    uint64_t savestate_budget_bytes;  /* the savestates of all engines together */
+    uint64_t engine_budget_bytes;     /* one engine's share of it */
+    const char* engine_path;          /* as the session resolved them when it opened; valid while it is open */
+    const char* game_root;
+    const char* scratch_dir;
+} bts_session_info;
+/* What the session read when it opened (set out->struct_size first). A setting changed since then is not in it. */
+BTS_API bts_status bts_session_get_info(bts_session* session, bts_session_info* out);
+
+enum bts_engine_role {
+    BTS_ENGINE_ROLE_RUN = 1,          /* plays a record's run */
+    BTS_ENGINE_ROLE_HOME = 2,         /* holds a record's savestates between runs */
+    BTS_ENGINE_ROLE_SPARE = 3,        /* loaded ahead of the next run */
+    BTS_ENGINE_ROLE_CHECK = 4,        /* plays a record again from frame 0 (bts_session_verify) */
+    BTS_ENGINE_ROLE_ENDING = 5,       /* retired: told to end, its process not gone yet */
+    BTS_ENGINE_ROLE_VIEW = 6,         /* a game view's render engine: the exact pictures */
+    BTS_ENGINE_ROLE_VIEW_SPARE = 7,   /* a game view's: loaded ahead */
+    BTS_ENGINE_ROLE_VIEW_PREVIEW = 8  /* a game view's: the posed previews */
+};
+enum bts_engine_activity {
+    BTS_ENGINE_STARTING = 1,   /* the process is starting: it has not said hello yet */
+    BTS_ENGINE_LOADING = 2,    /* loading the level */
+    BTS_ENGINE_PLAYING = 3,    /* playing a run */
+    BTS_ENGINE_RESTORING = 4,  /* going back to a savestate */
+    BTS_ENGINE_WAITING = 5,    /* loaded and waiting for a run */
+    BTS_ENGINE_ENDED = 6       /* its process ended or failed */
+};
+typedef struct bts_engine_state {
+    int32_t role;           /* bts_engine_role */
+    int32_t activity;       /* bts_engine_activity */
+    int32_t level;          /* the level it is loaded with */
+    bts_record_id record;   /* the record it serves; 0 if none */
+    uint64_t pid;           /* its process id; 0 before the process started */
+    int64_t frame;          /* run, check: frames of the record played and taken so far; view: frames its run has
+                               written; -1 otherwise */
+    int64_t frames;         /* run, check: the record's frames; -1 otherwise */
+    int32_t states;         /* savestates it holds */
+    uint32_t reserved;
+    uint64_t state_bytes;   /* their size, as the budget counts it */
+    uint64_t memory_bytes;  /* the process's private memory now (Windows: private bytes; Linux: resident set);
+                               0 when unknown */
+    const char* build;      /* its build string; "" before it said hello. Valid until the next call for the same
+                               session or view */
+} bts_engine_state;
+/* The session's engine processes now: the runs, the idle homes, the spare, the re-check and those still ending.
+ * *count is always their number; the first min(*count, capacity) are written to out (which may be NULL when capacity
+ * is 0). Reads each process's memory from the operating system: call it a few times a second, not every frame. */
+BTS_API bts_status bts_session_engines(bts_session* session, bts_engine_state* out, int32_t capacity, int32_t* count);
+
 /* Merges the engines' results into the traces, starts due runs and returns up to max notices (*count of them).
  * Call it often (once per UI frame, or in a wait loop). Notices that do not fit stay for the next call. */
 BTS_API bts_status bts_session_poll(bts_session* session, bts_notice* out, int32_t max, int32_t* count);
@@ -790,6 +848,8 @@ BTS_API bts_status bts_view_poll(bts_view* view, bts_session* session, bts_view_
  * current run's, and, when that run continued from a savestate, the records before its state and those of earlier
  * runs past it that it has not played again yet. Valid until the next poll or set_target. */
 BTS_API bts_status bts_view_records(bts_view* view, const bts_trace_record** records, int64_t* count);
+/* The view's render engine processes now, as bts_session_engines lists a session's. */
+BTS_API bts_status bts_view_engines(bts_view* view, bts_engine_state* out, int32_t capacity, int32_t* count);
 
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* Retail (docs/retail.md): a record played in the original game, Player.exe in a game copy with the mod BTStudioIO */

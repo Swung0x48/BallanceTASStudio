@@ -124,6 +124,29 @@ bool Engine::savestates() const {
     return ss_capable_;
 }
 
+int32_t Engine::activity() const {
+    std::lock_guard lock(mutex_);
+    if (worker_done_ || failed_) return BTS_ENGINE_ENDED;
+    if (build_.empty()) return BTS_ENGINE_STARTING;
+    if (!loaded_seen_) return BTS_ENGINE_LOADING;
+    if (restore_waiting_) return BTS_ENGINE_RESTORING;
+    return run_open_ ? BTS_ENGINE_PLAYING : BTS_ENGINE_WAITING;
+}
+
+bts_engine_state engine_state(const Engine& e, int32_t role) {
+    bts_engine_state s{};
+    s.role = role;
+    s.activity = e.activity();
+    s.level = e.key().level;
+    s.pid = e.pid();
+    s.frame = s.frames = -1;
+    s.states = static_cast<int32_t>(e.state_frames().size());
+    s.state_bytes = e.state_bytes();
+    s.memory_bytes = os::process_memory(s.pid);
+    s.build = "";
+    return s;
+}
+
 void Engine::configure(uint32_t interval_ms, uint64_t budget_bytes, uint32_t flags) {
     {
         std::lock_guard lock(mutex_);

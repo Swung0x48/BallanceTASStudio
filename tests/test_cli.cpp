@@ -543,6 +543,31 @@ TEST_CASE("savestates: on by default in the REPL, states and verify; another one
     CHECK(states_repl.exit == 2);  // status reports a REPL's runs
 }
 
+TEST_CASE("engines: the REPL lists what its session runs with and its engine processes") {
+    std::string a = make_tas("cli_engines", 132, BTS_KEY_UP);
+    Replies r(cli({"repl"}, "open " + shell_quote(a) + " --level 1\nengines\nsim\nengines\nrestart\nengines\n"));
+    REQUIRE(r.run.out.size() == 7);
+    for (size_t i = 0; i < 7; ++i) CHECK(r.at(i).ok());
+    // No session yet: nothing is started to answer.
+    CHECK(yyjson_is_null(r.at(2)["/result/session"]));
+    CHECK(yyjson_arr_size(r.at(2)["/result/engines"]) == 0);
+    // After a run: the session, and the record's engine waiting with its savestate.
+    const Doc& e = r.at(4);
+    CHECK(e.str("/result/session/backend") == "x87soft");
+    CHECK(e.str("/result/session/engine").find("bts_fake_engine") != std::string::npos);
+    CHECK(e.num("/result/session/pool_size") >= 1);
+    CHECK(e.num("/result/session/savestates/interval_s") == 2);
+    REQUIRE(yyjson_arr_size(e["/result/engines"]) >= 1);
+    CHECK(e.str("/result/engines/0/role") == "home");
+    CHECK(e.str("/result/engines/0/activity") == "waiting");
+    CHECK(e.str("/result/engines/0/record") == "cli_engines");
+    CHECK(e.num("/result/engines/0/states") == 1);
+    CHECK(e.num("/result/engines/0/pid") > 0);
+    CHECK(yyjson_is_null(e["/result/engines/0/frame"]));
+    CHECK(yyjson_is_null(r.at(6)["/result/session"]));
+    CHECK(one({"engines"}, 2).str("/error/code") == "usage");  // the REPL's own command
+}
+
 TEST_CASE("savestates: a refused or lost restore replays from frame 0, and wait says why") {
     std::string a = make_tas("cli_ss_refused", 132, BTS_KEY_UP);
     std::string script = "open " + shell_quote(a) + " --level 1\nsim\nedit --set-keys 250:280 right=1\nwait\n"

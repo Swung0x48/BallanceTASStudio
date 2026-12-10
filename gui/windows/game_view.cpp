@@ -667,6 +667,13 @@ void win::game_view(App& app) {
     install_dialog(app);
 }
 
+void win::game_view_engines(std::vector<bts_engine_state>& out) {
+    out.assign(8, bts_engine_state{});
+    int32_t n = 0;
+    if (!g.view || bts_view_engines(g.view, out.data(), int32_t(out.size()), &n) != BTS_OK) n = 0;
+    out.resize(size_t(std::clamp(n, 0, int32_t(out.size()))));
+}
+
 void win::game_view_close() {
     close_view();
     drop_picture();

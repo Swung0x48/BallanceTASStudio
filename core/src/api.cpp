@@ -842,6 +842,32 @@ BTS_API bts_status bts_session_savestates(bts_session* s, bts_record_id record, 
         give(info, out);
     });
 }
+BTS_API bts_status bts_session_get_info(bts_session* s, bts_session_info* out) {
+    return guard([&] {
+        need(s, "session");
+        bts_session_info info{};
+        s->info(info);
+        give(info, out);
+    });
+}
+namespace {
+// bts_session_engines and bts_view_engines: all of them counted, as many as fit copied.
+void give_engines(const std::vector<bts_engine_state>& rows, bts_engine_state* out, int32_t capacity, int32_t* count) {
+    need(count, "count");
+    if (capacity < 0) fail(BTS_E_ARG, "capacity is negative");
+    if (capacity > 0) need(out, "out");
+    *count = static_cast<int32_t>(rows.size());
+    std::copy_n(rows.begin(), std::min(rows.size(), static_cast<size_t>(capacity)), out);
+}
+}  // namespace
+BTS_API bts_status bts_session_engines(bts_session* s, bts_engine_state* out, int32_t capacity, int32_t* count) {
+    return guard([&] {
+        need(s, "session");
+        std::vector<bts_engine_state> rows;
+        s->engines(rows);
+        give_engines(rows, out, capacity, count);
+    });
+}
 // The frames of the record's savestates an edit could continue from now (all of them counted, as many as fit copied).
 BTS_API bts_status bts_session_savestate_frames(bts_session* s, bts_record_id record, int64_t* frames, int32_t capacity,
                                                 int32_t* count) {
@@ -915,6 +941,14 @@ BTS_API bts_status bts_view_poll(bts_view* v, bts_session* s, bts_view_status* o
     return guard([&] {
         need(v, "view"), need(out, "out");
         v->poll(s, out);
+    });
+}
+BTS_API bts_status bts_view_engines(bts_view* v, bts_engine_state* out, int32_t capacity, int32_t* count) {
+    return guard([&] {
+        need(v, "view");
+        std::vector<bts_engine_state> rows;
+        v->engines(rows);
+        give_engines(rows, out, capacity, count);
     });
 }
 BTS_API bts_status bts_view_records(bts_view* v, const bts_trace_record** records, int64_t* count) {

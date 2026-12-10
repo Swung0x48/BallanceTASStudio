@@ -218,6 +218,17 @@ reads in the host's order.
   (its engine fails) posts a warning log line and is not tried again for that version.
 - **Busy.** `bts_session_busy` counts runs and restores, not the automatic re-check, so a wait loop does not wait for
   background work. The pool counts runs, restores under way and the re-check; idle homes hold memory only.
+- **An inspector's view.** `bts_session_get_info` gives what the session read when it opened: the backend, the
+  engine, the game folder and the scratch folder as resolved, the pool size and whether a spare is kept, and the
+  savestate interval, budget, one engine's share and the idle homes (interval 0 when the session keeps none). A
+  setting changed since then is not in it. `bts_session_engines(session, out, capacity, count)` lists the engine
+  processes now as `bts_engine_state`: the role (a run, an idle home, the spare, the re-check, one retired and still
+  ending), the activity (starting, loading, playing, restoring, waiting, ended; `Engine::activity`), the record and
+  the level, the process id, for a run or a re-check the frames taken so far and the record's length, the
+  savestates held and their bytes, the process's private memory (`os::process_memory`: private bytes on Windows,
+  the resident set on Linux, 0 on macOS) and the build string. `bts_view_engines` does the same for a game view's
+  exact, spare and preview engines. Each call asks the operating system for every process's memory: a few times a
+  second, not every frame. Nothing here changes a run.
 - **What is held.** `bts_session_savestates` reports per record whether savestates are in use, the states its engine
   holds (count, bytes, first and last frame), the restores and refusals of this session, the last restore's frame and
   time, the last refusal's reason and the check from frame 0. `bts_session_savestate_frames(session, record, frames,

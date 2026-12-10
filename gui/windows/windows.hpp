@@ -5,6 +5,7 @@
 #include <btstudio/btstudio.h>
 
 #include <string>
+#include <vector>
 
 struct App;
 
@@ -26,6 +27,7 @@ void accuracy(App& app);
 int accuracy_changed(const App& app, bts_record_id record);
 bool accuracy_badge(const App& app, bts_record_id record);
 void log(App& app);
+void engines(App& app);
 
 // Ends the Timeline's key-paint undo group, if one is open. The shell calls it while the Timeline is not drawn and
 // before an undo or redo, so the group never blocks them.
@@ -34,6 +36,8 @@ void timeline_end_paint(App& app);
 // The Game View's render engines and picture: dropped when the window is closed (the shell) and at exit (main). The
 // original game is the App's: it closes it itself when the window is closed (App::game_view_open).
 void game_view_close();
+// The Game View's render engine processes now (bts_view_engines; none while no view is open), for the Engines window.
+void game_view_engines(std::vector<bts_engine_state>& out);
 // Whether the Game View has nothing more coming for the playhead: its exact picture is shown (with checked: and
 // compared with the session's trace), or the view failed, the frame is past the run's end and its last frame is
 // shown, or there is no view or the window is not drawn. With the original game as the source: App::retail_settled

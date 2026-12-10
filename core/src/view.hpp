@@ -86,6 +86,7 @@ struct bts_view {
     void set_target(const bts::Project& project, int32_t record, int64_t frame, uint32_t flags);
     void poll(bts_session* session, bts_view_status* out);
     const std::vector<bts_trace_record>& records() const;
+    void engines(std::vector<bts_engine_state>& out);  // bts_view_engines
 
 private:
     std::unique_ptr<bts::ViewProc> launch();
@@ -134,6 +135,7 @@ private:
     bool end_tried_ = false;  // the replay to end_ for a target past it was made
 
     std::unique_ptr<bts::ViewProc> exact_, spare_, poser_;
+    std::vector<std::string> engine_builds_;  // engines()' texts
     std::vector<std::unique_ptr<bts::ViewProc>> graveyard_;
     std::vector<bts_trace_record> pose_records_;  // an older run's records still valid for posing
     bool want_preview_ = false;
