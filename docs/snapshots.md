@@ -618,7 +618,7 @@ capture times, the baseline, budget drops, the type census, the witness's checks
 `store_log`: every kept capture with its bytes, every state dropped for the budget, every `drop_after` and every
 restore, in order, so a reader can replay the store's rules). `--ss-dump F` also writes `OUT/ss_dump_F_names.txt` (every
 object's id, class and name, and every attribute type's name, as the world holds them at the end of the run), since the
-dump names objects by id only. A restore that fails after its check loses the engine: the run ends with "a snapshot
+dump names objects by id only. A restore that fails after its check loses the engine: the run ends with "a savestate
 restore failed (...); this engine can no longer be used", exit 1. A lost engine is not torn down at the end of a batch
 run either: the process exits without destroying the world (a world whose restore failed may hold half-made objects).
 
@@ -722,7 +722,7 @@ typedef struct bts_msg_restored {           /* 288 bytes */
   on input the core may since have rewritten), so the engine refuses every RUN until a RESTORE succeeds; the session
   does not send one and retires it (10); the Game View asks once more after a refused restore forward (11). An engine
   without the capability (x86p2002, or a RESTORE sent by mistake) answers REFUSED with the reason "this engine keeps no
-  snapshots", changes nothing and locks nothing: its next RUN proceeds as today. LOST: the engine refuses every RUN and
+  savestates", changes nothing and locks nothing: its next RUN proceeds as today. LOST: the engine refuses every RUN and
   RESTORE. OK: the engine is at s; `trace_count` = `frames_consumed` = s and `event_bytes` = RESTORED's `event_bytes`
   (the events up to frame s - 1; the host puts back its events from the state and writes the whole event area again); a
   RUN after OK is allowed after FINISH and GAMEOVER ends; DONE's `frames_played`, `trace_hash`, `sr_ms` and
@@ -1824,13 +1824,17 @@ to the end and compares with the straight run (records, events, end), as `--ss-g
 
 Result on the 37 references (x64soft, a state every 2 s, 2336 snapshots): of 2299 forward restores, 1005 passed the
 check and all 1005 played to the end equal to the straight run; none differed, none lost its engine. 1294 were
-refused before anything changed, every one for the same reason: the snapshot holds a CK object the game made after
-the level's start, which the earlier world does not have and a restore cannot make. The objects are the life
-display's: the 2D entities `Interface_Life_Kugel00N` and the material `Interface_Life004`, made when the life count
-grows. From the first such object of a record on, every later snapshot is refused; the 10 records in which none is
-made (SR01 x3, SR02_1_28, SR03_1_46, SR08, SR09, SR10, SR12, HS09) had every snapshot restored.
+refused before anything changed, every one because the snapshot holds CK objects the game made after the level's
+start, which the earlier world does not have and a restore cannot make. A second run whose check listed every such
+object instead of stopping at the first: in all 1294 they are 2D entities and materials only, in pairs, one to four
+pairs per snapshot. They are the life display's (named on three records: the 2D entities `Interface_Life_Kugel00N`
+and a material `Interface_Life004`): on 36 records the number of pairs a snapshot lacks is the number of extra
+lives gained before it (events PreLifeUp / PostLifeUp), and on HS13 one more pair appears after the first life lost
+(PostSubLife). From the first such object of a record on, every later snapshot is refused; the 10 records with no
+extra life (SR01 x3, SR02_1_28, SR03_1_46, SR08, SR09, SR10, SR12, HS09) had every snapshot restored. The check
+ends at these objects, so what its later steps would say about those 1294 snapshots is not known.
 
-What it says. A restore forward is exact wherever its check lets it through, and the one thing in its way on these
+What it says. A restore forward is exact wherever its check lets it through, and the first thing in its way on these
 records is a pair of object classes the restore would have to make at their stored ids (it already does so for dead
 data-array cells and shadow materials, 5.4). What it does not say: nothing was written to a file, so the parts of a
 snapshot that are only valid in their process (the render callbacks' addresses, the initial-condition chunks'
