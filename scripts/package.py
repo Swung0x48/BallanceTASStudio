@@ -113,7 +113,7 @@ point it at (the folder with `base.cmo`, `Database.tdb` and `3D Entities`).
   for your game folder and checks it. You can leave it and open it again later.
 - The engines come with the package (`engine/`); nothing needs to be set for them.
 - Playing a record in the original game (optional, Windows) needs the mod BTStudioIO in the game folder. The mod
-  comes with the package (`mod/`); the setup wizard's page "Original game" tells you before it installs it (one
+  comes with the package (`mod/`); the setup wizard's page "Mod installation" tells you before it installs it (one
   file, `ModLoader/Mods/BTStudioIO.bmodp`) and lists what else that folder needs (BallancePlayer, BML+).
 - The command line is `btstudio{exe}`: `btstudio help`, and `btstudio check --probe` to test the setup.
   References: `docs/cli.md`, `docs/gui.md`. Instructions for AI agents: `skills/`.
@@ -142,7 +142,7 @@ the complete source of everything in this package; `engine/build/build_engine.py
   向导可以中途关闭，之后再打开。
 - 引擎随包附带（`engine/`），不需要另外设置。
 - 在原版游戏中播放记录（可选，仅 Windows）需要在游戏目录里安装 BTStudioIO 模组。模组随包附带（`mod/`）；设置向导的
-  “原版游戏”一页会先告诉你再安装（只写入一个文件 `ModLoader/Mods/BTStudioIO.bmodp`），并列出该目录还需要什么
+  “模组安装”一页会先告诉你再安装（只写入一个文件 `ModLoader/Mods/BTStudioIO.bmodp`），并列出该目录还需要什么
   （BallancePlayer、BML+）。
 - 命令行程序是 `btstudio{exe}`：`btstudio help`；`btstudio check --probe` 检查设置是否可用。
   参考文档：`docs/cli.md`、`docs/gui.md`。给 AI agent 的说明：`skills/`。

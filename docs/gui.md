@@ -879,10 +879,10 @@ instructions), and checks, fills and empties the one chosen. Everything it decid
 starts no game: the only way to a game from here is the Play button, which hands the Game View the original game
 ("Game View: the original game"). There is no test start: `btstudio check --probe` is the start to the main menu.
 
-**Where.** The setup wizard's page "Original game" (optional, after the 2002 page, before Check; it can be skipped
-with Next) and the tab Settings → Original game (the third tab, after Project and User). Outside Windows both show
-one line instead: playing in the original game needs Windows, its player being a Windows program; the Studio then
-simulates with its own engines only.
+**Where.** The setup wizard's page "Mod installation" (named "Original game" until 2026-12-10; optional, after the
+2002 page, before Check; it can be skipped with Next) and the tab Settings → Original game (the third tab, after
+Project and User). Outside Windows both show one line instead: playing in the original game needs Windows, its player
+being a Windows program; the Studio then simulates with its own engines only.
 
 **What they show** (English and Chinese; the core's own texts, which are English, are shown as they are):
 - two sentences on what a game copy is (a separate folder copied from the user's game, used only by the Studio) and

@@ -508,8 +508,8 @@ void Wizard::finish(App& app) {
 namespace {
 
 const char* page_name(int page) {
-    static const char* const en[] = {"Language", "Ballance game folder", "Engines", "2002 physics", "Original game", "Check"};
-    static const char* const zh[] = {"语言", "Ballance 游戏目录", "引擎", "2002 物理", "原版游戏", "检查"};
+    static const char* const en[] = {"Language", "Ballance game folder", "Engines", "2002 physics", "Mod installation", "Check"};
+    static const char* const zh[] = {"语言", "Ballance 游戏目录", "引擎", "2002 物理", "模组安装", "检查"};
     return tr(en[page], zh[page]);
 }
 
