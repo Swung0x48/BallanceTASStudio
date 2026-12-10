@@ -598,11 +598,12 @@ void Wizard::page_language(App& app) {
     if (ui::toggle_button(ui::cjk() ? "中文" : "Chinese", app.chinese)) app.chinese = true;
     heading(tr("Interface scale", "界面缩放"));
     // Applied when the slider is let go, kept with the rest at Finish.
-    if (scale_slider(app, ImGui::GetFontSize() * 22)) scale_changed_ = true;
+    const bool scaled = scale_slider(app, ImGui::GetFontSize() * 22);
+    ui::tip(tr("The size of the text and the controls. Applied when the slider is let go.",
+               "文字和控件的大小。松开滑块后生效。"));
+    if (scaled) scale_changed_ = true;
     ImGui::Spacing();
-    ui::note(tr("The size of the text and the controls; it changes when the slider is let go. Both can be changed "
-                "later in Settings.",
-                "文字和控件的大小，松开滑块后生效。语言和缩放以后都可以在“设置”里更改。"));
+    ui::note(tr("Both can be changed later in Settings.", "语言和缩放以后都可以在“设置”里更改。"));
 }
 
 void Wizard::page_game(App& app) {
