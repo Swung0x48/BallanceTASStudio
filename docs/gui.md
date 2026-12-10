@@ -907,8 +907,17 @@ simulates with its own engines only.
   2002 game; install BML+, or that release of it, or choose the mod made for this one; install the mod with the button
   below); in Chinese also for the items whose English detail says it (full screen, the shape, the intro, `Overclock`,
   a conflicting mod), so the action is in Chinese too. A conflicting mod's label names what was found ("Another mod
-  drives the game") rather than "No other mod …" under a cross. Then one line for the game files the x87-soft check wants and one for the level files that are the retail
-  ones;
+  drives the game") rather than "No other mod …" under a cross. Then one line for the game files the x87-soft check
+  wants and one for the level files that are the retail ones.
+  Since 2026-12-10 the view shows less at once: the headline, the versions, a running game of the copy, and only
+  the items that need attention (in Chinese, an item whose instruction is in Chinese names its file without the
+  core's English sentence). Everything else is under "Details (N checks passed)", closed until it is clicked:
+  the items that passed, the game files, the mod that comes with the Studio, the level files, `Bin/Player.ini` as
+  read and the other mods. A mod file that is not the Studio's own, or is missing, keeps a line of its own above
+  the headline. `GameCopy` takes every path as its absolute form, whatever spelling a caller gives it: the wizard's
+  page asked with the typed text and the view with the absolute path, which on Windows differ for any path typed
+  with backslashes, so each answer replaced the other and the page switched between "Checking the game copy…" and
+  the result for as long as it was open (v1.1 and before);
 - Install the mod…, Remove the mod… and Check again. Install is greyed out, with a line saying why, while the copy has
   no BML+ or not the release the mod is made for, or has a mod that also drives the game (the core's plan would refuse
   it; the plan stays the authority; with no copy chosen it is greyed out with no such line). The dialog's Install is
@@ -945,7 +954,15 @@ on by default: "Install the mod BTStudioIO into this folder when I press Finish"
 themselves. Finish then asks the core for the install plan and installs unless the plan refuses (no BML+ or another
 release of it, a mod that also drives the game, a game of that folder running); the outcome is a Log line, and the
 last page's summary names the folder and the install. With the switch off, or where it was never shown, Finish
-installs nothing. The page's Install and Remove buttons stay as they are.
+installs nothing.
+Since 2026-12-10 the page is shorter. It has one sentence on what the page is for and three on what a game copy is;
+the switch's note is one line; the mod file's field shows only when no mod comes with the Studio or one was chosen;
+the view below has no Install and Remove buttons (the switch is the install; Settings keeps the buttons), only
+Check again; and while the switch is on and the mod can go in, the missing mod is not listed as a fault: a folder
+that lacks nothing else reads "This game copy lacks only the mod, which Finish installs" with a tick.
+Checked with the hidden GUI on a scratch copy, a path typed with backslashes and a trailing one: the page's picture
+is the same at eight moments (the released program alternates between two), a folder with wrong `Player.ini`
+values lists them in both languages, Details opens, and Finish installs the mod.
 
 **The wizard and Finish.** The page opens with the setting `retail.copy` in its field (the field takes the keyboard,
 so a script types the path), checks it as it is typed, and offers Install and Remove into that copy at once (an

@@ -161,7 +161,10 @@ private:
 
 // The game copy's state as the wizard's page and the Settings panel show it: the copy check item by item, what is
 // wrong and what to do, the mod, Install / Remove with the plan first, and the dialog. copy and mod as for GameCopy.
-void game_copy_view(App& app, GameCopy& gc, const std::string& copy, const std::string& mod);
+// install_at_finish: given by the wizard's page, which installs the mod at Finish when its switch is on (no Install
+// and Remove buttons then, and a folder that lacks only the mod is not shown as a fault while the switch is on).
+void game_copy_view(App& app, GameCopy& gc, const std::string& copy, const std::string& mod,
+                    const bool* install_at_finish = nullptr);
 // What a game copy is, and how to make one, in the user's terms (a package ships no other instructions).
 void game_copy_text();
 // Outside Windows: the one line that says the original game needs Windows.
