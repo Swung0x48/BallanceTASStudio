@@ -71,10 +71,10 @@ counts of the program and of its engines stay the same while 135 snapshots are w
 
 When the record is closed (its session ends) the snapshots its input fits, their trace files and the level's surface
 files become one file, the record's pack: one zstd stream (level 1, long-distance matching, a 16 MB window) over the
-files' bytes in the order of the frames. Neighbouring snapshots are mostly the same bytes a few megabytes apart, and
-that is what the long matcher finds. The loose files of a world go when no session or view uses the world any more.
-Opening a record (its first simulation in a session) unpacks every pack of its world that holds a snapshot its input
-fits, into loose files again.
+files' bytes, the surfaces first, then the snapshots in the order of their frames. Neighbouring snapshots are mostly
+the same bytes a few megabytes apart, and that is what the long matcher finds. The loose files of a world go when no
+session or view uses the world any more. Opening a record (its first simulation in a session) unpacks every pack of
+its world that holds a snapshot its input fits, into loose files again.
 
 The folder is `<settings folder>/snapshots` unless the setting `snapshot_dir` or `bts_session_options.snapshot_dir`
 names another; its path may hold any characters (the core names it in UTF-8 and the engine opens it as such). In it:

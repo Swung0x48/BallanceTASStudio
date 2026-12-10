@@ -302,6 +302,7 @@ void SnapStore::drop_loose(uint64_t world) {
 }
 
 size_t SnapStore::count() const {
+    if (count_at_ == generation_) return count_;
     size_t n = entries_.size();
     std::set<std::string> seen;
     for (const auto& [file, pack] : packs_)
@@ -309,6 +310,7 @@ size_t SnapStore::count() const {
             const std::string name = name_of(key);
             if (!entries_.count(name) && seen.insert(name).second) ++n;
         }
+    count_ = n, count_at_ = generation_;
     return n;
 }
 
@@ -542,8 +544,9 @@ void SnapStore::pack(uint64_t world, uint64_t slot, const std::vector<bts_frame>
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
         if (const std::string n = path_to_utf8(it->path().filename()); is_surface(n))
             surfaces.push_back({n, file_bytes(it->path())});
+    // the surfaces first: every snapshot that unpacks from a pack cut short then has the ones it names
     std::sort(surfaces.begin(), surfaces.end(), [](const Item& a, const Item& b) { return a.name < b.name; });
-    items.insert(items.end(), surfaces.begin(), surfaces.end());
+    items.insert(items.begin(), surfaces.begin(), surfaces.end());
     if (auto old = packs_.find(name); old != packs_.end() && old->second.items == items) {
         old->second.used = std::chrono::system_clock::now();   // nothing changed since it was unpacked
         touch(dir_ / path_from_utf8(name));

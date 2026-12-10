@@ -170,6 +170,8 @@ private:
     uint64_t budget_ = 0, total_ = 0, generation_ = 1;
     std::map<uint64_t, uint64_t> shared_;  // by world: its loose surface files' bytes, part of total_
     std::map<uint64_t, int> holds_;        // by world: the sessions and views using it
+    mutable size_t count_ = 0;             // count() as of generation count_at_
+    mutable uint64_t count_at_ = 0;
     std::map<std::string, Pack> packs_;    // by file name
     std::map<std::string, Held> entries_;  // the loose snapshots, by file name
     std::map<uint64_t, std::map<int64_t, std::set<std::string>>> by_world_;  // world -> frame -> names
