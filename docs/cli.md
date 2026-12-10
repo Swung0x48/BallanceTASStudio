@@ -435,7 +435,8 @@ shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` remov
 `game_root.phys2002`, `engine.x87soft`, `engine.phys2002`, `pool_size`, `scratch_dir`, `language`,
 `engine.render` and `view.size` (the GUI's Game View), `key.*`, `savestates` (seconds of game time between
 savestates, or `off`; unset or `on`: 2), `savestate_budget_mb`, `savestate_homes` (idle engines that keep a record's savestates,
-default 2). Result: `path` (the settings file), `values`.
+default 2). Result: `path` (the settings file), `values`, and in a REPL with an open session `note` when the line
+changed an engine, a game folder, `pool_size` or `scratch_dir` (the session keeps the values it started with).
 
 ### check
 
@@ -554,7 +555,8 @@ engines, a booted spare engine, the traces) and the undo history between lines. 
   its traces and savestates are lost. So does `settings` on a REPL line when it changes `savestates`,
   `savestate_budget_mb` or `savestate_homes`: the session is closed at once and the next run opens one with the new
   value. The other settings a session reads when it opens (the engines, the game folders, `pool_size`, `scratch_dir`)
-  take effect when the next session opens: in a new REPL, or after one of the changes above.
+  leave the open session alone and take effect when the next session opens: in a new REPL, or after one of the
+  changes above. The `settings` line that changes one while a session is open says so in its result's `note`.
 
 Example (an agent's edit-and-resimulate loop):
 

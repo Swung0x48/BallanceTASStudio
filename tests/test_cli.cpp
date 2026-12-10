@@ -473,13 +473,18 @@ TEST_CASE("savestates: on by default in the REPL, states and verify; another one
     CHECK(yyjson_is_null(one({"states", a, "--level", "1"}, 0)["/result/interval_s"]));
     REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
     // A REPL line that changes the setting closes the session: states then holds none, and the next run follows it.
-    Replies changed(cli({"repl"}, "open " + shell_quote(a) + " --level 1\nsim\nsettings savestates off\nstates\nsim\n"
-                                  "settings --unset savestates\nsim\n"));
-    REQUIRE(changed.run.out.size() == 8);
+    // One that changes an engine setting leaves the session alone and says when the change takes effect.
+    Replies changed(cli({"repl"}, "open " + shell_quote(a) + " --level 1\nsim\nsettings pool_size 2\nstates\n"
+                                  "settings savestates off\nstates\nsim\nsettings --unset savestates\nsim\n"));
+    REQUIRE(changed.run.out.size() == 10);
     CHECK(changed.at(2).str("/result/run_start/reason") == "first_run");
-    CHECK(changed.at(4).num("/result/states") == 0);
-    CHECK(changed.at(5)["/result/run_start"] == nullptr);
-    CHECK(yyjson_get_bool(changed.at(7)["/result/savestates/enabled"]));
+    CHECK(changed.at(3).str("/result/note").find("when the next session opens") != std::string::npos);
+    CHECK(changed.at(4).num("/result/states") == 1);
+    CHECK(changed.at(5)["/result/note"] == nullptr);
+    CHECK(changed.at(6).num("/result/states") == 0);
+    CHECK(changed.at(7)["/result/run_start"] == nullptr);
+    CHECK(yyjson_get_bool(changed.at(9)["/result/savestates/enabled"]));
+    CHECK(one({"settings", "--unset", "pool_size"}, 0)["/result/note"] == nullptr);  // one-shot: no session to keep
     REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
 
     Doc on = one({"sim", a, "--level", "1", "--savestates", "on"}, 0);

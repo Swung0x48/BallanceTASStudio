@@ -730,6 +730,7 @@ void App::close_session() {
     drop_comparisons(true);
     if (session) bts_session_close(session);
     session = nullptr;
+    engine_settings_wait_ = false;
     run_start_.clear();
     ss_.clear();
     ss_on_ = false;
@@ -772,6 +773,20 @@ void App::restart_session() {
     refresh_setup();
     session_error.clear();
     for (bts_record_id id : again) simulate(id);
+}
+
+void App::engine_setting_changed(const std::string& key) {
+    if (!session) return restart_session();
+    // engine.<backend> and game_root.<backend>: the running session read only its own backend's.
+    const size_t dot = key.find('.');
+    if (dot != std::string::npos && key.substr(dot + 1) != session_backend_) return refresh_setup();
+    if (!engine_settings_wait_)
+        log_line(1, tr("settings saved: a changed engine, game folder, process count or scratch folder takes effect "
+                       "the next time the engines start (Simulate > Restart engines, or the next start of the "
+                       "program)",
+                       "设置已保存：引擎、游戏目录、进程数或临时目录的修改在下次启动引擎时生效（“模拟”菜单的“重启引擎”，"
+                       "或下次启动程序）"));
+    engine_settings_wait_ = true;
 }
 
 bool App::blocked(bts_record_id id) const { return !run_setup_.ready && followed_.count(id); }
@@ -890,9 +905,9 @@ std::string App::status_tip() {
         const std::string who = name(record);
         if (it->second.fault)
             out += who + tr(": savestates are off for this record until the engines restart (Restart engines, a change "
-                            "of the engine settings, the savestate settings or the backend, opening a project, or the "
-                            "next start of the program).",
-                            "：在引擎重启之前（重启引擎、更改引擎设置、即时存档设置或后端、打开工程，或下次启动程序），"
+                            "of the savestate settings or the backend, opening a project, or the next start of the "
+                            "program).",
+                            "：在引擎重启之前（重启引擎、更改即时存档设置或后端、打开工程，或下次启动程序），"
                             "这个记录不再使用即时存档。");
         else if (!h.enabled)
             out += who + tr(": this engine keeps no savestates.", "：这个引擎不保存即时存档。");

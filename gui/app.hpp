@@ -158,8 +158,15 @@ struct App {
     void simulate_all();
     void cancel(bts_record_id id);
     // Closes the session (its traces and levels go with it) and opens a new one with the current settings, then
-    // simulates the followed records again. Call it after changing the backend, an engine, a game root or the pool.
+    // simulates the followed records again. Call it after changing the backend or a savestate setting.
     void restart_session();
+    // A user setting the session reads only when it opens was changed: an engine, a game folder, the processes or
+    // the scratch folder (`key`). Running engines are left alone: the change waits for the next engine start
+    // (Restart engines, another backend, a savestate setting, a project, the next launch), and
+    // engine_settings_wait() says so until then. With no session nothing would be disturbed: the setup is checked
+    // again and the records that waited for it are simulated.
+    void engine_setting_changed(const std::string& key);
+    bool engine_settings_wait() const { return engine_settings_wait_; }
     // The record is followed but not simulated because the project's backend is not set up (Records: "failed").
     bool blocked(bts_record_id id) const;
     bool busy();                     // a run is running or due
@@ -366,6 +373,7 @@ private:
     std::string setup_backend_;      // the backend run_setup_ is for
     std::string override_backend_;   // the backend --engine / --game-root belong to ("" = not bound yet)
     std::string session_backend_;
+    bool engine_settings_wait_ = false;  // a setting changed that the running session did not read
     std::set<bts_record_id> followed_;
     std::map<bts_record_id, double> run_start_;
     // Savestates per record: what the session held at the last poll, and what happened since the last edit, so the

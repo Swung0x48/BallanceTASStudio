@@ -112,8 +112,10 @@ void path_status(App& app, const std::string& id, Path what, int kind, const std
 }
 
 // A path setting: the value in use when a command-line option overrides it (greyed, marked), the field with a Browse
-// button, and below it what the path is (bundled engine, found, a game folder that passes the check, ...).
-bool path_setting(App& app, const std::string& key, Path what, int kind = 0) {
+// button, and below it what the path is (bundled engine, found, a game folder that passes the check, ...). A changed
+// path is saved; the session's (every one but the render engine, whose Game View reopens by itself) waits for the
+// next engine start.
+void path_setting(App& app, const std::string& key, Path what, int kind = 0) {
     const ImGuiStyle& st = ImGui::GetStyle();
     // Opened on this row (the shell's open_settings): scroll to it once and light it for two seconds.
     if (app.settings_row == key) {
@@ -140,19 +142,17 @@ bool path_setting(App& app, const std::string& key, Path what, int kind = 0) {
         if (e.source == BTS_ENGINE_SOURCE_BUNDLED) hint = e.path;
     }
     float browse = ImGui::CalcTextSize(tr("Browse…", "浏览…")).x + st.FramePadding.x * 2;
+    auto apply = [&app, key](const std::string& p) {
+        if (set_user_setting(app, key, p) && key != "engine.render") app.engine_setting_changed(key);
+    };
     std::string text;
-    bool changed = text_field(key, value, ImGui::GetContentRegionAvail().x - browse - st.ItemSpacing.x, &text, hint.c_str()) &&
-                   set_user_setting(app, key, text);
+    if (text_field(key, value, ImGui::GetContentRegionAvail().x - browse - st.ItemSpacing.x, &text, hint.c_str())) apply(text);
     ImGui::SameLine();
     if (ImGui::Button((std::string(tr("Browse…", "浏览…")) + "##" + key).c_str())) {
-        auto apply = [&app, key](const std::string& p) {
-            if (set_user_setting(app, key, p) && key != "engine.render") app.restart_session();
-        };
         if (what != Path::engine) app.dialog_folder(apply);
         else app.dialog_open(App::Files::any, apply);
     }
     path_status(app, key, what, kind, value, !given.empty());  // an empty engine setting: the bundled engine instead
-    return changed;
 }
 
 void row_label(const char* text) {
@@ -428,41 +428,49 @@ void user_tab(App& app) {
     }
     ImGui::Spacing();
 
-    bool restart = false;
+    bool savestates_changed = false;
     if (ImGui::BeginTable("user", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
         ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         row_label(tr("Ballance game folder (x87-soft)", "Ballance 游戏目录（x87-soft）"));
-        restart |= path_setting(app, "game_root.x87soft", Path::game_folder, BTS_ENGINE_KIND_X87SOFT);
+        path_setting(app, "game_root.x87soft", Path::game_folder, BTS_ENGINE_KIND_X87SOFT);
         row_label(tr("Engine (x87-soft)", "引擎（x87-soft）"));
-        restart |= path_setting(app, "engine.x87soft", Path::engine, BTS_ENGINE_KIND_X87SOFT);
+        path_setting(app, "engine.x87soft", Path::engine, BTS_ENGINE_KIND_X87SOFT);
         row_label(tr("Render engine (Game View)", "渲染引擎（游戏画面）"));
-        path_setting(app, "engine.render", Path::engine, BTS_ENGINE_KIND_RENDER);  // the Game View reopens by itself
+        path_setting(app, "engine.render", Path::engine, BTS_ENGINE_KIND_RENDER);
 #if defined(_WIN32)
         row_label(tr("Ballance game folder (2002)", "Ballance 游戏目录（2002）"));
-        restart |= path_setting(app, "game_root.phys2002", Path::game_folder, BTS_ENGINE_KIND_PHYS2002);
+        path_setting(app, "game_root.phys2002", Path::game_folder, BTS_ENGINE_KIND_PHYS2002);
         row_label(tr("Engine (2002, x86)", "引擎（2002，x86）"));
-        restart |= path_setting(app, "engine.phys2002", Path::engine, BTS_ENGINE_KIND_PHYS2002);
+        path_setting(app, "engine.phys2002", Path::engine, BTS_ENGINE_KIND_PHYS2002);
 #endif
         row_label(tr("Engine processes", "引擎进程数"));
         int pool = std::atoi(user_setting("pool_size").c_str());
         ImGui::SetNextItemWidth(-1);
         if (ImGui::SliderInt("##pool", &pool, 0, 16, pool ? "%d" : tr("auto (cores - 2, at most 8)", "自动（核心数 - 2，最多 8）")))
             set_user_setting(app, "pool_size", pool ? std::to_string(pool) : "");
-        if (ImGui::IsItemDeactivatedAfterEdit()) restart = true;
-        restart |= savestate_rows(app);
+        if (ImGui::IsItemDeactivatedAfterEdit()) app.engine_setting_changed("pool_size");
+        savestates_changed = savestate_rows(app);
         row_label(tr("Scratch folder", "临时目录"));
-        restart |= path_setting(app, "scratch_dir", Path::folder);
+        path_setting(app, "scratch_dir", Path::folder);
         row_label(tr("Language", "语言"));
         if (ImGui::RadioButton("English", !app.chinese)) app.chinese = false, set_user_setting(app, "language", "en");
         ImGui::SameLine();
         if (ImGui::RadioButton(ui::cjk() ? "中文" : "Chinese", app.chinese)) app.chinese = true, set_user_setting(app, "language", "zh");
         ImGui::EndTable();
     }
-    if (restart) app.restart_session();
-    ui::note(tr("A change of an engine, a game folder, the processes, the savestates or the scratch folder restarts the "
-                "engines.",
-                "修改引擎、游戏目录、进程数、即时存档或临时目录会重启引擎。"));
+    if (savestates_changed) app.restart_session();
+    ui::note(tr("A change of an engine, a game folder, the processes or the scratch folder takes effect the next time the "
+                "engines start: Simulate > Restart engines, or the next start of the program. A change of the "
+                "savestates restarts the engines at once.",
+                "修改引擎、游戏目录、进程数或临时目录后，下次启动引擎时生效：“模拟”菜单的“重启引擎”，或下次启动程序。"
+                "修改即时存档会立刻重启引擎。"));
+    if (app.engine_settings_wait()) {
+        ImGui::TextColored(ui::col::vec(ui::col::warn), "%s",
+                           tr("Changed settings are waiting for the next engine start.", "有修改过的设置在等待下次启动引擎。"));
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Restart engines", "重启引擎"))) app.restart_session();
+    }
 
     heading(tr("Key bindings", "快捷键"));
     if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
