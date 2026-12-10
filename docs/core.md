@@ -36,7 +36,8 @@ threading and ownership rules, the scheduler's behaviour and the file formats. T
   so an older, shorter struct still works and zero always means "the default".
 - **Version**: `BTS_API_VERSION` is 2. Release 1.0 had 1; 2 renamed every `savestate` name of the API to `snapshot`
   (`bts_snapshot_info`, `bts_session_snapshots`, `bts_session_snapshot_frames`, `BTS_SNAPSHOT_CHECK_*`, the options'
-  `snapshot_*` fields) with no change of layout or behaviour. A change that breaks a caller raises the number; a
+  `snapshot_*` fields) with no change of layout or behaviour, and the old names are gone, in the API, the CLI's
+  options and the setting names alike. A change that breaks a caller raises the number; a
   struct that grows keeps working through `struct_size`. The protocol with the engines (`proto/`) keeps its names.
 - **Handles**: `bts_project`, `bts_session`, `bts_trace`, `bts_level`, `bts_comparison`, `bts_view`. Projects, sessions, standalone
   traces (`bts_trace_create`, `bts_trace_copy`), parsed levels (`bts_level_parse`) and comparisons are freed by their `_close` / `_free`

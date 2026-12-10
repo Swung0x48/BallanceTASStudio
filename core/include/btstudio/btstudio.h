@@ -98,9 +98,7 @@ BTS_API const char* bts_settings_path(void);
 BTS_API const char* bts_config_dir(void);
 /* *value is NULL when the key is unset. */
 BTS_API bts_status bts_settings_get(const char* key, const char** value);
-/* value NULL removes the key. Unknown keys are refused (except key.*). Saved only by bts_settings_save. A key that
- * release 1.0 spelled differently (savestates, savestate_budget_mb, savestate_homes) is taken, here and in get, as
- * its name now (snapshots, snapshot_budget_mb, snapshot_homes), and a settings file that holds one is read so. */
+/* value NULL removes the key. Unknown keys are refused (except key.*). Saved only by bts_settings_save. */
 BTS_API bts_status bts_settings_set(const char* key, const char* value);
 BTS_API bts_status bts_settings_save(void);
 /* Enumerate set keys: index 0.. until BTS_E_NOT_FOUND. */

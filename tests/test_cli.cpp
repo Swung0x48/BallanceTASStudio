@@ -129,16 +129,6 @@ std::string hash_in_process(const std::string& tas) {
     return buf;
 }
 
-void touch(const fs::path& p, const std::string& content = "x") {
-    fs::create_directories(p.parent_path());
-    std::ofstream(p, std::ios::binary) << content;
-}
-std::string slurp(const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
 }  // namespace
 
 TEST_SUITE("cli") {
@@ -549,21 +539,9 @@ TEST_CASE("snapshots: on by default in the REPL, states and verify; another one-
     CHECK(yyjson_is_null(one({"states", a, "--level", "1", "--snapshots", "off"}, 0)["/result/interval_s"]));
     REQUIRE(cli({"settings", "--unset", "snapshots"}).exit == 0);
 
-    // Release 1.0's spellings still work: the option, the setting by name, and a settings file that holds the old key
-    // (the key's name now wins where the file holds both).
-    CHECK(one({"states", a, "--level", "1", "--savestates", "0.1", "--savestate-budget", "1"}, 0).num("/result/states") ==
-          few.num("/result/states"));
-    REQUIRE(cli({"settings", "savestates", "0.5"}).exit == 0);
-    CHECK(one({"settings", "snapshots"}, 0).str("/result/values/snapshots") == "0.5");
-    const fs::path file = test_dir() / "cli-config" / "settings.json";
-    const std::string before = slurp(file);
-    touch(file, "{\"savestates\": \"0.25\", \"savestate_budget_mb\": \"7\"}\n");
-    CHECK(one({"states", a, "--level", "1"}, 0).num("/result/interval_s") == doctest::Approx(0.25));
-    CHECK(one({"settings", "snapshot_budget_mb"}, 0).str("/result/values/snapshot_budget_mb") == "7");
-    touch(file, "{\"savestates\": \"0.25\", \"snapshots\": \"off\"}\n");
-    CHECK(yyjson_is_null(one({"states", a, "--level", "1"}, 0)["/result/interval_s"]));
-    touch(file, before);
-    REQUIRE(cli({"settings", "--unset", "snapshots"}).exit == 0);
+    // Release 1.0's spellings are gone: an unknown option, an unknown setting.
+    CHECK(one({"states", a, "--level", "1", "--savestates", "0.1"}, 2).str("/error/code") == "usage");
+    CHECK(cli({"settings", "savestates", "0.5"}).exit != 0);
 
     for (auto bad : std::vector<std::vector<std::string>>{{"--snapshots", "0"}, {"--snapshots", "maybe"},
                                                           {"--snapshots", "-2"}, {"--snapshot-budget", "0"},
@@ -681,6 +659,17 @@ TEST_CASE("snapshots: verify finds an engine that is wrong after a restore, and 
 // ---- retail, against the fake player ----------------------------------------------------------------------------
 
 namespace {
+
+void touch(const fs::path& p, const std::string& content = "x") {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << content;
+}
+std::string slurp(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
 
 // A game copy as test_retail.cpp makes one: the fake player as Bin/Player.exe (and as BMLPlus.dll, for its version),
 // Player.ini, BML.cfg, made-up 2002 DLLs (a wrong hash: a warning for play) and the game files; no mod.

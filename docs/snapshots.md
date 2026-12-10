@@ -1,8 +1,9 @@
 # Snapshots for the x87-soft TAS engine — design
 
-Name: a snapshot was called a savestate until release 1.0. The Studio's API, CLI, GUI and settings say snapshot
-(the CLI and the settings still take 1.0's spellings `--savestates`, `--savestate-budget`, `savestates`,
-`savestate_budget_mb`, `savestate_homes`). The protocol (`proto/bts_savestate.h`), the engine host's files, its
+Name: a snapshot was called a savestate until release 1.0. The Studio's API, CLI, GUI and settings say snapshot,
+and 1.0's spellings (`--savestates`, `--savestate-budget`, the settings `savestates`, `savestate_budget_mb`,
+`savestate_homes`) are not taken: an old option is an unknown option, and an old key in a settings file is kept
+there and never read. The protocol (`proto/bts_savestate.h`), the engine host's files, its
 batch options and its log and refusal texts keep the old word until the engines are next rebuilt, since any change
 there changes the engines' build ids; the pinned BallanceMMO tree keeps its own names.
 

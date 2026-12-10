@@ -169,16 +169,6 @@ bool contains(const std::vector<std::string>& v, const std::string& s) {
     return std::find(v.begin(), v.end(), s) != v.end();
 }
 
-// Options release 1.0 spelled differently, still taken: {the old spelling, the option}.
-const std::map<std::string, std::string> kOldOptions = {{"--savestates", "--snapshots"},
-                                                        {"--savestate-budget", "--snapshot-budget"}};
-
-// The option a word of the command line names.
-std::string option_name(const std::string& word) {
-    auto it = kOldOptions.find(word);
-    return it == kOldOptions.end() ? word : it->second;
-}
-
 }  // namespace
 
 // The settable quirk an option names (--extra-x87 is extra_x87), or false.
@@ -239,7 +229,7 @@ double parse_double(const std::string& text, const char* what) {
 Args parse_args(const std::vector<std::string>& argv, const std::vector<std::string>& allowed) {
     Args a;
     for (size_t i = 0; i < argv.size(); ++i) {
-        const std::string w = option_name(argv[i]);
+        const std::string& w = argv[i];
         bool option = w.size() > 1 && w[0] == '-' && !std::isdigit(static_cast<unsigned char>(w[1]));
         if (!option) {
             a.pos.push_back(w);

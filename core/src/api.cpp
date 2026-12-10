@@ -158,7 +158,7 @@ BTS_API bts_status bts_settings_get(const char* key, const char** value) {
         need(key, "key"), need(value, "value");
         std::lock_guard lock(settings_mutex());
         auto& v = user_settings().values;
-        auto it = v.find(UserSettings::current(key));
+        auto it = v.find(key);
         *value = it == v.end() ? nullptr : it->second.c_str();
     });
 }
@@ -166,13 +166,12 @@ BTS_API bts_status bts_settings_get(const char* key, const char** value) {
 BTS_API bts_status bts_settings_set(const char* key, const char* value) {
     return guard([&] {
         need(key, "key");
-        const std::string name = UserSettings::current(key);
-        if (!UserSettings::known(name)) fail(BTS_E_ARG, std::string("unknown setting ") + key);
+        if (!UserSettings::known(key)) fail(BTS_E_ARG, std::string("unknown setting ") + key);
         std::lock_guard lock(settings_mutex());
         if (value)
-            user_settings().values[name] = value;
+            user_settings().values[key] = value;
         else
-            user_settings().values.erase(name);
+            user_settings().values.erase(key);
     });
 }
 

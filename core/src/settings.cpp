@@ -18,11 +18,6 @@ const char* const kKeys[] = {"game_root.x87soft", "game_root.phys2002", "engine.
                              // session's engines together in MB (default 1024); idle home engines kept (default 2).
                              "snapshots",        "snapshot_budget_mb", "snapshot_homes"};
 
-// Keys release 1.0 spelled differently: {the old name, its name now}.
-const char* const kRenamed[][2] = {{"savestates", "snapshots"},
-                                   {"savestate_budget_mb", "snapshot_budget_mb"},
-                                   {"savestate_homes", "snapshot_homes"}};
-
 [[maybe_unused]] fs::path env_path(const char* name) {
     const char* v = std::getenv(name);
     return v && *v ? path_from_utf8(v) : fs::path();
@@ -41,12 +36,6 @@ fs::path platform_config_dir() {
     if (base.empty()) base = env_path("HOME") / ".config";
 #endif
     return base / "BallanceTASStudio";
-}
-
-std::string UserSettings::current(const std::string& key) {
-    for (const auto& r : kRenamed)
-        if (key == r[0]) return r[1];
-    return key;
 }
 
 bool UserSettings::known(const std::string& key) {
@@ -73,13 +62,6 @@ void UserSettings::load(const fs::path& config_dir) {
             if (yyjson_is_str(v)) read[yyjson_get_str(k)] = yyjson_get_str(v);
         }
         yyjson_doc_free(doc);
-    }
-    // A value under a key's old name moves to its name now, where that holds none; the next save writes it so.
-    for (const auto& r : kRenamed) {
-        if (auto old = read.find(r[0]); old != read.end()) {
-            read.emplace(r[1], old->second);
-            read.erase(old);
-        }
     }
     values = std::move(read);
     loaded = true;

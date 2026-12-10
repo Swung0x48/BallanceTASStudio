@@ -45,8 +45,7 @@ btstudio help
     and `verify`: the user setting `snapshots`, else on (2 s). Every other one-shot command keeps no snapshots
     unless the option is given, whatever the setting: it plays each record once and exits, so the states would cost
     their capture time and memory for no later edit. Only the x87soft backend keeps snapshots; `phys2002` always
-    plays from frame 0. Release 1.0's spellings `--savestates` and `--savestate-budget`, and its setting names
-    `savestates`, `savestate_budget_mb` and `savestate_homes`, are still taken and mean the same;
+    plays from frame 0;
   - `--snapshot-budget MB` bounds the snapshots of the session's engines together (1 to 1048576; default: the
     setting `snapshot_budget_mb`, else 1024).
 - **Engine and game root**: `--engine` / `--game-root`, else the environment variables `BTS_ENGINE` /
