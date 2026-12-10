@@ -19,6 +19,11 @@ namespace setup {
 
 // A path made absolute against the working directory, '/' separators, no trailing '/' ("" stays "").
 std::string absolute(const std::string& path);
+// The interface scale's slider, 75 % to 200 % in steps of 5 (Settings and the wizard's first page). The scale is
+// applied (App::ui_scale) when the slider is let go; true in that frame. The slider is the last item afterwards.
+bool scale_slider(App& app, float width);
+// A scale as the user setting "ui.scale" holds it: "" for 100 %, else the factor ("1.25").
+std::string scale_setting(float scale);
 
 // One engine as the core resolves it (bts_engine_resolve), with its strings copied.
 struct Engine {
@@ -187,6 +192,7 @@ private:
     size_t page_ = 0;
     bool open_ = false, entered_ = false;  // entered_: the page is drawn for the first time (focus its field)
     bool go_when_checked_ = false;         // Enter in a field: Next as soon as the folder's check has passed
+    bool scale_changed_ = false;           // the first page's slider moved the interface scale: Finish keeps it
     void enter_pressed(App& app);
     std::function<void()> then_;
     std::string root_, root2002_;             // as typed

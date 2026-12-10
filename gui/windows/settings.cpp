@@ -478,20 +478,9 @@ void user_tab(App& app) {
                                    "the slider is let go. Default 100%.",
                                    "文字和控件的大小，在显示器自身缩放的基础上再调整。松开滑块后生效。默认 100%。");
         long_tip(scale_tip);
-        static int scale_held = -1;  // the slider's value while it is held: the layout must not move under the mouse
-        int percent = scale_held >= 0 ? scale_held : int(app.ui_scale * 100 + 0.5f);
-        ImGui::SetNextItemWidth(-1);
-        const int lowest = int(App::kMinScale * 100), highest = int(App::kMaxScale * 100);
-        if (ImGui::SliderInt("##ui_scale", &percent, lowest, highest, "%d%%", ImGuiSliderFlags_AlwaysClamp))
-            scale_held = std::clamp((percent + 2) / 5 * 5, lowest, highest);  // steps of 5 %, a typed value too
+        const bool scaled = setup::scale_slider(app, -1);
         long_tip(scale_tip);
-        if (scale_held >= 0 && !ImGui::IsItemActive()) {
-            app.ui_scale = std::clamp(float(scale_held) / 100, App::kMinScale, App::kMaxScale);
-            char text[16];
-            std::snprintf(text, sizeof text, "%g", double(scale_held) / 100);
-            set_user_setting(app, "ui.scale", scale_held == 100 ? "" : text);
-            scale_held = -1;
-        }
+        if (scaled) set_user_setting(app, "ui.scale", setup::scale_setting(app.ui_scale));
         ImGui::EndTable();
     }
     ui::note(tr("A change of an engine, a game folder, the processes, the snapshots or the scratch folder takes effect "

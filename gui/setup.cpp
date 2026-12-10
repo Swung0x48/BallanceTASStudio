@@ -158,6 +158,27 @@ FolderCheck::Result run_check(std::string root, int kind) {
 
 // ---------------------------------------------------------------------------------------------------------------------
 
+bool scale_slider(App& app, float width) {
+    static int held = -1;  // the slider's value while it is held: the layout must not move under the mouse
+    int percent = held >= 0 ? held : int(app.ui_scale * 100 + 0.5f);
+    ImGui::SetNextItemWidth(width);
+    const int lowest = int(App::kMinScale * 100), highest = int(App::kMaxScale * 100);
+    if (ImGui::SliderInt("##ui_scale", &percent, lowest, highest, "%d%%", ImGuiSliderFlags_AlwaysClamp))
+        held = std::clamp((percent + 2) / 5 * 5, lowest, highest);  // steps of 5 %, a typed value too
+    if (held < 0 || ImGui::IsItemActive()) return false;
+    app.ui_scale = std::clamp(float(held) / 100, App::kMinScale, App::kMaxScale);
+    held = -1;
+    return true;
+}
+
+std::string scale_setting(float scale) {
+    const int percent = int(scale * 100 + 0.5f);
+    if (percent == 100) return "";
+    char text[16];
+    std::snprintf(text, sizeof text, "%g", double(percent) / 100);
+    return text;
+}
+
 std::string absolute(const std::string& path) {
     if (path.empty()) return path;
     namespace fs = std::filesystem;
@@ -499,6 +520,7 @@ void Wizard::finish(App& app) {
         if (user_setting(key) != value) app.check(bts_settings_set(key, value.c_str()), key);
     };
     set("language", app.chinese ? "zh" : "en");
+    if (scale_changed_) set("ui.scale", scale_setting(app.ui_scale));
     set("game_root.x87soft", absolute(root_));
     // The 2002 folder only when its probe passed: a folder that failed would make every 2002 run fail.
     if (probed_[BTS_ENGINE_KIND_PHYS2002] && probes_[BTS_ENGINE_KIND_PHYS2002].result().state == BTS_PROBE_OK)
@@ -542,8 +564,8 @@ void Wizard::finish(App& app) {
 namespace {
 
 const char* page_name(int page) {
-    static const char* const en[] = {"Language", "Ballance game folder", "Engines", "2002 physics", "Mod installation", "Check"};
-    static const char* const zh[] = {"语言", "Ballance 游戏目录", "引擎", "2002 物理", "模组安装", "检查"};
+    static const char* const en[] = {"Welcome", "Ballance game folder", "Engines", "2002 physics", "Mod installation", "Check"};
+    static const char* const zh[] = {"欢迎", "Ballance 游戏目录", "引擎", "2002 物理", "模组安装", "检查"};
     return tr(en[page], zh[page]);
 }
 
@@ -574,8 +596,13 @@ void Wizard::page_language(App& app) {
     ImGui::SameLine();
     // "中文" needs the CJK font, which loads only once Chinese is chosen (between frames).
     if (ui::toggle_button(ui::cjk() ? "中文" : "Chinese", app.chinese)) app.chinese = true;
-    ui::note(tr("The language can be changed later in View → Language and in Settings.",
-                "以后可以在 视图 → 语言 或设置中更改语言。"));
+    heading(tr("Interface scale", "界面缩放"));
+    // Applied when the slider is let go, kept with the rest at Finish.
+    if (scale_slider(app, ImGui::GetFontSize() * 22)) scale_changed_ = true;
+    ImGui::Spacing();
+    ui::note(tr("The size of the text and the controls; it changes when the slider is let go. Both can be changed "
+                "later in Settings.",
+                "文字和控件的大小，松开滑块后生效。语言和缩放以后都可以在“设置”里更改。"));
 }
 
 void Wizard::page_game(App& app) {

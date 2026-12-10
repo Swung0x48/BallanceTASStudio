@@ -733,10 +733,12 @@ passed (the engine exits) shows "failed" with the core's error too, also before 
 **Pages** (the step list at the top names the pages of this opening; Back, Next, and Set up later or Cancel at
 the bottom; Enter is Next when Next is enabled):
 
-1. Language: English or Chinese, applied at once. When the settings have no `language` and no `--lang` is given, the
-   default follows the system's UI language: Chinese when the first entry of `SDL_GetPreferredLocales` is `zh`
-   (Windows: `GetUserPreferredUILanguages`; elsewhere `LANG`, then `LANGUAGE`). Only an opening of the wizard at start
-   applies this default, so every other run keeps English unless set.
+1. Welcome (called "Language" until 2026-12-10): the language, English or Chinese, applied at once, and the
+   interface scale, the slider Settings has (75 % to 200 % in steps of 5, `setup::scale_slider`): the scale is applied
+   when the slider is let go and Finish writes `ui.scale` when the slider moved it. When the settings have no
+   `language` and no `--lang` is given, the default follows the system's UI language: Chinese when the first entry of
+   `SDL_GetPreferredLocales` is `zh` (Windows: `GetUserPreferredUILanguages`; elsewhere `LANG`, then `LANGUAGE`). Only
+   an opening of the wizard at start applies this default, so every other run keeps English unless set.
 2. Ballance game folder: a typed path field (focused, so a script types into it) and Browse… (the native folder
    dialog Settings uses). The text says the software needs the user's own copy, ships no game file, and reads the
    files without changing them (see the basis below). Under it the check runs on a worker thread
