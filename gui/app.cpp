@@ -86,73 +86,73 @@ Why restore_why(int32_t code, const std::string& text) {
     auto has = [&](const char* s) { return text.find(s) != std::string::npos; };
     auto why = [](const char* be, const char* bz, const char* se, const char* sz) { return Why{tr(be, bz), tr(se, sz)}; };
     if (code == BTS_RESTORE_FAILURE_LOST)
-        return why("the savestate could not be put back", "即时存档无法恢复",
-                   "The engine began to put the savestate back and could not finish it exactly; that engine was closed.",
-                   "引擎开始恢复即时存档，但没能完全准确地恢复；这个引擎已关闭。");
+        return why("the snapshot could not be put back", "快照无法恢复",
+                   "The engine began to put the snapshot back and could not finish it exactly; that engine was closed.",
+                   "引擎开始恢复快照，但没能完全准确地恢复；这个引擎已关闭。");
     if (code == BTS_RESTORE_FAILURE_NO_ANSWER)
         return why("the engine did not answer", "引擎没有回应",
-                   "The engine did not answer the request to go back to the savestate in time, or it ended.",
-                   "引擎没有及时回应回到即时存档的请求，或者已经退出。");
+                   "The engine did not answer the request to go back to the snapshot in time, or it ended.",
+                   "引擎没有及时回应回到快照的请求，或者已经退出。");
     if (has("keeps no savestates"))
-        return why("this engine keeps no savestates", "这个引擎不保存即时存档",
-                   "This engine keeps no savestates (the 2002 DLL backend never does).",
-                   "这个引擎不保存即时存档（2002 DLL 后端一律不保存）。");
+        return why("this engine keeps no snapshots", "这个引擎不保存快照",
+                   "This engine keeps no snapshots (the 2002 DLL backend never does).",
+                   "这个引擎不保存快照（2002 DLL 后端一律不保存）。");
     if (has("no state at or before"))
-        return why("no savestate before the edit", "修改处之前没有即时存档",
-                   "The engine held no savestate at or before the edited frame.", "引擎在修改的帧及之前没有即时存档。");
+        return why("no snapshot before the edit", "修改处之前没有快照",
+                   "The engine held no snapshot at or before the edited frame.", "引擎在修改的帧及之前没有快照。");
     if (has("an earlier restore failed"))
         return why("an earlier restore had failed", "之前的恢复失败过",
-                   "An earlier return to a savestate failed in this engine, so it could not be used again.",
-                   "这个引擎之前恢复即时存档失败过，因此不能再用。");
+                   "An earlier return to a snapshot failed in this engine, so it could not be used again.",
+                   "这个引擎之前恢复快照失败过，因此不能再用。");
     if (has("ended with an error"))
         return why("the engine's last run had failed", "引擎上一次模拟出错",
-                   "The engine's last run ended with an error, so its savestates could not be used.",
-                   "引擎上一次模拟以错误结束，所以它的即时存档不能使用。");
+                   "The engine's last run ended with an error, so its snapshots could not be used.",
+                   "引擎上一次模拟以错误结束，所以它的快照不能使用。");
     if (has("no level loaded"))
         return why("the engine had no level loaded", "引擎没有载入关卡",
-                   "The engine had no level loaded, so it held no savestate.", "引擎没有载入关卡，所以没有即时存档。");
+                   "The engine had no level loaded, so it held no snapshot.", "引擎没有载入关卡，所以没有快照。");
     if (has("not made yet in the current world"))
-        return why("an object of the savestate does not exist yet", "即时存档中的物体尚未出现",
-                   "The savestate holds an object the game has not made yet at this point, and the engine cannot make "
+        return why("an object of the snapshot does not exist yet", "快照中的物体尚未出现",
+                   "The snapshot holds an object the game has not made yet at this point, and the engine cannot make "
                    "it.",
-                   "即时存档中有一个游戏此时还没有创建的物体，引擎无法创建它。");
+                   "快照中有一个游戏此时还没有创建的物体，引擎无法创建它。");
     if (has("no savestate carries") || has("more than 256 nodes"))
         return why("part of the game cannot be stored", "游戏的一部分无法保存",
-                   "At the savestate a script held data of its own that a savestate cannot carry.",
-                   "即时存档时，某个脚本持有即时存档无法保存的数据。");
+                   "At the snapshot a script held data of its own that a snapshot cannot carry.",
+                   "快照时，某个脚本持有快照无法保存的数据。");
     if (has("made after the state") || has("made or dropped after the state") || has("destroyed after the state") ||
         has("has no known birth") ||
         has("has no entity") || has("objects of the scene") || has("holds no record of the"))
-        return why("an object was made or removed after the savestate", "即时存档之后有物体被创建或移除",
-                   "An object of the game was made or removed after the savestate in a way the engine cannot undo "
+        return why("an object was made or removed after the snapshot", "快照之后有物体被创建或移除",
+                   "An object of the game was made or removed after the snapshot in a way the engine cannot undo "
                    "exactly.",
-                   "即时存档之后，游戏中有物体被创建或移除，引擎无法准确撤销。");
+                   "快照之后，游戏中有物体被创建或移除，引擎无法准确撤销。");
     if (has("collision surface"))
-        return why("a collision shape changed after the savestate", "即时存档之后碰撞形状变了",
-                   "A collision shape of the level changed after the savestate in a way the engine cannot undo exactly.",
-                   "即时存档之后，关卡的碰撞形状发生了变化，引擎无法准确撤销。");
+        return why("a collision shape changed after the snapshot", "快照之后碰撞形状变了",
+                   "A collision shape of the level changed after the snapshot in a way the engine cannot undo exactly.",
+                   "快照之后，关卡的碰撞形状发生了变化，引擎无法准确撤销。");
     if (has("physics handle") || has("Set Physics Spring"))
         return why("a physics link could not be made again", "物理连接无法重建",
-                   "At the savestate a script held a physics link (a spring, joint or force) that the engine cannot "
+                   "At the snapshot a script held a physics link (a spring, joint or force) that the engine cannot "
                    "make again exactly.",
-                   "即时存档时，某个脚本持有的物理连接（弹簧、关节或力）无法被引擎准确重建。");
+                   "快照时，某个脚本持有的物理连接（弹簧、关节或力）无法被引擎准确重建。");
     if (has("changed after the state") || has("changed its columns"))
         return why("the game changed in a way a restore cannot undo", "游戏发生了恢复无法撤销的变化",
-                   "Part of the game changed after the savestate in a way the engine cannot undo exactly.",
-                   "即时存档之后，游戏的某部分发生了变化，引擎无法准确撤销。");
+                   "Part of the game changed after the snapshot in a way the engine cannot undo exactly.",
+                   "快照之后，游戏的某部分发生了变化，引擎无法准确撤销。");
     if (has("do not read back") || has("does not read back") || has("not a tree") || has("cannot be made"))
-        return why("the savestate could not be read", "即时存档无法读取",
-                   "The engine could not read its savestate back.", "引擎无法读回它的即时存档。");
+        return why("the snapshot could not be read", "快照无法读取",
+                   "The engine could not read its snapshot back.", "引擎无法读回它的快照。");
     if (has("short RESTORE") || has("unknown restore flags"))
         return why("the engine did not understand the request", "引擎无法理解请求",
-                   "The engine did not understand the request to go back to a savestate (another version of the "
+                   "The engine did not understand the request to go back to a snapshot (another version of the "
                    "engine?).",
-                   "引擎无法理解回到即时存档的请求（引擎版本不同？）。");
-    return why("the engine could not use its savestate", "引擎无法使用即时存档",
-               "The engine could not go back to its savestate.", "引擎无法回到它的即时存档。");
+                   "引擎无法理解回到快照的请求（引擎版本不同？）。");
+    return why("the engine could not use its snapshot", "引擎无法使用快照",
+               "The engine could not go back to its snapshot.", "引擎无法回到它的快照。");
 }
 
-// "42 MB", "0.4 MB", "1.2 GB": the size of the savestates held.
+// "42 MB", "0.4 MB", "1.2 GB": the size of the snapshots held.
 std::string state_size(uint64_t bytes) {
     char buf[32];
     double mb = double(bytes) / (1024.0 * 1024.0);
@@ -162,11 +162,11 @@ std::string state_size(uint64_t bytes) {
     return buf;
 }
 
-// The setting "savestates": seconds of game time, or "off" (the core's rule: a positive number is on; unset and
+// The setting "snapshots": seconds of game time, or "off" (the core's rule: a positive number is on; unset and
 // "on" are on).
-bool savestates_setting_on() {
+bool snapshots_setting_on() {
     const char* v = nullptr;
-    if (bts_settings_get("savestates", &v) != BTS_OK) return false;
+    if (bts_settings_get("snapshots", &v) != BTS_OK) return false;
     if (!v || !*v || !std::strcmp(v, "on")) return true;
     char* end = nullptr;
     double s = std::strtod(v, &end);
@@ -264,25 +264,25 @@ void App::poll() {
         for (int32_t i = 0; i < count; ++i) handle(notices[i]);
         if (count) ++changes;
     } while (count == 64);
-    update_savestates();
+    update_snapshots();
 }
 
-void App::update_savestates() {
+void App::update_snapshots() {
     if (!session || !ss_on_) return;
     for (bts_record_id id : followed_) {
-        bts_savestate_info i{};
+        bts_snapshot_info i{};
         i.struct_size = sizeof i;
-        if (bts_session_savestates(session, id, &i) != BTS_OK) continue;
-        SavestateHeld& h = ss_[id].held;
+        if (bts_session_snapshots(session, id, &i) != BTS_OK) continue;
+        SnapshotHeld& h = ss_[id].held;
         h.enabled = i.enabled != 0, h.states = i.states, h.restores = i.restores, h.refusals = i.refusals;
         h.check = i.check, h.bytes = i.bytes, h.oldest = i.oldest_frame, h.newest = i.newest_frame;
         if (h.states > 0) ss_[id].seen_oldest = h.oldest;
     }
 }
 
-const App::SavestateRun* App::savestate_run(bts_record_id id) const {
+const App::SnapshotRun* App::snapshot_run(bts_record_id id) const {
     auto it = ss_.find(id);
-    return it == ss_.end() || it->second.run.how == SavestateRun::How::none ? nullptr : &it->second.run;
+    return it == ss_.end() || it->second.run.how == SnapshotRun::How::none ? nullptr : &it->second.run;
 }
 
 void App::handle(const bts_notice& n) {
@@ -291,48 +291,48 @@ void App::handle(const bts_notice& n) {
         case BTS_NOTICE_RUN_STARTED: {
             run_start_[n.record] = now_s();
             log_line(0, who + tr("run started", "开始模拟"));
-            // After an edit: the run continued from a savestate (first = its frame) or replayed from frame 0. A first
-            // run, or any run of a session without savestates, says nothing.
+            // After an edit: the run continued from a snapshot (first = its frame) or replayed from frame 0. A first
+            // run, or any run of a session without snapshots, says nothing.
             auto it = ss_.find(n.record);
             if (!ss_on_ || it == ss_.end()) break;
-            SavestateTrack& t = it->second;
+            SnapshotTrack& t = it->second;
             const bool after_edit = t.edit_frame >= 0 || !t.why.empty() || t.restored >= 0;
             if (n.first > 0) {
-                t.run = {SavestateRun::How::continued, n.first, t.restore_ms, "", ""};
+                t.run = {SnapshotRun::How::continued, n.first, t.restore_ms, "", ""};
             } else if (!after_edit) {
                 t.run = {};  // a run from frame 0 with no edit behind it (Simulate again): nothing to say
             } else {
-                SavestateRun r;
-                r.how = SavestateRun::How::replayed;
+                SnapshotRun r;
+                r.how = SnapshotRun::How::replayed;
                 if (!t.why.empty()) {
                     r.why = t.why, r.why_long = t.why_long;
                 } else if (t.fault) {
-                    r.why = tr("savestates are off for this record", "这个记录的即时存档已关闭");
+                    r.why = tr("snapshots are off for this record", "这个记录的快照已关闭");
                     r.why_long = t.fault_lost
-                                     ? tr("Savestates are off for this record after a savestate could not be put back "
+                                     ? tr("Snapshots are off for this record after a snapshot could not be put back "
                                           "exactly.",
-                                          "这个记录的一个即时存档无法准确恢复，它的即时存档已关闭。")
-                                     : tr("Savestates are off for this record after a continued run differed from its "
+                                          "这个记录的一个快照无法准确恢复，它的快照已关闭。")
+                                     : tr("Snapshots are off for this record after a continued run differed from its "
                                           "replay.",
-                                          "这个记录的一次继续模拟与重放结果不一致，它的即时存档已关闭。");
+                                          "这个记录的一次继续模拟与重放结果不一致，它的快照已关闭。");
                 } else if (!t.at_edit.enabled) {
-                    r.why = tr("this engine keeps no savestates", "这个引擎不保存即时存档");
-                    r.why_long = tr("This engine keeps no savestates (the 2002 DLL backend never does).",
-                                    "这个引擎不保存即时存档（2002 DLL 后端一律不保存）。");
+                    r.why = tr("this engine keeps no snapshots", "这个引擎不保存快照");
+                    r.why_long = tr("This engine keeps no snapshots (the 2002 DLL backend never does).",
+                                    "这个引擎不保存快照（2002 DLL 后端一律不保存）。");
                 } else if (const int64_t first = t.at_edit.states ? t.at_edit.oldest : t.seen_at_edit;
                            first < 0 || (t.edit_frame >= 0 && first > t.edit_frame)) {
                     // No state yet in this run, or the edit is before the first one.
-                    r.why = tr("no savestate before the edit", "修改处之前没有即时存档");
-                    r.why_long = first < 0 ? tr("No savestate was held yet when the record was edited.",
-                                                "修改记录时还没有保存任何即时存档。")
-                                           : std::string(tr("The edit is before the first savestate, at frame ",
-                                                            "修改处在第一个即时存档（第 ")) +
+                    r.why = tr("no snapshot before the edit", "修改处之前没有快照");
+                    r.why_long = first < 0 ? tr("No snapshot was held yet when the record was edited.",
+                                                "修改记录时还没有保存任何快照。")
+                                           : std::string(tr("The edit is before the first snapshot, at frame ",
+                                                            "修改处在第一个快照（第 ")) +
                                                  ui::frames(first) + tr(".", " 帧）之前。");
                 } else {
-                    r.why = tr("its savestates were no longer held", "它的即时存档已不存在");
-                    r.why_long = tr("The engine that held this record's savestates had ended or was needed for another "
+                    r.why = tr("its snapshots were no longer held", "它的快照已不存在");
+                    r.why_long = tr("The engine that held this record's snapshots had ended or was needed for another "
                                     "record, or the record had grown past what that engine could take.",
-                                    "保存这个记录即时存档的引擎已经结束或被别的记录占用，或者记录变长，超出了该引擎的容量。");
+                                    "保存这个记录快照的引擎已经结束或被别的记录占用，或者记录变长，超出了该引擎的容量。");
                 }
                 t.run = r;
                 log_line(1, who + tr("replayed from frame 0: ", "从第 0 帧重放：") + r.why_long);
@@ -370,7 +370,7 @@ void App::handle(const bts_notice& n) {
                 text += buf;
             }
             if (n.text && *n.text) text += std::string(" · ") + n.text;
-            if (auto it = ss_.find(n.record); it != ss_.end() && it->second.run.how == SavestateRun::How::continued)
+            if (auto it = ss_.find(n.record); it != ss_.end() && it->second.run.how == SnapshotRun::How::continued)
                 text += tr(" · continued from frame ", " · 从第 ") + ui::frames(it->second.run.from) + tr("", " 帧继续");
             log_line(n.code == BTS_END_ERROR ? 3 : 1, text);
             break;
@@ -379,36 +379,36 @@ void App::handle(const bts_notice& n) {
         case BTS_NOTICE_INVALIDATED:
             log_line(0, who + tr("stale from frame ", "过期自帧 ") + ui::frames(n.first));
             if (ss_on_) {
-                SavestateTrack& t = ss_[n.record];
+                SnapshotTrack& t = ss_[n.record];
                 if (t.edit_frame < 0) t.at_edit = t.held, t.seen_at_edit = t.seen_oldest;  // the last poll's
                 t.edit_frame = t.edit_frame < 0 ? n.first : std::min(t.edit_frame, n.first);
             }
             break;
         case BTS_NOTICE_DETERMINISM:
             if (n.code == 1) {
-                // A savestate fault: the continued run (or the engine's check after its restore) differed; the core
-                // replays the record from frame 0 and keeps no more savestates for it in this session.
-                SavestateTrack& t = ss_[n.record];
+                // A snapshot fault: the continued run (or the engine's check after its restore) differed; the core
+                // replays the record from frame 0 and keeps no more snapshots for it in this session.
+                SnapshotTrack& t = ss_[n.record];
                 const bool lost = t.refusal == BTS_RESTORE_FAILURE_LOST;
                 t.fault = true;
                 t.fault_lost = lost;
                 if (t.why.empty()) {
                     t.why = tr("a continued run differed from its replay", "继续模拟与重放结果不一致");
-                    t.why_long = tr("A run that continued from a savestate did not equal its replay from frame 0.",
-                                    "从即时存档继续的模拟与从第 0 帧的重放结果不一致。");
+                    t.why_long = tr("A run that continued from a snapshot did not equal its replay from frame 0.",
+                                    "从快照继续的模拟与从第 0 帧的重放结果不一致。");
                 }
-                SavestateFault f;
+                SnapshotFault f;
                 f.record = n.record, f.name = name(n.record), f.frame = n.first, f.lost = lost, f.detail = n.text;
-                savestate_faults.push_back(f);
-                log_line(2, who + (lost ? tr("a savestate could not be put back exactly at frame ",
-                                             "即时存档无法准确恢复，帧 ")
-                                        : tr("a run that continued from a savestate did not equal its replay from frame 0, "
+                snapshot_faults.push_back(f);
+                log_line(2, who + (lost ? tr("a snapshot could not be put back exactly at frame ",
+                                             "快照无法准确恢复，帧 ")
+                                        : tr("a run that continued from a snapshot did not equal its replay from frame 0, "
                                              "first at frame ",
-                                             "从即时存档继续的模拟与从第 0 帧的重放结果不一致，首次不同在帧 ")) +
+                                             "从快照继续的模拟与从第 0 帧的重放结果不一致，首次不同在帧 ")) +
                                 ui::frames(n.first) +
-                                tr("; the replay's result is shown, and savestates are off for this record until the "
+                                tr("; the replay's result is shown, and snapshots are off for this record until the "
                                    "engines restart",
-                                   "；现在显示的是重放的结果，在引擎重启之前这个记录不再使用即时存档"));
+                                   "；现在显示的是重放的结果，在引擎重启之前这个记录不再使用快照"));
                 log_line(0, who + n.text);
                 break;
             }
@@ -416,18 +416,18 @@ void App::handle(const bts_notice& n) {
                             n.text);
             break;
         case BTS_NOTICE_RESTORED: {
-            SavestateTrack& t = ss_[n.record];
+            SnapshotTrack& t = ss_[n.record];
             t.restored = n.first;
             t.restore_ms = n.code / 1000.0;
             char buf[160];
-            std::snprintf(buf, sizeof buf, tr("continued from the savestate of frame %s (put back in %.1f ms)",
-                                              "从第 %s 帧的即时存档继续（恢复用时 %.1f 毫秒）"),
+            std::snprintf(buf, sizeof buf, tr("continued from the snapshot of frame %s (put back in %.1f ms)",
+                                              "从第 %s 帧的快照继续（恢复用时 %.1f 毫秒）"),
                           ui::frames(n.first).c_str(), n.code / 1000.0);
             log_line(1, who + buf);
             break;
         }
         case BTS_NOTICE_RESTORE_REFUSED: {
-            SavestateTrack& t = ss_[n.record];
+            SnapshotTrack& t = ss_[n.record];
             Why w = restore_why(n.code, n.text ? n.text : "");
             t.why = w.brief, t.why_long = w.sentence;
             t.refusal = n.code;
@@ -727,7 +727,7 @@ bool App::open_session() {
     session_backend_ = backend;
     session_settings_ = engine_settings(backend);
     session_error.clear();
-    ss_on_ = savestates_setting_on();  // the session reads the same setting (bts_session_options: 0 = the setting)
+    ss_on_ = snapshots_setting_on();  // the session reads the same setting (bts_session_options: 0 = the setting)
     ss_.clear();
     // The session starts its engines with the first run; whether they came up shows in the run's lines.
     log_line(1, tr("starting engines, backend ", "正在启动引擎，后端 ") + backend);
@@ -794,27 +794,27 @@ std::string setting_text(const std::string& key) {
     const char* v = nullptr;
     return bts_settings_get(key.c_str(), &v) == BTS_OK && v ? v : "";
 }
-// A setting's positive number as the core reads it (savestate_settings); false when it is none.
+// A setting's positive number as the core reads it (snapshot_settings); false when it is none.
 bool setting_number(const std::string& key, double* v) {
     const std::string text = setting_text(key);
     char* end = nullptr;
     *v = std::strtod(text.c_str(), &end);
     return !text.empty() && end && *end == 0 && *v > 0 && *v < 1e9;
 }
-// The process count and the savestate settings as the engines read them, so that two ways of writing one value
+// The process count and the snapshot settings as the engines read them, so that two ways of writing one value
 // (unset, "on" and "2"; "2.0"; a budget of 1024 and none) compare equal: the count or "auto", then "off" or the
 // seconds, the budget in MB and the idle homes.
 std::string pool_text() {
     const int pool = std::atoi(setting_text("pool_size").c_str());
     return pool > 0 ? std::to_string(pool) : "auto";
 }
-std::string savestates_text() {
-    const std::string every = setting_text("savestates");
+std::string snapshots_text() {
+    const std::string every = setting_text("snapshots");
     double seconds = 2, budget = 1024, homes = 2;
-    if (!every.empty() && every != "on" && !setting_number("savestates", &seconds)) return "off";
-    if (!setting_number("savestate_budget_mb", &budget)) budget = 1024;
-    if (setting_text("savestate_homes") == "0") homes = 0;
-    else if (!setting_number("savestate_homes", &homes)) homes = 2;
+    if (!every.empty() && every != "on" && !setting_number("snapshots", &seconds)) return "off";
+    if (!setting_number("snapshot_budget_mb", &budget)) budget = 1024;
+    if (setting_text("snapshot_homes") == "0") homes = 0;
+    else if (!setting_number("snapshot_homes", &homes)) homes = 2;
     // The interval in whole milliseconds, as the core takes it.
     char t[96];
     std::snprintf(t, sizeof t, "%.0f|%.0f|%.0f", std::floor(std::clamp(seconds * 1000 + 0.5, 1.0, 4294967295.0)),
@@ -828,12 +828,12 @@ std::string App::engine_settings(const std::string& backend) const {
     std::string s = (engine.empty() ? setting_text("engine." + backend) : engine) + "|" +
                     (root.empty() ? setting_text("game_root." + backend) : root) + "|" + pool_text() + "|" +
                     setting_text("scratch_dir");
-    return backend == "phys2002" ? s : s + "|" + savestates_text();  // the 2002 backend keeps no savestates
+    return backend == "phys2002" ? s : s + "|" + snapshots_text();  // the 2002 backend keeps no snapshots
 }
 
 std::string App::view_settings() const {
     return (opt_.game_root.empty() ? setting_text("game_root.x87soft") : opt_.game_root) + "|" + pool_text() + "|" +
-           savestates_text();
+           snapshots_text();
 }
 
 void App::engine_settings_changed() {
@@ -914,9 +914,9 @@ std::string App::status(bool* quiet) {
     if (!session) return session_error.empty() ? "" : tr("No engine (see Log)", "没有引擎（见日志）");
     // How a record's last run after an edit began: " · continued from frame 3 168", " · replayed from frame 0: why".
     auto after_edit = [&](bts_record_id id) -> std::string {
-        const SavestateRun* r = savestate_run(id);
+        const SnapshotRun* r = snapshot_run(id);
         if (!r) return "";
-        if (r->how == SavestateRun::How::continued)
+        if (r->how == SnapshotRun::How::continued)
             return tr(" · continued from frame ", " · 从第 ") + ui::frames(r->from) + tr("", " 帧继续");
         return tr(" · replayed from frame 0: ", " · 从第 0 帧重放：") + r->why;
     };
@@ -939,7 +939,7 @@ std::string App::status(bool* quiet) {
     }
     if (busy()) return tr("Starting engines…", "正在启动引擎…");
     if (!ss_on_) return "";
-    // Idle: the current record's last run after an edit, and the savestates the session holds.
+    // Idle: the current record's last run after an edit, and the snapshots the session holds.
     int32_t states = 0;
     uint64_t bytes = 0;
     bool any = false;
@@ -948,7 +948,7 @@ std::string App::status(bool* quiet) {
     std::string line = after_edit(record);
     if (any) {
         char buf[96];
-        std::snprintf(buf, sizeof buf, tr(" · states %d · %s", " · 即时存档 %d 个 · %s"), states, state_size(bytes).c_str());
+        std::snprintf(buf, sizeof buf, tr(" · states %d · %s", " · 快照 %d 个 · %s"), states, state_size(bytes).c_str());
         line += buf;
     }
     if (line.empty()) return "";
@@ -965,35 +965,35 @@ std::string App::status_tip() {
     char buf[400];
     auto it = ss_.find(record);
     if (record && it != ss_.end()) {
-        const SavestateHeld& h = it->second.held;
+        const SnapshotHeld& h = it->second.held;
         const std::string who = name(record);
         if (it->second.fault)
-            out += who + tr(": savestates are off for this record until the engines restart (Restart engines, a change "
+            out += who + tr(": snapshots are off for this record until the engines restart (Restart engines, a change "
                             "of the backend, opening a project, or the next start of the program).",
-                            "：在引擎重启之前（重启引擎、更改后端、打开工程，或下次启动程序），这个记录不再使用即时存档。");
+                            "：在引擎重启之前（重启引擎、更改后端、打开工程，或下次启动程序），这个记录不再使用快照。");
         else if (!h.enabled)
-            out += who + tr(": this engine keeps no savestates.", "：这个引擎不保存即时存档。");
+            out += who + tr(": this engine keeps no snapshots.", "：这个引擎不保存快照。");
         else if (h.states > 0) {
-            std::snprintf(buf, sizeof buf, tr("%s: %d savestates, %s, from frame %s to %s.", "%s：%d 个即时存档，%s，从第 %s 帧到第 %s 帧。"),
+            std::snprintf(buf, sizeof buf, tr("%s: %d snapshots, %s, from frame %s to %s.", "%s：%d 个快照，%s，从第 %s 帧到第 %s 帧。"),
                           who.c_str(), h.states, state_size(h.bytes).c_str(), ui::frames(h.oldest).c_str(),
                           ui::frames(h.newest).c_str());
             out += buf;
         } else {
-            out += who + tr(": no savestate held yet.", "：还没有即时存档。");
+            out += who + tr(": no snapshot held yet.", "：还没有快照。");
         }
         if (h.restores || h.refusals) {
-            std::snprintf(buf, sizeof buf, tr("\nRuns after an edit: %d continued from a savestate, %d replayed after a restore was not possible.",
-                                              "\n修改后的模拟：%d 次从即时存档继续，%d 次因无法恢复而重放。"),
+            std::snprintf(buf, sizeof buf, tr("\nRuns after an edit: %d continued from a snapshot, %d replayed after a restore was not possible.",
+                                              "\n修改后的模拟：%d 次从快照继续，%d 次因无法恢复而重放。"),
                           h.restores, h.refusals);
             out += buf;
         }
-        if (h.check == BTS_SAVESTATE_CHECK_PASSED)
+        if (h.check == BTS_SNAPSHOT_CHECK_PASSED)
             out += tr("\nA replay from frame 0 gave the same result as the continued run.", "\n从第 0 帧重放的结果与继续模拟的结果相同。");
-        else if (h.check == BTS_SAVESTATE_CHECK_PENDING)
+        else if (h.check == BTS_SNAPSHOT_CHECK_PENDING)
             out += tr("\nA replay from frame 0 checks the continued run when an engine is free.", "\n有空闲引擎时，会从第 0 帧重放来检查继续模拟的结果。");
-        if (const SavestateRun* r = savestate_run(record); r && r->how == SavestateRun::How::replayed)
+        if (const SnapshotRun* r = snapshot_run(record); r && r->how == SnapshotRun::How::replayed)
             out += tr("\nThe last run after an edit replayed from frame 0: ", "\n修改后的上一次模拟从第 0 帧重放：") + r->why_long;
-        else if (r && r->how == SavestateRun::How::continued && r->restore_ms >= 0) {
+        else if (r && r->how == SnapshotRun::How::continued && r->restore_ms >= 0) {
             std::snprintf(buf, sizeof buf, tr("\nThe last run after an edit continued from frame %s (put back in %.1f ms).",
                                               "\n修改后的上一次模拟从第 %s 帧继续（恢复用时 %.1f 毫秒）。"),
                           ui::frames(r->from).c_str(), r->restore_ms);

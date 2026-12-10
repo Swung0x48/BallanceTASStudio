@@ -1,8 +1,8 @@
 // The game view (design 10, docs/core.md "Game view"): pictures of one record drawn by the render engine. One engine
 // plays the record from its load and draws the frame the view asks for; an older engine that has gone past the target
-// turns into a poser that renders previews from trace records while the new one replays. With savestates on, a seek
+// turns into a poser that renders previews from trace records while the new one replays. With snapshots on, a seek
 // back (or far forward inside the frames already played) puts the same engine back to its newest state at or before
-// the target instead (docs/savestates.md 11); whatever goes wrong there ends in a replay from the load. Runs on the
+// the target instead (docs/snapshots.md 11); whatever goes wrong there ends in a replay from the load. Runs on the
 // API thread.
 #pragma once
 
@@ -27,8 +27,8 @@ struct ViewSpec {
     bool preview = true;  // posed previews while the exact picture is on its way
     int cache = 16;       // exact pictures kept by frame
     int hang_ms = 60000;  // the exact engine owes frames and has not moved for this long of polling: it failed
-    uint32_t savestate_interval_ms = 0;   // game time between the render engine's states; 0: savestates off
-    uint64_t savestate_budget_bytes = 0;  // the most bytes of states it keeps
+    uint32_t snapshot_interval_ms = 0;   // game time between the render engine's states; 0: snapshots off
+    uint64_t snapshot_budget_bytes = 0;  // the most bytes of states it keeps
 };
 
 // One render engine process and its view block (bts_proto.h).
@@ -50,7 +50,7 @@ struct ViewProc {
     bool unlinked = false;
     uint64_t seen = 0;  // pictures copied
     bool posing = false;
-    // A restore in progress (docs/savestates.md 11): the run is being cancelled, the RESTORE is to be sent, or its
+    // A restore in progress (docs/snapshots.md 11): the run is being cancelled, the RESTORE is to be sent, or its
     // answer is awaited. Records and pictures that come meanwhile are not taken.
     enum class Phase { run, cancel, ask, answer } phase = Phase::run;
     int64_t ask_max = -1;       // frame_max of the restore to send (ask) or sent (answer)
@@ -90,8 +90,8 @@ struct bts_view {
 
 private:
     std::unique_ptr<bts::ViewProc> launch();
-    bool savestates() const { return spec_.savestate_interval_ms > 0 && spec_.savestate_budget_bytes > 0; }
-    // Restores may serve the current record: savestates on, and no fault found for it (by the view or the session).
+    bool snapshots() const { return spec_.snapshot_interval_ms > 0 && spec_.snapshot_budget_bytes > 0; }
+    // Restores may serve the current record: snapshots on, and no fault found for it (by the view or the session).
     bool restores() const;
     // A restored render run differs from the session's trace: the record's restores end for the life of the view and
     // the target is replayed from the load.
@@ -161,5 +161,5 @@ private:
     uint64_t beat_ = 0;
     // Records (of a project) whose restored render run differed from the session's trace: never restored again.
     std::set<std::pair<const bts::Project*, int32_t>> faulted_;
-    bool session_faulted_ = false;  // the session turned the current record's savestates off (bts_session::savestates_faulted)
+    bool session_faulted_ = false;  // the session turned the current record's snapshots off (bts_session::snapshots_faulted)
 };

@@ -17,7 +17,7 @@ uint32_t bts_test_c_header(void) {
     bts_notice n;
     bts_retail_result r = {BTS_RETAIL_VERSION};
     bts_msg_savestate_config c = {BTS_SAVESTATE_VERSION};
-    bts_savestate_info si = {sizeof si};
+    bts_snapshot_info si = {sizeof si};
     (void)n;
     return o.struct_size + bts_api_version() + r.version - BTS_RETAIL_VERSION + c.version - BTS_SAVESTATE_VERSION +
            si.struct_size - (uint32_t)sizeof si;

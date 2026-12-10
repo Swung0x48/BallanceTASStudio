@@ -16,7 +16,7 @@ a GUI sit on the same C API.
   `physics_RT.dll` (Windows x86). The core talks to engines over a small wire format (`proto/bts_proto.h`): a control
   pipe and a shared memory block for inputs, trace records and events.
 - **Edits re-simulate.** Every edit is an undoable change; the scheduler re-runs the record from the newest
-  savestate at or before the edit (from frame 0 when there is none or savestates are off) and keeps edits ahead of
+  snapshot at or before the edit (from frame 0 when there is none or snapshots are off) and keeps edits ahead of
   the playhead live. TraceHash identifies a run's ball trajectory.
 - **Accuracy quirks.** The engine's accuracy fixes (display-mode count, score-ball arithmetic, the render manager's
   default material) are switches per record, so a record can be simulated as a given retail setup plays it.
@@ -42,9 +42,9 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
   playhead (source "Original game"); Settings and the set-up wizard check a game copy item by item and install
   the mod; a record played to the end in the game keeps the game's trace, and Records, Compare and the Timeline
   show whether it equals the headless one ([docs/gui.md](docs/gui.md)).
-- **Savestates** (on by default, a state every 2 s of game time; Settings or `--savestates`): after an edit the
+- **Snapshots** (on by default, a state every 2 s of game time; Settings or `--snapshots`): after an edit the
   simulation continues from a stored moment of the game near the edit instead of replaying the record from frame 0,
-  and the Game View seeks back the same way ([docs/savestates.md](docs/savestates.md)).
+  and the Game View seeks back the same way ([docs/snapshots.md](docs/snapshots.md)).
 - **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux.
   The render engine was tried on Linux only in WSL2 (WSLg, X11, a CPU renderer): the Game View picture works there.
   macOS is untested.

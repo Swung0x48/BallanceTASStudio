@@ -1,6 +1,6 @@
-// Savestates in the scheduler (docs/savestates.md 7, 10) against the fake engine's restore model: an edit behind the
+// Snapshots in the scheduler (docs/snapshots.md 7, 10) against the fake engine's restore model: an edit behind the
 // playhead continues from the newest state at or before it, every way a restore can fail ends in a replay from frame 0,
-// the four checks catch an engine that is wrong after a restore, and with savestates off nothing changes.
+// the four checks catch an engine that is wrong after a restore, and with snapshots off nothing changes.
 #include "common.hpp"
 
 #include <algorithm>
@@ -42,8 +42,8 @@ struct Harness {
         so.pool_size = 2;
         so.stall_timeout_ms = o.stall_ms;
         so.load_timeout_ms = 20000;
-        so.savestate_interval_ms = o.interval_ms;
-        so.savestate_budget_mb = o.budget_mb;
+        so.snapshot_interval_ms = o.interval_ms;
+        so.snapshot_budget_mb = o.budget_mb;
         REQUIRE_OK(bts_session_open(p, &so, &s));
     }
     ~Harness() {
@@ -120,9 +120,9 @@ struct Harness {
         REQUIRE_OK(bts_trace_info_get(trace(r), &i));
         return i;
     }
-    bts_savestate_info states(bts_record_id r) {
-        bts_savestate_info i{sizeof i};
-        REQUIRE_OK(bts_session_savestates(s, r, &i));
+    bts_snapshot_info states(bts_record_id r) {
+        bts_snapshot_info i{sizeof i};
+        REQUIRE_OK(bts_session_snapshots(s, r, &i));
         return i;
     }
     // The record's trace is complete and nothing runs for it.
@@ -162,7 +162,7 @@ TraceCopy copy_of(bts_trace* t) {
     return c;
 }
 
-// A fresh simulation of the record's current frames in a session of its own, without savestates.
+// A fresh simulation of the record's current frames in a session of its own, without snapshots.
 TraceCopy reference(bts_project* p, bts_record_id r, std::vector<std::string> args) {
     Harness::Options o;
     o.args = std::move(args);
@@ -204,19 +204,19 @@ std::vector<std::string> far_with(std::vector<std::string> more) {
 
 }  // namespace
 
-TEST_CASE("savestates: an edit behind the playhead continues from the newest state at or before it") {
+TEST_CASE("snapshots: an edit behind the playhead continues from the newest state at or before it") {
     Harness h({kFar});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
     h.settle(r);
     CHECK(h.count(BTS_NOTICE_RESTORED) == 0);
-    bts_savestate_info ss = h.states(r);
+    bts_snapshot_info ss = h.states(r);
     CHECK(ss.enabled == 1);
     CHECK(ss.states > 30);  // one per 500 ms of game time: about one per 66 frames of 3000
     CHECK(ss.bytes == uint64_t(ss.states) * (100u << 10));
     CHECK(ss.oldest_frame > 0);
     CHECK(ss.newest_frame <= 3000);
-    CHECK(h.logs("fake engine: savestate CONFIG interval 500") == 1);
+    CHECK(h.logs("fake engine: snapshot CONFIG interval 500") == 1);
 
     REQUIRE_OK(bts_edit_set_keys(h.p, r, 1000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
     h.settle(r);
@@ -245,12 +245,12 @@ TEST_CASE("savestates: an edit behind the playhead continues from the newest sta
     h.settle(r);
     CHECK(h.count(BTS_NOTICE_RESTORED) == 2);
     CHECK(h.last(BTS_NOTICE_RESTORED)->first > 1900);
-    CHECK(h.logs("fake engine: savestate CONFIG") == 1);  // one engine, configured once
+    CHECK(h.logs("fake engine: snapshot CONFIG") == 1);  // one engine, configured once
     CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
     check_equal(h, r, kFar);
 }
 
-TEST_CASE("savestates: an event published after the record of the frame before the edit is no fault") {
+TEST_CASE("snapshots: an event published after the record of the frame before the edit is no fault") {
     // The engine publishes a frame's record before its events. Here frame 999's event comes 300 ms after its record,
     // so the continued run's batch that ends at the edit point's frame 1000 does not hold it yet: the check of the
     // events before the edit point must wait for them instead of reporting the event as missing.
@@ -269,7 +269,7 @@ TEST_CASE("savestates: an event published after the record of the frame before t
     check_equal(h, r, args);
 }
 
-TEST_CASE("savestates: a run that finished the level restores too, and an edit before every state replays from 0") {
+TEST_CASE("snapshots: a run that finished the level restores too, and an edit before every state replays from 0") {
     Harness h({{}});  // the fake's LevelFinish at z = 150
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
@@ -295,7 +295,7 @@ TEST_CASE("savestates: a run that finished the level restores too, and an edit b
     check_equal(h, r, {});
 }
 
-TEST_CASE("savestates: a refused restore replays from frame 0 by itself") {
+TEST_CASE("snapshots: a refused restore replays from frame 0 by itself") {
     const auto args = far_with({"--refuse-restore", "1"});
     Harness h({args});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
@@ -312,7 +312,7 @@ TEST_CASE("savestates: a refused restore replays from frame 0 by itself") {
     CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == 0);
     CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
     CHECK(h.count(BTS_NOTICE_ENGINE_ERROR) == 0);
-    bts_savestate_info ss = h.states(r);
+    bts_snapshot_info ss = h.states(r);
     CHECK(ss.refusals == 1);
     CHECK(ss.enabled == 1);  // a refusal is no fault: the replaying engine keeps states again
     CHECK(std::string(ss.last_refusal) == "asked to refuse the restore");
@@ -320,7 +320,7 @@ TEST_CASE("savestates: a refused restore replays from frame 0 by itself") {
     check_equal(h, r, args);
 }
 
-TEST_CASE("savestates: a lost restore turns the record's savestates off and replays from frame 0") {
+TEST_CASE("snapshots: a lost restore turns the record's snapshots off and replays from frame 0") {
     const auto args = far_with({"--lose-restore", "1"});
     Harness h({args});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
@@ -338,16 +338,16 @@ TEST_CASE("savestates: a lost restore turns the record's savestates off and repl
     check_equal(h, r, args);
 
     // Off for the record: the next edit asks no engine for a restore, and no engine keeps states for it.
-    const int asked = h.logs("RESTORE frame_max"), configured = h.logs("savestate CONFIG");
+    const int asked = h.logs("RESTORE frame_max"), configured = h.logs("snapshot CONFIG");
     REQUIRE_OK(bts_edit_set_keys(h.p, r, 2000, 50, BTS_KEY_LEFT, BTS_KEY_LEFT));
     h.settle(r);
     CHECK(h.logs("RESTORE frame_max") == asked);
-    CHECK(h.logs("savestate CONFIG") == configured);
+    CHECK(h.logs("snapshot CONFIG") == configured);
     CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == 0);
     check_equal(h, r, args);
 }
 
-TEST_CASE("savestates: a restore that gets no answer in time is given up and the record replays from frame 0") {
+TEST_CASE("snapshots: a restore that gets no answer in time is given up and the record replays from frame 0") {
     const auto args = far_with({"--restore-delay-ms", "3000"});
     Harness::Options o{args};
     o.stall_ms = 500;
@@ -367,7 +367,7 @@ TEST_CASE("savestates: a restore that gets no answer in time is given up and the
     check_equal(h, r, args);
 }
 
-TEST_CASE("savestates: a home engine that died while idle is replaced without a notice") {
+TEST_CASE("snapshots: a home engine that died while idle is replaced without a notice") {
     const auto args = far_with({"--die-idle-ms", "200"});
     Harness h({args});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
@@ -386,7 +386,7 @@ TEST_CASE("savestates: a home engine that died while idle is replaced without a 
     check_equal(h, r, args);
 }
 
-TEST_CASE("savestates: a record that grew past its engine's input replays from frame 0") {
+TEST_CASE("snapshots: a record that grew past its engine's input replays from frame 0") {
     Harness h({kFar});
     bts_record_id r = h.record(3000, 264, BTS_KEY_UP);
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
@@ -402,7 +402,7 @@ TEST_CASE("savestates: a record that grew past its engine's input replays from f
     check_equal(h, r, kFar);
 }
 
-TEST_CASE("savestates: debounced edits restore once, to a state at or before the first of them") {
+TEST_CASE("snapshots: debounced edits restore once, to a state at or before the first of them") {
     Harness h({kFar});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
@@ -418,7 +418,7 @@ TEST_CASE("savestates: debounced edits restore once, to a state at or before the
     check_equal(h, r, kFar);
 }
 
-TEST_CASE("savestates: a run the user cancelled keeps its engine, and simulating again continues from a state") {
+TEST_CASE("snapshots: a run the user cancelled keeps its engine, and simulating again continues from a state") {
     const auto args = far_with({"--frame-sleep-us", "300"});
     Harness h({args});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
@@ -428,7 +428,7 @@ TEST_CASE("savestates: a run the user cancelled keeps its engine, and simulating
     h.until([&] { return h.count(BTS_NOTICE_RUN_FINISHED) == 1; });
     CHECK(h.last(BTS_NOTICE_RUN_FINISHED)->code == BTS_END_CANCELLED);
     CHECK(h.info(r).state == BTS_TRACE_CANCELLED);
-    bts_savestate_info ss = h.states(r);
+    bts_snapshot_info ss = h.states(r);
     CHECK(ss.states > 10);  // the home engine is kept
     const int64_t valid = ready(h, r);
 
@@ -442,7 +442,7 @@ TEST_CASE("savestates: a run the user cancelled keeps its engine, and simulating
     check_equal(h, r, args);
 }
 
-TEST_CASE("savestates: an edit ahead of the playhead after a restore back drops the states after it") {
+TEST_CASE("snapshots: an edit ahead of the playhead after a restore back drops the states after it") {
     const auto args = far_with({"--frame-sleep-us", "200"});
     Harness h({args});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
@@ -469,7 +469,7 @@ TEST_CASE("savestates: an edit ahead of the playhead after a restore back drops 
     check_equal(h, r, args);
 }
 
-TEST_CASE("savestates: an engine wrong after a restore is caught by every check that can see it") {
+TEST_CASE("snapshots: an engine wrong after a restore is caught by every check that can see it") {
     // Each case: the fake engine's fault, the frame of the edit, and what the DETERMINISM notice names.
     struct Case {
         const char* name;
@@ -497,52 +497,52 @@ TEST_CASE("savestates: an engine wrong after a restore is caught by every check 
         CHECK(h.last(BTS_NOTICE_DETERMINISM)->code == 1);
         CHECK(h.text_of(BTS_NOTICE_DETERMINISM).find(c.names) != std::string::npos);
         h.settle(r);
-        // The record ends with a replay from frame 0 and its savestates off.
+        // The record ends with a replay from frame 0 and its snapshots off.
         CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == 0);
-        bts_savestate_info ss = h.states(r);
+        bts_snapshot_info ss = h.states(r);
         CHECK(ss.enabled == 0);
-        if (std::string(c.names) == "the check from frame 0") CHECK(ss.check == BTS_SAVESTATE_CHECK_FAULT);
+        if (std::string(c.names) == "the check from frame 0") CHECK(ss.check == BTS_SNAPSHOT_CHECK_FAULT);
         check_equal(h, r, args);
     }
 }
 
-TEST_CASE("savestates: the re-check from frame 0 passes a right restore, on request too, and an edit cancels it") {
+TEST_CASE("snapshots: the re-check from frame 0 passes a right restore, on request too, and an edit cancels it") {
     Harness h({kFar});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
     CHECK(bts_session_verify(h.s, r) == BTS_E_NOT_READY);  // no trace yet
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
     h.settle(r);
-    CHECK(h.states(r).check == BTS_SAVESTATE_CHECK_NONE);  // a run from frame 0 needs no re-check
+    CHECK(h.states(r).check == BTS_SNAPSHOT_CHECK_NONE);  // a run from frame 0 needs no re-check
     REQUIRE_OK(bts_session_verify(h.s, r));
-    h.until([&] { return h.states(r).check == BTS_SAVESTATE_CHECK_PASSED; });
+    h.until([&] { return h.states(r).check == BTS_SNAPSHOT_CHECK_PASSED; });
 
     // A restored run: checked by itself once the pool is idle.
     REQUIRE_OK(bts_edit_set_keys(h.p, r, 1000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
-    CHECK(h.states(r).check == BTS_SAVESTATE_CHECK_NONE);
+    CHECK(h.states(r).check == BTS_SNAPSHOT_CHECK_NONE);
     h.settle(r);
     REQUIRE(h.count(BTS_NOTICE_RESTORED) == 1);
-    h.until([&] { return h.states(r).check == BTS_SAVESTATE_CHECK_PASSED; });
+    h.until([&] { return h.states(r).check == BTS_SNAPSHOT_CHECK_PASSED; });
     CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
 
     // An edit while a re-check waits or runs cancels it; the new version is checked after its own restore.
     REQUIRE_OK(bts_session_verify(h.s, r));
-    CHECK(h.states(r).check == BTS_SAVESTATE_CHECK_PENDING);
+    CHECK(h.states(r).check == BTS_SNAPSHOT_CHECK_PENDING);
     REQUIRE_OK(bts_edit_set_keys(h.p, r, 2000, 50, BTS_KEY_LEFT, BTS_KEY_LEFT));
-    CHECK(h.states(r).check == BTS_SAVESTATE_CHECK_NONE);
+    CHECK(h.states(r).check == BTS_SNAPSHOT_CHECK_NONE);
     h.settle(r);
-    h.until([&] { return h.states(r).check == BTS_SAVESTATE_CHECK_PASSED; });
+    h.until([&] { return h.states(r).check == BTS_SNAPSHOT_CHECK_PASSED; });
     CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
     check_equal(h, r, kFar);
 }
 
-TEST_CASE("savestates: a small budget thins the states and restores still work") {
+TEST_CASE("snapshots: a small budget thins the states and restores still work") {
     Harness::Options o{kFar};
     o.budget_mb = 2;  // about 400 KB per engine (pool 2, the spare and 2 homes): 4 states of the fake's 100 KB
     Harness h(o);
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
     h.settle(r);
-    bts_savestate_info ss = h.states(r);
+    bts_snapshot_info ss = h.states(r);
     CHECK(ss.states >= 2);
     CHECK(ss.states <= 4);
     CHECK(ss.bytes <= 2u << 20);
@@ -555,10 +555,10 @@ TEST_CASE("savestates: a small budget thins the states and restores still work")
     check_equal(h, r, kFar);
 }
 
-TEST_CASE("savestates: off, nothing is sent; on by default; the settings switch them") {
+TEST_CASE("snapshots: off, nothing is sent; on by default; the settings switch them") {
     for (int32_t interval : {-1, 0}) {  // off by the option, and by the setting "off"
         CAPTURE(interval);
-        if (interval == 0) REQUIRE_OK(bts_settings_set("savestates", "off"));
+        if (interval == 0) REQUIRE_OK(bts_settings_set("snapshots", "off"));
         Harness::Options o{kFar};
         o.interval_ms = interval;
         Harness h(o);
@@ -567,10 +567,10 @@ TEST_CASE("savestates: off, nothing is sent; on by default; the settings switch 
         h.settle(r);
         REQUIRE_OK(bts_edit_set_keys(h.p, r, 1000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
         h.settle(r);
-        CHECK(h.logs("fake engine: savestate message") == 0);
+        CHECK(h.logs("fake engine: snapshot message") == 0);
         CHECK(h.count(BTS_NOTICE_RESTORED) == 0);
         CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == 0);
-        bts_savestate_info ss = h.states(r);
+        bts_snapshot_info ss = h.states(r);
         CHECK(ss.enabled == 0);
         CHECK(ss.states == 0);
         CHECK(std::string(ss.last_refusal).empty());
@@ -579,31 +579,31 @@ TEST_CASE("savestates: off, nothing is sent; on by default; the settings switch 
     // No setting, an empty one and "on": on, a state every 2 s of game time.
     for (const char* value : {static_cast<const char*>(nullptr), "", "on"}) {
         CAPTURE(value ? value : "(unset)");
-        REQUIRE_OK(bts_settings_set("savestates", value));
+        REQUIRE_OK(bts_settings_set("snapshots", value));
         Harness::Options o{kFar};
         o.interval_ms = 0;
         Harness h(o);
         bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
         REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
         h.settle(r);
-        CHECK(h.logs("fake engine: savestate CONFIG interval 2000 ") == 1);
+        CHECK(h.logs("fake engine: snapshot CONFIG interval 2000 ") == 1);
         CHECK(h.states(r).enabled == 1);
     }
     // The settings: seconds of game time (more milliseconds than 32 bits hold: the most they hold), or off.
     for (auto [value, config] : {std::pair{"0.5", "interval 500 "}, std::pair{"5000000", "interval 4294967295 "}}) {
         CAPTURE(value);
-        REQUIRE_OK(bts_settings_set("savestates", value));
+        REQUIRE_OK(bts_settings_set("snapshots", value));
         Harness::Options o{kFar};
         o.interval_ms = 0;
         Harness h(o);
         bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
         REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
         h.settle(r);
-        CHECK(h.logs(std::string("fake engine: savestate CONFIG ") + config) == 1);
+        CHECK(h.logs(std::string("fake engine: snapshot CONFIG ") + config) == 1);
         CHECK(h.states(r).enabled == 1);
     }
-    REQUIRE_OK(bts_settings_set("savestates", "off"));
-    REQUIRE_OK(bts_settings_set("savestates", nullptr));
+    REQUIRE_OK(bts_settings_set("snapshots", "off"));
+    REQUIRE_OK(bts_settings_set("snapshots", nullptr));
 }
 
 TEST_CASE("engines: what the session runs with, and its engine processes") {
@@ -612,9 +612,9 @@ TEST_CASE("engines: what the session runs with, and its engine processes") {
     REQUIRE_OK(bts_session_get_info(h.s, &si));
     CHECK(si.backend == BTS_BACKEND_X87SOFT);
     CHECK(si.pool_size >= 1);
-    CHECK(si.savestate_interval_ms > 0);
+    CHECK(si.snapshot_interval_ms > 0);
     CHECK(si.engine_budget_bytes > 0);
-    CHECK(si.engine_budget_bytes <= si.savestate_budget_bytes);
+    CHECK(si.engine_budget_bytes <= si.snapshot_budget_bytes);
     CHECK(std::string(si.engine_path).find("bts_fake_engine") != std::string::npos);
     CHECK(std::string(si.scratch_dir).size() > 0);
 
@@ -626,12 +626,12 @@ TEST_CASE("engines: what the session runs with, and its engine processes") {
     REQUIRE_OK(bts_session_engines(h.s, e, 8, &n));
     REQUIRE(n >= 1);
     REQUIRE(n <= 8);
-    // The record's engine waits with its savestates.
+    // The record's engine waits with its snapshots.
     const bts_engine_state* home = nullptr;
     for (int32_t i = 0; i < n; ++i)
         if (e[i].role == BTS_ENGINE_ROLE_HOME && e[i].record == r) home = &e[i];
     REQUIRE(home);
-    const bts_savestate_info held = h.states(r);
+    const bts_snapshot_info held = h.states(r);
     CHECK(home->activity == BTS_ENGINE_WAITING);
     CHECK(home->pid != 0);
     CHECK(home->level == 1);
@@ -651,9 +651,9 @@ TEST_CASE("engines: what the session runs with, and its engine processes") {
     CHECK(bts_session_engines(h.s, e, -1, &m) == BTS_E_ARG);
 }
 
-TEST_CASE("savestates: an engine without the capability and the 2002 backend get no savestate message") {
+TEST_CASE("snapshots: an engine without the capability and the 2002 backend get no snapshot message") {
     SUBCASE("an x87-soft engine that keeps none") {
-        const auto args = far_with({"--no-savestates"});
+        const auto args = far_with({"--no-snapshots"});
         Harness h({args});
         bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
         REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
@@ -661,7 +661,7 @@ TEST_CASE("savestates: an engine without the capability and the 2002 backend get
         CHECK(h.states(r).enabled == 0);
         REQUIRE_OK(bts_edit_set_keys(h.p, r, 1000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
         h.settle(r);
-        CHECK(h.logs("fake engine: savestate message") == 0);
+        CHECK(h.logs("fake engine: snapshot message") == 0);
         CHECK(h.count(BTS_NOTICE_RESTORED) == 0);
         CHECK(h.count(BTS_NOTICE_RESTORE_REFUSED) == 0);
         check_equal(h, r, args);
@@ -676,7 +676,7 @@ TEST_CASE("savestates: an engine without the capability and the 2002 backend get
         h.settle(r);
         REQUIRE_OK(bts_edit_set_keys(h.p, r, 1000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
         h.settle(r);
-        CHECK(h.logs("fake engine: savestate message") == 0);
+        CHECK(h.logs("fake engine: snapshot message") == 0);
         CHECK(h.count(BTS_NOTICE_RESTORED) == 0);
         CHECK(h.states(r).enabled == 0);
         CHECK(bts_session_verify(h.s, r) == BTS_E_UNSUPPORTED);
@@ -685,11 +685,11 @@ TEST_CASE("savestates: an engine without the capability and the 2002 backend get
 
 namespace {
 
-// bts_session_savestate_frames into a buffer larger than any test's list.
+// bts_session_snapshot_frames into a buffer larger than any test's list.
 std::vector<int64_t> frames_held(Harness& h, bts_record_id r) {
     std::vector<int64_t> v(4096, -7);
     int32_t n = -1;
-    REQUIRE_OK(bts_session_savestate_frames(h.s, r, v.data(), int32_t(v.size()), &n));
+    REQUIRE_OK(bts_session_snapshot_frames(h.s, r, v.data(), int32_t(v.size()), &n));
     REQUIRE(n >= 0);
     REQUIRE(n <= int32_t(v.size()));
     v.resize(size_t(n));
@@ -708,7 +708,7 @@ int64_t at_or_before(const std::vector<int64_t>& v, int64_t k) {
 
 }  // namespace
 
-TEST_CASE("savestates: the frames of the states held are the ones a restore chooses from") {
+TEST_CASE("snapshots: the frames of the states held are the ones a restore chooses from") {
     const auto args = far_with({"--frame-sleep-us", "200"});
     Harness h({args});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
@@ -716,7 +716,7 @@ TEST_CASE("savestates: the frames of the states held are the ones a restore choo
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
     h.settle(r);
     const std::vector<int64_t> before = frames_held(h, r);
-    const bts_savestate_info ss = h.states(r);
+    const bts_snapshot_info ss = h.states(r);
     REQUIRE(ss.states > 30);
     CHECK(int32_t(before.size()) == ss.states);
     CHECK(before.front() == ss.oldest_frame);
@@ -761,7 +761,7 @@ TEST_CASE("savestates: the frames of the states held are the ones a restore choo
     CHECK(frames_held(h, r) == before);
 }
 
-TEST_CASE("savestates: the frames listed leave out the states after an edit ahead of a restored run") {
+TEST_CASE("snapshots: the frames listed leave out the states after an edit ahead of a restored run") {
     const auto args = far_with({"--frame-sleep-us", "200"});
     Harness h({args});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
@@ -787,8 +787,8 @@ TEST_CASE("savestates: the frames listed leave out the states after an edit ahea
     CHECK(h.last(BTS_NOTICE_RESTORED)->first == held.back());
 }
 
-TEST_CASE("savestates: no frames are listed when no state can be used") {
-    SUBCASE("savestates off") {
+TEST_CASE("snapshots: no frames are listed when no state can be used") {
+    SUBCASE("snapshots off") {
         Harness::Options o{kFar};
         o.interval_ms = -1;
         Harness h(o);
@@ -798,7 +798,7 @@ TEST_CASE("savestates: no frames are listed when no state can be used") {
         CHECK(frames_held(h, r).empty());
     }
     SUBCASE("an engine that keeps none") {
-        Harness h({far_with({"--no-savestates"})});
+        Harness h({far_with({"--no-snapshots"})});
         bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
         REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
         h.settle(r);
@@ -813,7 +813,7 @@ TEST_CASE("savestates: no frames are listed when no state can be used") {
         h.settle(r);
         CHECK(frames_held(h, r).empty());
     }
-    SUBCASE("savestates off for the record after a fault") {
+    SUBCASE("snapshots off for the record after a fault") {
         Harness h({far_with({"--lose-restore", "1"})});
         bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
         REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
@@ -832,7 +832,7 @@ TEST_CASE("savestates: no frames are listed when no state can be used") {
     }
 }
 
-TEST_CASE("savestates: the frames list reports its full count to a buffer too small for it") {
+TEST_CASE("snapshots: the frames list reports its full count to a buffer too small for it") {
     Harness h({kFar});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
@@ -840,18 +840,18 @@ TEST_CASE("savestates: the frames list reports its full count to a buffer too sm
     const std::vector<int64_t> all = frames_held(h, r);
     REQUIRE(all.size() > 3);
     int32_t n = -1;
-    REQUIRE_OK(bts_session_savestate_frames(h.s, r, nullptr, 0, &n));  // the size only
+    REQUIRE_OK(bts_session_snapshot_frames(h.s, r, nullptr, 0, &n));  // the size only
     CHECK(n == int32_t(all.size()));
     int64_t buf[4] = {-7, -7, -7, -7};
     n = -1;
-    REQUIRE_OK(bts_session_savestate_frames(h.s, r, buf, 2, &n));
+    REQUIRE_OK(bts_session_snapshot_frames(h.s, r, buf, 2, &n));
     CHECK(n == int32_t(all.size()));
     CHECK(buf[0] == all[0]);
     CHECK(buf[1] == all[1]);
     CHECK(buf[2] == -7);  // nothing written past the capacity
     CHECK(buf[3] == -7);
-    CHECK(bts_session_savestate_frames(h.s, r, buf, -1, &n) == BTS_E_ARG);
-    CHECK(bts_session_savestate_frames(h.s, r, nullptr, 2, &n) == BTS_E_ARG);
-    CHECK(bts_session_savestate_frames(h.s, r, buf, 2, nullptr) == BTS_E_ARG);
-    CHECK(bts_session_savestate_frames(nullptr, r, buf, 2, &n) == BTS_E_ARG);
+    CHECK(bts_session_snapshot_frames(h.s, r, buf, -1, &n) == BTS_E_ARG);
+    CHECK(bts_session_snapshot_frames(h.s, r, nullptr, 2, &n) == BTS_E_ARG);
+    CHECK(bts_session_snapshot_frames(h.s, r, buf, 2, nullptr) == BTS_E_ARG);
+    CHECK(bts_session_snapshot_frames(nullptr, r, buf, 2, &n) == BTS_E_ARG);
 }

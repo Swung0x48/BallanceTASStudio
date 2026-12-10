@@ -109,8 +109,8 @@ std::unique_ptr<ViewProc> bts_view::launch() {
                                                 "--view-shm", p->mem->name()});
     p->key = key_;
     p->engine = std::make_unique<Engine>(es, key_, static_cast<int64_t>(frames_.size()) + kInputHeadroom, false, signal_);
-    // Sent once it has loaded; an engine without savestates gets nothing and ends after its run as before.
-    if (savestates()) p->engine->configure(spec_.savestate_interval_ms, spec_.savestate_budget_bytes);
+    // Sent once it has loaded; an engine without snapshots gets nothing and ends after its run as before.
+    if (snapshots()) p->engine->configure(spec_.snapshot_interval_ms, spec_.snapshot_budget_bytes);
     return p;
 }
 
@@ -168,9 +168,9 @@ void bts_view::start(int64_t frame) {
 // frame's record decides (the last one it played).
 bool bts_view::can_pose(ViewProc& p) const {
     if (!spec_.preview || poser_ || p.done || p.phase != ViewProc::Phase::run || p.records.empty()) return false;
-    // Without savestates the records end at the engine's frame (the last one taken), as before.
+    // Without snapshots the records end at the engine's frame (the last one taken), as before.
     size_t i = p.records.size() - 1;
-    if (savestates()) {
+    if (snapshots()) {
         const int64_t played = at(p.h()->engine_frame).load(std::memory_order_acquire);
         i = std::min(i, static_cast<size_t>(std::max<int64_t>(played, 0)));
     }
@@ -182,7 +182,7 @@ bool bts_view::can_pose(ViewProc& p) const {
 // restore's drop_after removes those states first). While the engine runs, the records it has played and the view has
 // not taken yet count (they come before its DONE); once it stopped, only the records taken.
 int64_t bts_view::restore_point(ViewProc& p, int64_t frame) const {
-    if (!restores() || !p.engine->savestates() || !p.error.empty() || p.dead || p.posing ||
+    if (!restores() || !p.engine->snapshots() || !p.error.empty() || p.dead || p.posing ||
         at(p.h()->failed).load() || p.end_reason == BTS_END_ERROR ||
         p.engine->capacity() < static_cast<int64_t>(frames_.size()))
         return -1;
@@ -196,8 +196,8 @@ int64_t bts_view::restore_point(ViewProc& p, int64_t frame) const {
     return best;
 }
 
-// Docs/savestates.md 11. The first seek back after the exact engine started still hands it over as the poser, as
-// without savestates (when it can pose); later ones restore it in place.
+// Docs/snapshots.md 11. The first seek back after the exact engine started still hands it over as the poser, as
+// without snapshots (when it can pose); later ones restore it in place.
 void bts_view::seek(int64_t frame) {
     if (exact_ && exact_->phase == ViewProc::Phase::run && !can_pose(*exact_) && restore_point(*exact_, frame) >= 0)
         begin_restore();
@@ -264,7 +264,7 @@ void bts_view::advance_restore() {
         run_from_state(r.frame);
         return;
     }
-    // A refused restore forward (the engine may refuse one, docs/savestates.md 6.3) changed nothing; a restore at or
+    // A refused restore forward (the engine may refuse one, docs/snapshots.md 6.3) changed nothing; a restore at or
     // before the engine's own frame unlocks it, and the run from there plays forward to the target. Asked once.
     if (r.outcome == RestoreResult::Outcome::refused && e.forward && !e.asked_again && e.own_frame > 0) {
         e.asked_again = true;
@@ -301,7 +301,7 @@ void bts_view::run_from_state(int64_t s) {
 }
 
 bool bts_view::restores() const {
-    return savestates() && !session_faulted_ && !faulted_.count({project_, record_});
+    return snapshots() && !session_faulted_ && !faulted_.count({project_, record_});
 }
 
 // Fail closed for pictures: a render run that continued from a state and differs from the session's trace is not shown
@@ -330,13 +330,13 @@ void bts_view::fall_back() {
     start(t);
 }
 
-// An edit of the record (frames from keep changed) with savestates: the exact engine stays. Its states after keep are
+// An edit of the record (frames from keep changed) with snapshots: the exact engine stays. Its states after keep are
 // stale from now on (the next RESTORE drops them), its records are cut at keep. A run that has not read frame keep
-// gets the changed frames and goes on; otherwise the target is reached by a restore (or a replay). False: savestates
+// gets the changed frames and goes on; otherwise the target is reached by a restore (or a replay). False: snapshots
 // cannot serve, start() as without them.
 bool bts_view::edit_in_place(int64_t keep) {
     ViewProc& e = *exact_;
-    if (!restores() || !e.engine->savestates() || !e.error.empty() || e.dead || e.posing || at(e.h()->failed).load() ||
+    if (!restores() || !e.engine->snapshots() || !e.error.empty() || e.dead || e.posing || at(e.h()->failed).load() ||
         e.engine->capacity() < static_cast<int64_t>(frames_.size()))
         return false;
     e.engine->mark_stale(keep);
@@ -491,8 +491,8 @@ void bts_view::drain(ViewProc& p) {
         }
     }
     if (!o.error.empty()) {
-        // An engine that waits between runs (savestates) and fails there: its picture stands, the next seek replays.
-        if (savestates() && was_done && !o.done && p.phase == ViewProc::Phase::run && p.end_reason != BTS_END_ERROR)
+        // An engine that waits between runs (snapshots) and fails there: its picture stands, the next seek replays.
+        if (snapshots() && was_done && !o.done && p.phase == ViewProc::Phase::run && p.end_reason != BTS_END_ERROR)
             p.dead = true;
         else p.error = o.error;
     }
@@ -617,7 +617,7 @@ bool bts_view::check(bts_session* session) {
 }
 
 void bts_view::poll(bts_session* session, bts_view_status* out) {
-    session_faulted_ = session && project_ && session->savestates_faulted(record_);
+    session_faulted_ = session && project_ && session->snapshots_faulted(record_);
     for (auto it = graveyard_.begin(); it != graveyard_.end();) it = (*it)->engine->worker_done() ? graveyard_.erase(it) : std::next(it);
     if (spare_) drain(*spare_);
     if (poser_) {

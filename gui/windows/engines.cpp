@@ -60,7 +60,7 @@ void read(App& app) {
 const char* role_name(int32_t role) {
     switch (role) {
         case BTS_ENGINE_ROLE_RUN: return tr("Simulation", "模拟");
-        case BTS_ENGINE_ROLE_HOME: return tr("Idle, keeps savestates", "空闲，持有即时存档");
+        case BTS_ENGINE_ROLE_HOME: return tr("Idle, keeps snapshots", "空闲，持有快照");
         case BTS_ENGINE_ROLE_SPARE: return tr("Spare", "预备");
         case BTS_ENGINE_ROLE_CHECK: return tr("Check from frame 0", "从第 0 帧校验");
         case BTS_ENGINE_ROLE_ENDING: return tr("Ending", "正在退出");
@@ -79,7 +79,7 @@ std::string activity_text(const bts_engine_state& e) {
     switch (e.activity) {
         case BTS_ENGINE_STARTING: return tr("starting", "启动中");
         case BTS_ENGINE_LOADING: return tr("loading the level", "加载关卡");
-        case BTS_ENGINE_RESTORING: return tr("going back to a savestate", "恢复即时存档");
+        case BTS_ENGINE_RESTORING: return tr("going back to a snapshot", "恢复快照");
         case BTS_ENGINE_WAITING: return tr("waiting", "等待");
         case BTS_ENGINE_ENDED: return tr("ended", "已结束");
         case BTS_ENGINE_PLAYING: break;
@@ -125,20 +125,20 @@ void session_block() {
                                         : tr("at most %d simulations at a time%s", "最多同时 %d 个模拟%s"),
                   g.info.pool_size, g.info.spare ? tr(", and one engine loaded ahead", "，另有一个预先加载的引擎") : "");
     label_value(tr("Processes", "进程"), t);
-    if (g.info.savestate_interval_ms > 0)
+    if (g.info.snapshot_interval_ms > 0)
         std::snprintf(t, sizeof t,
-                      g.info.savestate_homes == 1
+                      g.info.snapshot_homes == 1
                           ? tr("one every %g s of game time · %s for all records · at most %s per engine · %d idle engine kept",
                                "每 %g 秒游戏时间一个 · 所有记录合计 %s · 每个引擎最多 %s · 保留 %d 个空闲引擎")
                           : tr("one every %g s of game time · %s for all records · at most %s per engine · %d idle engines kept",
                                "每 %g 秒游戏时间一个 · 所有记录合计 %s · 每个引擎最多 %s · 保留 %d 个空闲引擎"),
-                      g.info.savestate_interval_ms / 1000.0, megabytes(g.info.savestate_budget_bytes).c_str(),
-                      megabytes(g.info.engine_budget_bytes).c_str(), g.info.savestate_homes);
+                      g.info.snapshot_interval_ms / 1000.0, megabytes(g.info.snapshot_budget_bytes).c_str(),
+                      megabytes(g.info.engine_budget_bytes).c_str(), g.info.snapshot_homes);
     else
         std::snprintf(t, sizeof t, "%s", g.info.backend == BTS_BACKEND_PHYS2002
-                                             ? tr("none: the 2002 DLL backend keeps no savestates", "无：2002 DLL 后端不保存即时存档")
+                                             ? tr("none: the 2002 DLL backend keeps no snapshots", "无：2002 DLL 后端不保存快照")
                                              : tr("off", "关闭"));
-    label_value(tr("Savestates", "即时存档"), t);
+    label_value(tr("Snapshots", "快照"), t);
     ImGui::EndTable();
 }
 
@@ -158,7 +158,7 @@ void engine_table(const App& app) {
     ImGui::TableSetupColumn(tr("Record", "记录"), ImGuiTableColumnFlags_WidthFixed, em * 10.0f);
     ImGui::TableSetupColumn(tr("Level", "关卡"), ImGuiTableColumnFlags_WidthFixed, em * 2.6f);
     ImGui::TableSetupColumn(tr("Doing", "正在做"), ImGuiTableColumnFlags_WidthFixed, em * 17.0f);
-    ImGui::TableSetupColumn(tr("Savestates", "即时存档"), ImGuiTableColumnFlags_WidthFixed, em * 8.0f);
+    ImGui::TableSetupColumn(tr("Snapshots", "快照"), ImGuiTableColumnFlags_WidthFixed, em * 8.0f);
     ImGui::TableSetupColumn(tr("Memory", "内存"), ImGuiTableColumnFlags_WidthFixed, em * 5.0f);
     ImGui::TableSetupColumn(tr("Process id", "进程号"), ImGuiTableColumnFlags_WidthFixed, em * 5.0f);
     ImGui::TableSetupColumn(tr("Build", "构建"), ImGuiTableColumnFlags_WidthFixed, em * 24.0f);
@@ -217,10 +217,10 @@ void win::engines(App& app) {
     for (const Row& r : g.rows) memory += r.e.memory_bytes, state_bytes += r.e.state_bytes, states += r.e.states;
     char t[200];
     const char* total = g.rows.size() == 1
-                            ? tr("%d engine process · %s of memory · savestates held: %d (%s)",
-                                 "%d 个引擎进程 · 占用内存 %s · %d 个即时存档（%s）")
-                            : tr("%d engine processes · %s of memory · savestates held: %d (%s)",
-                                 "%d 个引擎进程 · 占用内存 %s · %d 个即时存档（%s）");
+                            ? tr("%d engine process · %s of memory · snapshots held: %d (%s)",
+                                 "%d 个引擎进程 · 占用内存 %s · %d 个快照（%s）")
+                            : tr("%d engine processes · %s of memory · snapshots held: %d (%s)",
+                                 "%d 个引擎进程 · 占用内存 %s · %d 个快照（%s）");
     std::snprintf(t, sizeof t, total, int(g.rows.size()), megabytes(memory).c_str(), states, megabytes(state_bytes).c_str());
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(t);
@@ -229,8 +229,8 @@ void win::engines(App& app) {
         ImGui::SameLine();
         if (ImGui::SmallButton(tr("Restart engines", "重启引擎"))) app.restart_session(), g.read_at = -1;
         ui::tip(tr("Stops the simulation engines and starts them again with the current settings. Every record is "
-                   "simulated again, and its savestates are made again.",
-                   "停止模拟引擎，再按当前设置启动。所有记录都会重新模拟，即时存档也会重新生成。"));
+                   "simulated again, and its snapshots are made again.",
+                   "停止模拟引擎，再按当前设置启动。所有记录都会重新模拟，快照也会重新生成。"));
     }
     if (!g.rows.empty()) engine_table(app);
 }

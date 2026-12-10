@@ -39,15 +39,16 @@ btstudio help
     engine). On a timeout the runs are cancelled and the command fails with `BTS_E_TIMEOUT` and `result` `null`. It
     also bounds each probe of `check --probe` (below);
   - `--config-dir DIR` sets the directory of the user settings file (command line only, not on a REPL line);
-  - `--savestates off|on|SECONDS` keeps savestates while a record plays: the whole world every SECONDS of game time
-    (`on` = 2 s; 0.001 to 3600). After an edit behind the playhead the run continues from the newest savestate at or
-    before the edit instead of from frame 0 (docs/savestates.md). Default in the REPL and for the one-shot `states`
-    and `verify`: the user setting `savestates`, else on (2 s). Every other one-shot command keeps no savestates
+  - `--snapshots off|on|SECONDS` keeps snapshots while a record plays: the whole world every SECONDS of game time
+    (`on` = 2 s; 0.001 to 3600). After an edit behind the playhead the run continues from the newest snapshot at or
+    before the edit instead of from frame 0 (docs/snapshots.md). Default in the REPL and for the one-shot `states`
+    and `verify`: the user setting `snapshots`, else on (2 s). Every other one-shot command keeps no snapshots
     unless the option is given, whatever the setting: it plays each record once and exits, so the states would cost
-    their capture time and memory for no later edit. Only the x87soft backend keeps savestates; `phys2002` always
-    plays from frame 0;
-  - `--savestate-budget MB` bounds the savestates of the session's engines together (1 to 1048576; default: the
-    setting `savestate_budget_mb`, else 1024).
+    their capture time and memory for no later edit. Only the x87soft backend keeps snapshots; `phys2002` always
+    plays from frame 0. Release 1.0's spellings `--savestates` and `--savestate-budget`, and its setting names
+    `savestates`, `savestate_budget_mb` and `savestate_homes`, are still taken and mean the same;
+  - `--snapshot-budget MB` bounds the snapshots of the session's engines together (1 to 1048576; default: the
+    setting `snapshot_budget_mb`, else 1024).
 - **Engine and game root**: `--engine` / `--game-root`, else the environment variables `BTS_ENGINE` /
   `BTS_GAME_ROOT`, else the user settings `engine.<backend>` / `game_root.<backend>` (`btstudio settings`), else, for
   the engine, the one bundled beside the core library (docs/core.md "Engine resolution"). When a command fails and
@@ -76,15 +77,15 @@ btstudio help
   an edit of the record (undoable, kept for later commands and saved with the project). A value out of range fails
   with `BTS_E_ARG`, a locked quirk or a value that is not a number or a switch word is a usage error.
 - **Simulation**: a command that needs a trace simulates the record's current version (from frame 0, or after an edit
-  from a savestate, below) and waits for the run. A one-shot command starts one engine per record and no spare. Runs
+  from a snapshot, below) and waits for the run. A one-shot command starts one engine per record and no spare. Runs
   stop at LevelFinish, plus the SR timer's tail frames.
-- **Savestates.** With savestates on, a run checks itself: the frames a continued run plays again up to the edit are
+- **Snapshots.** With snapshots on, a run checks itself: the frames a continued run plays again up to the edit are
   compared with the cached trace, and the engine checks its own restore. A difference, or a restore the engine
   refused, lost or did not answer, makes the record play again from frame 0 by itself; a difference also turns
-  savestates off for that record for the rest of the session and shows as a `determinism` notice. Nothing is needed
-  from the user. With savestates off (`--savestates off`, the setting `off`, or a one-shot command other than
+  snapshots off for that record for the rest of the session and shows as a `determinism` notice. Nothing is needed
+  from the user. With snapshots off (`--snapshots off`, the setting `off`, or a one-shot command other than
   `states` and `verify` without the option), the commands' results are as without this option: the run summary has
-  no `run_start` or `savestates` field.
+  no `run_start` or `snapshots` field.
 - **Headless HS.** `hs_headless` is the score as the game counts it at the level end, at the last frame of a
   headless run: `hs_collected` (Points + Lives × LifeBonus + the level bonus, 100 × the level number) plus
   `hs_pending` (20 for each small score ball still flying to the ball). It is the game's final HS when the run
@@ -168,8 +169,8 @@ REPL's `wait` also use:
 | `determinism_errors`, `first_mismatch` | frames of a re-run that differed from the cached trace before the edit point, and the first one; never ignored |
 | `error` | the engine or run error, `""` if none |
 | `wall_s` | seconds from the start of the run(s) to the end of the wait, engine launch and boot included |
-| `run_start` | with savestates on: how the record's last run in this session started, `null` before its first run: `from_frame` (0, or the frame of the savestate it continued from), `from_savestate`, `restore_ms` (the restore's time, `null` for a run from frame 0), `reason` (why a run from frame 0 did not continue from a savestate, `null` when it did) and `reason_text`. Reasons: `first_run` (the record's first run in the session), `off` (savestates are off for the record: the session, the backend, or an earlier difference or restore that could not be put back), `no_state` (no savestate at or before the edit), `no_engine` (the engine that held the savestates ended, also while idle, or the record grew past it), `refused`, `lost`, `no_answer` (the restore did not happen; `reason_text` gives the engine's reason), `fault` (a check found the continued run wrong; `reason_text` says where) |
-| `savestates` | with savestates on: `enabled` (the record keeps and uses savestates now), `states`, `bytes`, `oldest_frame`, `newest_frame` (`null` if none), `restores` and `refusals` in this session, `last_restore_frame`, `last_restore_ms`, `last_refusal` (the reason, `""` if none), `check` (the check from frame 0 of the current version: `none`, `pending`, `passed`, `fault`) |
+| `run_start` | with snapshots on: how the record's last run in this session started, `null` before its first run: `from_frame` (0, or the frame of the snapshot it continued from), `from_snapshot`, `restore_ms` (the restore's time, `null` for a run from frame 0), `reason` (why a run from frame 0 did not continue from a snapshot, `null` when it did) and `reason_text`. Reasons: `first_run` (the record's first run in the session), `off` (snapshots are off for the record: the session, the backend, or an earlier difference or restore that could not be put back), `no_state` (no snapshot at or before the edit), `no_engine` (the engine that held the snapshots ended, also while idle, or the record grew past it), `refused`, `lost`, `no_answer` (the restore did not happen; `reason_text` gives the engine's reason), `fault` (a check found the continued run wrong; `reason_text` says where) |
+| `snapshots` | with snapshots on: `enabled` (the record keeps and uses snapshots now), `states`, `bytes`, `oldest_frame`, `newest_frame` (`null` if none), `restores` and `refusals` in this session, `last_restore_frame`, `last_restore_ms`, `last_refusal` (the reason, `""` if none), `check` (the check from frame 0 of the current version: `none`, `pending`, `passed`, `fault`) |
 | `notices[]` | `{kind, frame, text}`: `engine_error`, `determinism`, `restore_refused` (frame = the frame asked for, text = the reason), and engine `warning` / `error` log lines |
 
 ### trace
@@ -434,8 +435,8 @@ The user settings (per machine, never in a project; docs/core.md). `btstudio set
 shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` removes one (one of these per line). Keys: `game_root.x87soft`,
 `game_root.phys2002`, `engine.x87soft`, `engine.phys2002`, `pool_size`, `scratch_dir`, `language`,
 `engine.render` and `view.size` (the GUI's Game View), `ui.scale` (the GUI's interface scale, 0.75 to 2), `key.*`,
-`savestates` (seconds of game time between
-savestates, or `off`; unset or `on`: 2), `savestate_budget_mb`, `savestate_homes` (idle engines that keep a record's savestates,
+`snapshots` (seconds of game time between
+snapshots, or `off`; unset or `on`: 2), `snapshot_budget_mb`, `snapshot_homes` (idle engines that keep a record's snapshots,
 default 2). Result: `path` (the settings file), `values`, and in a REPL with an open session `note` when the line
 changed a setting the session read when it opened (the session keeps what it started with until `restart`).
 
@@ -489,21 +490,21 @@ backends:
 
 ### states
 
-`btstudio states <file.tas> --level N` simulates the record and lists the savestates its engine holds (none when
-`--savestates off` or the setting `off` turns them off, and none on the 2002 backend); in the
+`btstudio states <file.tas> --level N` simulates the record and lists the snapshots its engine holds (none when
+`--snapshots off` or the setting `off` turns them off, and none on the 2002 backend); in the
 REPL, `states [RECORD]` reports the session's record as it is now, without running anything. Result: `record`,
-`interval_s` (the game time between savestates the session asks for, `null` when off; the 2002 backend is asked too
-and keeps none: `enabled` false, `states` 0), then the fields of the summary's `savestates`
+`interval_s` (the game time between snapshots the session asks for, `null` when off; the 2002 backend is asked too
+and keeps none: `enabled` false, `states` 0), then the fields of the summary's `snapshots`
 object, `frames` (the frames of the states an edit could continue from now, ascending: the states the record's engine
 holds, without those after an edit not yet replayed; `[]` when none) and `run_start`.
 
 ### verify
 
 `btstudio verify <file.tas> --level N` (in the REPL `verify [RECORD]`) plays the record's current version again from
-frame 0 on a fresh engine that keeps no savestates and compares every frame, every event and the run's end with its
+frame 0 on a fresh engine that keeps no snapshots and compares every frame, every event and the run's end with its
 trace (`bts_session_verify`). The record is simulated first when its trace is not there or not current. With
-savestates on, a REPL session also makes this check by itself, when it is idle, after a run that continued from a
-savestate; `verify` asks for it at once and waits for it (`--timeout` bounds the wait).
+snapshots on, a REPL session also makes this check by itself, when it is idle, after a run that continued from a
+snapshot; `verify` asks for it at once and waits for it (`--timeout` bounds the wait).
 
 | Field | Meaning |
 |---|---|
@@ -511,12 +512,12 @@ savestate; `verify` asks for it at once and waits for it (`--timeout` bounds the
 | `check` | `passed`, or `fault` when the check, or one the session made by itself while `verify` waited, found a difference |
 | `difference` | `{frame, text}`: the first difference found, `null` if none |
 | `wall_s` | seconds from the command to its result |
-| `savestates` | as in the run summary |
+| `snapshots` | as in the run summary |
 
 Exit 0 when the check passed. A difference fails the command (exit 1, `error.code` `mismatch`, the result as above):
-the record was then played again from frame 0, its savestates are off for the rest of the session, and the trace the
+the record was then played again from frame 0, its snapshots are off for the rest of the session, and the trace the
 result reports is that replay's. A check that could not run (its engine failed) fails with `BTS_E_ENGINE`. With
-savestates off, or on the `phys2002` backend (which keeps no savestates), the command fails with `BTS_E_UNSUPPORTED`.
+snapshots off, or on the `phys2002` backend (which keeps no snapshots), the command fails with `BTS_E_UNSUPPORTED`.
 
 ## The REPL
 
@@ -540,12 +541,12 @@ engines, a booted spare engine, the traces) and the undo history between lines. 
 | `undo`, `redo` | one step of the edit history | `undone` / `redone` (the step's label), `undo_steps`, `redo_steps` |
 | `wait [RECORD...]` | waits until no run is going or due | `records[]`: run summaries of the records named, or of every record the session has simulated |
 | `status [RECORD...]` | where each run is now, without waiting | `busy` (a run or a restore is going or due), `records[]`: run summaries (without `wall_s`) of the records named, or of every record the session has simulated |
-| `engines` | what the session runs with and its engine processes now (it takes what the engines have sent first, as `status` does); opens no session | `session` (`null` without one): `backend`, `engine`, `game_root`, `scratch_dir`, `pool_size`, `spare`, `savestates` (`interval_s`, `null` when the session keeps none; `budget_mb`; `engine_budget_mb`, one engine's share; `homes`), as the session read them when it opened. `engines[]`: `role` (`run`, `home`: idle with a record's savestates, `spare`, `check`: the check from frame 0, `ending`), `activity` (`starting`, `loading`, `playing`, `restoring`, `waiting`, `ended`), `record` (its name, or `null`), `level`, `pid`, `frame` and `frames` (a run or a check: how far the engine has played and the record's length; else `null`), `states`, `state_mb`, `memory_mb` (the process's private memory; `null` where the system does not tell), `build` |
-| `restart` | closes the session: its engines stop, its traces and savestates go with it, and the next run starts the engines with the settings as they are now | `closed` (whether a session was open) |
+| `engines` | what the session runs with and its engine processes now (it takes what the engines have sent first, as `status` does); opens no session | `session` (`null` without one): `backend`, `engine`, `game_root`, `scratch_dir`, `pool_size`, `spare`, `snapshots` (`interval_s`, `null` when the session keeps none; `budget_mb`; `engine_budget_mb`, one engine's share; `homes`), as the session read them when it opened. `engines[]`: `role` (`run`, `home`: idle with a record's snapshots, `spare`, `check`: the check from frame 0, `ending`), `activity` (`starting`, `loading`, `playing`, `restoring`, `waiting`, `ended`), `record` (its name, or `null`), `level`, `pid`, `frame` and `frames` (a run or a check: how far the engine has played and the record's length; else `null`), `states`, `state_mb`, `memory_mb` (the process's private memory; `null` where the system does not tell), `build` |
+| `restart` | closes the session: its engines stop, its traces and snapshots go with it, and the next run starts the engines with the settings as they are now | `closed` (whether a session was open) |
 
 - **Edits re-simulate.** After `sim`, the session follows the record: an `edit`, `undo` or `redo` that changes frames
-  the engine has already played restarts the run (debounced): from frame 0, or with savestates on from the newest
-  savestate at or before the first changed frame. The old trace stays as stale frames until the new run replaces them.
+  the engine has already played restarts the run (debounced): from frame 0, or with snapshots on from the newest
+  snapshot at or before the first changed frame. The old trace stays as stale frames until the new run replaces them.
   `wait` (or any command that needs the trace) returns the new result; its `run_start` says where the run started and,
   when it started at frame 0, why. An edit past
   the LevelFinish of a finished run changes nothing and starts nothing. A new level (`--level N`, or `project record`
@@ -554,17 +555,17 @@ engines, a booted spare engine, the traces) and the undo history between lines. 
 - The re-run's frames before the edit point are checked against the cached trace; a difference shows as
   `determinism_errors` / `first_mismatch` and a `determinism` notice, and is a bug to report.
 - Global options given on a REPL line stay in force for later lines. Changing `--engine`, `--game-root`, `--backend`
-  (or the project's `backend` setting), `--savestates` or `--savestate-budget` closes the session and opens a new one;
-  its traces and savestates are lost. So do `open` and `project new`.
+  (or the project's `backend` setting), `--snapshots` or `--snapshot-budget` closes the session and opens a new one;
+  its traces and snapshots are lost. So do `open` and `project new`.
 - A `settings` line never restarts the engines. The session reads its engine, the game folder, `pool_size`,
-  `scratch_dir` and the savestate settings (`savestates`, `savestate_budget_mb`, `savestate_homes`) when it opens;
+  `scratch_dir` and the snapshot settings (`snapshots`, `snapshot_budget_mb`, `snapshot_homes`) when it opens;
   a line that changes what a session would read of them while one is open is saved, leaves the session alone and
   says so in its result's `note`. The values are compared as the engines read them, and only those the session
-  reads count: a row of the other backend, a row an option overrides (`--engine`, `--game-root`, `--savestates`,
-  `--savestate-budget`), a savestate row on a 2002 session, or a value put back to what the session started with
+  reads count: a row of the other backend, a row an option overrides (`--engine`, `--game-root`, `--snapshots`,
+  `--snapshot-budget`), a snapshot row on a 2002 session, or a value put back to what the session started with
   has no note. Until the engines restart, the commands keep reporting what the open session
-  does (`states`' `interval_s`, the summary's `run_start` and `savestates`). `restart` closes the session (result:
-  `closed`, whether one was open): its engines stop, its traces and savestates are lost, and the next run opens a
+  does (`states`' `interval_s`, the summary's `run_start` and `snapshots`). `restart` closes the session (result:
+  `closed`, whether one was open): its engines stop, its traces and snapshots are lost, and the next run opens a
   session with the settings as they are now.
 
 Example (an agent's edit-and-resimulate loop):
@@ -580,15 +581,15 @@ wait
 quit
 ```
 
-With savestates (the REPL reads a line whose first word starts with `#` as a comment, so a comment takes a line of its
+With snapshots (the REPL reads a line whose first word starts with `#` as a comment, so a comment takes a line of its
 own):
 
 ```
-$ btstudio repl --json --savestates on --engine ENGINE --game-root GAME
+$ btstudio repl --json --snapshots on --engine ENGINE --game-root GAME
 open run.tas --level 1
 sim
 edit --set-keys 20000:20100 right=1
-# run_start: the savestate's frame and the restore's time, or frame 0 and why
+# run_start: the snapshot's frame and the restore's time, or frame 0 and why
 wait
 # the check from frame 0: passed
 verify
@@ -604,13 +605,13 @@ run through the core, the control pipe and the shared block) and also runs the s
 
 ```
 python scripts/gate_reference.py --cli build/x64/bin/btstudio --engine ENGINE --game-root "$BTS_GAME_ROOT" \
-    --reference "$BTS_REFERENCE_DIR" --out runtime/gate/cli-x64 [--backend phys2002] [-j 3] [--savestates 2]
+    --reference "$BTS_REFERENCE_DIR" --out runtime/gate/cli-x64 [--backend phys2002] [-j 3] [--snapshots 2]
 ```
 
-`--savestates off|on|SECONDS` is given to every `btstudio repl` the gate starts, so the CLI's runs keep savestates while
-they play (without it each REPL runs with its own empty settings folder, so with the default: savestates on). The checks
-are the same: a run that keeps savestates must still equal the batch run. Each record's entry in `summary.json` keeps
-the run summary's `savestates` block, so a reader can see that states were kept.
+`--snapshots off|on|SECONDS` is given to every `btstudio repl` the gate starts, so the CLI's runs keep snapshots while
+they play (without it each REPL runs with its own empty settings folder, so with the default: snapshots on). The checks
+are the same: a run that keeps snapshots must still equal the batch run. Each record's entry in `summary.json` keeps
+the run summary's `snapshots` block, so a reader can see that states were kept.
 
 - **CLI = batch** (every record): every trace record byte for byte and the same count, the run summary (end reason, frames, finish frame, SR, TraceHash), the events, and the ball trace
   written as SimTool `--tas-trace` lines byte for byte against the batch `trace.txt`.
@@ -646,22 +647,22 @@ Measured on the same machine (other projects' processes running):
   cache, determinism errors 0, and the whole run byte-equal to a batch run of the edited record); `undo`, then `wait`
   (the full 20 587 frames again, the original TraceHash): 1.91-2.01 s.
 
-Result, 2026-12-09, Windows x64, the engines of the savestate protocol (`bts-x64soft-ba5ba279-41699a95`,
+Result, 2026-12-09, Windows x64, the engines of the snapshot protocol (`bts-x64soft-ba5ba279-41699a95`,
 `bts-x86p2002-ba5ba279-c4f70c2b`), `pool_size` 1: **PASS 37/37 (CLI = batch 37/37; retail 32/32 judged; HS collected =
-`hs_mod` 32, total = `hs` 32)** with savestates off, the same with savestates on (a state every 2 s; every record's
-first run kept states, 27-121 per record, 2 269 in all; that run gave the CLI its savestates through a wrapper, before
-the script had `--savestates`), and the same on `--backend phys2002` (no state kept). The script's own `--savestates
+`hs_mod` 32, total = `hs` 32)** with snapshots off, the same with snapshots on (a state every 2 s; every record's
+first run kept states, 27-121 per record, 2 269 in all; that run gave the CLI its snapshots through a wrapper, before
+the script had `--snapshots`), and the same on `--backend phys2002` (no state kept). The script's own `--snapshots
 2` then ran on SR01_1_14_457_264 and HS09_6170_2_04_662: PASS 2/2 (38 and 28 states kept), PASS 2/2 without it.
 
-## Edits through savestates
+## Edits through snapshots
 
-`scripts/gate_edits.py` checks the savestates on the path a user or agent takes. For every record of a reference
-folder (copied first: the session edits only the copy), one `btstudio repl --savestates SECONDS` session (default 2)
+`scripts/gate_edits.py` checks the snapshots on the path a user or agent takes. For every record of a reference
+folder (copied first: the session edits only the copy), one `btstudio repl --snapshots SECONDS` session (default 2)
 simulates the record and applies `--edits` seeded edits one after another (default 3): an arrow key held or released
 for `--edit-frames` frames (default 50) from a seeded frame with the ball under the player's control in the current
-trace (between the BALLNAV on and off events, before a game over), at or after the first savestate, the opposite of
+trace (between the BALLNAV on and off events, before a game over), at or after the first snapshot, the opposite of
 the key's value there. After each edit the session waits, writes its raw trace and events and runs `verify`; then a
-fresh `btstudio repl --savestates off` simulates the edited record (written by `btstudio edit`, and compared byte for
+fresh `btstudio repl --snapshots off` simulates the edited record (written by `btstudio edit`, and compared byte for
 byte with the script's own model of the edit) from frame 0.
 
 ```
@@ -673,14 +674,14 @@ python scripts/gate_edits.py --cli build/x64/bin/btstudio --engine ENGINE --game
   frames, finish frame, SR, Energy, HS, deaths, TraceHash, error, engine build) equal; no determinism notice or error
   added in the session; no lost restore and no difference found by a check; `verify` passed (`--no-verify` leaves it
   out). A restore the engine refused, or a replay from frame 0 for another reason, is counted, not failed.
-- **Reported** per edit: where the run started (the savestate's frame and the restore's time, or frame 0 and why), the
+- **Reported** per edit: where the run started (the snapshot's frame and the restore's time, or frame 0 and why), the
   session's time from the edit to the end of its run, and the fresh process's run from frame 0 (engine start and boot
-  included); per record the edits continued from a savestate and the replays from frame 0 by reason. One record at a
+  included); per record the edits continued from a snapshot and the replays from frame 0 by reason. One record at a
   time by default (`-j`): a session keeps up to three engines (its record's, a booted spare and the check from frame 0).
 
-Result, 2026-12-09, Windows x64, engine `bts-x64soft-ba5ba279-41699a95`, savestates every 2 s, `pool_size` 1, the
+Result, 2026-12-09, Windows x64, engine `bts-x64soft-ba5ba279-41699a95`, snapshots every 2 s, `pool_size` 1, the
 session's default budget: **seed 1, all 37 references, 3 edits each: 111 of 111 edits equal, all 111 continued from a
-savestate, `verify` passed 111 of 111; seed 2, 8 records of 8 levels: 24 of 24, the same; seed 3 after a later fix
+snapshot, `verify` passed 111 of 111; seed 2, 8 records of 8 levels: 24 of 24, the same; seed 3 after a later fix
 of the core's restore wait, all 37: 111 of 111, the same**. No determinism notice, no
 replay from frame 0. The first changed frames reach 938-63 068 (seed 1) and the states restored 481-62 881, at most 915
 frames before the edit; the restores took 18.3 ms median and 70.3 ms at most (seed 1, two records at a time). On the
@@ -690,7 +691,7 @@ with the reason `off` and was equal.
 Edit to complete in one session (`pool_size` 1, from `edit` to the end of its run; the same edit replayed from frame 0
 for comparison, trace hashes equal; other jobs on the machine):
 
-| Record | Edit at | Continued from | With savestates | Replayed from frame 0 |
+| Record | Edit at | Continued from | With snapshots | Replayed from frame 0 |
 |---|---|---|---|---|
 | SR01_1_14_457_264 | 3 243 | 3 169 | 0.856 s | 1.225 s |
 | SR01_1_14_457_264 | 11 385 | 11 089 | 0.675 s | 2.398 s |

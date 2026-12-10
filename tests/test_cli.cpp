@@ -1,5 +1,5 @@
 // The btstudio CLI as a child process against the fake engine: every command's JSON object, the exit codes, a REPL
-// session whose edits re-simulate and whose undo gives the first trace back, and savestates (how each run started, the
+// session whose edits re-simulate and whose undo gives the first trace back, and snapshots (how each run started, the
 // states held, the re-check from frame 0). On Windows also the retail commands against the fake player
 // (bts_fake_player as Player.exe of a synthetic game copy).
 #include "common.hpp"
@@ -129,6 +129,16 @@ std::string hash_in_process(const std::string& tas) {
     return buf;
 }
 
+void touch(const fs::path& p, const std::string& content = "x") {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << content;
+}
+std::string slurp(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
 }  // namespace
 
 TEST_SUITE("cli") {
@@ -333,7 +343,7 @@ TEST_CASE("the REPL keeps the project, the session and the undo history") {
     CHECK(r.out[7].num("/result/records/0/determinism_errors") == 0);
 }
 
-// ---- savestates ---------------------------------------------------------------------------------------------------
+// ---- snapshots ---------------------------------------------------------------------------------------------------
 
 namespace {
 
@@ -350,9 +360,9 @@ struct Replies {
     const Doc& at(size_t i) const { return run.out.at(i); }
 };
 
-// The trace hash and frames of a fresh one-shot run of `tas` without savestates.
+// The trace hash and frames of a fresh one-shot run of `tas` without snapshots.
 std::pair<std::string, double> fresh(const std::string& tas) {
-    Doc d = one({"sim", tas, "--level", "1", "--savestates", "off"}, 0);
+    Doc d = one({"sim", tas, "--level", "1", "--snapshots", "off"}, 0);
     CHECK(d["/result/run_start"] == nullptr);
     return {d.str("/result/trace_hash"), d.num("/result/frames")};
 }
@@ -366,9 +376,9 @@ std::string edited(const std::string& tas, const std::string& range, const std::
 
 }  // namespace
 
-TEST_CASE("savestates: wait, status and states say how a run started; verify re-checks from frame 0") {
+TEST_CASE("snapshots: wait, status and states say how a run started; verify re-checks from frame 0") {
     std::string a = make_tas("cli_ss", 132, BTS_KEY_UP);  // LevelFinish at about frame 325; a state every 66 frames
-    Replies r(cli({"repl", "--savestates", "0.5"}, "open " + shell_quote(a) + " --level 1\n"
+    Replies r(cli({"repl", "--snapshots", "0.5"}, "open " + shell_quote(a) + " --level 1\n"
                                                     "sim\n"
                                                     "status\n"
                                                     "edit --set-keys 250:280 right=1\n"
@@ -390,29 +400,29 @@ TEST_CASE("savestates: wait, status and states say how a run started; verify re-
     // The first run: from frame 0, the record's first in the session; the states it keeps.
     const Doc& sim = r.at(2);
     CHECK(sim.num("/result/run_start/from_frame") == 0);
-    CHECK_FALSE(yyjson_get_bool(sim["/result/run_start/from_savestate"]));
+    CHECK_FALSE(yyjson_get_bool(sim["/result/run_start/from_snapshot"]));
     CHECK(yyjson_is_null(sim["/result/run_start/restore_ms"]));
     CHECK(sim.str("/result/run_start/reason") == "first_run");
-    CHECK(yyjson_get_bool(sim["/result/savestates/enabled"]));
-    CHECK(sim.num("/result/savestates/states") >= 3);
-    CHECK(sim.num("/result/savestates/oldest_frame") > 0);
-    CHECK(sim.num("/result/savestates/bytes") == sim.num("/result/savestates/states") * 102400);
-    CHECK(sim.str("/result/savestates/check") == "none");
+    CHECK(yyjson_get_bool(sim["/result/snapshots/enabled"]));
+    CHECK(sim.num("/result/snapshots/states") >= 3);
+    CHECK(sim.num("/result/snapshots/oldest_frame") > 0);
+    CHECK(sim.num("/result/snapshots/bytes") == sim.num("/result/snapshots/states") * 102400);
+    CHECK(sim.str("/result/snapshots/check") == "none");
     CHECK_FALSE(yyjson_get_bool(r.at(3)["/result/busy"]));
     CHECK(r.at(3).str("/result/records/0/run_start/reason") == "first_run");
 
     // An edit behind the playhead continues from the newest state at or before it.
     const Doc& wait = r.at(5);
     const double from = wait.num("/result/records/0/run_start/from_frame");
-    CHECK(yyjson_get_bool(wait["/result/records/0/run_start/from_savestate"]));
+    CHECK(yyjson_get_bool(wait["/result/records/0/run_start/from_snapshot"]));
     CHECK(from > 180);
     CHECK(from <= 250);
     CHECK(wait.num("/result/records/0/run_start/restore_ms") == doctest::Approx(1.5));  // the fake's restore time
     CHECK(yyjson_is_null(wait["/result/records/0/run_start/reason"]));
-    CHECK(wait.num("/result/records/0/savestates/restores") == 1);
-    CHECK(wait.num("/result/records/0/savestates/last_restore_frame") == from);
+    CHECK(wait.num("/result/records/0/snapshots/restores") == 1);
+    CHECK(wait.num("/result/records/0/snapshots/last_restore_frame") == from);
     CHECK(wait.num("/result/records/0/determinism_errors") == 0);
-    // The continued run equals a fresh run of the edited record from frame 0, without savestates.
+    // The continued run equals a fresh run of the edited record from frame 0, without snapshots.
     auto [hash, frames] = fresh(edited(a, "250:280", "right=1", "cli_ss_e1.tas"));
     CHECK(wait.str("/result/records/0/trace_hash") == hash);
     CHECK(wait.num("/result/records/0/frames") == frames);
@@ -428,24 +438,24 @@ TEST_CASE("savestates: wait, status and states say how a run started; verify re-
     CHECK(verify.str("/result/check") == "passed");
     CHECK(yyjson_is_null(verify["/result/difference"]));
     CHECK(verify.str("/result/trace_hash") == hash);
-    CHECK(verify.str("/result/savestates/check") == "passed");
-    CHECK(r.at(8).str("/result/records/0/savestates/check") == "passed");
+    CHECK(verify.str("/result/snapshots/check") == "passed");
+    CHECK(r.at(8).str("/result/records/0/snapshots/check") == "passed");
 
     // An edit before the first state: played again from frame 0, and why.
     const Doc& again = r.at(10);
     CHECK(again.num("/result/records/0/run_start/from_frame") == 0);
     CHECK(again.str("/result/records/0/run_start/reason") == "no_state");
-    CHECK(again.str("/result/records/0/run_start/reason_text") == "no savestate at or before frame 30");
+    CHECK(again.str("/result/records/0/run_start/reason_text") == "no snapshot at or before frame 30");
     CHECK(r.at(11).str("/result/run_start/reason") == "no_state");
 }
 
-TEST_CASE("savestates: on by default in the REPL, states and verify; another one-shot command keeps none without the "
+TEST_CASE("snapshots: on by default in the REPL, states and verify; another one-shot command keeps none without the "
           "option; bad values are usage errors") {
     std::string a = make_tas("cli_ss_off", 132, BTS_KEY_UP);
-    // No option, no setting. A one-shot sim plays the record once: no savestates, the run summary as before.
+    // No option, no setting. A one-shot sim plays the record once: no snapshots, the run summary as before.
     Doc plain = one({"sim", a, "--level", "1"}, 0);
     CHECK(plain["/result/run_start"] == nullptr);
-    CHECK(plain["/result/savestates"] == nullptr);
+    CHECK(plain["/result/snapshots"] == nullptr);
     // states, verify and the REPL follow the default: on, a state every 2 s of game time.
     Doc held = one({"states", a, "--level", "1"}, 0);
     CHECK(held.num("/result/interval_s") == 2);
@@ -454,29 +464,29 @@ TEST_CASE("savestates: on by default in the REPL, states and verify; another one
     Replies r(cli({"repl"}, "open " + shell_quote(a) + " --level 1\nsim\n"));
     REQUIRE(r.run.out.size() == 3);
     CHECK(r.at(2).str("/result/run_start/reason") == "first_run");
-    CHECK(yyjson_get_bool(r.at(2)["/result/savestates/enabled"]));
+    CHECK(yyjson_get_bool(r.at(2)["/result/snapshots/enabled"]));
     // The setting off: states holds none, and verify has nothing to check against.
-    REQUIRE(cli({"settings", "savestates", "off"}).exit == 0);
+    REQUIRE(cli({"settings", "snapshots", "off"}).exit == 0);
     Doc none = one({"states", a, "--level", "1"}, 0);
     CHECK(yyjson_is_null(none["/result/interval_s"]));
     CHECK(none.num("/result/states") == 0);
     Doc no = one({"verify", a, "--level", "1"}, 1);
     CHECK(no.str("/error/code") == "BTS_E_UNSUPPORTED");
-    CHECK(no.str("/error/message").find("--savestates on") != std::string::npos);
+    CHECK(no.str("/error/message").find("--snapshots on") != std::string::npos);
     // The settings on and empty: as no setting. A number the core does not take (1e9 and up): off.
     for (const char* value : {"on", ""}) {
-        REQUIRE(cli({"settings", "savestates", value}).exit == 0);
+        REQUIRE(cli({"settings", "snapshots", value}).exit == 0);
         CHECK(one({"states", a, "--level", "1"}, 0).num("/result/interval_s") == 2);
         CHECK(one({"sim", a, "--level", "1"}, 0)["/result/run_start"] == nullptr);
     }
-    REQUIRE(cli({"settings", "savestates", "1e9"}).exit == 0);
+    REQUIRE(cli({"settings", "snapshots", "1e9"}).exit == 0);
     CHECK(yyjson_is_null(one({"states", a, "--level", "1"}, 0)["/result/interval_s"]));
-    REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
+    REQUIRE(cli({"settings", "--unset", "snapshots"}).exit == 0);
     // A REPL line that changes a setting the session read leaves the session alone and says so; the commands keep
     // reporting what the session does. `restart` closes it, and the next run follows the settings.
     Replies changed(cli({"repl"}, "open " + shell_quote(a) + " --level 1\nsim\nsettings pool_size 2\nstates\n"
-                                  "settings savestates off\nstates\nsim\nrestart\nsim\n"
-                                  "settings --unset savestates\nrestart\nsim\n"));
+                                  "settings snapshots off\nstates\nsim\nrestart\nsim\n"
+                                  "settings --unset snapshots\nrestart\nsim\n"));
     REQUIRE(changed.run.out.size() == 13);
     CHECK(changed.at(2).str("/result/run_start/reason") == "first_run");
     CHECK(changed.at(3).str("/result/note").find("when the engines restart") != std::string::npos);
@@ -484,16 +494,16 @@ TEST_CASE("savestates: on by default in the REPL, states and verify; another one
     CHECK(changed.at(5).str("/result/note").find("when the engines restart") != std::string::npos);
     CHECK(changed.at(6).num("/result/states") == 1);
     CHECK(changed.at(6).num("/result/interval_s") == 2);
-    CHECK(yyjson_get_bool(changed.at(7)["/result/savestates/enabled"]));
+    CHECK(yyjson_get_bool(changed.at(7)["/result/snapshots/enabled"]));
     CHECK(yyjson_get_bool(changed.at(8)["/result/closed"]));
     CHECK(changed.at(9)["/result/run_start"] == nullptr);
     CHECK(changed.at(10).str("/result/note").find("when the engines restart") != std::string::npos);
-    CHECK(yyjson_get_bool(changed.at(12)["/result/savestates/enabled"]));
+    CHECK(yyjson_get_bool(changed.at(12)["/result/snapshots/enabled"]));
     CHECK(one({"settings", "--unset", "pool_size"}, 0)["/result/note"] == nullptr);  // one-shot: no session to keep
-    // A line that changes nothing a session reads has no note: a savestate setting that --savestates overrides, and
+    // A line that changes nothing a session reads has no note: a snapshot setting that --snapshots overrides, and
     // an engine setting left as it is.
-    Replies kept(cli({"repl", "--savestates", "0.5"}, "open " + shell_quote(a) + " --level 1\nsim\n"
-                                                      "settings savestates 7\nsettings --unset savestates\n"
+    Replies kept(cli({"repl", "--snapshots", "0.5"}, "open " + shell_quote(a) + " --level 1\nsim\n"
+                                                      "settings snapshots 7\nsettings --unset snapshots\n"
                                                       "settings --unset pool_size\nstates\n"
                                                       "settings pool_size 3\nsettings pool_size 0\n"
                                                       "settings engine.phys2002 none\n"));
@@ -508,46 +518,62 @@ TEST_CASE("savestates: on by default in the REPL, states and verify; another one
     CHECK(kept.at(9)["/result/note"] == nullptr);
     REQUIRE(cli({"settings", "--unset", "pool_size"}).exit == 0);
     REQUIRE(cli({"settings", "--unset", "engine.phys2002"}).exit == 0);
-    CHECK(one({"settings", "--unset", "savestates", "pool_size", "3"}, 2).str("/error/code") == "usage");
-    REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
+    CHECK(one({"settings", "--unset", "snapshots", "pool_size", "3"}, 2).str("/error/code") == "usage");
+    REQUIRE(cli({"settings", "--unset", "snapshots"}).exit == 0);
 
-    Doc on = one({"sim", a, "--level", "1", "--savestates", "on"}, 0);
+    Doc on = one({"sim", a, "--level", "1", "--snapshots", "on"}, 0);
     CHECK(on.str("/result/run_start/reason") == "first_run");
-    CHECK(yyjson_get_bool(on["/result/savestates/enabled"]));
-    Doc st = one({"states", a, "--level", "1", "--savestates", "on"}, 0);
+    CHECK(yyjson_get_bool(on["/result/snapshots/enabled"]));
+    Doc st = one({"states", a, "--level", "1", "--snapshots", "on"}, 0);
     CHECK(st.num("/result/interval_s") == 2);
     CHECK(st.num("/result/states") == 1);  // 325 frames at 132 per second: one state at 2 s of game time
-    REQUIRE(yyjson_arr_size(st["/result/frames"]) == 1);  // its frame, as bts_session_savestate_frames lists it
+    REQUIRE(yyjson_arr_size(st["/result/frames"]) == 1);  // its frame, as bts_session_snapshot_frames lists it
     CHECK(double(yyjson_get_sint(yyjson_arr_get(st["/result/frames"], 0))) == st.num("/result/oldest_frame"));
     // One-shot verify: the record is simulated, then played again from frame 0 on a fresh engine.
-    Doc v = one({"verify", a, "--level", "1", "--savestates", "on"}, 0);
+    Doc v = one({"verify", a, "--level", "1", "--snapshots", "on"}, 0);
     CHECK(v.str("/result/check") == "passed");
     CHECK(v.str("/result/trace_hash") == plain.str("/result/trace_hash"));
 
     // A smaller budget keeps fewer states.
-    Doc many = one({"states", a, "--level", "1", "--savestates", "0.1"}, 0);
-    Doc few = one({"states", a, "--level", "1", "--savestates", "0.1", "--savestate-budget", "1"}, 0);
+    Doc many = one({"states", a, "--level", "1", "--snapshots", "0.1"}, 0);
+    Doc few = one({"states", a, "--level", "1", "--snapshots", "0.1", "--snapshot-budget", "1"}, 0);
     CHECK(many.num("/result/states") > 10);
     CHECK(few.num("/result/states") < many.num("/result/states"));
     CHECK(few.num("/result/bytes") <= 1 << 20);
 
-    // The setting gives states its interval, and a one-shot sim still keeps none without the option; --savestates off
+    // The setting gives states its interval, and a one-shot sim still keeps none without the option; --snapshots off
     // wins over the setting.
-    REQUIRE(cli({"settings", "savestates", "0.5"}).exit == 0);
+    REQUIRE(cli({"settings", "snapshots", "0.5"}).exit == 0);
     CHECK(one({"sim", a, "--level", "1"}, 0)["/result/run_start"] == nullptr);
     CHECK(one({"states", a, "--level", "1"}, 0).num("/result/interval_s") == doctest::Approx(0.5));
-    CHECK(yyjson_is_null(one({"states", a, "--level", "1", "--savestates", "off"}, 0)["/result/interval_s"]));
-    REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
+    CHECK(yyjson_is_null(one({"states", a, "--level", "1", "--snapshots", "off"}, 0)["/result/interval_s"]));
+    REQUIRE(cli({"settings", "--unset", "snapshots"}).exit == 0);
 
-    for (auto bad : std::vector<std::vector<std::string>>{{"--savestates", "0"}, {"--savestates", "maybe"},
-                                                          {"--savestates", "-2"}, {"--savestate-budget", "0"},
-                                                          {"--savestate-budget", "1.5"}}) {
+    // Release 1.0's spellings still work: the option, the setting by name, and a settings file that holds the old key
+    // (the key's name now wins where the file holds both).
+    CHECK(one({"states", a, "--level", "1", "--savestates", "0.1", "--savestate-budget", "1"}, 0).num("/result/states") ==
+          few.num("/result/states"));
+    REQUIRE(cli({"settings", "savestates", "0.5"}).exit == 0);
+    CHECK(one({"settings", "snapshots"}, 0).str("/result/values/snapshots") == "0.5");
+    const fs::path file = test_dir() / "cli-config" / "settings.json";
+    const std::string before = slurp(file);
+    touch(file, "{\"savestates\": \"0.25\", \"savestate_budget_mb\": \"7\"}\n");
+    CHECK(one({"states", a, "--level", "1"}, 0).num("/result/interval_s") == doctest::Approx(0.25));
+    CHECK(one({"settings", "snapshot_budget_mb"}, 0).str("/result/values/snapshot_budget_mb") == "7");
+    touch(file, "{\"savestates\": \"0.25\", \"snapshots\": \"off\"}\n");
+    CHECK(yyjson_is_null(one({"states", a, "--level", "1"}, 0)["/result/interval_s"]));
+    touch(file, before);
+    REQUIRE(cli({"settings", "--unset", "snapshots"}).exit == 0);
+
+    for (auto bad : std::vector<std::vector<std::string>>{{"--snapshots", "0"}, {"--snapshots", "maybe"},
+                                                          {"--snapshots", "-2"}, {"--snapshot-budget", "0"},
+                                                          {"--snapshot-budget", "1.5"}}) {
         std::vector<std::string> args = {"sim", a, "--level", "1"};
         args.insert(args.end(), bad.begin(), bad.end());
         std::string what = bad[0] + " " + bad[1];
         CHECK_MESSAGE(one(args, 2).str("/error/code") == "usage", what);
     }
-    CHECK(one({"help"}, 0).str("/result").find("--savestates off|on|SECONDS") != std::string::npos);
+    CHECK(one({"help"}, 0).str("/result").find("--snapshots off|on|SECONDS") != std::string::npos);
     Run states_repl = cli({"status"});
     CHECK(states_repl.exit == 2);  // status reports a REPL's runs
 }
@@ -560,12 +586,12 @@ TEST_CASE("engines: the REPL lists what its session runs with and its engine pro
     // No session yet: nothing is started to answer.
     CHECK(yyjson_is_null(r.at(2)["/result/session"]));
     CHECK(yyjson_arr_size(r.at(2)["/result/engines"]) == 0);
-    // After a run: the session, and the record's engine waiting with its savestate.
+    // After a run: the session, and the record's engine waiting with its snapshot.
     const Doc& e = r.at(4);
     CHECK(e.str("/result/session/backend") == "x87soft");
     CHECK(e.str("/result/session/engine").find("bts_fake_engine") != std::string::npos);
     CHECK(e.num("/result/session/pool_size") >= 1);
-    CHECK(e.num("/result/session/savestates/interval_s") == 2);
+    CHECK(e.num("/result/session/snapshots/interval_s") == 2);
     REQUIRE(yyjson_arr_size(e["/result/engines"]) >= 1);
     CHECK(e.str("/result/engines/0/role") == "home");
     CHECK(e.str("/result/engines/0/activity") == "waiting");
@@ -577,14 +603,14 @@ TEST_CASE("engines: the REPL lists what its session runs with and its engine pro
     CHECK(one({"engines"}, 2).str("/error/code") == "usage");  // the REPL's own command
 }
 
-TEST_CASE("savestates: a refused or lost restore replays from frame 0, and wait says why") {
+TEST_CASE("snapshots: a refused or lost restore replays from frame 0, and wait says why") {
     std::string a = make_tas("cli_ss_refused", 132, BTS_KEY_UP);
     std::string script = "open " + shell_quote(a) + " --level 1\nsim\nedit --set-keys 250:280 right=1\nwait\n"
                          "edit --set-keys 200:210 left=1\nwait\n";
     auto [hash, frames] = fresh(edited(edited(a, "250:280", "right=1", "cli_ss_r1.tas"), "200:210", "left=1", "cli_ss_r2.tas"));
     {
         FakeKnobs knobs("--refuse-restore 1");
-        Replies r(cli({"repl", "--savestates", "0.5"}, script));
+        Replies r(cli({"repl", "--snapshots", "0.5"}, script));
         REQUIRE(r.run.out.size() == 7);
         for (size_t i = 0; i < 7; ++i) CHECK(r.at(i).ok());
         const Doc& w = r.at(4);
@@ -592,20 +618,20 @@ TEST_CASE("savestates: a refused or lost restore replays from frame 0, and wait 
         CHECK(w.str("/result/records/0/run_start/reason") == "refused");
         CHECK(w.str("/result/records/0/run_start/reason_text").rfind("the engine refused the restore: ", 0) == 0);
         CHECK(w.str("/result/records/0/notices/0/kind") == "restore_refused");
-        CHECK(w.num("/result/records/0/savestates/refusals") == 1);
-        CHECK(yyjson_get_bool(w["/result/records/0/savestates/enabled"]));  // a refusal keeps them on
+        CHECK(w.num("/result/records/0/snapshots/refusals") == 1);
+        CHECK(yyjson_get_bool(w["/result/records/0/snapshots/enabled"]));  // a refusal keeps them on
         CHECK(r.at(6).str("/result/records/0/run_start/reason") == "refused");
         CHECK(r.at(6).str("/result/records/0/trace_hash") == hash);
     }
     {
         FakeKnobs knobs("--lose-restore 1");
-        Replies r(cli({"repl", "--savestates", "0.5"}, script));
+        Replies r(cli({"repl", "--snapshots", "0.5"}, script));
         REQUIRE(r.run.out.size() == 7);
         const Doc& w = r.at(4);
         CHECK(w.str("/result/records/0/run_start/reason") == "lost");
         CHECK(w.str("/result/records/0/run_start/reason_text").rfind("the restore failed: ", 0) == 0);
-        CHECK_FALSE(yyjson_get_bool(w["/result/records/0/savestates/enabled"]));  // a lost restore turns them off
-        // The next edit: savestates are off for the record, and wait says so.
+        CHECK_FALSE(yyjson_get_bool(w["/result/records/0/snapshots/enabled"]));  // a lost restore turns them off
+        // The next edit: snapshots are off for the record, and wait says so.
         const Doc& w2 = r.at(6);
         CHECK(w2.str("/result/records/0/run_start/reason") == "off");
         CHECK(w2.str("/result/records/0/run_start/reason_text").find("an earlier restore could not be put back") !=
@@ -620,7 +646,7 @@ TEST_CASE("savestates: a refused or lost restore replays from frame 0, and wait 
         FakeKnobs knobs("--die-idle-ms 1 --frame-sleep-us 400");
         std::string died = "open " + shell_quote(a) + " --level 1\nsim\nverify\nstatus\nedit --set-keys 250:280 right=1\n"
                            "wait\n";
-        Replies r(cli({"repl", "--savestates", "0.5"}, died));
+        Replies r(cli({"repl", "--snapshots", "0.5"}, died));
         REQUIRE(r.run.out.size() == 7);
         for (size_t i = 0; i < 7; ++i) CHECK(r.at(i).ok());
         const Doc& w = r.at(6);
@@ -631,19 +657,19 @@ TEST_CASE("savestates: a refused or lost restore replays from frame 0, and wait 
     }
 }
 
-TEST_CASE("savestates: verify finds an engine that is wrong after a restore, and the record is played again") {
+TEST_CASE("snapshots: verify finds an engine that is wrong after a restore, and the record is played again") {
     std::string a = make_tas("cli_ss_wrong", 132, BTS_KEY_UP);
     FakeKnobs knobs("--wrong-after-restore 260");  // frames past the edit: only the check from frame 0 sees them
-    Replies r(cli({"repl", "--savestates", "0.5"}, "open " + shell_quote(a) + " --level 1\nsim\n"
+    Replies r(cli({"repl", "--snapshots", "0.5"}, "open " + shell_quote(a) + " --level 1\nsim\n"
                                                     "edit --set-keys 250:280 right=1\nwait\nverify\nstatus\n"));
     REQUIRE(r.run.out.size() == 7);
-    CHECK(yyjson_get_bool(r.at(4)["/result/records/0/run_start/from_savestate"]));
+    CHECK(yyjson_get_bool(r.at(4)["/result/records/0/run_start/from_snapshot"]));
     const Doc& v = r.at(5);
     CHECK_FALSE(v.ok());
     CHECK(v.str("/error/code") == "mismatch");
     CHECK(v.str("/result/check") == "fault");
     CHECK(v.str("/result/difference/text").find("the check from frame 0") != std::string::npos);
-    CHECK_FALSE(yyjson_get_bool(v["/result/savestates/enabled"]));
+    CHECK_FALSE(yyjson_get_bool(v["/result/snapshots/enabled"]));
     auto [hash, frames] = fresh(edited(a, "250:280", "right=1", "cli_ss_w1.tas"));
     CHECK(v.str("/result/trace_hash") == hash);  // the replay from frame 0
     const Doc& s = r.at(6);
@@ -655,17 +681,6 @@ TEST_CASE("savestates: verify finds an engine that is wrong after a restore, and
 // ---- retail, against the fake player ----------------------------------------------------------------------------
 
 namespace {
-
-void touch(const fs::path& p, const std::string& content = "x") {
-    fs::create_directories(p.parent_path());
-    std::ofstream(p, std::ios::binary) << content;
-}
-std::string slurp(const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
 
 // A game copy as test_retail.cpp makes one: the fake player as Bin/Player.exe (and as BMLPlus.dll, for its version),
 // Player.ini, BML.cfg, made-up 2002 DLLs (a wrong hash: a warning for play) and the game files; no mod.

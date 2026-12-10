@@ -1,6 +1,6 @@
 // The game view against the fake engine's picture mode: a target forward, a seek back (a new run from the load), the
-// check against the session's trace, and an edit refusing the pictures past it. With savestates on, seeks back restore
-// the render engine (docs/savestates.md 11), and every way a restore can fail ends in a replay from the load.
+// check against the session's trace, and an edit refusing the pictures past it. With snapshots on, seeks back restore
+// the render engine (docs/snapshots.md 11), and every way a restore can fail ends in a replay from the load.
 #include "common.hpp"
 
 #include <algorithm>
@@ -21,11 +21,11 @@ struct ViewHarness {
     std::string scratch = u8(test_dir() / "scratch");
 
     // keys_up_from >= 0: the up key held from that frame, so the ball reaches the fake engine's finish (LevelFinish).
-    // hang_ms > 0: the view's hang timeout (bts_view_options.hang_timeout_ms). savestates: the setting "savestates"
+    // hang_ms > 0: the view's hang timeout (bts_view_options.hang_timeout_ms). snapshots: the setting "snapshots"
     // while the view opens (the view reads it there; the session keeps the setting it had), "" = as set.
     // preview: posed previews (the fake engine never answers a pose, but the poser rule applies).
     explicit ViewHarness(std::vector<std::string> view_args = {}, int64_t keys_up_from = -1, int32_t hang_ms = 0,
-                         const char* savestates = "", bool preview = false) {
+                         const char* snapshots = "", bool preview = false) {
         REQUIRE_OK(bts_project_new(&p));
         REQUIRE_OK(bts_record_create(p, "r", 1, 3000, 264, &r));
         if (keys_up_from >= 0) REQUIRE_OK(bts_edit_set_keys(p, r, keys_up_from, 3000 - keys_up_from, BTS_KEY_UP, BTS_KEY_UP));
@@ -41,9 +41,9 @@ struct ViewHarness {
         vo.engine_args = argv.data();
         vo.engine_arg_count = int32_t(argv.size());
         vo.hang_timeout_ms = hang_ms;
-        if (*savestates) REQUIRE_OK(bts_settings_set("savestates", savestates));
+        if (*snapshots) REQUIRE_OK(bts_settings_set("snapshots", snapshots));
         const bts_status opened = bts_view_open(&vo, &v);
-        if (*savestates) REQUIRE_OK(bts_settings_set("savestates", nullptr));
+        if (*snapshots) REQUIRE_OK(bts_settings_set("snapshots", nullptr));
         REQUIRE_OK(opened);
     }
     ~ViewHarness() {
@@ -177,10 +177,10 @@ TEST_CASE("view: a render run that differs from the trace is marked") {
     CHECK((h.st.flags & BTS_VIEW_MISMATCH) != 0);
 }
 
-// savestates: the setting while each view opens ("off" or an interval in seconds); with them on the replay of the last
+// snapshots: the setting while each view opens ("off" or an interval in seconds); with them on the replay of the last
 // frame after a run that found the end restores the render engine.
-static void past_end_shows_last_frame(const char* savestates) {
-    ViewHarness h({}, 0, 0, savestates);
+static void past_end_shows_last_frame(const char* snapshots) {
+    ViewHarness h({}, 0, 0, snapshots);
     h.until([&] { return bts_session_busy(h.s) == 0; });
     bts_trace* t = nullptr;
     REQUIRE_OK(bts_trace_get(h.s, h.r, &t));
@@ -209,9 +209,9 @@ static void past_end_shows_last_frame(const char* savestates) {
     vo.width = 64;
     vo.height = 48;
     vo.preview = -1;
-    REQUIRE_OK(bts_settings_set("savestates", savestates));
+    REQUIRE_OK(bts_settings_set("snapshots", snapshots));
     const bts_status opened = bts_view_open(&vo, &h.v);
-    REQUIRE_OK(bts_settings_set("savestates", nullptr));
+    REQUIRE_OK(bts_settings_set("snapshots", nullptr));
     REQUIRE_OK(opened);
     REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, 2999, 0));
     h.until([&] { return h.st.state == BTS_VIEW_PAST_END || h.st.state == BTS_VIEW_FAILED; });
@@ -222,8 +222,8 @@ static void past_end_shows_last_frame(const char* savestates) {
 }
 
 TEST_CASE("view: a target past the run's end shows the run's last frame") {
-    SUBCASE("savestates off") { past_end_shows_last_frame("off"); }
-    SUBCASE("savestates on") { past_end_shows_last_frame("0.5"); }
+    SUBCASE("snapshots off") { past_end_shows_last_frame("off"); }
+    SUBCASE("snapshots on") { past_end_shows_last_frame("0.5"); }
 }
 
 // The GUI's fault: an engine that waits at its target owes nothing, so a pause longer than the hang timeout followed
@@ -321,8 +321,8 @@ TEST_CASE("view: under a 2002 session every other field is still compared") {
 
 // The host plays the SR tail after LevelFinish (ticks with no trace record) and draws a target among them: such a
 // target got an exact picture that could never be checked, and never came to PAST_END (SR01 at 20588).
-static void sr_tail_is_past_end(const char* savestates) {
-    ViewHarness h({"--tail-frames", "5"}, 0, 0, savestates);
+static void sr_tail_is_past_end(const char* snapshots) {
+    ViewHarness h({"--tail-frames", "5"}, 0, 0, snapshots);
     h.until([&] { return bts_session_busy(h.s) == 0; });
     bts_trace* t = nullptr;
     REQUIRE_OK(bts_trace_get(h.s, h.r, &t));
@@ -346,11 +346,11 @@ static void sr_tail_is_past_end(const char* savestates) {
 }
 
 TEST_CASE("view: a target in the SR tail after LevelFinish is past the run's end") {
-    SUBCASE("savestates off") { sr_tail_is_past_end("off"); }
-    SUBCASE("savestates on") { sr_tail_is_past_end("0.5"); }
+    SUBCASE("snapshots off") { sr_tail_is_past_end("off"); }
+    SUBCASE("snapshots on") { sr_tail_is_past_end("0.5"); }
 }
 
-// ---- Savestates (docs/savestates.md 11): the fake render engine keeps a state every 0.5 s of game time (every 132
+// ---- Snapshots (docs/snapshots.md 11): the fake render engine keeps a state every 0.5 s of game time (every 132
 // frames at 264 fps: states at frames 133, 265, ..., 397, ..., 925, ...). A restored seek back keeps the records the view holds past the target
 // (they are of the same version); a replay from the load starts them again, so the count tells the two apart.
 
@@ -373,7 +373,7 @@ std::set<int64_t> state_marks(const std::vector<bts_frame>& frames, double inter
 
 }  // namespace
 
-TEST_CASE("view: with savestates a seek back restores the render engine") {
+TEST_CASE("view: with snapshots a seek back restores the render engine") {
     ViewHarness h({}, -1, 0, "0.5");
     h.until([&] { return bts_session_busy(h.s) == 0; });
     h.exact(2500);
@@ -419,10 +419,10 @@ TEST_CASE("view: a far seek forward inside the frames played restores") {
     h.checked();
 }
 
-TEST_CASE("view: savestates off, or an engine without them, replays every seek back from the load") {
+TEST_CASE("view: snapshots off, or an engine without them, replays every seek back from the load") {
     for (int mode = 0; mode < 2; ++mode) {
         CAPTURE(mode);
-        ViewHarness h(mode ? std::vector<std::string>{"--no-savestates"} : std::vector<std::string>{}, -1, 0,
+        ViewHarness h(mode ? std::vector<std::string>{"--no-snapshots"} : std::vector<std::string>{}, -1, 0,
                       mode ? "0.5" : "off");
         h.until([&] { return bts_session_busy(h.s) == 0; });
         h.exact(2500);
@@ -522,20 +522,20 @@ TEST_CASE("view: a restored render run that differs from the trace replays from 
     h.checked();
 }
 
-// The session turned the record's savestates off (its own engine's restored run was wrong): the view restores nothing
+// The session turned the record's snapshots off (its own engine's restored run was wrong): the view restores nothing
 // for that record either, although its render engine's restores are right.
-TEST_CASE("view: a record whose savestates the session turned off is not restored") {
+TEST_CASE("view: a record whose snapshots the session turned off is not restored") {
     ViewHarness h({}, -1, 0, "0.5");
-    REQUIRE_OK(bts_settings_set("savestates", "0.5"));
+    REQUIRE_OK(bts_settings_set("snapshots", "0.5"));
     h.reopen({"--wrong-after-restore", "-1"});
-    REQUIRE_OK(bts_settings_set("savestates", nullptr));
-    bts_savestate_info ss{sizeof ss};
-    REQUIRE_OK(bts_session_savestates(h.s, h.r, &ss));
+    REQUIRE_OK(bts_settings_set("snapshots", nullptr));
+    bts_snapshot_info ss{sizeof ss};
+    REQUIRE_OK(bts_session_snapshots(h.s, h.r, &ss));
     REQUIRE(ss.enabled == 1);
     REQUIRE_OK(bts_edit_set_keys(h.p, h.r, 2000, 10, BTS_KEY_UP, BTS_KEY_UP));
     h.until([&] {
-        bts_savestate_info i{sizeof i};
-        return bts_session_savestates(h.s, h.r, &i) == BTS_OK && i.enabled == 0 && bts_session_busy(h.s) == 0;
+        bts_snapshot_info i{sizeof i};
+        return bts_session_snapshots(h.s, h.r, &i) == BTS_OK && i.enabled == 0 && bts_session_busy(h.s) == 0;
     });
     h.exact(2500);
     h.wait_records(2501);
@@ -636,7 +636,7 @@ TEST_CASE("view: a record switch starts another engine; its seeks back restore i
 }
 
 // The poser rule: with previews on, the first seek back hands the exact engine over as the poser (a replay from the
-// load, as without savestates); the next ones restore.
+// load, as without snapshots); the next ones restore.
 TEST_CASE("view: the first seek back still makes the poser") {
     ViewHarness h({}, -1, 0, "0.5", true);
     h.until([&] { return bts_session_busy(h.s) == 0; });

@@ -17,13 +17,13 @@
 // The environment variable BTS_FAKE_NO_HELLO=1 acts as --no-hello (for a child process whose arguments a test cannot
 // give, such as the CLI's probe), and BTS_FAKE_ENGINE_ARGS adds knobs (blank-separated) after the command line's.
 //
-// Savestates (proto/bts_savestate.h): the fake engine advertises BTS_ENGINE_SAVESTATES (not with --phys2002 or
-// --no-savestates) and keeps no state until a CONFIG with an interval. Its states are copies of its whole world taken
+// Snapshots (proto/bts_savestate.h): the fake engine advertises BTS_ENGINE_SAVESTATES (not with --phys2002 or
+// --no-snapshots) and keeps no state until a CONFIG with an interval. Its states are copies of its whole world taken
 // while it plays, at the frames the interval of game time gives, thinned under the CONFIG's budget by the smallest-gap
 // rule; it reports them with SAVED and answers RESTORE as the engine does (drop_after first, then the newest state at
 // or before frame_max; a refusal locks its runs, a lost restore locks runs and restores). A RUN after an OK restore
 // continues from the state; a RUN after a run that ended the level is refused unless a restore came between. Every
-// savestate message it receives, every RESTORE's fields and every answer is a debug LOG line ("fake engine: ..."), so
+// snapshot message it receives, every RESTORE's fields and every answer is a debug LOG line ("fake engine: ..."), so
 // a test can see what the core sent. In the render mode a restore sets the view block's engine_frame to s - 1. Knobs:
 // --state-kb N (every state's size, default 100), --refuse-restore N / --lose-restore N (from the Nth restore on,
 // refuse / lose it), --refuse-forward (refuse a restore whose state is past the engine's frame, as the engine may),
@@ -344,7 +344,7 @@ double quirk_height(const bts_msg_load& load) {
 // completed the level and before that frame's record is published (the host's frame is about 23, the fake's 0).
 std::vector<uint8_t> g_level_pending;
 
-// The whole "world" of the fake: everything a frame reads from the frames before it. A savestate is a copy of it.
+// The whole "world" of the fake: everything a frame reads from the frames before it. A snapshot is a copy of it.
 struct Sim {
     double x = 0, y = 2, z = 0, vx = 0, vz = 0, ivp = 0, next_psi = 1.0 / 66, game = 0, sr = 0;
     uint32_t psi = 0;
@@ -356,14 +356,14 @@ struct Sim {
     double next_mark = -1;      // the game time of the next state (-1: none taken yet)
 };
 
-// Savestates (bts_savestate.h): the restore model of the core's tests. States are real copies of the Sim taken while
+// Snapshots (bts_savestate.h): the restore model of the core's tests. States are real copies of the Sim taken while
 // it plays, so a state that went stale after an edit of the input continues on the old input (as the engine's do).
 struct SavedState {
     Sim sim;
     uint64_t event_bytes = 0;
     uint64_t bytes = 0;
 };
-struct Savestates {
+struct Snapshots {
     bool capable = true;              // HELLO sets BTS_ENGINE_SAVESTATES
     uint32_t interval_ms = 0;         // 0: keep none
     uint64_t budget = 0;              // 0: no limit
@@ -392,7 +392,7 @@ uint64_t held_bytes() {
 }
 
 // Over the budget: drop the state whose removal leaves the smallest gap between its neighbours (ties: the older one;
-// never the oldest or the newest), as docs/savestates.md 7 says.
+// never the oldest or the newest), as docs/snapshots.md 7 says.
 void thin() {
     while (g_ss.budget && held_bytes() > g_ss.budget && g_ss.states.size() > 2) {
         size_t best = 1;
@@ -876,13 +876,13 @@ void send_restored(uint32_t outcome, int64_t frame, uint64_t event_bytes, const 
 
 void on_config(const std::vector<uint8_t>& p) {
     bts_msg_savestate_config c{};
-    if (p.size() < sizeof c) return send_log(2, "fake engine: short savestate CONFIG ignored");
+    if (p.size() < sizeof c) return send_log(2, "fake engine: short snapshot CONFIG ignored");
     std::memcpy(&c, p.data(), sizeof c);
-    send_log(0, "fake engine: savestate CONFIG interval " + std::to_string(c.interval_ms) + " budget " +
+    send_log(0, "fake engine: snapshot CONFIG interval " + std::to_string(c.interval_ms) + " budget " +
                     std::to_string(c.budget_bytes) + " flags " + std::to_string(c.flags));
-    if (!g_ss.capable) return send_log(2, "fake engine: this engine keeps no savestates; CONFIG ignored");
+    if (!g_ss.capable) return send_log(2, "fake engine: this engine keeps no snapshots; CONFIG ignored");
     if (c.version != BTS_SAVESTATE_VERSION || c.reserved || (c.flags & ~BTS_SS_KNOWN_FLAGS))
-        return send_log(2, "fake engine: savestate CONFIG with another version or unknown fields ignored");
+        return send_log(2, "fake engine: snapshot CONFIG with another version or unknown fields ignored");
     g_ss.interval_ms = c.interval_ms;
     g_ss.budget = c.budget_bytes;
     g_ss.flags = c.flags;
@@ -961,7 +961,7 @@ int main(int argc, char** argv) {
         else if (a == "--tail-frames") opt.tail_frames = std::atoi(v), ++i;
         else if (a == "--view-shm") opt.view_shm = v, ++i;
         else if (a == "--render") ++i;
-        else if (a == "--no-savestates") g_ss.capable = false;
+        else if (a == "--no-snapshots") g_ss.capable = false;
         else if (a == "--state-kb") g_ss.state_bytes = uint64_t(std::atoll(v)) << 10, ++i;
         else if (a == "--refuse-restore") g_ss.refuse_from = std::atoi(v), ++i;
         else if (a == "--lose-restore") g_ss.lose_from = std::atoi(v), ++i;
@@ -982,7 +982,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "fake engine: exiting early as asked\n");
         return opt.exit_early;
     }
-    if (opt.phys2002) g_ss.capable = false;  // the 2002 physics keeps no savestates
+    if (opt.phys2002) g_ss.capable = false;  // the 2002 physics keeps no snapshots
     connect_pipe();
     if (opt.no_hello)
         for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -1026,7 +1026,7 @@ int main(int argc, char** argv) {
         }
         if (!recv_msg(&type, p)) break;
         if (type >= BTS_MSG_SAVESTATE_FIRST && type <= BTS_MSG_SAVESTATE_LAST)
-            send_log(0, "fake engine: savestate message " + std::to_string(type));
+            send_log(0, "fake engine: snapshot message " + std::to_string(type));
         if (type == BTS_MSG_LOAD && p.size() >= sizeof(bts_msg_load)) {
             bts_msg_load load;
             std::memcpy(&load, p.data(), sizeof load);
@@ -1077,7 +1077,7 @@ int main(int argc, char** argv) {
         } else if (type == BTS_MSG_BYE) {
             break;
         } else if (type >= BTS_MSG_SAVESTATE_FIRST && type <= BTS_MSG_SAVESTATE_LAST) {
-            send_log(2, "fake engine: unknown savestate message " + std::to_string(type));
+            send_log(2, "fake engine: unknown snapshot message " + std::to_string(type));
         }
     }
     return 0;

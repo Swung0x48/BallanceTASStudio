@@ -74,7 +74,7 @@ bool no_game_folder(const App& app) {
 }
 
 // Opens the view when it is not open (or reopens it after a change of the engine, the game folder, the size or the
-// savestate settings), sets the target to the playhead and polls. Closed while the source is the original game: one
+// snapshot settings), sets the target to the playhead and polls. Closed while the source is the original game: one
 // source runs at a time.
 void update_view(App& app) {
     if (app.original_game() || no_game_folder(app)) {
@@ -84,7 +84,7 @@ void update_view(App& app) {
     }
     std::string exe = app.options().render_engine.empty() ? user_setting("engine.render") : app.options().render_engine;
     std::string root = app.options().game_root.empty() ? user_setting("game_root.x87soft") : app.options().game_root;
-    // The game folder, the process count and the savestate settings (the view reads them when it opens, for its
+    // The game folder, the process count and the snapshot settings (the view reads them when it opens, for its
     // render engine's interval and budget share) follow the engines: an open view keeps what it opened with until
     // the user restarts the engines, whatever the settings say meanwhile.
     std::string shared = app.view_settings();

@@ -254,7 +254,7 @@ A drag is one undo step: `bts_edit_begin` at the start, edits while dragging, `b
 window is first drawn with the headless source chosen (the render engine: `--render-engine`, else the user setting
 `engine.render`, set in Settings → User, else the bundled one; the game folder: `--game-root`, else `game_root.x87soft`), and closed when
 the window is closed (the shell calls `win::game_view_close`) or the GUI exits. A change of the engine, the game folder
-or the picture size reopens it (an open view takes a changed game folder, process count or savestate setting only
+or the picture size reopens it (an open view takes a changed game folder, process count or snapshot setting only
 once the engines restart, while a session is open: Settings → User). Each UI frame the window sets the target to the playhead (`BTS_VIEW_FOLLOW` while
 playing) and polls; neither call waits, and the main loop does not sleep while the view still waits for a picture
 (`win::game_view_waiting`).
@@ -274,12 +274,12 @@ playing) and polls; neither call waits, and the main loop does not sleep while t
   bundled path looked at), also inside the picture area, with the "Setup wizard…" and "Settings…" buttons (Settings
   opens on the render engine row). The line wraps at the window's width (a reason that names a path is long); the
   picture gets the height its lines leave.
-- With savestates on (Settings → User), a seek back in the Game View puts the render engine back to its nearest
-  savestate before the target and plays only from there; the status line shows the frame and the time its picture
-  took as for any seek. A change of Savestates, the interval, the memory, the idle engines or the engine processes in
+- With snapshots on (Settings → User), a seek back in the Game View puts the render engine back to its nearest
+  snapshot before the target and plays only from there; the status line shows the frame and the time its picture
+  took as for any seek. A change of Snapshots, the interval, the memory, the idle engines or the engine processes in
   Settings reopens the Game View when the user restarts the engines (at once when no session is open), so its render
-  engine keeps states (or not) as the session's engines do. A savestate that
-  cannot serve the seek is skipped silently and the record is played from its start, as without savestates; a
+  engine keeps states (or not) as the session's engines do. A snapshot that
+  cannot serve the seek is skipped silently and the record is played from its start, as without snapshots; a
   restored run that differs from the trace is never shown (the view replays from the load and restores nothing more
   for that record).
 - The check against the session's trace starts again whenever the session changes (`bts_view_poll` is given the
@@ -599,23 +599,23 @@ Q, Esc and Enter share one thin row until its label is clicked, which gives each
   left out when less than 3 em is left (the tooltip names the event); events on one pixel share the first one's
   label. Zoomed in to 6 px a frame or more, small ticks mark the frames that run a PSI.
   Frames the last edit made stale (`[valid_frames, …)`) are hatched in amber behind a dashed line.
-- **Savestate bar.** With savestates in use for the record (the session keeps them, the engine can, no fault turned
+- **Snapshot bar.** With snapshots in use for the record (the session keeps them, the engine can, no fault turned
   them off for the record) a thin bar runs above the ruler and scrolls and zooms with the frames. Green: an edit at
-  this frame continues from a savestate, the newest one at or before it (from the first state to the end of the
+  this frame continues from a snapshot, the newest one at or before it (from the first state to the end of the
   trace's valid frames). Red: frames before the first state, where an edit replays the record from its start, and,
   while a run is due or playing, the frames it has not reached since the last edit, so the bar fills in green from
   left to right as the run plays and takes states. Past the end of a run that stopped early (game over, LevelFinish,
   cancelled) the bar is empty. Each state's own frame is a brighter mark when the states in view are at least 0.3 em
   apart (after the memory budget thins the states the marks are further apart). The tooltip names the frame and, on
-  green, the savestate an edit there continues from ("Savestate at frame 2 641: an edit here continues from it."), on
-  red before the first state "No savestate before this frame: an edit here replays the record from its start.", on
+  green, the snapshot an edit there continues from ("Snapshot at frame 2 641: an edit here continues from it."), on
+  red before the first state "No snapshot before this frame: an edit here replays the record from its start.", on
   the red tail "The simulation has not reached this frame yet.", past a run's end "The last run ended before this
-  frame.". A press on the bar scrubs, as on the ruler. With savestates off for the session, with the 2002 backend or
-  an engine that keeps none, and for a record whose savestates a fault turned off there is no bar, and the Timeline
+  frame.". A press on the bar scrubs, as on the ruler. With snapshots off for the session, with the 2002 backend or
+  an engine that keeps none, and for a record whose snapshots a fault turned off there is no bar, and the Timeline
   is laid out exactly as before. The colours are its own: a muted green (`#3d8f5a`) and red (`#9a3b42`), darker than
   the Space clips' green and the red "game ≠ headless" line, with the marks in the theme's ok green (`#8fe0a8`). The
-  list comes from `bts_session_savestate_frames`, fetched again only when the session, the record, its version or
-  the states held (`bts_session_savestates`: count, first, last) change; the bar is at most four rectangles (its
+  list comes from `bts_session_snapshot_frames`, fetched again only when the session, the record, its version or
+  the states held (`bts_session_snapshots`: count, first, last) change; the bar is at most four rectangles (its
   background and three runs of one colour) plus the marks in view.
 - **Speed.** Only the frames in view are drawn. Below one pixel a frame, clips closer than a pixel join into one span,
   and the walk skips the clips that span covers (a binary search), so the cost follows the pixels, not the clips. On a
@@ -807,18 +807,18 @@ empty game folder or scratch folder row says "not set" once, in its field. Every
 - *Interface scale*, the last row: a slider from 75 % to 200 % for the size of the text and the controls, applied
   when it is let go; 100 % removes the setting.
 - **When a change takes effect: the engines restart only on the user's word.** The session reads the engine
-  (x87-soft, 2002), the game folder, the process count, the scratch folder and the savestate settings only when it
-  opens, and a restart throws away its traces and savestates and simulates every record again. So a change of one
+  (x87-soft, 2002), the game folder, the process count, the scratch folder and the snapshot settings only when it
+  opens, and a restart throws away its traces and snapshots and simulates every record again. So a change of one
   of them is saved at once and restarts nothing. While what a session would read now differs from what the running
   one read (`App::engine_settings_wait`), a line in the warning colour at the top of the page says "Changed
   settings take effect when the engines restart; every record is then simulated again." with a **Restart engines**
   button (Simulate → Restart engines does the same), and the Log gets one line. When the backend could not run
   with the settings as they are now, a red line under it says "With these settings the engines will not start:"
   and why (the top line and the banner keep describing what the session started with). The line goes away when
-  the engines restart, or when the settings are put back to what the session read (the savestate switch off and
+  the engines restart, or when the settings are put back to what the session read (the snapshot switch off and
   on again, the slider back). The note under the table says that the engines never restart by themselves. The
   process slider is saved when it is let go. The values are compared as the engines read them (`App::engine_settings`,
-  `App::view_settings`), so another way of writing the same value does not wait: savestates unset, `on` and `2`, a
+  `App::view_settings`), so another way of writing the same value does not wait: snapshots unset, `on` and `2`, a
   budget of 1024 and none, a process count of 0 and none. A row a command-line option overrides in this run does
   not wait: the option stays in force after a restart too; nor does a row of the backend that is not running. The
   setup wizard's Finish follows the same rule. While no session is open (the backend not set up yet, or nothing
@@ -826,7 +826,7 @@ empty game folder or scratch folder row says "not set" once, in its field. Every
   still restarts the engines by itself: a change of the project's backend (toolbar, Settings → Project, undo), which
   no session can outlive, and opening another project. The Game View's render engine follows the same rule on
   its own account: the render engine row and the picture size reopen it at once, but for the x87-soft game folder,
-  the process count and the savestate settings an open view keeps what it opened with until the engines restart
+  the process count and the snapshot settings an open view keeps what it opened with until the engines restart
   (`App::engine_generation`), and while they differ from the settings the waiting line shows (`win::engines_wait`),
   also on a 2002 project and with no session open. A restart reaches the view while its tab is hidden too
   (`win::game_view_hidden`): with other settings its engine ends then, and the view opens again when it is drawn.
@@ -994,17 +994,17 @@ running, and changes nothing but through its one button.
 
 - **What the session runs with** (`bts_session_get_info`): the backend, the engine, the game folder and the scratch
   folder as the session resolved them when it opened, how many simulations run at a time and whether one engine is
-  kept loaded ahead, and the savestates (the interval, the memory for all records, one engine's share, the idle
+  kept loaded ahead, and the snapshots (the interval, the memory for all records, one engine's share, the idle
   engines kept; "off", or that the 2002 DLL backend keeps none). These are the values in force: a setting changed
   since then is not in them, and the waiting line of Settings → User shows here too while one waits.
-- **A line of totals**: the engine processes, their memory together, the savestates they hold and their size; and
+- **A line of totals**: the engine processes, their memory together, the snapshots they hold and their size; and
   the **Restart engines** button (the same as Simulate → Restart engines; its tooltip says that every record is
   simulated again).
 - **One row per engine process** (`bts_session_engines`, and `bts_view_engines` for the Game View's render
-  engines): what it is for (a simulation, an idle engine that keeps a record's savestates, the spare, the check
+  engines): what it is for (a simulation, an idle engine that keeps a record's snapshots, the spare, the check
   from frame 0, one that is ending, the Game View's exact, spare and preview engines), the record and the level,
   what it is doing (starting, loading the level, playing with the percentage and the frames it has played, going
-  back to a savestate, waiting, ended; a Game View engine: the frame it is at), the savestates it holds and their
+  back to a snapshot, waiting, ended; a Game View engine: the frame it is at), the snapshots it holds and their
   size, its memory (private bytes on Windows, the
   resident set on Linux; "–" where the system does not tell), its process id and its build.
 - With no session: "No simulation engine is running: no record has been simulated yet.", or that the backend is
@@ -1012,67 +1012,67 @@ running, and changes nothing but through its one button.
 - The window reads the core about three times a second, not every frame: each read asks the operating system for
   every process's memory. The original game (Player.exe) is not an engine of the session and is not listed.
 
-## Savestates
+## Snapshots
 
-With savestates on, an edit behind the playhead continues the record from a stored moment of the game near the edit
-instead of replaying it from frame 0 (docs/savestates.md 10). The core does the work; the GUI sets it up, says what
-happened and warns when a check found a difference. With savestates off (they are on by default; the switch is in
+With snapshots on, an edit behind the playhead continues the record from a stored moment of the game near the edit
+instead of replaying it from frame 0 (docs/snapshots.md 10). The core does the work; the GUI sets it up, says what
+happened and warns when a check found a difference. With snapshots off (they are on by default; the switch is in
 Settings) the GUI shows nothing of it, and every line and status is as before.
 
-- **Settings → User**, after "Engine processes": *Savestates* (a switch, on by default, the user setting `savestates`:
-  seconds of game time, or `off`; unset is on at 2 s), *Savestate interval* (seconds of game time, 0.5 to 600, default
-  2; greyed while off; the value the switch writes when it goes on), *Savestate memory* (MB for the states of all
-  records together, 64 MB and up, default 1024, the setting `savestate_budget_mb`; greyed while off). Each has a tooltip
+- **Settings → User**, after "Engine processes": *Snapshots* (a switch, on by default, the user setting `snapshots`:
+  seconds of game time, or `off`; unset is on at 2 s), *Snapshot interval* (seconds of game time, 0.5 to 600, default
+  2; greyed while off; the value the switch writes when it goes on), *Snapshot memory* (MB for the states of all
+  records together, 64 MB and up, default 1024, the setting `snapshot_budget_mb`; greyed while off). Each has a tooltip
   on its label and its control saying what it does and what it costs; the switch's adds that the 2002 DLL backend keeps
-  no savestates. The session reads these settings when it opens, so a change (the switch at once, a number when its
+  no snapshots. The session reads these settings when it opens, so a change (the switch at once, a number when its
   field is left) takes effect when the user restarts the engines, like the engine rows ("When a change takes
   effect" above); until then the run status and the Timeline's bar keep showing what the running session does.
-  `savestate_homes` has no row. The setup wizard does not ask about savestates.
-- **The run status** (toolbar or menu bar, `App::status`). While a run that continued from a savestate plays:
+  `snapshot_homes` has no row. The setup wizard does not ask about snapshots.
+- **The run status** (toolbar or menu bar, `App::status`). While a run that continued from a snapshot plays:
   "Simulating · 44% · … · continued from frame 5 809"; a run that replays after an edit: "… · replayed from frame 0:
-  <why>". When idle it no longer goes blank while savestates are on: it shows the current record's last run after
+  <why>". When idle it no longer goes blank while snapshots are on: it shows the current record's last run after
   an edit and the states the session holds over all followed records, "Continued from frame 5 809 · states 21 ·
-  30 MB" or "Replayed from frame 0: no savestate before the edit · states 38 · 54 MB" (Chinese "从第 5 809 帧继续 ·
-  即时存档 21 个 · 30 MB"). An idle line has a grey dot (a run: the accent colour; not set up or no engine: red).
+  30 MB" or "Replayed from frame 0: no snapshot before the edit · states 38 · 54 MB" (Chinese "从第 5 809 帧继续 ·
+  快照 21 个 · 30 MB"). An idle line has a grey dot (a run: the accent colour; not set up or no engine: red).
   Its tooltip says what the current record holds (count, size, first and last frame), how many runs after an edit
   continued and how many replayed, the result of the check from frame 0 (passed, or waiting for a free engine) and
-  the last run's restore time; after a fault it says that savestates are off for the record until the engines
+  the last run's restore time; after a fault it says that snapshots are off for the record until the engines
   restart.
 - **Why a run replayed from frame 0**, one short phrase for the status and one sentence for the tooltip and the log.
   From the core's refusal (`BTS_NOTICE_RESTORE_REFUSED`): by its kind first (the restore failed in the engine; the
-  engine did not answer or ended), then by the engine's reason: the engine keeps no savestates; no savestate at or
+  engine did not answer or ended), then by the engine's reason: the engine keeps no snapshots; no snapshot at or
   before the edit; an earlier restore of the engine failed; its last run failed; no level loaded; an object made or
-  removed after the savestate; an object of the savestate the game has not made yet; script data a savestate cannot
+  removed after the snapshot; an object of the snapshot the game has not made yet; script data a snapshot cannot
   carry; a collision shape changed; a physics link (spring, joint, force) that cannot be made again; another change a
-  restore cannot undo; the savestate could not be read back; a request the engine did not understand; and one
-  sentence for any other reason ("The engine could not go back to its savestate."). The core also replays without a
+  restore cannot undo; the snapshot could not be read back; a request the engine did not understand; and one
+  sentence for any other reason ("The engine could not go back to its snapshot."). The core also replays without a
   refusal when no state fits or the engine that held them is gone; the GUI then tells the reason from what the
-  session held at the poll before the edit (`bts_session_savestates`): the record's savestates are off after a fault
-  ("Savestates are off for this record after a continued run differed from its replay.", or "... after a savestate
-  could not be put back exactly."); the engine keeps none (the 2002 backend, or an engine without them); no savestate
-  was held yet, or the edit is before the first one ("The edit is before the first savestate, at frame 529."); else
+  session held at the poll before the edit (`bts_session_snapshots`): the record's snapshots are off after a fault
+  ("Snapshots are off for this record after a continued run differed from its replay.", or "... after a snapshot
+  could not be put back exactly."); the engine keeps none (the 2002 backend, or an engine without them); no snapshot
+  was held yet, or the edit is before the first one ("The edit is before the first snapshot, at frame 529."); else
   the engine that held them had ended, was needed for another record, or the record outgrew it. A record's first run
   says nothing. The engine's own reason text is a debug line of the log. `scripts/check_restore_reasons.py [TREE]`
   (the ctest `restore_reasons` when CMake finds Python 3) reads every reason the engine's host files can give for a
   refused restore (`engine/host/studio_host.cpp`, `studio_savestate.cpp`, `studio_ck_state.cpp`) and fails when one
   has no entry in the table (`restore_why` in `gui/app.cpp`); a lost restore's reasons are left out (the GUI words a
   lost restore by its code).
-- **A savestate fault** (`BTS_NOTICE_DETERMINISM` with code 1: a run that continued from a savestate differed from
+- **A snapshot fault** (`BTS_NOTICE_DETERMINISM` with code 1: a run that continued from a snapshot differed from
   the cache, from its TraceHash or from the check from frame 0, or the engine could not put the state back): a
   warning bar under the toolbar (under the setup banner when both show) that stays until **Dismiss**: "SR01: a run
-  that continued from a savestate did not equal its replay from frame 0 (first difference at frame 1 057). The
-  replay's result is the one shown. Savestates are off for this record until the engines restart (Restart engines, a
-  change of the backend, opening a project, or the next start of the program)." (a lost restore: "a savestate could
+  that continued from a snapshot did not equal its replay from frame 0 (first difference at frame 1 057). The
+  replay's result is the one shown. Snapshots are off for this record until the engines restart (Restart engines, a
+  change of the backend, opening a project, or the next start of the program)." (a lost restore: "a snapshot could
   not be put back exactly (frame 1 500)"; Chinese "…在引擎重启之前（重启引擎、更改后端、打开工程，或下次启动程序），
-  这个记录不再使用即时存档。"). No change in Settings → User restarts the engines by itself. The text wraps to more lines instead of being cut. **Show frame** (only
+  这个记录不再使用快照。"). No change in Settings → User restarts the engines by itself. The text wraps to more lines instead of being cut. **Show frame** (only
   while that record is current) moves the playhead there. Several faults stack: the newest shows with "(and N
   earlier)", Dismiss takes it away and the next shows. Nothing blocks or asks; the core has already replayed the
   record.
-- **The log** gets the same events: "continued from the savestate of frame 5 809 (put back in 15.1 ms)" (info),
+- **The log** gets the same events: "continued from the snapshot of frame 5 809 (put back in 15.1 ms)" (info),
   "replayed from frame 0: <sentence>" (info), the fault as a warning with the core's text as a debug line, the
   engine's refusal text as a debug line, and the run's "simulated … frames" line ends with "· continued from frame
   5 809" for a continued run.
-- **The Timeline** shows where an edit continues from a savestate (its savestate bar, "Timeline").
+- **The Timeline** shows where an edit continues from a snapshot (its snapshot bar, "Timeline").
 - **The Game View** follows the same settings ("The Game View's picture source").
 
 ## Shortcuts
@@ -1444,65 +1444,65 @@ refused and no game started; with `Overclock 0` again (`retail check` ok) the Ga
 · TraceHash equal" against final5 x64soft. Two game starts; game in front 0, empty foreground 0, game window visible 0
 (6 519 samples); all 68 audio peaks at session volume 0; no process left.
 
-### Checks of savestates in the GUI (2026-12-09)
+### Checks of snapshots in the GUI (2026-12-09)
 
 Screenshot mode, hidden, a fresh `--config-dir` per configuration (settings written with `btstudio settings`:
-`language`, `pool_size 2`, and where on `savestates 2`, `savestate_homes 1`), a copy of SR01_1_14_457_264's record. The
+`language`, `pool_size 2`, and where on `snapshots 2`, `snapshot_homes 1`), a copy of SR01_1_14_457_264's record. The
 real engine is x64soft `bts-x64soft-ba5ba279-41699a95` (and render `bts-render-ba5ba279-a2aef565` for the Game View),
 one GUI run at a time; the fake engine is `bts_fake_engine` of the same build, its knobs given with `--engine-arg`.
 
 On the GUI's own tree (34 pictures, every one looked at whole):
 
-- Settings → User with savestates off and on, English and Chinese: the three rows under "Engine processes", the
-  interval and memory greyed while off, the restart note naming the savestates; the tooltips of the switch (English,
+- Settings → User with snapshots off and on, English and Chinese: the three rows under "Engine processes", the
+  interval and memory greyed while off, the restart note naming the snapshots; the tooltips of the switch (English,
   Chinese) and of the memory (Chinese), wrapped, nothing cut. A click on the switch in a config without the setting
-  wrote `"savestates": "2"` (savestates were off by default then; now that click writes `"off"`); typing 5 into the
-  interval and 512 into the memory (Enter) wrote `"savestates": "5"` and `"savestate_budget_mb": "512"`.
+  wrote `"snapshots": "2"` (snapshots were off by default then; now that click writes `"off"`); typing 5 into the
+  interval and 512 into the memory (Enter) wrote `"snapshots": "5"` and `"snapshot_budget_mb": "512"`.
 - Real engine, no edit: SR01 simulated (20 587 frames, LevelFinish, TraceHash 9457cc005e379549), the idle status
-  "States 38 · 54 MB" (Chinese "即时存档 38 个 · 54 MB").
-- Real engine, Shift on 6 000-6 049 with the playhead at 9 000: "continued from the savestate of frame 5 809", the run
+  "States 38 · 54 MB" (Chinese "快照 38 个 · 54 MB").
+- Real engine, Shift on 6 000-6 049 with the playhead at 9 000: "continued from the snapshot of frame 5 809", the run
   to game over at 11 597 (TraceHash 526e492a35d674e9), the status "Continued from frame 5 809 · states 21 · 30 MB"
   (English and Chinese, at 1600 × 1000 in the menu bar and at 1920 × 1080 in the toolbar). Its tooltip: "21
-  savestates, 30 MB, from frame 529 to 11 089", "1 continued from a savestate, 0 replayed after a restore was not
+  snapshots, 30 MB, from frame 529 to 11 089", "1 continued from a snapshot, 0 replayed after a restore was not
   possible", "A replay from frame 0 gave the same result as the continued run" (the session's own check), English and
-  Chinese. The same edit with savestates off: no savestate line, no status when idle, the same TraceHash
+  Chinese. The same edit with snapshots off: no snapshot line, no status when idle, the same TraceHash
   526e492a35d674e9.
-- Real engine, Shift on 100-119 (before the first state, 529): the status "Replayed from frame 0: no savestate before
-  the edit · states 38 · 54 MB", the log "The edit is before the first savestate, at frame 529." (English, Chinese,
+- Real engine, Shift on 100-119 (before the first state, 529): the status "Replayed from frame 0: no snapshot before
+  the edit · states 38 · 54 MB", the log "The edit is before the first snapshot, at frame 529." (English, Chinese,
   Chinese at 1920 wide).
 - Fake engine, edit at 1 500 with the playhead at 2 000: continued from 1 057; caught mid-run (`--frame-sleep-us
   1000`, 600 ms after the edit) "Simulating · 7% · 1 632 / 20 590 · 0.61 s · continued from frame 1 057" (English,
-  Chinese); `--refuse-restore 1`: "Replayed from frame 0: the engine could not use its savestate" (the sentence for an
-  unlisted reason); `--die-idle-ms 200` and the edit 0.8 s after the run: "its savestates were no longer held";
-  `--no-savestates`: "this engine keeps no savestates"; savestates off: no savestate message reached the engine (no
-  CONFIG or RESTORE line in its log) and no status; `--lose-restore 1`: the warning bar "a savestate could not be put
-  back exactly (frame 1 500)" and the status "the savestate could not be put back"; `--wrong-after-restore -1`: the
+  Chinese); `--refuse-restore 1`: "Replayed from frame 0: the engine could not use its snapshot" (the sentence for an
+  unlisted reason); `--die-idle-ms 200` and the edit 0.8 s after the run: "its snapshots were no longer held";
+  `--no-snapshots`: "this engine keeps no savestates"; snapshots off: no snapshot message reached the engine (no
+  CONFIG or RESTORE line in its log) and no status; `--lose-restore 1`: the warning bar "a snapshot could not be put
+  back exactly (frame 1 500)" and the status "the snapshot could not be put back"; `--wrong-after-restore -1`: the
   warning bar "… did not equal its replay from frame 0 (first difference at frame 1 057)" and the status "Replayed
   from frame 0: a continued run differed from its replay" with no states; Show frame moved the playhead to 1 057 and
   Dismiss removed the bar.
 
 On the merged tree (the integrator, 30 shots, 22 with the real engines and 8 with the fake engine, every run exited 0,
 14 looked at): Settings with the status "States 38 · 54 MB"; an edit at 6 000 continued from 5 809 with the TraceHash of
-the same edit with savestates off; an edit at 100 replayed with "no savestate before the edit"; savestates off with no
-savestate text; the Timeline's bar (below); the Game View with savestates on at frames 9 000, 4 000, 2 000 and 7 000,
+the same edit with snapshots off; an edit at 100 replayed with "no snapshot before the edit"; snapshots off with no
+snapshot text; the Timeline's bar (below); the Game View with snapshots on at frames 9 000, 4 000, 2 000 and 7 000,
 each EXACT with no mismatch; the fault bar at display scale 1.5 on two lines in English and Chinese with the sentence as
 it was then ("until the engines restart (Restart engines, a change of the settings or the backend, opening a project, or
-the next start of the program)"); a real lost restore (the engine's test switch `--ss-test lose`): the bar "即时存档无法准确恢复（第
-6 000 帧）", the status "replayed from frame 0: the savestate could not be put back", the replay equal to the same edit
-with savestates off. On the tree the product gate checked (12 shots, all looked at): Settings ("On" / 开启, 2 s, 1024 MB),
-the status tooltip "38 savestates, 54 MB, from frame 529 to 20 065." / "38 个即时存档，54 MB，从第 529 帧到第 20 065 帧。", a
+the next start of the program)"); a real lost restore (the engine's test switch `--ss-test lose`): the bar "快照无法准确恢复（第
+6 000 帧）", the status "replayed from frame 0: the snapshot could not be put back", the replay equal to the same edit
+with snapshots off. On the tree the product gate checked (12 shots, all looked at): Settings ("On" / 开启, 2 s, 1024 MB),
+the status tooltip "38 snapshots, 54 MB, from frame 529 to 20 065." / "38 个快照，54 MB，从第 529 帧到第 20 065 帧。", a
 continued run ("Continued from frame 5 809 · states 21 · 30 MB"), the Timeline's bar after the edit, and the Game View
-after seeks 9 000 → 7 000 → 4 000 → 2 000, frame 2 000 EXACT; "savestate" / "即时存档" throughout.
+after seeks 9 000 → 7 000 → 4 000 → 2 000, frame 2 000 EXACT; "snapshot" / "快照" throughout.
 
 Not run: the 2002 DLL backend's real engine in the GUI (the no-capability path ran with the fake engine's
-`--no-savestates`); two faults stacked ("and N earlier"); the warning bar together with the setup banner; a fault
+`--no-snapshots`); two faults stacked ("and N earlier"); the warning bar together with the setup banner; a fault
 found only by the check from frame 0 (the core's tests cover it); a refusal by the real engine (none of these edits
 produced one); the Game View together with a session fault; Linux.
 
-### Checks of the Timeline's savestate bar (2026-12-09)
+### Checks of the Timeline's snapshot bar (2026-12-09)
 
 Screenshot mode, hidden, 1600 × 1000 unless named, a fresh `--config-dir` per configuration (`language`, `pool_size
-2`, and where on `savestates 2`, `savestate_homes 1`), a copy of SR01_1_14_457_264's record, 39 pictures, every one
+2`, and where on `snapshots 2`, `snapshot_homes 1`), a copy of SR01_1_14_457_264's record, 39 pictures, every one
 looked at. The real engine is x64soft `bts-x64soft-ba5ba279-41699a95`, one GUI run at a time; the fake engine is
 `bts_fake_engine` of the same build with `--finish-z 1e9`, so it plays the whole record.
 
@@ -1511,32 +1511,32 @@ looked at. The real engine is x64soft `bts-x64soft-ba5ba279-41699a95`, one GUI r
   pixel) the marks at 1 057, 1 585 and 2 113 stand alone; zoomed far in (44.8 px a frame) the state's frame 1 057 is
   one brighter cell; at the fit-the-record zoom (18 frames per pixel) the marks are 29 px apart. At `--scale 1.5` and
   `--scale 2` the bar and the marks follow the scale.
-- Tooltips, English and Chinese: frame 3 139 "Savestate at frame 2 641: an edit here continues from it." (第 2 641 帧的
-  即时存档：在这里编辑会从它继续。); frame 252 "No savestate before this frame: an edit here replays the record from its
-  start." (这一帧之前没有即时存档：在这里编辑会从头重新模拟这个记录。).
+- Tooltips, English and Chinese: frame 3 139 "Snapshot at frame 2 641: an edit here continues from it." (第 2 641 帧的
+  快照：在这里编辑会从它继续。); frame 252 "No snapshot before this frame: an edit here replays the record from its
+  start." (这一帧之前没有快照：在这里编辑会从头重新模拟这个记录。).
 - Mid-run after an edit: fake engine, Shift on 1 500-1 549, 1 ms a frame, 600 ms later: green to about 1 640, red
   after it, the tooltip there "The simulation has not reached this frame yet." (模拟还没有到达这一帧。); real engine,
   Shift on 6 000-6 049 with the playhead at 9 000, 300 ms later: green to about 9 000 (English) and 9 150 (Chinese),
   red after.
-- After the edited run ended: fake, green over the whole record again; real, continued from the savestate of frame
+- After the edited run ended: fake, green over the whole record again; real, continued from the snapshot of frame
   5 809, game over at 11 597 (TraceHash 526e492a35d674e9): green to 11 597 and the bar empty after it, its tooltip
   "The last run ended before this frame." The fake engine's own LevelFinish (2 727 frames, without `--finish-z`)
   shows the same.
-- Savestates off (fake and real, after the same edit): no bar, the ruler and lanes where they were before.
-- An engine that keeps no savestates (the fake's `--no-savestates`) and a record whose savestates a fault turned off
+- Snapshots off (fake and real, after the same edit): no bar, the ruler and lanes where they were before.
+- An engine that keeps no snapshots (the fake's `--no-snapshots`) and a record whose snapshots a fault turned off
   (the fake's `--wrong-after-restore -1`): no bar.
 - The UI frames after the runs: median 0.44-1.36 ms over the 39 runs; two frames over 30 ms (32.6 ms in a run with the
   bar, 31.5 ms in one without it, both with `App::poll` at 0.0 ms).
 
-Not run: the Chinese pictures of savestates off with the real engine, of the run's end tooltip, of an engine without
-savestates and of a fault (English only); a thinned state list (the memory budget at its default kept every state of
+Not run: the Chinese pictures of snapshots off with the real engine, of the run's end tooltip, of an engine without
+snapshots and of a fault (English only); a thinned state list (the memory budget at its default kept every state of
 SR01); the 2002 DLL backend's real engine; Linux and GCC; a record of several levels or HS12-sized records; a drag that
 starts on the bar.
 
 ## Not done yet
 
-- With savestates off, a seek back replays the record from the load: about 1-2 s in SR01, 6 s near
-  the end of HS04 (47 818 frames) with the render engine (with savestates on, 0.1-0.2 s median, docs/core.md "Game
+- With snapshots off, a seek back replays the record from the load: about 1-2 s in SR01, 6 s near
+  the end of HS04 (47 818 frames) with the render engine (with snapshots on, 0.1-0.2 s median, docs/core.md "Game
   view"); with the original game one new game, about 4 s plus the frames at about
   5 500-6 500 frames/s. The playback picture is the newest, a few frames behind the playhead.
 - The original game: the copy check runs before a handle's first game, not before each later game of the same handle

@@ -38,7 +38,7 @@ extern "C" {
 #  define BTS_API __attribute__((visibility("default")))
 #endif
 
-#define BTS_API_VERSION 1u
+#define BTS_API_VERSION 2u
 
 typedef int32_t bts_status;
 enum {
@@ -98,7 +98,9 @@ BTS_API const char* bts_settings_path(void);
 BTS_API const char* bts_config_dir(void);
 /* *value is NULL when the key is unset. */
 BTS_API bts_status bts_settings_get(const char* key, const char** value);
-/* value NULL removes the key. Unknown keys are refused (except key.*). Saved only by bts_settings_save. */
+/* value NULL removes the key. Unknown keys are refused (except key.*). Saved only by bts_settings_save. A key that
+ * release 1.0 spelled differently (savestates, savestate_budget_mb, savestate_homes) is taken, here and in get, as
+ * its name now (snapshots, snapshot_budget_mb, snapshot_homes), and a settings file that holds one is read so. */
 BTS_API bts_status bts_settings_set(const char* key, const char* value);
 BTS_API bts_status bts_settings_save(void);
 /* Enumerate set keys: index 0.. until BTS_E_NOT_FOUND. */
@@ -568,14 +570,14 @@ typedef struct bts_session_options {
     int32_t debounce_ms;         /* delay before an edit restarts a run; 0 = 30 */
     int32_t load_timeout_ms;     /* launch, HELLO and LOAD; 0 = 120000 */
     int32_t stall_timeout_ms;    /* no progress while frames or a batch run's end are outstanding; 0 = 20000 */
-    /* Savestates: an engine that keeps them stores the whole world every interval of game time while it plays, and
+    /* Snapshots: an engine that keeps them stores the whole world every interval of game time while it plays, and
      * after an edit behind the playhead the record continues from the newest state at or before the edit instead of
-     * being played again from frame 0 (bts_session_savestates). Only engines that keep savestates use them (the
+     * being played again from frame 0 (bts_session_snapshots). Only engines that keep snapshots use them (the
      * x87-soft backend; never the 2002-physics backend). A caller whose struct_size ends before these fields gets 0
      * for both, the settings. */
-    int32_t savestate_interval_ms;  /* game time between states; 0 = the setting savestates, -1 = off */
-    int32_t savestate_budget_mb;    /* the states of all this session's engines together; 0 = the setting
-                                       savestate_budget_mb */
+    int32_t snapshot_interval_ms;  /* game time between states; 0 = the setting snapshots, -1 = off */
+    int32_t snapshot_budget_mb;    /* the states of all this session's engines together; 0 = the setting
+                                       snapshot_budget_mb */
 } bts_session_options;
 
 enum bts_priority {
@@ -610,22 +612,22 @@ BTS_API bts_status bts_session_cancel(bts_session* session, bts_record_id record
 enum bts_notice_kind {
     BTS_NOTICE_TRACE = 1,        /* frames [first, first + count) of the record are ready */
     BTS_NOTICE_RUN_STARTED = 2,  /* code = run id; first = the frame the run starts at: 0, or s when it continues from
-                                    a savestate (BTS_NOTICE_RESTORED came before it). TRACE notices of the run start
+                                    a snapshot (BTS_NOTICE_RESTORED came before it). TRACE notices of the run start
                                     there; the frames before it are the cache's */
     BTS_NOTICE_RUN_FINISHED = 3, /* code = bts_end_reason, first = frames played; text = error if any */
     BTS_NOTICE_CAUGHT_UP = 4,    /* a live run has played all its input (first = frames) */
     BTS_NOTICE_INVALIDATED = 5,  /* frames from first on are stale (an edit behind the playhead) */
     BTS_NOTICE_DETERMINISM = 6,  /* a re-simulated frame before the edit point differs from the cache: first = frame,
                                     text names the first differing field. Never ignored: the trace takes the new run.
-                                    code = 1 when the check of a run that continued from a savestate found it (the
+                                    code = 1 when the check of a run that continued from a snapshot found it (the
                                     frames after the state, the engine's own check after the restore, the run's hash, or
-                                    the re-check from frame 0, bts_session_verify): savestates are then off for that
+                                    the re-check from frame 0, bts_session_verify): snapshots are then off for that
                                     record for the rest of the session. code = 0 otherwise. */
     BTS_NOTICE_ENGINE_ERROR = 7, /* text = the error; the run ended early and keeps its partial trace */
     BTS_NOTICE_LEVEL = 8,        /* code = level: its data is ready (bts_level_get) */
     BTS_NOTICE_LOG = 9,          /* code = 0 debug, 1 info, 2 warn, 3 error; text = the line */
     BTS_NOTICE_EDIT_AHEAD = 10,  /* an edit at frame first went to the running engine without a restart */
-    BTS_NOTICE_RESTORED = 11,    /* after an edit the record's engine went back to its savestate at frame first; the
+    BTS_NOTICE_RESTORED = 11,    /* after an edit the record's engine went back to its snapshot at frame first; the
                                     run that follows plays from there. code = the restore's time in microseconds */
     BTS_NOTICE_RESTORE_REFUSED = 12  /* a restore was asked for and did not happen: first = the frame asked for,
                                         code = bts_restore_failure, text = the reason. The record is played again
@@ -648,49 +650,49 @@ typedef struct bts_notice {
     const char* text;            /* "" if none; valid until the next poll */
 } bts_notice;
 
-enum bts_savestate_check {
-    BTS_SAVESTATE_CHECK_NONE = 0,    /* the current version has not been re-checked */
-    BTS_SAVESTATE_CHECK_PENDING = 1, /* a re-check from frame 0 is waiting for an engine or running */
-    BTS_SAVESTATE_CHECK_PASSED = 2,  /* the re-check played the current version from frame 0 and found every frame,
+enum bts_snapshot_check {
+    BTS_SNAPSHOT_CHECK_NONE = 0,    /* the current version has not been re-checked */
+    BTS_SNAPSHOT_CHECK_PENDING = 1, /* a re-check from frame 0 is waiting for an engine or running */
+    BTS_SNAPSHOT_CHECK_PASSED = 2,  /* the re-check played the current version from frame 0 and found every frame,
                                         every event and the run's end equal */
-    BTS_SAVESTATE_CHECK_FAULT = 3    /* the re-check differed (BTS_NOTICE_DETERMINISM, code 1): savestates are off for
+    BTS_SNAPSHOT_CHECK_FAULT = 3    /* the re-check differed (BTS_NOTICE_DETERMINISM, code 1): snapshots are off for
                                         this record for the rest of the session */
 };
 
-typedef struct bts_savestate_info {
+typedef struct bts_snapshot_info {
     uint32_t struct_size;
-    int32_t enabled;             /* 1 when the record's runs keep and use savestates in this session: the session has
+    int32_t enabled;             /* 1 when the record's runs keep and use snapshots in this session: the session has
                                     them on, its engines keep them, and no fault turned them off for this record */
     int32_t states;              /* states its engine holds now */
-    int32_t restores;            /* runs of this record that continued from a savestate, this session */
+    int32_t restores;            /* runs of this record that continued from a snapshot, this session */
     int32_t refusals;            /* restores that did not happen (BTS_NOTICE_RESTORE_REFUSED), this session */
-    int32_t check;               /* bts_savestate_check of the current version */
+    int32_t check;               /* bts_snapshot_check of the current version */
     uint64_t bytes;              /* the size of the states held */
     int64_t oldest_frame;        /* the first and the last state held; -1 if none */
     int64_t newest_frame;
     int64_t last_restore_frame;  /* the frame of the last restore; -1 if none */
     double last_restore_ms;      /* its time; -1 if none */
     const char* last_refusal;    /* the reason of the last refusal; "" if none. Valid until the next poll */
-} bts_savestate_info;
+} bts_snapshot_info;
 
-/* The record's savestates in this session (set out->struct_size first). A record that was never simulated, a session
- * with savestates off, and the 2002-physics backend give enabled 0 and no states. */
-BTS_API bts_status bts_session_savestates(bts_session* session, bts_record_id record, bts_savestate_info* out);
-/* The frames of the record's savestates an edit could continue from now, ascending: the states its engine holds,
+/* The record's snapshots in this session (set out->struct_size first). A record that was never simulated, a session
+ * with snapshots off, and the 2002-physics backend give enabled 0 and no states. */
+BTS_API bts_status bts_session_snapshots(bts_session* session, bts_record_id record, bts_snapshot_info* out);
+/* The frames of the record's snapshots an edit could continue from now, ascending: the states its engine holds,
  * without those after the first frame edited since that engine last went back to a state (they would be dropped
- * before the next restore). None when the session keeps no savestates, the backend or the engine keeps none, the
- * record has no engine holding states, or a fault turned the record's savestates off. *count is always the number of
+ * before the next restore). None when the session keeps no snapshots, the backend or the engine keeps none, the
+ * record has no engine holding states, or a fault turned the record's snapshots off. *count is always the number of
  * such states; the first min(*count, capacity) are written to frames (which may be NULL when capacity is 0), so a
  * count above capacity says how large a buffer to pass. BTS_E_ARG when count is NULL, capacity is negative, or frames
  * is NULL with a capacity above 0. */
-BTS_API bts_status bts_session_savestate_frames(bts_session* session, bts_record_id record, int64_t* frames,
+BTS_API bts_status bts_session_snapshot_frames(bts_session* session, bts_record_id record, int64_t* frames,
                                                 int32_t capacity, int32_t* count);
-/* Re-checks the record's current version: plays it again from frame 0 on a fresh engine without savestates, as soon as
+/* Re-checks the record's current version: plays it again from frame 0 on a fresh engine without snapshots, as soon as
  * an engine is free, and compares every frame, every event and the run's end with the trace. The session also does this
- * by itself, when it is idle, for a complete version reached through a savestate. The result is the check field of
- * bts_session_savestates; a difference also raises BTS_NOTICE_DETERMINISM with code 1. An edit of the record cancels
+ * by itself, when it is idle, for a complete version reached through a snapshot. The result is the check field of
+ * bts_session_snapshots; a difference also raises BTS_NOTICE_DETERMINISM with code 1. An edit of the record cancels
  * the check. BTS_E_NOT_READY when the current version has no complete trace yet; BTS_E_UNSUPPORTED when the session
- * keeps no savestates. */
+ * keeps no snapshots. */
 BTS_API bts_status bts_session_verify(bts_session* session, bts_record_id record);
 
 /* ---- What the session runs with, and its engine processes now (an inspector's view; nothing here changes a run) -- */
@@ -700,9 +702,9 @@ typedef struct bts_session_info {
     int32_t backend;                  /* bts_backend */
     int32_t pool_size;                /* runs at a time */
     int32_t spare;                    /* 1: one engine is kept loaded ahead of the next run */
-    int32_t savestate_interval_ms;    /* game time between savestates; 0: the session keeps none */
-    int32_t savestate_homes;          /* idle engines kept for their records' savestates, at most */
-    uint64_t savestate_budget_bytes;  /* the savestates of all engines together */
+    int32_t snapshot_interval_ms;    /* game time between snapshots; 0: the session keeps none */
+    int32_t snapshot_homes;          /* idle engines kept for their records' snapshots, at most */
+    uint64_t snapshot_budget_bytes;  /* the snapshots of all engines together */
     uint64_t engine_budget_bytes;     /* one engine's share of it */
     const char* engine_path;          /* as the session resolved them when it opened; valid while it is open */
     const char* game_root;
@@ -713,7 +715,7 @@ BTS_API bts_status bts_session_get_info(bts_session* session, bts_session_info* 
 
 enum bts_engine_role {
     BTS_ENGINE_ROLE_RUN = 1,          /* plays a record's run */
-    BTS_ENGINE_ROLE_HOME = 2,         /* holds a record's savestates between runs */
+    BTS_ENGINE_ROLE_HOME = 2,         /* holds a record's snapshots between runs */
     BTS_ENGINE_ROLE_SPARE = 3,        /* loaded ahead of the next run */
     BTS_ENGINE_ROLE_CHECK = 4,        /* plays a record again from frame 0 (bts_session_verify) */
     BTS_ENGINE_ROLE_ENDING = 5,       /* retired: told to end, its process not gone yet */
@@ -725,7 +727,7 @@ enum bts_engine_activity {
     BTS_ENGINE_STARTING = 1,   /* the process is starting: it has not said hello yet */
     BTS_ENGINE_LOADING = 2,    /* loading the level */
     BTS_ENGINE_PLAYING = 3,    /* playing a run */
-    BTS_ENGINE_RESTORING = 4,  /* going back to a savestate */
+    BTS_ENGINE_RESTORING = 4,  /* going back to a snapshot */
     BTS_ENGINE_WAITING = 5,    /* loaded and waiting for a run */
     BTS_ENGINE_ENDED = 6       /* its process ended or failed */
 };
@@ -736,10 +738,10 @@ typedef struct bts_engine_state {
     bts_record_id record;   /* the record it serves; 0 if none */
     uint64_t pid;           /* its process id; 0 before the process started */
     int64_t frame;          /* run, check: how far the engine has played the record, as of the last poll (a run that
-                               continued from a savestate starts at that state); view: the last frame its run has
+                               continued from a snapshot starts at that state); view: the last frame its run has
                                written; -1 otherwise */
     int64_t frames;         /* run, check: the record's frames; -1 otherwise */
-    int32_t states;         /* savestates it holds */
+    int32_t states;         /* snapshots it holds */
     uint32_t reserved;
     uint64_t state_bytes;   /* their size, as the budget counts it */
     uint64_t memory_bytes;  /* the process's private memory now (Windows: private bytes; Linux: resident set);
@@ -846,7 +848,7 @@ BTS_API bts_status bts_view_set_target(bts_view* view, bts_project* project, bts
  * the check over, mismatch_frame included. Never waits. */
 BTS_API bts_status bts_view_poll(bts_view* view, bts_session* session, bts_view_status* out);
 /* The trace records the view's render engine has played of the current record version (record i = frame i): the
- * current run's, and, when that run continued from a savestate, the records before its state and those of earlier
+ * current run's, and, when that run continued from a snapshot, the records before its state and those of earlier
  * runs past it that it has not played again yet. Valid until the next poll or set_target. */
 BTS_API bts_status bts_view_records(bts_view* view, const bts_trace_record** records, int64_t* count);
 /* The view's render engine processes now, as bts_session_engines lists a session's. */

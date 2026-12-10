@@ -14,9 +14,14 @@ const char* const kKeys[] = {"game_root.x87soft", "game_root.phys2002", "engine.
                              "engine.render",     "view.size",   // the Game View's render engine and picture size
                              "ui.scale",          // the GUI's interface scale: a factor, 0.75 to 2 (default 1)
                              "retail.copy",       "retail.mod",  // the game copy for retail runs; the mod ("" = bundled)
-                             // Savestates: seconds of game time between states (default 2) or "off"; the states of a
+                             // Snapshots: seconds of game time between states (default 2) or "off"; the states of a
                              // session's engines together in MB (default 1024); idle home engines kept (default 2).
-                             "savestates",        "savestate_budget_mb", "savestate_homes"};
+                             "snapshots",        "snapshot_budget_mb", "snapshot_homes"};
+
+// Keys release 1.0 spelled differently: {the old name, its name now}.
+const char* const kRenamed[][2] = {{"savestates", "snapshots"},
+                                   {"savestate_budget_mb", "snapshot_budget_mb"},
+                                   {"savestate_homes", "snapshot_homes"}};
 
 [[maybe_unused]] fs::path env_path(const char* name) {
     const char* v = std::getenv(name);
@@ -36,6 +41,12 @@ fs::path platform_config_dir() {
     if (base.empty()) base = env_path("HOME") / ".config";
 #endif
     return base / "BallanceTASStudio";
+}
+
+std::string UserSettings::current(const std::string& key) {
+    for (const auto& r : kRenamed)
+        if (key == r[0]) return r[1];
+    return key;
 }
 
 bool UserSettings::known(const std::string& key) {
@@ -62,6 +73,13 @@ void UserSettings::load(const fs::path& config_dir) {
             if (yyjson_is_str(v)) read[yyjson_get_str(k)] = yyjson_get_str(v);
         }
         yyjson_doc_free(doc);
+    }
+    // A value under a key's old name moves to its name now, where that holds none; the next save writes it so.
+    for (const auto& r : kRenamed) {
+        if (auto old = read.find(r[0]); old != read.end()) {
+            read.emplace(r[1], old->second);
+            read.erase(old);
+        }
     }
     values = std::move(read);
     loaded = true;
@@ -110,9 +128,9 @@ UserSettings& user_settings() {
 
 void load_user_settings(const fs::path& config_dir) { instance().load(config_dir); }
 
-SavestateSettings savestate_settings(const UserSettings& s) {
-    SavestateSettings out;
-    // Unset: a state every 2 s, 1024 MB, 2 homes. savestates: an empty value or "on" is the default too, and any
+SnapshotSettings snapshot_settings(const UserSettings& s) {
+    SnapshotSettings out;
+    // Unset: a state every 2 s, 1024 MB, 2 homes. snapshots: an empty value or "on" is the default too, and any
     // other value that does not read as a positive number is off.
     auto number = [](const std::string& text, double& v) {
         char* end = nullptr;
@@ -120,11 +138,11 @@ SavestateSettings savestate_settings(const UserSettings& s) {
         return !text.empty() && end && *end == 0 && v > 0 && v < 1e9;
     };
     double v;
-    std::string every = s.get("savestates");
+    std::string every = s.get("snapshots");
     if (every.empty() || every == "on") every = "2";
     if (number(every, v)) out.interval_ms = static_cast<uint32_t>(std::clamp(v * 1000 + 0.5, 1.0, 4294967295.0));
-    if (number(s.get("savestate_budget_mb"), v)) out.budget_mb = static_cast<uint64_t>(v);
-    if (std::string h = s.get("savestate_homes"); h == "0") out.homes = 0;
+    if (number(s.get("snapshot_budget_mb"), v)) out.budget_mb = static_cast<uint64_t>(v);
+    if (std::string h = s.get("snapshot_homes"); h == "0") out.homes = 0;
     else if (number(h, v)) out.homes = static_cast<int>(std::min(v, 64.0));
     return out;
 }

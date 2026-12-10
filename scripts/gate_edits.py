@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
-"""Edits through savestates, checked against runs from frame 0, on the CLI path: for every reference record, one
-`btstudio repl` session with savestates on simulates the record and applies seeded edits one after another; after each
-edit a fresh `btstudio` process with savestates off simulates the edited record from frame 0. Both must agree.
+"""Edits through snapshots, checked against runs from frame 0, on the CLI path: for every reference record, one
+`btstudio repl` session with snapshots on simulates the record and applies seeded edits one after another; after each
+edit a fresh `btstudio` process with snapshots off simulates the edited record from frame 0. Both must agree.
 
     python scripts/gate_edits.py --cli BTSTUDIO --engine ENGINE --game-root GAME --reference DIR --out DIR
         [--backend x87soft|phys2002] [-j N] [--only A,B] [--seed N] [--edits N] [--edit-frames N]
-        [--savestates SECONDS] [--savestate-budget MB] [--no-verify]
+        [--snapshots SECONDS] [--snapshot-budget MB] [--no-verify]
 
 DIR (--reference) holds one directory per record with record.tas and meta.json (its level). The record is copied into
 OUT first: the session edits only the copy.
-The session (savestates on): open, sim, then per edit: edit --set-keys, wait, trace --raw, events and (unless
---no-verify, and on the phys2002 backend, which keeps no savestates) verify, the re-check from frame 0 that the
+The session (snapshots on): open, sim, then per edit: edit --set-keys, wait, trace --raw, events and (unless
+--no-verify, and on the phys2002 backend, which keeps no snapshots) verify, the re-check from frame 0 that the
 session can also run by itself; it ends before the next edit, so no check runs beside a timed edit.
 An edit: a key of the arrows (up, down, left, right) held or released for --edit-frames frames (default 50) from a
 seeded frame k with the ball under the player's control (between the BALLNAV on and off events of the current trace,
-before a game over), at or after the first savestate when there is one: the opposite of the key's value at frame k, so
+before a game over), at or after the first snapshot when there is one: the opposite of the key's value at frame k, so
 k is the first changed frame. Edits add up: edit i changes the record as edits 0..i-1 left it.
-The check (savestates off): `btstudio edit` writes each edited version to a file (compared byte for byte with the
-script's own model of the edit), and a fresh `btstudio repl --savestates off` opens it, simulates it from frame 0 and
+The check (snapshots off): `btstudio edit` writes each edited version to a file (compared byte for byte with the
+script's own model of the edit), and a fresh `btstudio repl --snapshots off` opens it, simulates it from frame 0 and
 writes its raw trace and events.
 Required on every edit: the raw traces byte for byte, the events, and the run summary (state, end reason, frames,
 finish frame, SR, Energy, HS, deaths, TraceHash, error) equal; no determinism notice and no determinism error in the
 session; a lost restore, or a check from frame 0 that differs or cannot run, fails the edit. A restore the engine
 refused, or a replay from frame 0 for another reason, is counted, not failed: the product replays then by design.
-Reported per record: the edits that continued from a savestate, the edits replayed from frame 0 with the reason, and
+Reported per record: the edits that continued from a snapshot, the edits replayed from frame 0 with the reason, and
 the two wall times of each edit (the session's, from the edit to the end of its run; the fresh process's run, engine
 start included).
 Writes OUT/<record>/ (edit_<i>/session.bin, session_events.json, <record>.tas, off.bin, off_events.json) and
@@ -127,8 +127,8 @@ def common_args(a, cfg):
 
 
 def fresh_run(a, tas, level, dest, log):
-    """The edited record from frame 0 in a fresh process with savestates off: (sim reply, raw trace, events, seconds)."""
-    repl = Repl([a.cli, "repl", "--json", "--savestates", "off"] + common_args(a, dest / "cfg-off"), log)
+    """The edited record from frame 0 in a fresh process with snapshots off: (sim reply, raw trace, events, seconds)."""
+    repl = Repl([a.cli, "repl", "--json", "--snapshots", "off"] + common_args(a, dest / "cfg-off"), log)
     try:
         opened = repl(f'open "{tas}" --level {level}')
         if not opened["ok"]:
@@ -154,9 +154,9 @@ def check_one(a, rec_dir):
     shutil.copyfile(rec_dir / "record.tas", copy)
     model = unpack(copy.read_bytes())
     r = {"record": name, "level": level, "edits": [], "error": None}
-    verify = not a.no_verify and a.backend == "x87soft"   # the 2002 physics keeps no savestates: nothing to verify
+    verify = not a.no_verify and a.backend == "x87soft"   # the 2002 physics keeps no snapshots: nothing to verify
     log = open(dest / "cli.log", "w")
-    on = ["--savestates", str(a.savestates)] + (["--savestate-budget", str(a.savestate_budget)] if a.savestate_budget else [])
+    on = ["--snapshots", str(a.snapshots)] + (["--snapshot-budget", str(a.snapshot_budget)] if a.snapshot_budget else [])
     repl = Repl([a.cli, "repl", "--json"] + on + common_args(a, dest / "cfg-on"), log)
     try:
         opened = repl(f'open "{copy}" --level {level}')
@@ -168,10 +168,10 @@ def check_one(a, rec_dir):
             return r
         s = sim["result"]
         r["frames"], r["engine_build"] = s["frames"], s["engine_build"]
-        r["states_after_first_run"] = s.get("savestates", {}).get("states")
+        r["states_after_first_run"] = s.get("snapshots", {}).get("states")
         current = copy
         events = repl("events")["result"]["events"]
-        played, oldest = s["frames"], s.get("savestates", {}).get("oldest_frame")
+        played, oldest = s["frames"], s.get("snapshots", {}).get("oldest_frame")
         for i in range(a.edits):
             e = {"edit": i}
             r["edits"].append(e)
@@ -196,7 +196,7 @@ def check_one(a, rec_dir):
                 break
             current = target
 
-            # The session: the edit, then its run (continued from a savestate, or from frame 0). The trace's count of
+            # The session: the edit, then its run (continued from a snapshot, or from frame 0). The trace's count of
             # determinism errors so far: an edit is judged on what it adds.
             st = repl("status")
             errors = ((st.get("result") or {}).get("records") or [{}])[0].get("determinism_errors") or 0
@@ -209,9 +209,9 @@ def check_one(a, rec_dir):
                 break
             ws = wait["result"]["records"][0]
             start = ws.get("run_start") or {}
-            e.update(from_savestate=bool(start.get("from_savestate")), from_frame=start.get("from_frame"),
+            e.update(from_snapshot=bool(start.get("from_snapshot")), from_frame=start.get("from_frame"),
                      restore_ms=start.get("restore_ms"), reason=start.get("reason"), reason_text=start.get("reason_text"),
-                     session_wall_s=ws.get("wall_s"), states=ws.get("savestates", {}).get("states"),
+                     session_wall_s=ws.get("wall_s"), states=ws.get("snapshots", {}).get("states"),
                      determinism_errors=(ws.get("determinism_errors") or 0) - errors,
                      determinism=[n["text"] for n in ws.get("notices", []) if n["kind"] == "determinism"])
             trace = repl(f'trace --raw "{edir / "session.bin"}"')
@@ -225,7 +225,7 @@ def check_one(a, rec_dir):
                 if not v["ok"]:
                     e["verify_error"] = v["error"]["message"]
 
-            # The check: the edited record from frame 0 in a fresh process without savestates.
+            # The check: the edited record from frame 0 in a fresh process without snapshots.
             osim, off_raw, oev, off_s = fresh_run(a, target, level, edir, log)
             (edir / "off_events.json").write_text(json.dumps((oev or {}).get("result"), indent=1))
             os_ = osim.get("result") or {}
@@ -255,17 +255,17 @@ def check_one(a, rec_dir):
             # The next edit is chosen on this version's trace.
             events = (sev.get("result") or {}).get("events", [])
             played = ws["frames"]
-            oldest = ws.get("savestates", {}).get("oldest_frame")
+            oldest = ws.get("snapshots", {}).get("oldest_frame")
     except Exception as x:   # a REPL that ended, a reply that is not JSON: the record fails, the others go on
         r["error"] = f"{type(x).__name__}: {x}"
     finally:
         repl.close()
         log.close()
     edits = r["edits"]
-    r["continued"] = sum(1 for e in edits if e.get("from_savestate"))
+    r["continued"] = sum(1 for e in edits if e.get("from_snapshot"))
     reasons = {}
     for e in edits:
-        if "from_savestate" in e and not e["from_savestate"]:
+        if "from_snapshot" in e and not e["from_snapshot"]:
             reasons[e["reason"]] = reasons.get(e["reason"], 0) + 1
     r["replayed"] = reasons
     r["session_s"] = round(sum(e.get("session_s", 0) for e in edits), 3)
@@ -275,8 +275,8 @@ def check_one(a, rec_dir):
 
 
 def edit_row(name, e):
-    if e.get("from_savestate"):
-        how = f"savestate {e['from_frame']} ({e['restore_ms'] or 0:.1f} ms)"
+    if e.get("from_snapshot"):
+        how = f"snapshot {e['from_frame']} ({e['restore_ms'] or 0:.1f} ms)"
     else:
         how = f"frame 0: {e.get('reason')}"
     return (f"  {'ok  ' if 'fail' not in e else 'FAIL'} {name:<26} edit {e['edit']} k {e['k']:>6} {e['key']:<5} "
@@ -299,8 +299,8 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--edits", type=int, default=3, help="edits per record")
     ap.add_argument("--edit-frames", type=int, default=50, help="frames each edit changes")
-    ap.add_argument("--savestates", type=float, default=2, help="seconds of game time between savestates")
-    ap.add_argument("--savestate-budget", type=int, default=0, help="MB of savestates of the session (default: the "
+    ap.add_argument("--snapshots", type=float, default=2, help="seconds of game time between snapshots")
+    ap.add_argument("--snapshot-budget", type=int, default=0, help="MB of snapshots of the session (default: the "
                     "core's)")
     ap.add_argument("--no-verify", action="store_true", help="no check from frame 0 in the session after each edit")
     a = ap.parse_args()
@@ -326,8 +326,8 @@ def main():
     edits = [e for r in results for e in r["edits"]]
     builds = sorted({r.get("engine_build") for r in results if r.get("engine_build")})
     print(f"engine {', '.join(builds)}; seed {a.seed}; edits {len(edits)}, equal "
-          f"{sum('fail' not in e for e in edits)}, continued from a savestate "
-          f"{sum(1 for e in edits if e.get('from_savestate'))}; PASS {sum(r['pass'] for r in results)}/{len(results)}")
+          f"{sum('fail' not in e for e in edits)}, continued from a snapshot "
+          f"{sum(1 for e in edits if e.get('from_snapshot'))}; PASS {sum(r['pass'] for r in results)}/{len(results)}")
     return 0 if results and all(r["pass"] for r in results) else 1
 
 

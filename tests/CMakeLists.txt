@@ -16,7 +16,7 @@ add_executable(btstudio_tests
         test_compare.cpp
         test_hs.cpp
         test_session.cpp
-        test_savestate.cpp
+        test_snapshot.cpp
         test_view.cpp
         test_cli.cpp
         test_setup.cpp

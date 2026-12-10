@@ -142,10 +142,10 @@ public:
     // What the process is doing now (bts_engine_activity), for an inspector.
     int32_t activity() const;
 
-    // ---- Savestates (proto/bts_savestate.h). Every call is on the API thread; the worker sends the messages. ----
+    // ---- Snapshots (proto/bts_savestate.h). Every call is on the API thread; the worker sends the messages. ----
 
     // HELLO set BTS_ENGINE_SAVESTATES (false before HELLO, and for the 2002-physics engine and the retail game).
-    bool savestates() const;
+    bool snapshots() const;
     // How the engine keeps states: sent as CONFIG once the engine has loaded and is between runs (before its first
     // run, or after a DONE). interval_ms 0 drops every state and keeps none; state_frames() then empties. Without the
     // capability nothing is sent.
@@ -229,7 +229,7 @@ private:
     bool run_given_ = false;  // API thread only
     int64_t stale_from_ = kNoFrame;  // API thread only
 
-    // Savestates, under mutex_ (proto/bts_savestate.h). The worker serves several runs only while the engine has the
+    // Snapshots, under mutex_ (proto/bts_savestate.h). The worker serves several runs only while the engine has the
     // capability and was configured with an interval (keep_runs_); every other engine ends after its DONE, as before.
     bool ss_capable_ = false;                  // HELLO set BTS_ENGINE_SAVESTATES
     bool keep_runs_ = false;                   // the last configure() asked for states

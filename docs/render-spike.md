@@ -553,7 +553,7 @@ change, so no reference run had to be redone.
 
     Pickups and effects animated by scripts stay approximate, as design 10.3 says.
 12. **A process that has posed cannot go on simulating**, because posing writes the ball, the camera and its target,
-    and the sky. The render engine needs either two processes (one posing, one playing exactly) or savestates to
+    and the sky. The render engine needs either two processes (one posing, one playing exactly) or snapshots to
     return to (phase 2).
 
 **Not done in this spike:**

@@ -2,8 +2,8 @@
 // rate track the runs of equal delta, the marker and event lanes the project's markers and the trace's events, and the
 // event lane the first frame where the original game's ball differs from the headless run (App::game_verify). The
 // ruler scrubs the playhead over the cached trace. Drags move clips and clip edges (overwrite or ripple), paint keys
-// or select frames x tracks; every edit goes through the C API, and a drag is one undo step. With savestates in use a
-// thin bar above the ruler says where an edit would continue from a savestate (green) and where it would replay the
+// or select frames x tracks; every edit goes through the C API, and a drag is one undo step. With snapshots in use a
+// thin bar above the ruler says where an edit would continue from a snapshot (green) and where it would replay the
 // record from its start (red). The mouse and keys are listed in docs/gui.md ("Timeline").
 #include "windows/windows.hpp"
 
@@ -39,7 +39,7 @@ const KeyDef kKeyDefs[kKeys] = {
 constexpr uint32_t kMoreBits = BTS_KEY_Q | BTS_KEY_ESC | BTS_KEY_ENTER;
 constexpr uint32_t kPaintBits = BTS_KEY_UP | BTS_KEY_DOWN | BTS_KEY_LEFT | BTS_KEY_RIGHT | BTS_KEY_SHIFT | BTS_KEY_SPACE;
 constexpr uint32_t kMarkerColour = 0x4aa8ff;
-// The savestate bar: darker than the Space clips' green (key_space) and the "game differs" red (col::error), so it reads
+// The snapshot bar: darker than the Space clips' green (key_space) and the "game differs" red (col::error), so it reads
 // as a band of its own; each state's frame in the theme's brighter ok green.
 constexpr uint32_t kStateGreen = 0x3d8f5a, kStateRed = 0x9a3b42, kStateMark = ui::col::ok;
 constexpr double kMaxZoom = 48.0;  // pixels per frame
@@ -108,7 +108,7 @@ struct State {
     int previewed_to = 0, previewed_mode = -1;
     bool preview_ok = false;
     bts_rate_report preview{};
-    // The savestate bar: the frames of the states an edit could continue from (bts_session_savestate_frames), fetched
+    // The snapshot bar: the frames of the states an edit could continue from (bts_session_snapshot_frames), fetched
     // again only when what they come from moves (the session, the record, its version, the states held).
     struct Held {
         bts_session* session = nullptr;
@@ -172,7 +172,7 @@ double fps_of(float delta_ms) { return delta_ms > 0 ? 1000.0 / double(delta_ms) 
 
 struct Geo {
     float left = 0, x0 = 0, x1 = 0;          // window left, track area
-    float states_y0 = 0, states_y1 = 0;      // the savestate bar (empty when it is not shown)
+    float states_y0 = 0, states_y1 = 0;      // the snapshot bar (empty when it is not shown)
     float ruler_y0 = 0, ruler_y1 = 0, bar_y0 = 0, bar_y1 = 0;
     double first = 0, zoom = 1;
     float x(double f) const { return x0 + float((f - first) * zoom); }
@@ -494,7 +494,7 @@ void header(App& app, const Geo& G, const Data& d) {
 
 struct Hit {
     enum Zone { none, label, ruler, lane, bar } zone = none;
-    bool states = false;             // on the savestate bar (part of the ruler: a press scrubs)
+    bool states = false;             // on the snapshot bar (part of the ruler: a press scrubs)
     int row = -1;
     int64_t frame = 0;
     const bts_clip* clip = nullptr;  // the clip under the mouse (key lanes)
@@ -1203,14 +1203,14 @@ void draw_markers(ImDrawList* dl, const Geo& G, const Data& d, const Row& r) {
     }
 }
 
-// The savestate bar. Null when it is not shown: no session, savestates not in use for the record (off for the session,
+// The snapshot bar. Null when it is not shown: no session, snapshots not in use for the record (off for the session,
 // an engine or backend that keeps none, off for the record after a fault), or no trace yet.
 const std::vector<int64_t>* held_states(App& app, const Data& d) {
     State::Held& h = g.held;
-    bts_savestate_info i{};
+    bts_snapshot_info i{};
     i.struct_size = sizeof i;
     bts_record_info ri{};
-    if (!app.session || !app.record || !d.trace || bts_session_savestates(app.session, app.record, &i) != BTS_OK ||
+    if (!app.session || !app.record || !d.trace || bts_session_snapshots(app.session, app.record, &i) != BTS_OK ||
         !i.enabled || bts_record_info_get(app.project, app.record, &ri) != BTS_OK) {
         h = State::Held{};
         return nullptr;
@@ -1222,11 +1222,11 @@ const std::vector<int64_t>* held_states(App& app, const Data& d) {
         h.states = i.states, h.oldest = i.oldest_frame, h.newest = i.newest_frame;
         int32_t n = 0;
         h.frames.resize(size_t(std::max(i.states, 0)) + 16);
-        if (bts_session_savestate_frames(app.session, app.record, h.frames.data(), int32_t(h.frames.size()), &n) != BTS_OK)
+        if (bts_session_snapshot_frames(app.session, app.record, h.frames.data(), int32_t(h.frames.size()), &n) != BTS_OK)
             n = 0;
         if (n > int32_t(h.frames.size())) {  // more than the info counted (a state taken between the two calls)
             h.frames.resize(size_t(n));
-            if (bts_session_savestate_frames(app.session, app.record, h.frames.data(), n, &n) != BTS_OK) n = 0;
+            if (bts_session_snapshot_frames(app.session, app.record, h.frames.data(), n, &n) != BTS_OK) n = 0;
         }
         h.frames.resize(size_t(std::clamp<int32_t>(n, 0, int32_t(h.frames.size()))));
     }
@@ -1283,13 +1283,13 @@ void states_tooltip(const Data& d, const std::vector<int64_t>& held, int64_t f) 
     char head[96], buf[256];
     std::snprintf(head, sizeof head, tr("Frame %s", "第 %s 帧"), ui::frames(f).c_str());
     if (f < at.valid && s >= 0)
-        std::snprintf(buf, sizeof buf, tr("Savestate at frame %s: an edit here continues from it.",
-                                          "第 %s 帧的即时存档：在这里编辑会从它继续。"),
+        std::snprintf(buf, sizeof buf, tr("Snapshot at frame %s: an edit here continues from it.",
+                                          "第 %s 帧的快照：在这里编辑会从它继续。"),
                       ui::frames(s).c_str());
     else if (f < at.valid)
         std::snprintf(buf, sizeof buf, "%s",
-                      tr("No savestate before this frame: an edit here replays the record from its start.",
-                         "这一帧之前没有即时存档：在这里编辑会从头重新模拟这个记录。"));
+                      tr("No snapshot before this frame: an edit here replays the record from its start.",
+                         "这一帧之前没有快照：在这里编辑会从头重新模拟这个记录。"));
     else if (at.pending)
         std::snprintf(buf, sizeof buf, "%s", tr("The simulation has not reached this frame yet.", "模拟还没有到达这一帧。"));
     else

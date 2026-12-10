@@ -117,9 +117,9 @@ Engine::Ahead Engine::write_ahead(int64_t k, const bts_frame* frames, int64_t ol
     return Ahead::Written;
 }
 
-// ---- Savestates (proto/bts_savestate.h) ----
+// ---- Snapshots (proto/bts_savestate.h) ----
 
-bool Engine::savestates() const {
+bool Engine::snapshots() const {
     std::lock_guard lock(mutex_);
     return ss_capable_;
 }
@@ -346,7 +346,7 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
                 o.done_msg = d;
                 if (d.end_reason == BTS_END_ERROR) o.error = d.error;
                 run_open_ = false;
-                // An engine that keeps savestates waits for a RESTORE or another run; any other ends here.
+                // An engine that keeps snapshots waits for a RESTORE or another run; any other ends here.
                 between_ = keep_runs_ && ss_capable_ && !lost_;
                 if (between_) run_requested_ = false;
             });
@@ -370,7 +370,7 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
             }
             if (held != m.count)
                 push([&](EngineOutput& o) {
-                    o.logs.emplace_back(2, "the engine reports " + std::to_string(m.count) + " savestates, the core counts " +
+                    o.logs.emplace_back(2, "the engine reports " + std::to_string(m.count) + " snapshots, the core counts " +
                                                std::to_string(held));
                 });
             break;
@@ -438,7 +438,7 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
             if (r.outcome != RestoreResult::Outcome::lost && held != m.states_held)
                 push([&](EngineOutput& o) {
                     o.logs.emplace_back(2, "the engine holds " + std::to_string(m.states_held) +
-                                               " savestates after a restore, the core counts " + std::to_string(held));
+                                               " snapshots after a restore, the core counts " + std::to_string(held));
                 });
             break;
         }
@@ -590,7 +590,7 @@ void Engine::run_engine() {
     if (!wait_for("LOADED", [&] { return loaded_ && !level_pending_; })) return;
     loaded_seen_ = true;
 
-    // Loaded: wait for a run (a spare engine waits here until it gets one). An engine that keeps savestates comes
+    // Loaded: wait for a run (a spare engine waits here until it gets one). An engine that keeps snapshots comes
     // back here after each DONE, for a CONFIG, a RESTORE or the next run; any other engine ends after its run.
     for (;;) {
         for (;;) {
@@ -632,7 +632,7 @@ void Engine::send_config() {
         config_pending_ = false;
         capable = ss_capable_;
     }
-    // Without the capability nothing is sent: such an engine is used as one that never heard of savestates.
+    // Without the capability nothing is sent: such an engine is used as one that never heard of snapshots.
     if (capable && !send(BTS_MSG_SAVESTATE_CONFIG, &c, sizeof c)) exited("while it was configured");
 }
 

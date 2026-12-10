@@ -328,14 +328,14 @@ void long_tip(const char* text) {
     ImGui::EndTooltip();
 }
 
-// The savestate rows of the user table: the switch, the interval and the memory budget (the user settings savestates,
-// seconds of game time or "off", and savestate_budget_mb). The session reads them when it opens, so a change (the
+// The snapshot rows of the user table: the switch, the interval and the memory budget (the user settings snapshots,
+// seconds of game time or "off", and snapshot_budget_mb). The session reads them when it opens, so a change (the
 // switch at once, a number when its field is left) takes effect when the user restarts the engines.
-void savestate_rows(App& app) {
+void snapshot_rows(App& app) {
     static double interval = 2.0;  // shown, and written when the switch goes on, while the setting is "off"
     const double kDefaultInterval = 2.0, kMinInterval = 0.5, kMaxInterval = 600;
     const int kDefaultBudget = 1024, kMinBudget = 64, kMaxBudget = 1 << 20;
-    const std::string value = user_setting("savestates");
+    const std::string value = user_setting("snapshots");
     const bool by_default = value.empty() || value == "on";  // unset or "on": on, every kDefaultInterval seconds
     char* end = nullptr;
     double secs = by_default ? kDefaultInterval : std::strtod(value.c_str(), &end);
@@ -350,20 +350,20 @@ void savestate_rows(App& app) {
 
     const char* switch_tip = tr("After an edit the simulation continues from a stored moment of the game near the edit "
                                 "instead of replaying the record from its start. Uses memory. On by default. The 2002 DLL "
-                                "backend does not keep savestates.",
+                                "backend does not keep snapshots.",
                                 "修改输入后，从修改处附近保存的时刻继续模拟，不必从头重放整个记录。会占用内存。默认开启。"
-                                "2002 DLL 后端不保存即时存档。");
-    row_label(tr("Savestates", "即时存档"));
+                                "2002 DLL 后端不保存快照。");
+    row_label(tr("Snapshots", "快照"));
     long_tip(switch_tip);
     bool want = on;
-    if (ImGui::Checkbox(tr("On", "开启"), &want) && set_user_setting(app, "savestates", want ? seconds_text(interval) : "off"))
+    if (ImGui::Checkbox(tr("On", "开启"), &want) && set_user_setting(app, "snapshots", want ? seconds_text(interval) : "off"))
         app.engine_settings_changed();
     long_tip(switch_tip);
 
-    const char* interval_tip = tr("Game time between two savestates. A shorter interval leaves less to simulate again after "
+    const char* interval_tip = tr("Game time between two snapshots. A shorter interval leaves less to simulate again after "
                                   "an edit and uses more memory. Default 2 s.",
-                                  "两个即时存档之间的游戏时间。间隔越短，修改后需要重新模拟的越少，占用的内存越多。默认 2 秒。");
-    row_label(tr("Savestate interval", "即时存档间隔"));
+                                  "两个快照之间的游戏时间。间隔越短，修改后需要重新模拟的越少，占用的内存越多。默认 2 秒。");
+    row_label(tr("Snapshot interval", "快照间隔"));
     long_tip(interval_tip);
     ImGui::BeginDisabled(!on);
     float f = float(interval);
@@ -372,29 +372,29 @@ void savestate_rows(App& app) {
     long_tip(interval_tip);
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         interval = std::isfinite(f) && f > 0 ? std::clamp(double(f), kMinInterval, kMaxInterval) : kDefaultInterval;
-        if (on && set_user_setting(app, "savestates", seconds_text(interval))) app.engine_settings_changed();
+        if (on && set_user_setting(app, "snapshots", seconds_text(interval))) app.engine_settings_changed();
     }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(tr("s of game time", "秒（游戏时间）"));
     ImGui::EndDisabled();
 
-    const char* budget_tip = tr("The most memory the savestates of all records may use together. When it is full, states "
+    const char* budget_tip = tr("The most memory the snapshots of all records may use together. When it is full, states "
                                 "are thinned out evenly, so an edit may have a little more to simulate again. Default "
                                 "1024 MB.",
-                                "所有记录的即时存档合计最多占用的内存。用满后会均匀地去掉一部分存档，修改后可能要多重新模拟一些。"
+                                "所有记录的快照合计最多占用的内存。用满后会均匀地去掉一部分存档，修改后可能要多重新模拟一些。"
                                 "默认 1024 MB。");
-    row_label(tr("Savestate memory", "即时存档内存"));
+    row_label(tr("Snapshot memory", "快照内存"));
     long_tip(budget_tip);
     ImGui::BeginDisabled(!on);
-    int budget = std::atoi(user_setting("savestate_budget_mb").c_str());
+    int budget = std::atoi(user_setting("snapshot_budget_mb").c_str());
     if (budget <= 0) budget = kDefaultBudget;
     ImGui::SetNextItemWidth(field);
     ImGui::InputInt("##ss_budget", &budget, 0, 0);
     long_tip(budget_tip);
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         budget = budget > 0 ? std::clamp(budget, kMinBudget, kMaxBudget) : kDefaultBudget;
-        if (set_user_setting(app, "savestate_budget_mb", budget == kDefaultBudget ? "" : std::to_string(budget)))
+        if (set_user_setting(app, "snapshot_budget_mb", budget == kDefaultBudget ? "" : std::to_string(budget)))
             app.engine_settings_changed();
     }
     ImGui::SameLine();
@@ -463,7 +463,7 @@ void user_tab(App& app) {
             if (set_user_setting(app, "pool_size", held ? std::to_string(held) : "")) app.engine_settings_changed();
             held = -1;
         }
-        savestate_rows(app);
+        snapshot_rows(app);
         row_label(tr("Scratch folder", "临时目录"));
         path_setting(app, "scratch_dir", Path::folder);
         row_label(tr("Language", "语言"));
@@ -491,10 +491,10 @@ void user_tab(App& app) {
         }
         ImGui::EndTable();
     }
-    ui::note(tr("A change of an engine, a game folder, the processes, the savestates or the scratch folder takes effect "
+    ui::note(tr("A change of an engine, a game folder, the processes, the snapshots or the scratch folder takes effect "
                 "when the engines restart. The engines never restart by themselves: after such a change a Restart "
                 "engines button appears at the top of this page (also Simulate > Restart engines).",
-                "修改引擎、游戏目录、进程数、即时存档或临时目录后，需要重启引擎才能生效。程序不会自行重启引擎："
+                "修改引擎、游戏目录、进程数、快照或临时目录后，需要重启引擎才能生效。程序不会自行重启引擎："
                 "修改后本页顶部会出现“重启引擎”按钮（也可以用“模拟”菜单的“重启引擎”）。"));
 
     heading(tr("Key bindings", "快捷键"));

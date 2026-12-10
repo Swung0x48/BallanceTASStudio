@@ -158,7 +158,7 @@ BTS_API bts_status bts_settings_get(const char* key, const char** value) {
         need(key, "key"), need(value, "value");
         std::lock_guard lock(settings_mutex());
         auto& v = user_settings().values;
-        auto it = v.find(key);
+        auto it = v.find(UserSettings::current(key));
         *value = it == v.end() ? nullptr : it->second.c_str();
     });
 }
@@ -166,12 +166,13 @@ BTS_API bts_status bts_settings_get(const char* key, const char** value) {
 BTS_API bts_status bts_settings_set(const char* key, const char* value) {
     return guard([&] {
         need(key, "key");
-        if (!UserSettings::known(key)) fail(BTS_E_ARG, std::string("unknown setting ") + key);
+        const std::string name = UserSettings::current(key);
+        if (!UserSettings::known(name)) fail(BTS_E_ARG, std::string("unknown setting ") + key);
         std::lock_guard lock(settings_mutex());
         if (value)
-            user_settings().values[key] = value;
+            user_settings().values[name] = value;
         else
-            user_settings().values.erase(key);
+            user_settings().values.erase(name);
     });
 }
 
@@ -775,11 +776,11 @@ BTS_API bts_status bts_session_open(bts_project* p, const bts_session_options* o
         // A missing file is left to the runs, which report it as an engine error.
         spec.exe = engine_or_fail(resolve_engine(opt.backend, str(opt.engine_path)));
         int pool;
-        SavestateSettings ss;
+        SnapshotSettings ss;
         {
             std::lock_guard lock(settings_mutex());
             const UserSettings& us = user_settings();
-            ss = savestate_settings(us);
+            ss = snapshot_settings(us);
             // Absolute: the engine runs in its own scratch directory, where a relative path would point elsewhere.
             std::string root = opt.game_root ? opt.game_root : us.get(std::string("game_root.") + backend);
             spec.game_root = root.empty() ? fs::path() : fs::absolute(path_from_utf8(root));
@@ -793,12 +794,12 @@ BTS_API bts_status bts_session_open(bts_project* p, const bts_session_options* o
         if (opt.stall_timeout_ms > 0) spec.stall_timeout_ms = opt.stall_timeout_ms;
         std::error_code ec;
         fs::create_directories(spec.scratch_dir, ec);
-        // Savestates: the options win over the settings (0 = the setting, interval -1 = off).
-        bts_session::Savestates sv;
-        sv.interval_ms = opt.savestate_interval_ms > 0 ? static_cast<uint32_t>(opt.savestate_interval_ms)
-                         : opt.savestate_interval_ms < 0 ? 0u
+        // Snapshots: the options win over the settings (0 = the setting, interval -1 = off).
+        bts_session::Snapshots sv;
+        sv.interval_ms = opt.snapshot_interval_ms > 0 ? static_cast<uint32_t>(opt.snapshot_interval_ms)
+                         : opt.snapshot_interval_ms < 0 ? 0u
                                                          : ss.interval_ms;
-        sv.budget_bytes = (opt.savestate_budget_mb > 0 ? static_cast<uint64_t>(opt.savestate_budget_mb) : ss.budget_mb) << 20;
+        sv.budget_bytes = (opt.snapshot_budget_mb > 0 ? static_cast<uint64_t>(opt.snapshot_budget_mb) : ss.budget_mb) << 20;
         sv.homes = ss.homes;
         *out = new bts_session(&pr, spec, pool, opt.spare >= 0, opt.debounce_ms > 0 ? opt.debounce_ms : 30, sv);
     });
@@ -833,12 +834,12 @@ BTS_API bts_status bts_session_wait(bts_session* s, int32_t timeout_ms) {
 }
 BTS_API int32_t bts_session_busy(bts_session* s) { return s && s->busy(); }
 
-// The record's savestates: what its engine holds, its restores and refusals, the re-check from frame 0.
-BTS_API bts_status bts_session_savestates(bts_session* s, bts_record_id record, bts_savestate_info* out) {
+// The record's snapshots: what its engine holds, its restores and refusals, the re-check from frame 0.
+BTS_API bts_status bts_session_snapshots(bts_session* s, bts_record_id record, bts_snapshot_info* out) {
     return guard([&] {
         need(s, "session");
-        bts_savestate_info info{};
-        s->savestate_info(record, info);
+        bts_snapshot_info info{};
+        s->snapshot_info(record, info);
         give(info, out);
     });
 }
@@ -868,14 +869,14 @@ BTS_API bts_status bts_session_engines(bts_session* s, bts_engine_state* out, in
         give_engines(rows, out, capacity, count);
     });
 }
-// The frames of the record's savestates an edit could continue from now (all of them counted, as many as fit copied).
-BTS_API bts_status bts_session_savestate_frames(bts_session* s, bts_record_id record, int64_t* frames, int32_t capacity,
+// The frames of the record's snapshots an edit could continue from now (all of them counted, as many as fit copied).
+BTS_API bts_status bts_session_snapshot_frames(bts_session* s, bts_record_id record, int64_t* frames, int32_t capacity,
                                                 int32_t* count) {
     return guard([&] {
         need(s, "session"), need(count, "count");
         if (capacity < 0) fail(BTS_E_ARG, "capacity is negative");
         if (capacity > 0) need(frames, "frames");
-        std::vector<int64_t> held = s->savestate_frames(record);
+        std::vector<int64_t> held = s->snapshot_frames(record);
         *count = static_cast<int32_t>(held.size());
         if (capacity > 0) std::copy_n(held.begin(), std::min<size_t>(held.size(), size_t(capacity)), frames);
     });
@@ -905,13 +906,13 @@ BTS_API bts_status bts_view_open(const bts_view_options* o, bts_view** out) {
             spec.engine.game_root = root.empty() ? fs::path() : fs::absolute(path_from_utf8(root));
             std::string scratch = opt.scratch_dir ? opt.scratch_dir : us.get("scratch_dir");
             spec.engine.scratch_dir = fs::absolute(scratch.empty() ? fs::temp_directory_path() / "btstudio" : path_from_utf8(scratch));
-            // Savestates as the sessions keep them: the render engine gets one engine's share of the session budget
-            // (docs/savestates.md 7).
-            SavestateSettings ss = savestate_settings(us);
+            // Snapshots as the sessions keep them: the render engine gets one engine's share of the session budget
+            // (docs/snapshots.md 7).
+            SnapshotSettings ss = snapshot_settings(us);
             int pool = std::atoi(us.get("pool_size", "0").c_str());
             if (pool <= 0) pool = os::default_pool_size();
-            spec.savestate_interval_ms = ss.interval_ms;
-            spec.savestate_budget_bytes = std::min<uint64_t>(256ull << 20, (ss.budget_mb << 20) / uint64_t(pool + 1 + std::max(ss.homes, 0)));
+            spec.snapshot_interval_ms = ss.interval_ms;
+            spec.snapshot_budget_bytes = std::min<uint64_t>(256ull << 20, (ss.budget_mb << 20) / uint64_t(pool + 1 + std::max(ss.homes, 0)));
         }
         if (opt.width < 0 || opt.height < 0 || opt.width > 4096 || opt.height > 4096) fail(BTS_E_ARG, "bad picture size");
         if (opt.width > 0 || opt.height > 0) {

@@ -18,7 +18,7 @@ shown inside the Studio.
 | Simulation rate | The rate is the TAS frame rate: the delta written into each `.tas` frame, given as a multiple of the 132 Hz physics tick (66 = 0.5x, 132 = 1x, 264 = 2x, 396 = 3x, 528 = 4x). It changes the trajectory. Playback speed (how fast the result is shown) is a separate setting and never changes the result. |
 | Physics backends | x87-soft source physics on every platform. The original 2002 `physics_RT.dll` only on Windows, in an x86 engine process. |
 | Engine placement | The core library runs engines as child processes (one level run per process, about 460 MB each); it never links an engine in. |
-| Timeline performance | Scrubbing reads a per-frame cache and never re-simulates. An edit re-simulates from the edit point, cancelling the run it replaces, and results stream in as they are computed. A run replays from frame 0, or with savestates on continues from the newest savestate at or before the edit (docs/savestates.md; on by default). |
+| Timeline performance | Scrubbing reads a per-frame cache and never re-simulates. An edit re-simulates from the edit point, cancelling the run it replaces, and results stream in as they are computed. A run replays from frame 0, or with snapshots on continues from the newest snapshot at or before the edit (docs/snapshots.md; on by default). |
 | Engine source | BallanceMMO as a git submodule pinned to an x87-soft commit. This repository holds only patches and build scripts, applied to a copy. |
 | Retail mod | A new BML+ mod in this repository, written for the latest BML+. |
 | GUI | Cross-platform (Windows, macOS, Linux): SDL3, OpenGL 3, Dear ImGui (docking branch), ImPlot. |
@@ -270,8 +270,8 @@ changes state, are the editable keyframes of each track.
 
 The engine reads frame inputs from shared memory as it reaches them (§8.2). An edit **ahead** of the playhead therefore
 takes effect without a restart. An edit **behind** the playhead invalidates the frames from that point (§8.3). In
-headless mode the engine re-simulates from frame 0, or with savestates on from the newest savestate at or before the
-edit (docs/savestates.md), and the view rejoins the playhead. In the retail game the run restarts and fast-forwards with
+headless mode the engine re-simulates from frame 0, or with snapshots on from the newest snapshot at or before the
+edit (docs/snapshots.md), and the view rejoins the playhead. In the retail game the run restarts and fast-forwards with
 rendering skipped (§11.3).
 
 ## 8. Simulation
@@ -328,8 +328,8 @@ DLL memory at known offsets. That loader and those offsets existed in Ballrain (
 - Each record has a **current version** (an edit counter) and at most one run per backend.
 - An edit at frame k makes every trace frame ≥ k stale. The stale part keeps showing, dimmed, until new frames replace
   it, so the map does not blink.
-- The new run starts from the newest usable start point at or before k: frame 0, or with savestates on the newest
-  savestate at or before k (docs/savestates.md 10). Frames before k that the run passes through are checked against the
+- The new run starts from the newest usable start point at or before k: frame 0, or with snapshots on the newest
+  snapshot at or before k (docs/snapshots.md 10). Frames before k that the run passes through are checked against the
   cache. A mismatch there is an engine determinism bug, so it is reported and never ignored.
 - While the user drags, a new edit cancels the running run and starts again. Runs are debounced at about 30 ms; tests
   in phase 1 tune this value.
@@ -355,22 +355,22 @@ second for a 264 fps level. Phase 1 measured it (`docs/engine.md` 6): the host r
 10 600 frames per second on x64 x87-soft here, so a 264 fps level takes 2 s (level 1) to 13.5 s (level 12), and the
 one-second estimate does not hold on the development PC.
 
-### 8.5 Savestates (phase 2)
+### 8.5 Snapshots (phase 2)
 
 The x87-soft tree already captures and restores the whole world (IVP, physics_RT and script state) in BMMO's session
 mode (`--savestate-check`). Phase 2 wires the same capture into the host's `--tas` frame scheme:
 
-- keep one savestate every S frames (default: every 2 s of game time), up to a memory budget;
+- keep one snapshot every S frames (default: every 2 s of game time), up to a memory budget;
 - restore the newest one at or before an edit, then run forward;
-- **gate**: for every reference record, a run started from each savestate must give a trace identical, bit for bit, to
-  the straight run. Savestates are off until that gate passes.
+- **gate**: for every reference record, a run started from each snapshot must give a trace identical, bit for bit, to
+  the straight run. Snapshots are off until that gate passes.
 
-The 2002 backend has no savestates. It always replays from frame 0.
+The 2002 backend has no snapshots. It always replays from frame 0.
 
-Built differently: the premise above does not describe BallanceMMO's code (its savestate captures the physics fully and
-the scripts only for its own short rollback). `docs/savestates.md` replaces this plan: the design, its gates and what
-was built. Savestates are in the engine, the core, the CLI, the GUI and the Game View, gated on the product's engines,
-and on by default (the user setting `savestates`, a state every 2 s of game time).
+Built differently: the premise above does not describe BallanceMMO's code (its snapshot captures the physics fully and
+the scripts only for its own short rollback). `docs/snapshots.md` replaces this plan: the design, its gates and what
+was built. Snapshots are in the engine, the core, the CLI, the GUI and the Game View, gated on the product's engines,
+and on by default (the user setting `snapshots`, a state every 2 s of game time).
 
 ### 8.6 Determinism and verification
 
@@ -468,9 +468,9 @@ only, the game's shape.
 - **Posed**: while scrubbing, the render engine does not simulate. It loads the level once, then for frame k sets the
   ball, the moving bodies and the camera from the trace (§9.1) and renders. This is instant, but particles, score-ball
   follower animation and other script-driven effects are approximate. The view shows a "posed" badge.
-- When scrubbing stops, the view asks for an exact frame. Without savestates it is got by replaying to k with rendering
-  off; with them the render engine restores its newest savestate at or before k and plays from there
-  (docs/savestates.md 11). The exact picture then replaces the posed one.
+- When scrubbing stops, the view asks for an exact frame. Without snapshots it is got by replaying to k with rendering
+  off; with them the render engine restores its newest snapshot at or before k and plays from there
+  (docs/snapshots.md 11). The exact picture then replaces the posed one.
 
 ### 10.4 Built and planned (2026-12-07)
 
@@ -480,7 +480,7 @@ Built (docs/engine.md 11, docs/core.md "Game view", docs/gui.md):
   through `input_count`, and only the target frame is drawn and read back (the rasterizer's screenshot from a
   post-sprite callback, not `DumpToMemory`, render-spike 4.1) into a second shared block, `bts_view_header`.
 - Exact frames as in 10.3: playback draws the frame the playhead asks for; a seek forward plays on with drawing off; a
-  seek back replays from the load with drawing off (phase 1, no savestates), on a booted spare engine.
+  seek back replays from the load with drawing off (phase 1, no snapshots), on a booted spare engine.
 - Posed previews while the exact frame is on its way: the engine that has gone past the target turns into a poser
   (a process that has posed cannot simulate again). Ball and camera only; moving bodies, the HUD and effects are the
   poser's own frame's, and the picture is labelled PREVIEW.
@@ -492,8 +492,8 @@ Built (docs/engine.md 11, docs/core.md "Game view", docs/gui.md):
 - Windows D3D11 checked. Linux: tried once in WSL2 with WSLg (engine.md 11.4): the picture came through the GUI on
   X11, drawn by Mesa's CPU Vulkan; no Linux desktop with a GPU was tried. macOS untested.
 
-Built later: savestates for seeks back (docs/savestates.md 11; with savestates on, a seek back restores the render
-engine's newest savestate at or before the target). Planned: posing moving bodies (needs them in the trace, 9.1); retail
+Built later: snapshots for seeks back (docs/snapshots.md 11; with snapshots on, a seek back restores the render
+engine's newest snapshot at or before the target). Planned: posing moving bodies (needs them in the trace, 9.1); retail
 playback (11); the offscreen frame buffer read-back without a stall (render-spike 4.1); macOS (untested); a display
 server-less Linux (render-spike 6.2).
 
@@ -520,7 +520,7 @@ as those references, before any other retail feature is built on it.
 
 ### 11.3 Restarting after an edit behind the playhead
 
-The retail game has no savestate. Phase 3 relaunches Player.exe (about 3 s by Ballrain's numbers) and fast-forwards to
+The retail game has no snapshot. Phase 3 relaunches Player.exe (about 3 s by Ballrain's numbers) and fast-forwards to
 the edit point with rendering skipped and the frame rate unlocked. The mod does its own render skip; it does not rely
 on TASSupport. Ballrain measured prefix replay in the retail game at about 12 000 frames/s; the Studio measures its
 own figure. Reloading the level inside one process needs the script-state restore that
@@ -659,7 +659,7 @@ and the rules (say "headless HS"; never kill processes by name; nothing private 
 | Phase | Deliverables | Done when |
 |---|---|---|
 | 1. Core, CLI, headless | repository skeleton; `.tas` I/O; edit model with undo; BallanceMMO submodule and patches; `bts-engine` (x87-soft) and `bts-engine-x86` (2002 DLL, Windows); process protocol; scheduler with replay from 0; trace and level export; CLI `info / sim / trace / events / edit / compare / map`; skills `sim-and-inspect`, `edit-and-resim`, `compare-records`; an early spike on the §10.1 render questions | the reference gate passes on both backends (level 9 was to be excepted on 2002; it is not, see 19); a full level simulates in measured time; the edit, resim and compare loop works from the CLI |
-| 2. GUI, game view, savestates | ImGui shell and every §13 window; `bts-engine-render` with posed and exact frames; render-build gate; ImPlot comparison; x87-soft savestates with their gate (§8.5) | the render build matches the NULL build on every reference record; savestate runs match straight runs; scrubbing and editing feel instant on a full level |
+| 2. GUI, game view, snapshots | ImGui shell and every §13 window; `bts-engine-render` with posed and exact frames; render-build gate; ImPlot comparison; x87-soft snapshots with their gate (§8.5) | the render build matches the NULL build on every reference record; snapshot runs match straight runs; scrubbing and editing feel instant on a full level |
 | 3. Retail | BTStudioIO on the latest BML+; retail playback, live edits ahead of the playhead, relaunch and fast-forward for edits behind it; retail game view | the §11.2 gate passes |
 
 ## 18. Risks and open questions
@@ -762,8 +762,8 @@ undoable edit. This document only points there.
 | Timeline, Frame Inspector, Map, Dashboard, Compare, Records, Settings, Log | built (Timeline's snap is one toggle; some Compare and Map details listed there) | gui.md; gui.md "Not done yet" |
 | Game View | built: the render engine's exact picture at the playhead, posed previews while it replays, 4:3, checked against the trace; no retail source | gui.md; core.md "Game view" |
 | Compare: align by game time, reference lines imported from a file | not built | gui.md "Not done yet" |
-| Savestates (8.5) | built, on by default: after an edit a run continues from the newest savestate at or before it, and the Game View seeks back by restoring; gated on the product's engines | savestates.md; core.md "Scheduler", "Game view"; cli.md; gui.md "Savestates" |
-| Posed and exact frames, render-build gate in the product (10) | partial: exact frames and posed previews are built (ball and camera only: moving bodies are not in the trace, so a preview's bodies are another frame's); a seek back replays from the load, or with savestates on restores the render engine; the product check is the view's comparison of the render run with the session's trace | design 10.4; engine.md 11 |
+| Snapshots (8.5) | built, on by default: after an edit a run continues from the newest snapshot at or before it, and the Game View seeks back by restoring; gated on the product's engines | snapshots.md; core.md "Scheduler", "Game view"; cli.md; gui.md "Snapshots" |
+| Posed and exact frames, render-build gate in the product (10) | partial: exact frames and posed previews are built (ball and camera only: moving bodies are not in the trace, so a preview's bodies are another frame's); a seek back replays from the load, or with snapshots on restores the render engine; the product check is the view's comparison of the render run with the session's trace | design 10.4; engine.md 11 |
 | Retail playback and BTStudioIO (11) | phase 3, not started (`btstudio retail` is a stub) | cli.md |
 | CLI `info`, `sim`, `trace`, `events`, `edit`, `compare`, `map`, `project`, `channels`, `quirks`, `settings`, `check`, `repl` | built; `render` and `retail` print "not available yet" | cli.md |
 | Skills `sim-and-inspect`, `edit-and-resim`, `compare-records` | built | `skills/` |

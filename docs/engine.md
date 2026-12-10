@@ -102,7 +102,7 @@ player does (TASSupport, BallrainIO, the Studio's mod), not with the "Load Level
 (section 2.4). It is a common patch because it changes the game's script state in every flavour; the gates showed
 no change of the trace, the events or the level (5.1).
 
-`engine/patches/common/0009-studio-savestate-access.diff` gives the savestate code (`docs/savestates.md`) access to
+`engine/patches/common/0009-studio-savestate-access.diff` gives the snapshot code (`docs/snapshots.md`) access to
 the run-time state it copies: `friend` declarations in the CK2 and render classes whose members are protected,
 accessor functions in the files that own private structs (the null input and sound managers, TT Extra, TT Simple
 Shadow, TT Sky, the particle emitters, the Calculator, collision detection, continuous contact, Set Physics Spring), a
@@ -110,16 +110,16 @@ friend in `headless_engine` for its tick count, and the CMake lines for the new 
 `studio_rand.h` include that sends every `rand()` of the game's libraries to a per-engine generator equal to the
 UCRT's. It changes no behaviour except two places that left bytes as the memory gave them and now clear them
 (`CKStateChunk::CheckSize`'s grown buffer, TT Sky's struct), which made a chunk's padding and TT Sky's projection matrix
-depend on the heap; no reader of those bytes exists. The gates of `docs/savestates.md` (section "Built") show the
+depend on the heap; no reader of those bytes exists. The gates of `docs/snapshots.md` (section "Built") show the
 traces, events and level blobs unchanged on every flavour.
 
 Host sources (`engine/host/`): `studio_host.h` (arguments, entry, IPC functions), `studio_host.cpp` (the run, the
 readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or Unix socket, shared block mapping),
-`studio_savestate.h/.cpp` (the per-engine store of savestates, the physics half and the restore's check, apply and
-verify), `studio_ck_state.h/.cpp` (the CK half of a savestate and the gate's witness), `studio_rand.h/.cpp` and
-`studio_rand_state.h` (the `rand` redirect). The savestate files are compiled out of x86p2002.
+`studio_savestate.h/.cpp` (the per-engine store of snapshots, the physics half and the restore's check, apply and
+verify), `studio_ck_state.h/.cpp` (the CK half of a snapshot and the gate's witness), `studio_rand.h/.cpp` and
+`studio_rand_state.h` (the `rand` redirect). The snapshot files are compiled out of x86p2002.
 
-The savestate protocol (`proto/bts_savestate.h`, `docs/savestates.md` 9) is in every flavour's hash: `build_engine.py`
+The snapshot protocol (`proto/bts_savestate.h`, `docs/snapshots.md` 9) is in every flavour's hash: `build_engine.py`
 copies the header beside `bts_proto.h` into the build. The gated engines with it are those of section 5.1.
 
 ## 2. Running the host
@@ -208,10 +208,10 @@ launches the engine. The engine connects, maps the block (checking magic, versio
 - **LOG**: the engine's log lines (the random-block patch, the legacy edit's links, the load and level-blob lines)
   go to the core as `BTS_MSG_LOG` level 1 besides stderr. SimTool's own `fprintf` lines (`tas: legacy: no script`)
   reach only the engine log.
-- **Savestates** (x64soft and render; `proto/bts_savestate.h`, `docs/savestates.md` 9): HELLO sets
+- **Snapshots** (x64soft and render; `proto/bts_savestate.h`, `docs/snapshots.md` 9): HELLO sets
   `BTS_ENGINE_SAVESTATES`; CONFIG and RESTORE are served between runs; SAVED is sent during a run after each
   capture; RESTORED answers every RESTORE. x86p2002 answers RESTORE with REFUSED "this engine keeps no savestates"
-  and ignores CONFIG. With `--ss-test` (alone) an IPC engine takes the test switches of `docs/savestates.md` 8.4.
+  and ignores CONFIG. With `--ss-test` (alone) an IPC engine takes the test switches of `docs/snapshots.md` 8.4.
 - **BYE**, or the stream closing: exit.
 
 During a run only CANCEL and BYE are read from the stream; anything else is dropped (a RESTORE or CONFIG sent during
@@ -339,7 +339,7 @@ the count of a frame is a function of that frame's scene.
 The host finds the objects by name (`P_Extra_Point_Ball<k>` with k 0..6 and an empty or three-digit instance suffix,
 Ballrain's `ParseFollowerName`) among all 3D entities; they are `CKSprite3D`s. The list is a cache, found again
 whenever the number of 3D entities (all classes) changes or a cached id no longer names an object of the same name
-(CK reuses the ids of deleted objects), so it is rebuilt from the scene alone and nothing in it needs a savestate.
+(CK reuses the ids of deleted objects), so it is rebuilt from the scene alone and nothing in it needs a snapshot.
 On the 37 reference records the instances exist from the level load on and none appears or vanishes later: as many
 instances, the template's included, as the sector with the most score balls has in the level blob (3-7), reused
 sector by sector; the last rebuild comes at frame 112-150, and the name scan finds exactly the objects of Ballrain's
@@ -450,7 +450,7 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 - Not judged against retail (reported only; gate_simtool.py's NOT_JUDGED): HS09_6170_2_04_662 (its playback
   environment replaces physics modules), HS13_8484_4_17_833 and SR09_1_29_321_264 (playback environment lost),
   SR03_1_46_066_240 (needs a second playback), SR08_1_59_626_264 (an Env_B record). GATE A covers them too.
-- **drive_host.py**: four IPC sessions (five on an engine with savestates, six with `--view WxH`; `docs/savestates.md`
+- **drive_host.py**: four IPC sessions (five on an engine with snapshots, six with `--view WxH`; `docs/snapshots.md`
   13, G3) against the batch run of the same record: the straight run (records, events
   and level blob byte-equal), an edit ahead of the playhead (frames from K on written wrong, `input_count` K,
   `WAIT_FOR_INPUT`; once the engine waits at K they are rewritten under the seqlock and `input_count` raised: equal
@@ -460,7 +460,7 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   run's `done.json`. Session 2 runs with the record's length as `end_frame`, so a record that ends with its input
   (HS09) ends; the second RUN of session 4 may end with the input as well.
 - `compare_records.py DIR_A DIR_B` compares two runs' `trace.bin` field by field (section 8.4).
-- `gate_savestate.py` (`docs/savestates.md` 13) runs the savestate gates in batch mode: read only (savestates off,
+- `gate_savestate.py` (`docs/snapshots.md` 13) runs the snapshot gates in batch mode: read only (snapshots off,
   on, and with the witness, byte-equal; `--against DIR` compares the `off` runs with an earlier gate output) and the
   continuations (`--ss-gate` in several processes per record, `--shards`, `--seed`; `--witness`; `--engine-args` for
   the negative controls; `--compare SUMMARY` lists the restores whose outcome changed), the edited continuations
@@ -473,31 +473,31 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   `--ss-gate`, `--ss-states`, `--ss-witness`, `--ss-dump`, `--ss-edit RAW` with `--ss-edit-from K` and
   `--ss-edit-stale A,P,Q[,T]`, `--ss-pictures`, `--rand-selftest` and the test switches `--ss-capture-at`,
   `--ss-omit`, `--ss-corrupt`, `--ss-test`, `--ss-keep-stale`, `--ss-keep-render`) are listed in
-  `engine/host/studio_host.h` and `docs/savestates.md` 8.4; they are refused in IPC mode (except `--ss-test` alone)
+  `engine/host/studio_host.h` and `docs/snapshots.md` 8.4; they are refused in IPC mode (except `--ss-test` alone)
   and by x86p2002. `--ipc` runs the same checks through the protocol, one engine process per record driven as the core
   drives it (`--ipc-restores`, `--exe-x86` for the x86p2002 engine's refusal); its verdict counts restores forward
   that are refused apart and fails on any other refusal, a lost, differing, unplayed or crashed restore.
 
 ### 5.1 Latest results
 
-Builds with savestates over the protocol (`docs/savestates.md`, steps S3a to S6) `bts-x64soft-ba5ba279-41699a95`,
+Builds with snapshots over the protocol (`docs/snapshots.md`, steps S3a to S6) `bts-x64soft-ba5ba279-41699a95`,
 `bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b`, 2026-12-09, fresh builds (`runtime/engine/final6`):
 they replace the builds with the `followers` count below as the product's engines. The patches did not change; every id
 changed because the host files and `proto/bts_savestate.h` are in every flavour's hash. x64soft and render set the
-savestate bit in HELLO (engine_flags 17), x86p2002 does not (2). With savestates off, `gate_host.py` (exit 0 on each) on
+snapshot bit in HELLO (engine_flags 17), x86p2002 does not (2). With snapshots off, `gate_host.py` (exit 0 on each) on
 x64soft, render NULL, x86 source and x86 2002: GATE R 32/32, GATE B finish 32/32, SR 32/32, events 32/32, and against
 the runs of the builds below `trace.bin` (with the `followers` byte), `events.bin`, `level.bin` and `done.json`'s run
 fields byte-equal on 37/37 on each of the four; the generator self-test is equal on the x64 and the x86 build.
 `scripts/gate_reference.py` through the CLI: PASS 37/37 (CLI = batch 37/37, retail 32/32 judged; HS collected = `hs_mod`
-32, total = `hs` 32) on x64soft with savestates off and with them on (a state every 2 s; that run gave the CLI its
-savestates through a wrapper, the script's own `--savestates` option came after it and ran on two records), and on
+32, total = `hs` 32) on x64soft with snapshots off and with them on (a state every 2 s; that run gave the CLI its
+snapshots through a wrapper, the script's own `--savestates` option came after it and ran on two records), and on
 x86p2002 with `--backend phys2002`; not run on render. `drive_host.py` on SR01_1_14_457_264: x64soft 35/35 checks,
-render 35/35, x86p2002 (2002 physics) 22/22, its savestate session included. The savestate gates of `docs/savestates.md`
+render 35/35, x86p2002 (2002 physics) 22/22, its snapshot session included. The snapshot gates of `docs/snapshots.md`
 13 on these engines (compute: every state of all 37 references, the edited continuations and the IPC mode on all 37;
 render: read only on 37, continuations and pictures on 8) and the checks of 11.4 pass; the results are in
-`docs/savestates.md`, section "Built". Not rerun on these builds: GATE A against plain SimTool and GATE X (the
-byte-equality with the builds below stands for both), `events_vs_retail.py`, the render engine's savestate and
-picture gates on Linux (the Linux results of these engines are in `docs/savestates.md`, "Built").
+`docs/snapshots.md`, section "Built". Not rerun on these builds: GATE A against plain SimTool and GATE X (the
+byte-equality with the builds below stands for both), `events_vs_retail.py`, the render engine's snapshot and
+picture gates on Linux (the Linux results of these engines are in `docs/snapshots.md`, "Built").
 
 Builds with the `followers` count (section 3.2) `bts-x64soft-ba5ba279-bd37c8d6`, `bts-x86p2002-ba5ba279-5db8de66`
 and `bts-render-ba5ba279-0b70c1e8`, 2026-12-08, fresh builds (`runtime/engine/final5`): they replace the builds with
@@ -542,7 +542,7 @@ pass as well (drawing every tick 6/6, the view draw rule 6/6, 4/4 identical pict
 `--screen-modes 5`), and the 12 pictures of the view runs are byte-equal to those of the final2 render engine. Not
 re-run: `drive_host.py`, which fails the same way on the final2 and the recipe-2 engines (the engine refuses its
 shared block as "not a version 3 block"; the script writes `PROTO = 2` into the block's header, while the host
-requires protocol 3; fixed with the savestate protocol, whose builds above pass it), and the comparison of
+requires protocol 3; fixed with the snapshot protocol, whose builds above pass it), and the comparison of
 `--screen-modes 5 --no-default-mat` with the earlier verify runs, whose outputs no longer exist.
 
 Protocol 3 builds `bts-x64soft-ba5ba279-535005ae`, `bts-x86p2002-ba5ba279-42fcd085` and
@@ -717,7 +717,7 @@ disturbed pair: 5 068-5 401 / 5 101-5 379); x86 with the 2002 DLL 3 runs each 11
   13 506 stored contacts on SR01_1_14_457_264); it is reported as read.
 - The Unix socket and POSIX shared memory paths compile into the host and the driver but have not been run (only
   Windows was tested). The block's `cancel_run_id` path is implemented but only the CANCEL message was tested.
-- Savestates are not part of this host yet.
+- Snapshots are not part of this host yet.
 - The x86 build's limits are in section 8.6.
 
 ## 8. The x86 build with the 2002 physics_RT.dll (`x86p2002`)
@@ -1013,14 +1013,14 @@ the compiler. None of the sanitizer reports is its cause.
 | UBSan: signed overflow in `IVP_MM_CMP::calc_hash_index` (a hash of two pointers) | Benign; not changed | See below |
 | UBSan: misaligned loads and stores in `VxTimeProfiler`, `CKStateChunk::ConvertFromBuffer` and `DatabaseManager::Load` | Benign; not changed | x86 and x64 allow them, and ARM64 allows them for plain loads. The profiler only measures time. |
 
-A later AddressSanitizer and UndefinedBehaviorSanitizer build of x64soft with the savestate host (gcc,
+A later AddressSanitizer and UndefinedBehaviorSanitizer build of x64soft with the snapshot host (gcc,
 RelWithDebInfo, captures and restores on SR01, HS01 and HS09, the host before the named collision surfaces of
-`docs/savestates.md` 4b) reported nothing in the host files or in the code patch `0009` adds. In older engine code it also
+`docs/snapshots.md` 4b) reported nothing in the host files or in the code patch `0009` adds. In older engine code it also
 reported, besides the rows above: an alloc-dealloc mismatch during the composition load (`CKFileObject::CleanData`
 frees with `delete[]` a chunk `CreateCKStateChunk` made with `new`) and a null source to `memcpy` in
 `CKStateChunk.cpp`. Not changed: a fix there would be a patch of its own.
 
-The x64soft engine of the savestate protocol (`bts-x64soft-ba5ba279-41699a95`, the same id as the Windows build; GCC
+The x64soft engine of the snapshot protocol (`bts-x64soft-ba5ba279-41699a95`, the same id as the Windows build; GCC
 in the Linux build image, RelWithDebInfo, `-fsanitize=address,undefined -fno-sanitize=vptr`, ASan in recover mode,
 leak detection off) ran the continuation gate with the witness on SR01_1_14_457_264, HS09_6170_2_04_662 and
 HS11_6040_2_59_745 (3 gate processes each: 195 restores, 183 played and equal everywhere, 9 restored, 3 refused
@@ -1200,7 +1200,7 @@ $ENGINE --studio-host --batch ... --render 960x720 --view-frames 5000,15000 --vi
   to RGBA. The frame-rate limit is off around `Render()`. Around every draw the root node's listed transparent
   objects get a fixed draw stamp (before: not seen in this draw; after: seen in the last one), because the render
   context's own draw count restarts every wall-clock second, so what a draw keeps does not depend on the time since
-  the last draw (a savestate restore can then put the list back; `docs/savestates.md` item 23c). Nothing is hidden for the picture: the 2D frames are drawn
+  the last draw (a snapshot restore can then put the list back; `docs/snapshots.md` item 23c). Nothing is hidden for the picture: the 2D frames are drawn
 as the game's scripts show them (the main menu is closed at the load, 2.4; until patch `0008` the main menu's `M_*`
 entities were hidden as in the spike).
 - On Linux, when `WAYLAND_DISPLAY` is set and `SDL_VIDEO_DRIVER` is not, the engine uses X11 (XWayland) if `DISPLAY`
@@ -1254,8 +1254,8 @@ pixel-identical pictures (17/17): SR01 frames 120-230 (the fade-in and the tutor
 and LevelFinish 20587; SR03 deaths 1828-2451 and GameOver 18909; SR08 14700 and GameOver 14745. Not checked: the dark band against a retail picture (none was found); it follows the scripts (Menu_Pause
 shows `M_BlackScreen`).
 
-On 2026-12-09 the savestate protocol replaced the ids again (`bts-render-ba5ba279-a2aef565`,
-`bts-x64soft-ba5ba279-41699a95`, `bts-x86p2002-ba5ba279-c4f70c2b`, 5.1). On them, with savestates off: render without a
+On 2026-12-09 the snapshot protocol replaced the ids again (`bts-render-ba5ba279-a2aef565`,
+`bts-x64soft-ba5ba279-41699a95`, `bts-x86p2002-ba5ba279-c4f70c2b`, 5.1). On them, with snapshots off: render without a
 window against x64soft 37/37 byte-equal (through `gate_host.py`'s runs), drawing every tick at 1280x720 on 6 records
 6/6 byte-equal to x64soft (SR01_1_14_457_264, HS04_6925_2_27_295, SR06_1_36_163_132, HS09_6170_2_04_662,
 HS11_6040_2_59_745, SR08_1_59_626_264, the view rule's records), the view draw rule on the same 6 records 6/6

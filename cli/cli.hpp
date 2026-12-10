@@ -75,14 +75,14 @@ struct Out {
 };
 
 // How the last run of a record started, from the session's notices (whichever command polls them): from frame 0 or
-// from a savestate, and why a run after an edit did not continue from one.
+// from a snapshot, and why a run after an edit did not continue from one.
 struct RunStart {
     bool started = false;      // a run of the record started in this session
-    int64_t from = -1;         // its first frame: 0, or the savestate's frame
+    int64_t from = -1;         // its first frame: 0, or the snapshot's frame
     double restore_ms = -1;    // the restore before it; -1 for a run from frame 0
-    std::string reason;        // why it started at frame 0 ("" when it continued from a savestate)
+    std::string reason;        // why it started at frame 0 ("" when it continued from a snapshot)
     std::string reason_text;
-    bool fault = false;        // a check found a difference: the record's savestates are off in this session
+    bool fault = false;        // a check found a difference: the record's snapshots are off in this session
     bool lost = false;         // a restore could not be put back: the same
     // Since the last run started:
     int64_t edit_frame = -1;   // the lowest frame made stale
@@ -90,7 +90,7 @@ struct RunStart {
     int32_t refusal = 0;       // bts_restore_failure of a restore that did not happen, and its reason
     std::string refusal_text;
     std::string fault_text;
-    // The record's savestates before the latest poll.
+    // The record's snapshots before the latest poll.
     int32_t held_states = 0;
     int64_t held_oldest = -1;
     // The first state's frame at the last poll that saw states since the last run started (-1: none): an engine that
@@ -106,13 +106,13 @@ struct Context {
     std::string game_root;  // --game-root, else BTS_GAME_ROOT, else ""
     std::string backend;    // --backend, else the project's setting, else x87soft
     double timeout_s = 0;   // --timeout for waits on runs; 0 = none (the core's own load and stall timeouts apply)
-    int32_t savestate_ms = 0;         // --savestates: game time between states; 0 = the setting, -1 = off
-    int32_t savestate_budget_mb = 0;  // --savestate-budget; 0 = the setting
+    int32_t snapshot_ms = 0;         // --snapshots: game time between states; 0 = the setting, -1 = off
+    int32_t snapshot_budget_mb = 0;  // --snapshot-budget; 0 = the setting
 
     bts_project* project = nullptr;
     bts_session* session = nullptr;
     std::string session_key;      // engine | game root | backend the session was opened with
-    int64_t session_savestate_ms = -1;  // the game time between savestates it asked for; -1 = off
+    int64_t session_snapshot_ms = -1;  // the game time between snapshots it asked for; -1 = off
     std::string session_reads;          // what it read of the options and settings when it opened (session_reads())
     bts_record_id current = 0;    // the record a REPL command acts on when it names none
     std::map<bts_record_id, RunStart> runs;  // of the open session
@@ -124,7 +124,7 @@ struct Context {
 std::string env_utf8(const char* name);
 bool file_exists(const std::string& path);
 
-// Takes the global options (--json, --engine, --game-root, --backend, --timeout, --savestates, --savestate-budget)
+// Takes the global options (--json, --engine, --game-root, --backend, --timeout, --snapshots, --snapshot-budget)
 // into the context.
 void apply_globals(Context& ctx, const Args& args);
 // Runs one command (argv[0] is the command name). Returns the result; throws Error.

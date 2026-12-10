@@ -161,12 +161,22 @@ const std::map<std::string, int> kArity = {
     {"--probe", 0},    {"--copy", 1},        {"--mod", 1},       {"--yes", 0},      {"--verify", 0},
     {"--trace-text", 1}, {"--events", 1},    {"--visible", 0},   {"--keep-focus", 0}, {"--run-delay-ms", 1},
     {"--at", 1},       {"--pictures", 1},    {"--pause-ms", 1},  {"--size", 1},     {"--draw-all", 0},
-    {"--savestates", 1}, {"--savestate-budget", 1}};
+    {"--snapshots", 1}, {"--snapshot-budget", 1}};
 const std::vector<std::string> kGlobal = {"--json",    "--engine",     "--game-root",  "--backend",
-                                          "--config-dir", "--timeout", "--savestates", "--savestate-budget"};
+                                          "--config-dir", "--timeout", "--snapshots", "--snapshot-budget"};
 
 bool contains(const std::vector<std::string>& v, const std::string& s) {
     return std::find(v.begin(), v.end(), s) != v.end();
+}
+
+// Options release 1.0 spelled differently, still taken: {the old spelling, the option}.
+const std::map<std::string, std::string> kOldOptions = {{"--savestates", "--snapshots"},
+                                                        {"--savestate-budget", "--snapshot-budget"}};
+
+// The option a word of the command line names.
+std::string option_name(const std::string& word) {
+    auto it = kOldOptions.find(word);
+    return it == kOldOptions.end() ? word : it->second;
 }
 
 }  // namespace
@@ -229,7 +239,7 @@ double parse_double(const std::string& text, const char* what) {
 Args parse_args(const std::vector<std::string>& argv, const std::vector<std::string>& allowed) {
     Args a;
     for (size_t i = 0; i < argv.size(); ++i) {
-        const std::string& w = argv[i];
+        const std::string w = option_name(argv[i]);
         bool option = w.size() > 1 && w[0] == '-' && !std::isdigit(static_cast<unsigned char>(w[1]));
         if (!option) {
             a.pos.push_back(w);
@@ -260,24 +270,24 @@ void apply_globals(Context& ctx, const Args& a) {
         ctx.backend = *v;
     }
     if (auto v = a.get("--timeout")) ctx.timeout_s = parse_double(*v, "--timeout");
-    if (auto v = a.get("--savestates")) {
+    if (auto v = a.get("--snapshots")) {
         if (*v == "off") {
-            ctx.savestate_ms = -1;
+            ctx.snapshot_ms = -1;
         } else if (*v == "on") {
-            ctx.savestate_ms = 2000;
+            ctx.snapshot_ms = 2000;
         } else {
             char* end = nullptr;
             const double seconds = std::strtod(v->c_str(), &end);
             if (v->empty() || end != v->c_str() + v->size() || !std::isfinite(seconds) || seconds < 0.001 ||
                 seconds > 3600)
-                usage("--savestates is off, on or SECONDS (0.001 to 3600)");
-            ctx.savestate_ms = int32_t(std::max(1.0, std::round(seconds * 1000)));
+                usage("--snapshots is off, on or SECONDS (0.001 to 3600)");
+            ctx.snapshot_ms = int32_t(std::max(1.0, std::round(seconds * 1000)));
         }
     }
-    if (auto v = a.get("--savestate-budget")) {
-        int64_t mb = parse_int(*v, "--savestate-budget");
-        if (mb < 1 || mb > 1048576) usage("--savestate-budget is MB, 1 to 1048576");
-        ctx.savestate_budget_mb = int32_t(mb);
+    if (auto v = a.get("--snapshot-budget")) {
+        int64_t mb = parse_int(*v, "--snapshot-budget");
+        if (mb < 1 || mb > 1048576) usage("--snapshot-budget is MB, 1 to 1048576");
+        ctx.snapshot_budget_mb = int32_t(mb);
     }
 }
 
@@ -405,13 +415,13 @@ void close_session(Context& ctx) {
     ctx.runs.clear();
 }
 
-int64_t savestate_setting_interval(Context& ctx);
+int64_t snapshot_setting_interval(Context& ctx);
 std::string session_reads(Context& ctx);
 
 // The options a session is opened with: another value closes the open one and opens a new one.
 std::string session_key(Context& ctx) {
-    return ctx.engine + "|" + ctx.game_root + "|" + backend_of(ctx) + "|" + std::to_string(ctx.savestate_ms) + "|" +
-           std::to_string(ctx.savestate_budget_mb);
+    return ctx.engine + "|" + ctx.game_root + "|" + backend_of(ctx) + "|" + std::to_string(ctx.snapshot_ms) + "|" +
+           std::to_string(ctx.snapshot_budget_mb);
 }
 
 bts_session* session(Context& ctx) {
@@ -425,12 +435,12 @@ bts_session* session(Context& ctx) {
     o.engine_path = ctx.engine.empty() ? nullptr : ctx.engine.c_str();
     o.game_root = ctx.game_root.empty() ? nullptr : ctx.game_root.c_str();
     o.spare = ctx.repl ? 0 : -1;  // a one-shot command runs each record once: a spare engine would only cost memory
-    o.savestate_interval_ms = ctx.savestate_ms;
-    o.savestate_budget_mb = ctx.savestate_budget_mb;
+    o.snapshot_interval_ms = ctx.snapshot_ms;
+    o.snapshot_budget_mb = ctx.snapshot_budget_mb;
     if (bts_status st = bts_session_open(project(ctx), &o, &ctx.session); st != BTS_OK)
         throw Error{bts_status_name(st), bts_last_error() + setup_hint(ctx, backend)};
     ctx.session_key = key;
-    ctx.session_savestate_ms = savestate_setting_interval(ctx);  // what the core read just now, by the same rule
+    ctx.session_snapshot_ms = snapshot_setting_interval(ctx);  // what the core read just now, by the same rule
     ctx.session_reads = session_reads(ctx);
     return ctx.session;
 }
@@ -443,18 +453,18 @@ struct Note {
     std::string text;
 };
 
-// The record's savestates in the open session; none (and -1 frames) without a session.
-bts_savestate_info savestates_of(Context& ctx, bts_record_id id) {
-    bts_savestate_info i{};
+// The record's snapshots in the open session; none (and -1 frames) without a session.
+bts_snapshot_info snapshots_of(Context& ctx, bts_record_id id) {
+    bts_snapshot_info i{};
     i.struct_size = sizeof i;
     i.oldest_frame = i.newest_frame = i.last_restore_frame = -1;
     i.last_restore_ms = -1;
     i.last_refusal = "";
-    if (ctx.session) check(bts_session_savestates(ctx.session, id, &i));
+    if (ctx.session) check(bts_session_snapshots(ctx.session, id, &i));
     return i;
 }
 
-// A run of the record started at frame `first`: how, and when at frame 0 after an edit, why not from a savestate.
+// A run of the record started at frame `first`: how, and when at frame 0 after an edit, why not from a snapshot.
 void run_started(Context& ctx, bts_record_id id, int64_t first) {
     RunStart& r = ctx.runs[id];
     r.from = first;
@@ -479,21 +489,21 @@ void run_started(Context& ctx, bts_record_id id, int64_t first) {
         } else if (!r.started) {
             r.reason = "first_run";
             r.reason_text = "the record's first run in this session";
-        } else if (!savestates_of(ctx, id).enabled) {
+        } else if (!snapshots_of(ctx, id).enabled) {
             r.reason = "off";
-            r.reason_text = r.lost    ? "an earlier restore could not be put back: savestates are off for this record"
-                            : r.fault ? "a check found a difference earlier: savestates are off for this record"
-                            : ctx.savestate_ms < 0          ? "savestates are off"
-                            : backend_of(ctx) == "phys2002" ? "the 2002 physics keeps no savestates"
-                                                            : "savestates are off, or the engine keeps none";
+            r.reason_text = r.lost    ? "an earlier restore could not be put back: snapshots are off for this record"
+                            : r.fault ? "a check found a difference earlier: snapshots are off for this record"
+                            : ctx.snapshot_ms < 0          ? "snapshots are off"
+                            : backend_of(ctx) == "phys2002" ? "the 2002 physics keeps no snapshots"
+                                                            : "snapshots are off, or the engine keeps none";
         } else if (const int64_t oldest = r.held_states > 0 ? r.held_oldest : r.seen_oldest;
                    oldest < 0 || (r.edit_frame >= 0 && oldest > r.edit_frame)) {
             r.reason = "no_state";
-            r.reason_text = r.edit_frame >= 0 ? "no savestate at or before frame " + std::to_string(r.edit_frame)
-                                               : std::string("no savestate was held");
+            r.reason_text = r.edit_frame >= 0 ? "no snapshot at or before frame " + std::to_string(r.edit_frame)
+                                               : std::string("no snapshot was held");
         } else {
             r.reason = "no_engine";
-            r.reason_text = "the engine that held the savestates could not continue (it ended, or the record no longer fits it)";
+            r.reason_text = "the engine that held the snapshots could not continue (it ended, or the record no longer fits it)";
         }
     }
     r.started = true;
@@ -512,7 +522,7 @@ void drain(Context& ctx, std::vector<Note>& notes) {
         // What each record held before this poll: a replay from frame 0 that the poll starts is explained by it.
         for (int32_t i = 0; i < bts_project_record_count(ctx.project); ++i) {
             bts_record_id id = bts_project_record_at(ctx.project, i);
-            bts_savestate_info si = savestates_of(ctx, id);
+            bts_snapshot_info si = snapshots_of(ctx, id);
             RunStart& r = ctx.runs[id];
             r.held_states = si.states;
             r.held_oldest = si.oldest_frame;
@@ -605,30 +615,30 @@ yyjson_mut_val* quirks_json(Context& ctx, Out& out, bts_record_id id) {
     return o;
 }
 
-// The game time between savestates a session opened now would ask for in ms: --savestates, else the user setting
-// savestates (seconds, or off; unset or on: 2 s); -1 when off.
-int64_t savestate_setting_interval(Context& ctx) {
-    if (ctx.savestate_ms != 0) return ctx.savestate_ms > 0 ? ctx.savestate_ms : -1;
+// The game time between snapshots a session opened now would ask for in ms: --snapshots, else the user setting
+// snapshots (seconds, or off; unset or on: 2 s); -1 when off.
+int64_t snapshot_setting_interval(Context& ctx) {
+    if (ctx.snapshot_ms != 0) return ctx.snapshot_ms > 0 ? ctx.snapshot_ms : -1;
     const char* v = nullptr;
-    if (bts_settings_get("savestates", &v) != BTS_OK) return -1;
+    if (bts_settings_get("snapshots", &v) != BTS_OK) return -1;
     if (!v || !*v || !std::strcmp(v, "on")) return 2000;
     char* end = nullptr;
     double x = std::strtod(v, &end);
-    // The core's rule (savestate_settings): a number below 1e9, in milliseconds that fit 32 bits.
+    // The core's rule (snapshot_settings): a number below 1e9, in milliseconds that fit 32 bits.
     return *end == 0 && x > 0 && x < 1e9 ? std::clamp<int64_t>(std::llround(x * 1000), 1, 4294967295) : -1;
 }
 // The one the open session asked for: a setting changed since then waits for the engines' restart. Without a
 // session, the one the next session would ask for.
-int64_t savestate_interval(Context& ctx) {
-    return ctx.session ? ctx.session_savestate_ms : savestate_setting_interval(ctx);
+int64_t snapshot_interval(Context& ctx) {
+    return ctx.session ? ctx.session_snapshot_ms : snapshot_setting_interval(ctx);
 }
-bool savestates_asked(Context& ctx) { return savestate_interval(ctx) > 0; }
+bool snapshots_asked(Context& ctx) { return snapshot_interval(ctx) > 0; }
 
 const char* check_name(int32_t c) {
     switch (c) {
-        case BTS_SAVESTATE_CHECK_PENDING: return "pending";
-        case BTS_SAVESTATE_CHECK_PASSED: return "passed";
-        case BTS_SAVESTATE_CHECK_FAULT: return "fault";
+        case BTS_SNAPSHOT_CHECK_PENDING: return "pending";
+        case BTS_SNAPSHOT_CHECK_PASSED: return "passed";
+        case BTS_SNAPSHOT_CHECK_FAULT: return "fault";
         default: return "none";
     }
 }
@@ -640,16 +650,16 @@ yyjson_mut_val* run_start_json(Context& ctx, Out& out, bts_record_id id) {
     const RunStart& r = it->second;
     yyjson_mut_val* o = out.obj();
     out.put(o, "from_frame", r.from);
-    out.put(o, "from_savestate", r.from > 0);
+    out.put(o, "from_snapshot", r.from > 0);
     out.put(o, "restore_ms", r.restore_ms >= 0 ? out.num(r.restore_ms) : out.null());
     out.put(o, "reason", r.reason.empty() ? out.null() : out.str(r.reason));
     out.put(o, "reason_text", r.reason_text);
     return o;
 }
 
-// The record's savestates in the session (bts_session_savestates), added to o.
-void put_savestates(Context& ctx, Out& out, bts_record_id id, yyjson_mut_val* o) {
-    bts_savestate_info i = savestates_of(ctx, id);
+// The record's snapshots in the session (bts_session_snapshots), added to o.
+void put_snapshots(Context& ctx, Out& out, bts_record_id id, yyjson_mut_val* o) {
+    bts_snapshot_info i = snapshots_of(ctx, id);
     out.put(o, "enabled", i.enabled != 0);
     out.put(o, "states", i.states);
     out.put(o, "bytes", int64_t(i.bytes));
@@ -662,9 +672,9 @@ void put_savestates(Context& ctx, Out& out, bts_record_id id, yyjson_mut_val* o)
     out.put(o, "last_refusal", i.last_refusal ? i.last_refusal : "");
     out.put(o, "check", check_name(i.check));
 }
-yyjson_mut_val* savestates_json(Context& ctx, Out& out, bts_record_id id) {
+yyjson_mut_val* snapshots_json(Context& ctx, Out& out, bts_record_id id) {
     yyjson_mut_val* o = out.obj();
-    put_savestates(ctx, out, id, o);
+    put_snapshots(ctx, out, id, o);
     return o;
 }
 
@@ -720,9 +730,9 @@ yyjson_mut_val* summary(Context& ctx, Out& out, bts_record_id id, const std::vec
     out.put_opt(o, "first_mismatch", ti.first_mismatch);
     out.put(o, "error", ti.error);
     if (wall_s >= 0) out.put(o, "wall_s", wall_s);
-    if (savestates_asked(ctx)) {
+    if (snapshots_asked(ctx)) {
         out.put(o, "run_start", run_start_json(ctx, out, id));
-        out.put(o, "savestates", savestates_json(ctx, out, id));
+        out.put(o, "snapshots", snapshots_json(ctx, out, id));
     }
     yyjson_mut_val* list = out.arr();
     for (const Note& n : notes) {
@@ -2059,7 +2069,7 @@ std::string setting(const std::string& key) {
     return bts_settings_get(key.c_str(), &v) == BTS_OK && v ? v : "";
 }
 
-// A setting's positive number as the core reads it (savestate_settings); `none` when it is not one.
+// A setting's positive number as the core reads it (snapshot_settings); `none` when it is not one.
 double setting_number(const std::string& key, double none) {
     const std::string text = setting(key);
     char* end = nullptr;
@@ -2069,18 +2079,18 @@ double setting_number(const std::string& key, double none) {
 
 // What a session opened now would read of the options and the settings, as the engines read them (two ways of
 // writing one value compare equal): the engine and the game folder of its backend (the option, else the setting),
-// the process count, the scratch folder and, on x87-soft, the savestate interval with its budget and idle homes.
+// the process count, the scratch folder and, on x87-soft, the snapshot interval with its budget and idle homes.
 std::string session_reads(Context& ctx) {
     const std::string backend = backend_of(ctx);
     const int pool = std::atoi(setting("pool_size").c_str());
     std::string s = (ctx.engine.empty() ? setting("engine." + backend) : ctx.engine) + "|" +
                     (ctx.game_root.empty() ? setting("game_root." + backend) : ctx.game_root) + "|" +
                     (pool > 0 ? std::to_string(pool) : "auto") + "|" + setting("scratch_dir");
-    if (backend == "phys2002") return s;  // keeps no savestates
-    const int64_t every = savestate_setting_interval(ctx);
+    if (backend == "phys2002") return s;  // keeps no snapshots
+    const int64_t every = snapshot_setting_interval(ctx);
     if (every < 0) return s + "|off";
-    const double budget = ctx.savestate_budget_mb ? ctx.savestate_budget_mb : setting_number("savestate_budget_mb", 1024);
-    const double homes = setting("savestate_homes") == "0" ? 0 : std::min(setting_number("savestate_homes", 2), 64.0);
+    const double budget = ctx.snapshot_budget_mb ? ctx.snapshot_budget_mb : setting_number("snapshot_budget_mb", 1024);
+    const double homes = setting("snapshot_homes") == "0" ? 0 : std::min(setting_number("snapshot_homes", 2), 64.0);
     return s + "|" + std::to_string(every) + "|" + std::to_string(int64_t(budget)) + "|" + std::to_string(int64_t(homes));
 }
 
@@ -2163,11 +2173,11 @@ yyjson_mut_val* cmd_engines(Context& ctx, const Args& a, Out& out) {
     out.put(s, "pool_size", si.pool_size);
     out.put(s, "spare", si.spare != 0);
     yyjson_mut_val* ss = out.obj();
-    out.put(ss, "interval_s", si.savestate_interval_ms > 0 ? out.num(si.savestate_interval_ms / 1000.0) : out.null());
-    out.put(ss, "budget_mb", double(si.savestate_budget_bytes) / mb);
+    out.put(ss, "interval_s", si.snapshot_interval_ms > 0 ? out.num(si.snapshot_interval_ms / 1000.0) : out.null());
+    out.put(ss, "budget_mb", double(si.snapshot_budget_bytes) / mb);
     out.put(ss, "engine_budget_mb", double(si.engine_budget_bytes) / mb);
-    out.put(ss, "homes", si.savestate_homes);
-    out.put(s, "savestates", ss);
+    out.put(ss, "homes", si.snapshot_homes);
+    out.put(s, "snapshots", ss);
     out.put(o, "session", s);
 
     int32_t n = 0;
@@ -2194,7 +2204,7 @@ yyjson_mut_val* cmd_engines(Context& ctx, const Args& a, Out& out) {
     return o;
 }
 
-// Closes the REPL's session: its engines stop, and its traces and savestates go with it. The next run opens a session
+// Closes the REPL's session: its engines stop, and its traces and snapshots go with it. The next run opens a session
 // with the settings as they are now.
 yyjson_mut_val* cmd_restart(Context& ctx, const Args& a, Out& out) {
     if (!a.pos.empty()) usage("restart takes no arguments");
@@ -2484,25 +2494,25 @@ yyjson_mut_val* cmd_status(Context& ctx, const Args& a, Out& out) {
     return o;
 }
 
-// The savestates the session holds for a record. One-shot: the record is simulated first.
+// The snapshots the session holds for a record. One-shot: the record is simulated first.
 yyjson_mut_val* cmd_states(Context& ctx, const Args& a, Out& out) {
     if (a.pos.size() > 1) usage("states takes one record");
     bts_record_id id = resolve(ctx, a, pos_or_null(a, 0));
     std::vector<Note> notes;
     if (!ctx.repl) simulated(ctx, out, id);
     else if (ctx.session) drain(ctx, notes);
-    int64_t interval = savestate_interval(ctx);
+    int64_t interval = snapshot_interval(ctx);
     yyjson_mut_val* r = out.obj();
     out.put(r, "record", record_info(ctx, id).name);
     out.put(r, "interval_s", interval > 0 ? out.num(double(interval) / 1000) : out.null());
-    put_savestates(ctx, out, id, r);
+    put_snapshots(ctx, out, id, r);
     // The frames of the states an edit could continue from now (those after an edit not yet replayed left out).
     yyjson_mut_val* frames = out.arr();
     if (ctx.session) {
         int32_t n = 0;
-        check(bts_session_savestate_frames(ctx.session, id, nullptr, 0, &n));
+        check(bts_session_snapshot_frames(ctx.session, id, nullptr, 0, &n));
         std::vector<int64_t> f(size_t(std::max(n, 0)));
-        if (n > 0) check(bts_session_savestate_frames(ctx.session, id, f.data(), n, &n));
+        if (n > 0) check(bts_session_snapshot_frames(ctx.session, id, f.data(), n, &n));
         for (size_t i = 0; i < f.size() && i < size_t(std::max(n, 0)); ++i) out.push(frames, out.integer(f[i]));
     }
     out.put(r, "frames", frames);
@@ -2525,17 +2535,17 @@ yyjson_mut_val* cmd_verify(Context& ctx, const Args& a, Out& out) {
     if (bts_status st = bts_session_verify(ctx.session, id); st != BTS_OK) {
         std::string hint;
         if (st == BTS_E_UNSUPPORTED)
-            hint = backend_of(ctx) == "phys2002" ? " (the 2002 physics keeps no savestates)"
-                   : !savestates_asked(ctx)     ? " (turn them on with --savestates on)"
+            hint = backend_of(ctx) == "phys2002" ? " (the 2002 physics keeps no snapshots)"
+                   : !snapshots_asked(ctx)     ? " (turn them on with --snapshots on)"
                                                 : "";
         throw Error{bts_status_name(st), bts_last_error() + hint};
     }
     const size_t first_note = notes.size();
-    int32_t result = BTS_SAVESTATE_CHECK_PENDING;
+    int32_t result = BTS_SNAPSHOT_CHECK_PENDING;
     for (;;) {
         drain(ctx, notes);
-        result = savestates_of(ctx, id).check;
-        if (result != BTS_SAVESTATE_CHECK_PENDING) break;
+        result = snapshots_of(ctx, id).check;
+        if (result != BTS_SNAPSHOT_CHECK_PENDING) break;
         if (ctx.timeout_s > 0 && spent() > ctx.timeout_s)
             fail("BTS_E_TIMEOUT", "the check did not end within --timeout " + number(ctx.timeout_s) + " s");
         bts_session_wait(ctx.session, 200);
@@ -2547,11 +2557,11 @@ yyjson_mut_val* cmd_verify(Context& ctx, const Args& a, Out& out) {
         if (notes[i].kind == "determinism" && !difference) difference = &notes[i];
         if (notes[i].kind == "warning" && i >= first_note) warning = &notes[i];
     }
-    if (difference) result = BTS_SAVESTATE_CHECK_FAULT;
+    if (difference) result = BTS_SNAPSHOT_CHECK_FAULT;
     const std::string name = record_info(ctx, id).name;
     // A difference makes the session play the record again from frame 0: the trace the command reports is that one.
     std::vector<Note> later;
-    if (result == BTS_SAVESTATE_CHECK_FAULT) wait_idle(ctx, {id}, later);
+    if (result == BTS_SNAPSHOT_CHECK_FAULT) wait_idle(ctx, {id}, later);
     double wall = spent();
     bts_trace_info ti = trace_info(trace_of(ctx, id));
     yyjson_mut_val* o = out.obj();
@@ -2567,9 +2577,9 @@ yyjson_mut_val* cmd_verify(Context& ctx, const Args& a, Out& out) {
     }
     out.put(o, "difference", d);
     out.put(o, "wall_s", wall);
-    out.put(o, "savestates", savestates_json(ctx, out, id));
-    if (result == BTS_SAVESTATE_CHECK_PASSED) return o;
-    if (result == BTS_SAVESTATE_CHECK_FAULT)
+    out.put(o, "snapshots", snapshots_json(ctx, out, id));
+    if (result == BTS_SNAPSHOT_CHECK_PASSED) return o;
+    if (result == BTS_SNAPSHOT_CHECK_FAULT)
         throw Error{"mismatch", name + ": " + (difference ? difference->text : std::string("the check from frame 0 differs")) +
                                     "; the record was played again from frame 0",
                     kExitFailed, o};
@@ -2586,15 +2596,15 @@ using Handler = yyjson_mut_val* (*)(Context&, const Args&, Out&);
 struct Command {
     const char* name;
     bool repl_only;
-    bool savestates;  // run as a one-shot command without --savestates: follows the setting (else it keeps none)
+    bool snapshots;  // run as a one-shot command without --snapshots: follows the setting (else it keeps none)
     std::vector<std::string> options;
     Handler fn;
 };
 
-// Whether the command follows the setting `savestates` when --savestates is not given. In the REPL every command
-// does. A one-shot command plays each record once and exits, so savestates would cost their capture time and memory
-// for no later edit: it keeps none, except the commands about savestates (the table's `savestates` column).
-bool follows_savestate_setting(const Context& ctx, const Command& c) { return ctx.repl || c.savestates; }
+// Whether the command follows the setting `snapshots` when --snapshots is not given. In the REPL every command
+// does. A one-shot command plays each record once and exits, so snapshots would cost their capture time and memory
+// for no later edit: it keeps none, except the commands about snapshots (the table's `snapshots` column).
+bool follows_snapshot_setting(const Context& ctx, const Command& c) { return ctx.repl || c.snapshots; }
 
 const std::vector<Command>& commands() {
     static const std::vector<Command> list = {
@@ -2643,7 +2653,7 @@ yyjson_mut_val* run_command(Context& ctx, const std::vector<std::string>& argv, 
     Args a = parse_args(std::vector<std::string>(argv.begin() + 1, argv.end()), it->options);
     if (ctx.repl && a.has("--config-dir")) usage("--config-dir works only on the btstudio command line");
     apply_globals(ctx, a);
-    if (ctx.savestate_ms == 0 && !follows_savestate_setting(ctx, *it)) ctx.savestate_ms = -1;  // --savestates not given
+    if (ctx.snapshot_ms == 0 && !follows_snapshot_setting(ctx, *it)) ctx.snapshot_ms = -1;  // --snapshots not given
     return it->fn(ctx, a, out);
 }
 
@@ -2681,7 +2691,7 @@ const char* help_text() {
                                  the engines, game folders, the game copy and (--probe) a test load;
                                  exit 0 when x87soft runs
   btstudio states <file.tas> --level N
-                                 the savestates held for the record: how many, their size, the first
+                                 the snapshots held for the record: how many, their size, the first
                                  and the last frame, restores and refusals
   btstudio verify <file.tas> --level N
                                  plays the record again from frame 0 on a fresh engine and compares
@@ -2694,12 +2704,12 @@ const char* help_text() {
 
 Ranges A:B are frames A to B-1. Global options: --json, --engine EXE, --game-root DIR,
 --backend x87soft|phys2002, --timeout SECONDS, --config-dir DIR,
---savestates off|on|SECONDS (on = a state every 2 s of game time; default in the REPL and for
-states and verify: the setting savestates, else on; any other one-shot command keeps none unless
-the option is given): after an edit the run continues from the newest savestate at or before it
+--snapshots off|on|SECONDS (on = a state every 2 s of game time; default in the REPL and for
+states and verify: the setting snapshots, else on; any other one-shot command keeps none unless
+the option is given): after an edit the run continues from the newest snapshot at or before it
 instead of from frame 0, and wait, status and sim say which it did and why,
---savestate-budget MB (all savestates of the session together; default: the setting
-savestate_budget_mb, else 1024).
+--snapshot-budget MB (all snapshots of the session together; default: the setting
+snapshot_budget_mb, else 1024).
 The game copy is --copy, else the setting retail.copy.
 btstudio --version prints the version.
 Exit codes: 0 ok, 1 failed, 2 usage error, 3 not available.
