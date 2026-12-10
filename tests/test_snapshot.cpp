@@ -488,7 +488,8 @@ TEST_CASE("snapshots: debounced edits restore once, to a state at or before the 
 TEST_CASE("snapshots: a run the user cancelled keeps its engine, and simulating again continues from a state") {
     const auto args = far_with({"--frame-sleep-us", "300"});
     Harness h({args});
-    bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
+    // Long enough that the cancel comes before the end also where the store's folder is slow (a network drive).
+    bts_record_id r = h.record(8000, 132, BTS_KEY_UP);
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
     h.until([&] { return ready(h, r) >= 1500; });
     REQUIRE_OK(bts_session_cancel(h.s, r));

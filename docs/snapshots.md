@@ -178,9 +178,16 @@ from the final host sources on the kept source trees, Windows x64.
   of frame 64 801 (restore 250 ms with the level's first frames) and was done in 0.98 s where the run from frame 0
   takes 12.6 to 13.2 s, with the same TraceHash and `verify` passed; an edit at frame 3 000 continued from the
   snapshot of frame 2 881 and verified. The GUI, hidden, twice on one folder: the second run continued SR01 from
-  the stored snapshot of frame 20 065 (0.13 s against 2.65 s), and the Game View drew frame 9 000 exactly in both.
-- Not run: anything on Linux (the store's own code there is the folder scan and the file rename); `gate_snapshot.py`
-  on the other 31 records and the render gates beyond the records named; a folder over its size in the real program
+  the stored snapshot of frame 20 065 (0.13 s against 2.65 s), and the Game View drew frame 9 000 exactly in both. A
+  third run with seeks to 9 000, 3 000, 8 000 and 2 000: every picture exact, the last one 0.06 s after the request
+  (a stored snapshot restored in the render engine; the seek to 3 000, the first one back, replays as before).
+- An engine of the earlier snapshot version (`bts-x64soft-ba5ba279-41699a95`) with this core: it plays, writes no
+  snapshot, and an edit replays from frame 0 with the reason "no snapshot at or before frame ...".
+- Linux (the build image, GUI and tests on, no engine): builds without errors, the test suite passes twice with its
+  temporary folder on the container's disk. With that folder on the mounted Windows drive one case failed once (the
+  cancel came after the run's end; not again in three reruns): its record is longer now.
+- Not run: the engines and their gates on Linux (no Linux engine of this version was built); `gate_snapshot.py` on
+  the other 31 records and the render gates beyond the records named; a folder over its size in the real program
   (the tests cover eviction with the fake engine); two programs on one folder.
 
 ### Not built
