@@ -7,6 +7,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <map>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -34,15 +35,36 @@ int grow(ImGuiInputTextCallbackData* d) {
 }
 
 // A path field with a Browse button (a native folder or file dialog). Enter in the field returns true.
+//
+// `value` is what the wizard works with: its checks run for it, off the UI thread, whenever it changes. So it changes
+// only when the user has finished with the field (Enter, or the field left) and the text is another one than before,
+// or when Browse chose; never with a key. What is being typed meanwhile is the field's own.
 bool path_field(App& app, const char* id, std::string& value, bool folder, bool focus) {
+    struct Typing {
+        std::string text;      // what the field shows
+        bool editing = false;  // the field had the keyboard when it was last drawn
+        int frame = -2;        // ...which was in this frame
+    };
+    static std::map<std::string, Typing> fields;
+    Typing& t = fields[id];
+    // A field that was not drawn in the frame before (its page or the wizard was closed) starts anew: what was
+    // being typed then is dropped.
+    if (t.frame + 1 != ImGui::GetFrameCount()) t.editing = false;
+    t.frame = ImGui::GetFrameCount();
+    if (!t.editing) t.text = value;  // the value moved by other means (Browse, a page opened again)
     const ImGuiStyle& st = ImGui::GetStyle();
     std::string browse = std::string(tr("Browse…", "浏览…")) + "##" + id;
     float bw = ImGui::CalcTextSize(tr("Browse…", "浏览…")).x + st.FramePadding.x * 2;
     if (focus) ImGui::SetKeyboardFocusHere();
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - bw - st.ItemSpacing.x);
     bool enter = ImGui::InputTextWithHint((std::string("##") + id).c_str(), folder ? tr("a folder", "一个目录") : tr("a file", "一个文件"),
-                                          value.data(), value.capacity() + 1,
-                                          ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_EnterReturnsTrue, grow, &value);
+                                          t.text.data(), t.text.capacity() + 1,
+                                          ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_EnterReturnsTrue, grow, &t.text);
+    const bool active = ImGui::IsItemActive();
+    // The typing ended (Enter, or the keyboard went elsewhere; Escape put the old text back): the text, if it is
+    // another one, is the value now.
+    if ((enter || (t.editing && !active)) && t.text != value) value = t.text;
+    t.editing = active && !enter;
     ImGui::SameLine();
     if (ImGui::Button(browse.c_str())) {
         // The dialog's answer comes in a later App::poll(); the wizard (in App) outlives it.
@@ -50,6 +72,10 @@ bool path_field(App& app, const char* id, std::string& value, bool folder, bool 
         if (folder) app.dialog_folder(apply);
         else app.dialog_open(App::Files::any, apply);
     }
+    // What the page shows below is still for the value, not for the text being typed.
+    if (active && t.text != value && !value.empty())
+        ui::note(tr("Press Enter to check this path. What is below is for the path before.",
+                    "按回车检查这个路径。下面显示的是修改前那个路径的结果。"));
     return enter;
 }
 
@@ -422,7 +448,15 @@ bool Wizard::can_go_on(App& app) {
     return false;
 }
 
+// Enter in a page's field: on to the next page. The folder just typed is checked first, off the UI thread, so the
+// step may have to wait for that: it is taken when the check has ended and passed (the footer looks).
+void Wizard::enter_pressed(App& app) {
+    if (can_go_on(app)) go(app, 1);
+    else go_when_checked_ = busy();
+}
+
 void Wizard::go(App& app, int step) {
+    go_when_checked_ = false;
     game_copy_.cancel();  // an install or removal dialog left open goes with its page
     if (pages_[page_] == Page::check)
         for (Probe& p : probes_) p.stop();
@@ -551,11 +585,11 @@ void Wizard::page_game(App& app) {
             "Ballance TAS Studio 用游戏自己的文件模拟记录，所以需要你自己的 Ballance：本软件不附带任何游戏文件。"
             "请选择包含 base.cmo、Database.tdb 和 3D Entities 目录的文件夹。本软件只读取这些文件，不会修改它们。"));
     heading(tr("Ballance game folder", "Ballance 游戏目录"));
-    if (path_field(app, "wiz_root", root_, true, entered_) && can_go_on(app)) go(app, 1);
+    if (path_field(app, "wiz_root", root_, true, entered_)) enter_pressed(app);
     std::string root = absolute(root_);
     const FolderCheck::Result* r = check_.get(root, BTS_ENGINE_KIND_X87SOFT);
     ImGui::Spacing();
-    if (root.empty()) return ui::note(tr("Type the folder, or choose it with Browse.", "输入目录，或用“浏览”选择。"));
+    if (root.empty()) return ui::note(tr("Type the folder and press Enter, or choose it with Browse.", "输入目录后按回车，或用“浏览”选择。"));
     if (!r) return ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Checking the folder…", "正在检查目录…"));
     if (!r->error.empty()) return check_line(false, r->error, ui::col::error);
     int bad = 0;
@@ -910,7 +944,7 @@ void game_copy_view(App& app, GameCopy& gc, const std::string& copy_in, const st
     const bool no_bml = checked && (r->bml_version.empty() || !r->bml_supported);
     const bool conflict = checked && !r->conflicts.empty();
     if (copy.empty()) {
-        ui::note(tr("Type the game copy's folder, or choose it with Browse.", "输入原版游戏目录，或用“浏览”选择。"));
+        ui::note(tr("Type the game copy's folder and press Enter, or choose it with Browse.", "输入原版游戏目录后按回车，或用“浏览”选择。"));
     } else if (!r) {
         ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Checking the game copy…", "正在检查原版游戏目录…"));
     } else if (!r->error.empty()) {
@@ -1082,7 +1116,7 @@ void Wizard::page_retail(App& app) {
     if (!copy_shown_ && copy_.empty()) copy_ = root_;
     copy_shown_ = true;
     heading(tr("Game copy", "原版游戏目录"));
-    if (path_field(app, "wiz_copy", copy_, true, entered_) && can_go_on(app)) go(app, 1);
+    if (path_field(app, "wiz_copy", copy_, true, entered_)) enter_pressed(app);
     // Finish installs the mod where it can go and is not yet (the right build of it): said here first, right under
     // the folder, with a switch. While the folder is still being checked the switch shows too.
     {
@@ -1241,6 +1275,11 @@ void Wizard::draw(App& app) {
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (primary(last ? tr("Finish", "完成") : tr("Next", "下一步"), ok, bw)) action = next;
+    // Enter was pressed in the page's field and its folder had to be checked first: the check is over.
+    if (go_when_checked_ && !moved && !busy()) {
+        go_when_checked_ = false;
+        if (ok && action == none && !last) action = next;
+    }
     // Enter is not Next while the install or removal dialog of the original game's page is up.
     if (ok && action == none && !moved && !ImGui::IsAnyItemActive() && game_copy_.asked() == GameCopy::Action::none &&
         (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))

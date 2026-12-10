@@ -971,6 +971,20 @@ whatever the check said (the Game View then says what the copy lacks), and `reta
 chosen on the page. Next is held only while an install or a removal or its dialog is open; Enter in the copy field
 is Next.
 
+**A wizard path is checked when the typing ends (since 2026-12-10).** The wizard's path fields (the game folder, the
+engine files, the 2002 folder, the game copy, the mod file) used to hand every keystroke to the wizard, and each check
+asks "is the result I hold the one of this text", so a check ran for one half-typed path after another. Now a field
+keeps what is being typed to itself (`path_field` in `gui/setup.cpp`) and the wizard's value changes only when the
+user has finished with the field, by Enter or by leaving it, and the text is another one than before, or when Browse
+chose. While a changed text is not yet the value, a line under the field says that Enter checks it and that what is
+shown below is for the path before. Enter in the game folder's or the game copy's field is still Next: when the
+folder just typed has to be checked first, the step is taken as soon as its check has ended and passed
+(`Wizard::enter_pressed`); a folder that does not pass stays on the page with its findings. A text that was being
+typed when its page or the wizard closed is dropped. Checked with the hidden GUI: a path typed and left unfinished
+starts no check, the path and Enter go on to the next page by themselves, a field left by a click elsewhere is
+checked and the page stays, a changed text over a checked folder keeps the earlier result with the line, and the
+whole wizard by Enter installs the mod.
+
 **State.** The wizard owns its `setup::GameCopy`, and `App::game_copy` is the Settings tab's: the two may look at
 different copies (the wizard is drawn over Settings), and one check at a time runs per object. `App::setup_busy`
 (the screenshot script's `probe` line) also waits for them, the check, a plan and an action. A job still running at

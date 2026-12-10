@@ -186,6 +186,8 @@ private:
     std::vector<Page> pages_;
     size_t page_ = 0;
     bool open_ = false, entered_ = false;  // entered_: the page is drawn for the first time (focus its field)
+    bool go_when_checked_ = false;         // Enter in a field: Next as soon as the folder's check has passed
+    void enter_pressed(App& app);
     std::function<void()> then_;
     std::string root_, root2002_;             // as typed
     std::string pick_[3];                     // engines the user chose on the Engines page, by bts_engine_kind
