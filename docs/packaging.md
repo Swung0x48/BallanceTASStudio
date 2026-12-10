@@ -5,8 +5,9 @@ and the engines, with no setting needed for the engines. The user adds only thei
 wizard or `btstudio settings`. `cmake --install` makes it (the install prefix is the package); `scripts/package.py`
 assembles and checks it, for the install and when called by hand.
 
-Published: v1.0 (2026-12-09) and v1.1 (2026-12-10) for Windows x64 (the GitHub releases of the tags `v1.0` and
-`v1.1`). v1.1 holds the mod for the original game and the engines of the snapshot store. See "Before publishing"
+Published: v1.0 (2026-12-09), v1.1 and v1.1.1 (2026-12-10) for Windows x64 (the GitHub releases of the tags `v1.0`,
+`v1.1` and `v1.1.1`). v1.1 holds the mod for the original game and the engines of the snapshot store; v1.1.1 has the
+same engines and mod and the setup wizard's corrections. See "Before publishing"
 below for what was settled and what stays open.
 
 ## Layout

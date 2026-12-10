@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BallanceTASStudio VERSION 1.1.0 LANGUAGES C CXX)
+project(BallanceTASStudio VERSION 1.1.1 LANGUAGES C CXX)
 
 # The engine (engine/) is not part of this build: it is built from the pinned BallanceMMO tree by
 # engine/build/build_engine.py, with its own toolchain and architecture. This tree builds the core library,
