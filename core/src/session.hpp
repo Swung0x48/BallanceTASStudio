@@ -139,6 +139,7 @@ private:
     void merge_discarded(Tracked& t, bts::EngineOutput& out);
     bool keeps_states(const Tracked& t) const;
     uint64_t world(const bts::Record& r) const;
+    bts::fs::path store_dir(const bts::Record& r);
     const std::vector<bts::SnapStore::Entry>& fitting(Tracked& t);
     void adopt(Tracked& t, const bts::EngineOutput& out, bool current);
     void preload(Tracked& t);
@@ -170,6 +171,7 @@ private:
     bool ss_on_ = false;
     bts::SnapStore* store_ = nullptr;  // the store folder (snapshots on)
     uint64_t world_base_ = 0;          // the engine executable, the game files and the backend
+    std::set<uint64_t> worlds_;        // the worlds whose folders this session uses (held in the store)
     std::optional<Recheck> recheck_;
     std::vector<std::string> info_texts_, engine_builds_;  // info() and engines()' texts
 };

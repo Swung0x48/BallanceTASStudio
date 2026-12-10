@@ -157,4 +157,70 @@ uint8_t *map_shared(const std::string &name, std::string &error) {
 }
 
 void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+#ifdef _WIN32
+namespace {
+std::wstring widen(const std::string &text, unsigned code_page) {
+    const int n = MultiByteToWideChar(code_page, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring out(static_cast<size_t>(n > 0 ? n : 0), L'\0');
+    if (n > 0) MultiByteToWideChar(code_page, 0, text.data(), static_cast<int>(text.size()), out.data(), n);
+    return out;
+}
+}
+#endif
+
+std::filesystem::path utf8_path(const std::string &utf8) {
+#ifdef _WIN32
+    return std::filesystem::path(widen(utf8, CP_UTF8));
+#else
+    return std::filesystem::path(utf8);
+#endif
+}
+
+std::string native_to_utf8(const std::string &native) {
+#ifdef _WIN32
+    const std::wstring wide = widen(native, CP_ACP);
+    const int n = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(n > 0 ? n : 0), '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), n, nullptr, nullptr);
+    return out;
+#else
+    return native;
+#endif
+}
+
+mapped_file::mapped_file(const std::string &utf8_file) {
+#ifdef _WIN32
+    const HANDLE file = CreateFileW(utf8_path(utf8_file).c_str(), GENERIC_READ,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER n{};
+    if (GetFileSizeEx(file, &n) && n.QuadPart > 0) {
+        if (const HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr)) {
+            data_ = static_cast<const uint8_t *>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0));
+            if (data_) size_ = static_cast<size_t>(n.QuadPart);
+            CloseHandle(mapping);   // the view keeps the mapping
+        }
+    }
+    CloseHandle(file);
+#else
+    const int fd = ::open(utf8_file.c_str(), O_RDONLY);
+    struct stat st{};
+    if (fd >= 0 && ::fstat(fd, &st) == 0 && st.st_size > 0) {
+        void *view = ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+        if (view != MAP_FAILED) data_ = static_cast<const uint8_t *>(view), size_ = static_cast<size_t>(st.st_size);
+    }
+    if (fd >= 0) ::close(fd);
+#endif
+}
+
+mapped_file::~mapped_file() {
+    if (!data_) return;
+#ifdef _WIN32
+    UnmapViewOfFile(data_);
+#else
+    ::munmap(const_cast<uint8_t *>(data_), size_);
+#endif
+}
 }  // namespace studio_ipc

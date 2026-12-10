@@ -17,13 +17,15 @@ Per record (REFERENCE/<record>/record.tas and meta.json):
          A for the same frame are not compared byte for byte: objects the game makes after a restore hold bytes it
          never sets, such as face normals no one computes, and those differ between processes.)
 
-Exit 0 when every restore is equal and every chain holds. OUT/summary.json has one row per restore. The reference
+Exit 0 when every restore is equal and every chain holds. OUT/summary.json has one row per restore; the runs of a
+restore that was equal are removed again (--keep keeps them). The reference
 folder is only read (each record.tas is unpacked into OUT).
 """
 import argparse
 import collections
 import concurrent.futures
 import json
+import shutil
 import struct
 import subprocess
 import sys
@@ -112,6 +114,10 @@ def play_b(a, out, record, level, frame):
             bad.append("chain: no output")
     row["outcome"] = "differs" if bad else "equal"
     row["differences"] = bad
+    if not bad and not a.keep:   # an equal restore's runs are of no further use, and the states are large
+        shutil.rmtree(b, ignore_errors=True)
+        if row["chain_frame"] is not None:
+            shutil.rmtree(o / ("c_%d_%d" % (frame, row["chain_frame"])), ignore_errors=True)
     return row
 
 
@@ -126,6 +132,7 @@ def main():
     ap.add_argument("--every", type=int, default=1)
     ap.add_argument("--interval", type=float, default=2000)
     ap.add_argument("-j", type=int, default=8)
+    ap.add_argument("--keep", action="store_true", help="keep the output of the restores that were equal")
     a = ap.parse_args()
     ref, out = Path(a.reference), Path(a.out)
     records = sorted(p.name for p in ref.iterdir() if (p / "record.tas").exists())

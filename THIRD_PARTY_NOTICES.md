@@ -16,9 +16,11 @@ authoritative.
 | doctest | https://github.com/doctest/doctest.git | `d44d4f6e` (v2.5.0) | MIT | `third_party/doctest/LICENSE.txt` |
 | miniz | https://github.com/richgel999/miniz.git | `77d0dce8` (3.1.2) | MIT | `third_party/miniz/LICENSE` |
 | yyjson | https://github.com/ibireme/yyjson.git | `64475360` (0.13.0) | MIT | `third_party/yyjson/LICENSE` |
+| zstd | https://github.com/facebook/zstd.git | `f8745da6` (v1.5.7) | BSD 3-Clause (zstd is dual BSD / GPL-2.0; the BSD terms are used) | `third_party/zstd/LICENSE` |
 
-Use in Studio: SDL, ImGui and ImPlot are linked into the GUI; miniz (legacy `.tas` streams, PNG output) and yyjson
-(project files, JSON output) into the core library; doctest only into the tests. SDL is also built from this
+Use in Studio: SDL, ImGui and ImPlot are linked into the GUI; miniz (legacy `.tas` streams, PNG output), yyjson
+(project files, JSON output) and zstd (`lib/`'s C files: the pack a record's snapshots become while it is closed) into
+the core library; doctest only into the tests. SDL is also built from this
 submodule inside the engine build (below).
 
 ## 2. Inside the pinned BallanceMMO tree (built into the engine host)

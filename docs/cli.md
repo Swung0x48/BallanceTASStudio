@@ -48,7 +48,8 @@ btstudio help
     plays from frame 0;
   - `--snapshot-budget MB` is the size the snapshot folder is held to (1 to 1048576; default: the setting
     `snapshot_budget_mb`, else 1024). Snapshots are files in that folder (the setting `snapshot_dir`, else
-    `snapshots` in the settings' folder), kept between runs of the program: a record simulated before, or one that
+    `snapshots` in the settings' folder; one packed file per record while no session has it open), kept between runs
+    of the program: a record simulated before, or one that
     begins like another, continues from them, also in its first run (docs/snapshots.md, "The store"). Over the
     size, the ones used longest ago are removed.
 - **Engine and game root**: `--engine` / `--game-root`, else the environment variables `BTS_ENGINE` /
@@ -681,7 +682,7 @@ python scripts/gate_edits.py --cli build/x64/bin/btstudio --engine ENGINE --game
   included); per record the edits continued from a snapshot and the replays from frame 0 by reason. One record at a
   time by default (`-j`): a session keeps up to three engines (its record's, a booted spare and the check from frame 0).
 
-Result, 2026-12-10, the engines of the snapshot store (`bts-x64soft-ba5ba279-9da86f4a`): seed 1, 6 records of 6
+Result, 2026-12-10, the engines of the snapshot store (`bts-x64soft-ba5ba279-14b8ba71`): seed 1, 6 records of 6
 levels, 3 edits each: 18 of 18 equal, all continued from a snapshot file of the store, `verify` passed 18 of 18;
 `gate_reference.py` on the same engines PASS 37/37 (x64soft) and 6/6 (`--backend phys2002`, 6 records).
 

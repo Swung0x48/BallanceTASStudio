@@ -2794,9 +2794,9 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--ss-gate" && has_value) host.ss_gate = true, host.ss_seed = std::strtoul(argv[++i], nullptr, 10);
         else if (arg == "--ss-states" && has_value) host.ss_states = argv[++i];
         else if (arg == "--ss-cold" && has_value) host.ss_cold = std::atoi(argv[++i]);
-        else if (arg == "--ss-export" && has_value) host.ss_export = argv[++i];
-        else if (arg == "--ss-census" && has_value) host.ss_census = argv[++i];
-        else if (arg == "--ss-cold-import" && has_value) host.ss_cold_import = argv[++i];
+        else if (arg == "--ss-export" && has_value) host.ss_export = studio_ipc::native_to_utf8(argv[++i]);
+        else if (arg == "--ss-census" && has_value) host.ss_census = studio_ipc::native_to_utf8(argv[++i]);
+        else if (arg == "--ss-cold-import" && has_value) host.ss_cold_import = studio_ipc::native_to_utf8(argv[++i]);
         else if (arg == "--ss-cold-frame" && has_value) host.ss_cold_frame = std::atoll(argv[++i]);
         else if (arg == "--ss-capture-at" && has_value) host.ss_capture_at = std::atoll(argv[++i]);
         else if (arg == "--ss-witness") host.ss_witness = true;

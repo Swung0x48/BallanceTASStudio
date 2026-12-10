@@ -1,6 +1,7 @@
 #include "snapstore.hpp"
 
 #include <miniz.h>
+#include <zstd.h>
 
 #include <algorithm>
 #include <cinttypes>
@@ -16,6 +17,19 @@ namespace {
 constexpr uint64_t kFnvStart = 1469598103934665603ull;
 constexpr uint64_t kFnvPrime = 1099511628211ull;
 constexpr char kTraceMagic[8] = {'B', 'T', 'S', 'S', 'E', 'G', '3', 0};
+constexpr char kPackMagic[8] = {'B', 'T', 'S', 'P', 'A', 'C', 'K', '1'};
+// A pack's stream: level 1 with long-distance matching in a 16 MB window. Neighbouring snapshots are mostly the
+// same bytes a few megabytes apart, which the long matcher finds and the level's own window does not.
+constexpr int kPackLevel = 1, kPackWindowLog = 24;
+
+// A pack: this header, the table (per file: its size as uint64, its name's length as uint16, the name), then one
+// zstd stream of the files' bytes in the table's order.
+struct PackHeader {
+    char magic[8];
+    uint32_t count;
+    uint32_t table_bytes;
+    uint64_t plain_bytes;
+};
 
 struct TraceHeader {
     char magic[8];
@@ -55,6 +69,27 @@ bool parse_name(const std::string& name, SnapKey& key) {
         return false;
     key = SnapKey{world, frame, input};
     return SnapStore::name_of(key) == name;
+}
+
+std::string world_name(uint64_t world) {
+    char name[24];
+    std::snprintf(name, sizeof name, "%016" PRIx64, world);
+    return name;
+}
+
+bool parse_world(const std::string& name, uint64_t& world) {
+    unsigned long long w = 0;
+    int used = 0;
+    if (name.size() != 16 || std::sscanf(name.c_str(), "%16llx%n", &w, &used) != 1 || used != 16) return false;
+    world = w;
+    return world_name(world) == name;
+}
+
+bool is_surface(const std::string& name) { return name.rfind("surface-", 0) == 0 && name.ends_with(".bin"); }
+
+void touch(const fs::path& p) {
+    std::error_code ec;
+    fs::last_write_time(p, fs::file_time_type::clock::now(), ec);
 }
 
 }  // namespace
@@ -129,55 +164,397 @@ SnapStore& SnapStore::open(const fs::path& folder, uint64_t budget_bytes) {
     return store;
 }
 
-// What the folder holds: the snapshots under their own names. Anything else there that is old (a file an engine wrote
-// for a session that ended without the core naming it, half a file) goes.
+fs::path SnapStore::world_dir(uint64_t world) const { return dir_ / world_name(world); }
+
+fs::path SnapStore::dir_of(uint64_t world) {
+    const fs::path dir = world_dir(world);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
+// What the folder holds: the packs, and per world a folder of loose files (a session that ended without closing
+// leaves its own). Half a pack that is old goes; no other file of the folder is touched (the folder is the user's
+// to name, and may hold what is not the store's).
 void SnapStore::scan() {
     entries_.clear();
     by_world_.clear();
     pinned_.clear();
-    total_ = shared_ = 0;
+    packs_.clear();
+    shared_.clear();
+    total_ = 0;
     ++generation_;
     std::error_code ec;
     const auto now = std::chrono::system_clock::now();
     std::vector<fs::path> strays;
+    std::vector<uint64_t> worlds;
     for (fs::directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec)) {
-        if (!it->is_regular_file(ec)) continue;
         const fs::path p = it->path();
         const std::string name = path_to_utf8(p.filename());
-        SnapKey key;
-        if (parse_name(name, key)) {
-            Held h;
-            h.e.key = key;
-            h.e.file = name;
-            h.e.bytes = file_bytes(p);
-            h.used = file_time(p);
-            std::ifstream in(trace_path(p), std::ios::binary);
-            TraceHeader th{};
-            if (in.read(reinterpret_cast<char*>(&th), sizeof th) && !std::memcmp(th.magic, kTraceMagic, sizeof th.magic) &&
-                th.record_size == sizeof(bts_trace_record) && th.to == key.frame && th.from >= 0 && th.from < th.to) {
-                h.e.trace_from = th.from;
-                h.e.trace_input = th.from_input;
-                h.e.bytes += file_bytes(trace_path(p));
-            }
-            total_ += h.e.bytes;
-            by_world_[key.world][key.frame].insert(name);
-            entries_.emplace(name, std::move(h));
-        } else if (name.rfind("surface-", 0) == 0 && p.extension() == ".bin") {
-            shared_ += file_bytes(p);   // a collision surface the snapshots share
-        } else if (p.extension() != ".trc" && now - file_time(p) > std::chrono::hours(1)) {
+        uint64_t world = 0;
+        if (it->is_directory(ec)) {
+            if (parse_world(name, world)) worlds.push_back(world);
+            continue;
+        }
+        if (!it->is_regular_file(ec)) continue;
+        Pack pack;
+        if (p.extension() == ".pack" && read_pack(p, pack)) {
+            total_ += pack.bytes;
+            packs_.emplace(name, std::move(pack));
+        } else if (name.ends_with(".pack.part") && now - file_time(p) > std::chrono::hours(1)) {
             strays.push_back(p);
         }
     }
-    // a trace file without its snapshot is nothing
-    for (fs::directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec)) {
-        fs::path snap = it->path();
-        if (snap.extension() != ".trc") continue;
+    for (const fs::path& p : strays) fs::remove(p, ec);
+    for (uint64_t world : worlds) scan_world(world);
+    evict();
+}
+
+// A loose snapshot file of a world's folder, with the trace beside it, into the index. False: no snapshot's name.
+bool SnapStore::load_loose(uint64_t world, const std::string& name) {
+    SnapKey key;
+    if (!parse_name(name, key) || key.world != world) return false;
+    if (entries_.count(name)) return true;
+    const fs::path p = world_dir(world) / path_from_utf8(name);
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return false;
+    Held h;
+    h.e.key = key;
+    h.e.file = name;
+    h.e.bytes = file_bytes(p);
+    h.used = file_time(p);
+    std::ifstream in(trace_path(p), std::ios::binary);
+    TraceHeader th{};
+    if (in.read(reinterpret_cast<char*>(&th), sizeof th) && !std::memcmp(th.magic, kTraceMagic, sizeof th.magic) &&
+        th.record_size == sizeof(bts_trace_record) && th.to == key.frame && th.from >= 0 && th.from < th.to) {
+        h.e.trace_from = th.from;
+        h.e.trace_input = th.from_input;
+        h.e.bytes += file_bytes(trace_path(p));
+    }
+    total_ += h.e.bytes;
+    by_world_[key.world][key.frame].insert(name);
+    entries_.emplace(name, std::move(h));
+    return true;
+}
+
+// A world's folder: its snapshots under their own names and its surface files. Anything else there that is old (a
+// file an engine wrote for a session that ended without the core naming it, half a file) goes, and so does a trace
+// file without its snapshot. A folder without a snapshot is nothing.
+void SnapStore::scan_world(uint64_t world) {
+    const fs::path dir = world_dir(world);
+    std::error_code ec;
+    const auto now = std::chrono::system_clock::now();
+    std::vector<fs::path> strays, traces;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        const fs::path p = it->path();
+        const std::string name = path_to_utf8(p.filename());
+        if (load_loose(world, name)) continue;
+        if (is_surface(name)) {
+            const uint64_t n = file_bytes(p);   // a collision surface the world's snapshots share
+            shared_[world] += n, total_ += n;
+        } else if (p.extension() == ".trc") {
+            traces.push_back(p);
+        } else if (now - file_time(p) > std::chrono::hours(1)) {
+            strays.push_back(p);
+        }
+    }
+    for (fs::path snap : traces) {
+        const fs::path trace = snap;
         snap.replace_extension(".snap");
-        if (!entries_.count(path_to_utf8(snap.filename()))) strays.push_back(it->path());
+        if (!entries_.count(path_to_utf8(snap.filename()))) strays.push_back(trace);
     }
     for (const fs::path& p : strays) fs::remove(p, ec);
-    total_ += shared_;
-    if (entries_.empty()) drop_shared();
+    if (!by_world_.count(world)) drop_loose(world);
+}
+
+void SnapStore::hold(uint64_t world) { ++holds_[world]; }
+
+void SnapStore::release(uint64_t world) {
+    auto it = holds_.find(world);
+    if (it == holds_.end() || --it->second > 0) return;
+    holds_.erase(it);
+    drop_loose(world);
+}
+
+// Every loose file of a world, and its folder.
+void SnapStore::drop_loose(uint64_t world) {
+    if (auto w = by_world_.find(world); w != by_world_.end()) {
+        for (const auto& [frame, names] : w->second)
+            for (const std::string& n : names) {
+                total_ -= std::min(total_, entries_[n].e.bytes);
+                entries_.erase(n);
+            }
+        by_world_.erase(w);
+    }
+    if (auto s = shared_.find(world); s != shared_.end()) {
+        total_ -= std::min(total_, s->second);
+        shared_.erase(s);
+    }
+    // the folder's files, then the folder (a world's folder holds files only; anything else there is not the store's)
+    std::error_code ec;
+    std::vector<fs::path> files;
+    for (fs::directory_iterator it(world_dir(world), ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec)) files.push_back(it->path());
+    for (const fs::path& p : files) fs::remove(p, ec);
+    fs::remove(world_dir(world), ec);
+    ++generation_;
+}
+
+size_t SnapStore::count() const {
+    size_t n = entries_.size();
+    std::set<std::string> seen;
+    for (const auto& [file, pack] : packs_)
+        for (const SnapKey& key : pack.snaps) {
+            const std::string name = name_of(key);
+            if (!entries_.count(name) && seen.insert(name).second) ++n;
+        }
+    return n;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Packs
+
+bool SnapStore::read_pack(const fs::path& file, Pack& out) {
+    const std::string name = path_to_utf8(file.filename());
+    unsigned long long world = 0, slot = 0;
+    if (std::sscanf(name.c_str(), "%16llx-%16llx.pack", &world, &slot) != 2) return false;
+    std::ifstream in(file, std::ios::binary);
+    PackHeader h{};
+    if (!in.read(reinterpret_cast<char*>(&h), sizeof h) || std::memcmp(h.magic, kPackMagic, sizeof h.magic) ||
+        h.table_bytes > (64u << 20))
+        return false;
+    std::vector<char> table(h.table_bytes);
+    if (!in.read(table.data(), static_cast<std::streamsize>(table.size()))) return false;
+    out = Pack{};
+    out.file = name;
+    out.world = world;
+    size_t at = 0;
+    uint64_t plain = 0;
+    for (uint32_t i = 0; i < h.count; ++i) {
+        uint64_t size = 0;
+        uint16_t length = 0;
+        if (at + sizeof size + sizeof length > table.size()) return false;
+        std::memcpy(&size, table.data() + at, sizeof size), at += sizeof size;
+        std::memcpy(&length, table.data() + at, sizeof length), at += sizeof length;
+        if (at + length > table.size()) return false;
+        Item item{std::string(table.data() + at, length), size};
+        at += length;
+        // a name is a file of the world's folder and nothing else
+        if (item.name.empty() || item.name.find_first_of("/\\:") != std::string::npos || item.name[0] == '.') return false;
+        SnapKey key;
+        if (parse_name(item.name, key)) {
+            if (key.world != world) return false;
+            out.snaps.push_back(key);
+        }
+        plain += size;
+        out.items.push_back(std::move(item));
+    }
+    if (at != table.size() || plain != h.plain_bytes) return false;
+    out.body = sizeof h + table.size();
+    out.bytes = file_bytes(file);
+    out.used = file_time(file);
+    return out.bytes > out.body;
+}
+
+// The files `items` of a world's folder as the pack `name`, written beside its name and moved there.
+bool SnapStore::write_pack(const std::string& name, uint64_t world, const std::vector<Item>& items, Pack& out) const {
+    std::vector<char> table;
+    PackHeader h{};
+    std::memcpy(h.magic, kPackMagic, sizeof h.magic);
+    h.count = static_cast<uint32_t>(items.size());
+    for (const Item& item : items) {
+        const uint16_t length = static_cast<uint16_t>(item.name.size());
+        const char* p = reinterpret_cast<const char*>(&item.size);
+        table.insert(table.end(), p, p + sizeof item.size);
+        p = reinterpret_cast<const char*>(&length);
+        table.insert(table.end(), p, p + sizeof length);
+        table.insert(table.end(), item.name.begin(), item.name.end());
+        h.plain_bytes += item.size;
+    }
+    h.table_bytes = static_cast<uint32_t>(table.size());
+    const fs::path file = dir_ / path_from_utf8(name);
+    fs::path part = file;
+    part += ".part";
+    std::error_code ec;
+    const std::unique_ptr<ZSTD_CCtx, size_t (*)(ZSTD_CCtx*)> ctx(ZSTD_createCCtx(), ZSTD_freeCCtx);
+    bool ok = ctx != nullptr;
+    {
+        std::ofstream f(part, std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(&h), sizeof h);
+        f.write(table.data(), static_cast<std::streamsize>(table.size()));
+        if (ok) {
+            ZSTD_CCtx_setParameter(ctx.get(), ZSTD_c_compressionLevel, kPackLevel);
+            ZSTD_CCtx_setParameter(ctx.get(), ZSTD_c_enableLongDistanceMatching, 1);
+            ZSTD_CCtx_setParameter(ctx.get(), ZSTD_c_windowLog, kPackWindowLog);
+        }
+        std::vector<char> buf(ZSTD_CStreamOutSize());
+        // one input after the other, the last call ending the frame
+        auto feed = [&](const uint8_t* data, size_t size, bool last) {
+            ZSTD_inBuffer src{data, size, 0};
+            for (;;) {
+                ZSTD_outBuffer dst{buf.data(), buf.size(), 0};
+                const size_t left = ZSTD_compressStream2(ctx.get(), &dst, &src, last ? ZSTD_e_end : ZSTD_e_continue);
+                if (ZSTD_isError(left)) return false;
+                f.write(buf.data(), static_cast<std::streamsize>(dst.pos));
+                if (last ? left == 0 : src.pos == src.size) return true;
+            }
+        };
+        for (size_t i = 0; ok && i < items.size(); ++i) {
+            std::vector<uint8_t> data;
+            try {
+                data = read_file(world_dir(world) / path_from_utf8(items[i].name));
+            } catch (const std::exception&) {
+                ok = false;
+            }
+            ok = ok && data.size() == items[i].size && feed(data.data(), data.size(), false);
+        }
+        ok = ok && feed(nullptr, 0, true);
+        f.close();
+        ok = ok && !f.fail();
+    }
+    if (ok) fs::rename(part, file, ec);
+    if (!ok || ec) {
+        fs::remove(part, ec);
+        return false;
+    }
+    return read_pack(file, out);
+}
+
+// A pack's files into its world's folder (one that is there already stays as it is), its snapshots into the index.
+bool SnapStore::unpack(Pack& pack) {
+    std::vector<uint8_t> data;
+    try {
+        data = read_file(dir_ / path_from_utf8(pack.file));
+    } catch (const std::exception&) {
+        return false;
+    }
+    if (data.size() <= pack.body) return false;
+    const fs::path dir = dir_of(pack.world);
+    const std::unique_ptr<ZSTD_DCtx, size_t (*)(ZSTD_DCtx*)> ctx(ZSTD_createDCtx(), ZSTD_freeDCtx);
+    if (!ctx) return false;
+    std::error_code ec;
+    size_t item = 0;
+    std::vector<uint8_t> cur;
+    bool ok = true;
+    // the stream's bytes fill one file after the other
+    auto finish = [&] {
+        while (ok && item < pack.items.size() && cur.size() == pack.items[item].size) {
+            const Item& it = pack.items[item];
+            const fs::path file = dir / path_from_utf8(it.name);
+            if (!fs::exists(file, ec)) {
+                fs::path part = file;
+                part += ".unpack";
+                try {
+                    write_file(part, cur.data(), cur.size());
+                    fs::rename(part, file, ec);
+                    if (ec) fs::remove(part, ec);
+                    else if (is_surface(it.name)) shared_[pack.world] += it.size, total_ += it.size;
+                } catch (const std::exception&) {
+                    ok = false;
+                }
+            }
+            cur.clear();
+            ++item;
+        }
+    };
+    finish();   // empty files at the start
+    std::vector<uint8_t> buf(ZSTD_DStreamOutSize());
+    ZSTD_inBuffer src{data.data() + pack.body, data.size() - pack.body, 0};
+    while (ok && item < pack.items.size()) {
+        ZSTD_outBuffer dst{buf.data(), buf.size(), 0};
+        const size_t left = ZSTD_decompressStream(ctx.get(), &dst, &src);
+        if (ZSTD_isError(left) || (dst.pos == 0 && src.pos == src.size)) {
+            ok = false;   // the stream is damaged, or ends before the files do
+            break;
+        }
+        for (size_t at = 0; ok && at < dst.pos;) {
+            if (item >= pack.items.size()) {
+                ok = false;
+                break;
+            }
+            const size_t take = std::min<uint64_t>(dst.pos - at, pack.items[item].size - cur.size());
+            cur.insert(cur.end(), buf.data() + at, buf.data() + at + take);
+            at += take;
+            finish();
+        }
+    }
+    // whatever was written whole is a snapshot like any other; half a pack still serves
+    for (const SnapKey& key : pack.snaps) load_loose(pack.world, name_of(key));
+    pack.used = std::chrono::system_clock::now();
+    touch(dir_ / path_from_utf8(pack.file));
+    ++generation_;
+    return ok;
+}
+
+void SnapStore::remove_pack(const std::string& file) {
+    auto it = packs_.find(file);
+    if (it == packs_.end()) return;
+    std::error_code ec;
+    fs::remove(dir_ / path_from_utf8(file), ec);
+    total_ -= std::min(total_, it->second.bytes);
+    packs_.erase(it);
+    ++generation_;
+}
+
+void SnapStore::unpack_for(uint64_t world, const std::vector<bts_frame>& frames) {
+    // the frames at which a pack of the world holds a snapshot, and the names the record's input gives them
+    std::set<int64_t> at;
+    for (const auto& [file, pack] : packs_)
+        if (pack.world == world)
+            for (const SnapKey& key : pack.snaps) at.insert(key.frame);
+    std::set<std::string> fits;
+    uint64_t h = input_hash_start();
+    int64_t done = 0;
+    for (int64_t frame : at) {
+        if (frame > static_cast<int64_t>(frames.size())) break;
+        for (; done < frame; ++done) h = input_hash_add(h, frames[static_cast<size_t>(done)]);
+        fits.insert(name_of(SnapKey{world, frame, h}));
+    }
+    bool any = false;
+    for (auto& [file, pack] : packs_) {
+        if (pack.world != world) continue;
+        const bool wanted = std::any_of(pack.snaps.begin(), pack.snaps.end(), [&](const SnapKey& key) {
+            const std::string name = name_of(key);
+            return fits.count(name) && !entries_.count(name);
+        });
+        if (wanted) unpack(pack), any = true;
+    }
+    if (any) evict();
+}
+
+void SnapStore::pack(uint64_t world, uint64_t slot, const std::vector<bts_frame>& frames) {
+    char name[48];
+    std::snprintf(name, sizeof name, "%016" PRIx64 "-%016" PRIx64 ".pack", world, slot);
+    const fs::path dir = world_dir(world);
+    std::vector<Item> items;
+    for (const Entry& e : fit(world, frames)) {
+        const fs::path snap = dir / path_from_utf8(e.file);
+        items.push_back({e.file, file_bytes(snap)});
+        if (e.trace_from >= 0) items.push_back({path_to_utf8(trace_path(snap).filename()), file_bytes(trace_path(snap))});
+    }
+    if (items.empty()) {
+        remove_pack(name);
+        return;
+    }
+    std::vector<Item> surfaces;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (const std::string n = path_to_utf8(it->path().filename()); is_surface(n))
+            surfaces.push_back({n, file_bytes(it->path())});
+    std::sort(surfaces.begin(), surfaces.end(), [](const Item& a, const Item& b) { return a.name < b.name; });
+    items.insert(items.end(), surfaces.begin(), surfaces.end());
+    if (auto old = packs_.find(name); old != packs_.end() && old->second.items == items) {
+        old->second.used = std::chrono::system_clock::now();   // nothing changed since it was unpacked
+        touch(dir_ / path_from_utf8(name));
+        return;
+    }
+    Pack made;
+    if (!write_pack(name, world, items, made)) return;   // the pack there before, if any, stays
+    if (auto old = packs_.find(name); old != packs_.end()) total_ -= std::min(total_, old->second.bytes);
+    total_ += made.bytes;
+    packs_[name] = std::move(made);
+    ++generation_;
     evict();
 }
 
@@ -198,7 +575,7 @@ std::vector<SnapStore::Entry> SnapStore::fit(uint64_t world, const std::vector<b
         // the file's own time follows now and then, so the order of use outlives the process
         if (now - held.used > std::chrono::minutes(10)) {
             std::error_code ec;
-            fs::last_write_time(dir_ / path_from_utf8(held.e.file), fs::file_time_type::clock::now(), ec);
+            fs::last_write_time(path_of(held.e), fs::file_time_type::clock::now(), ec);
         }
         held.used = now;
         out.push_back(held.e);
@@ -208,7 +585,7 @@ std::vector<SnapStore::Entry> SnapStore::fit(uint64_t world, const std::vector<b
 
 // The trace records of [from, h's frame) beside the snapshot. False: none is there afterwards.
 bool SnapStore::write_trace(Held& h, int64_t from, uint64_t from_input, const bts_trace_record* records) {
-    const fs::path file = trace_path(dir_ / path_from_utf8(h.e.file));
+    const fs::path file = trace_path(path_of(h.e));
     std::error_code ec;
     if (h.e.trace_from >= 0) {
         const uint64_t was = file_bytes(file);
@@ -252,12 +629,12 @@ bool SnapStore::write_trace(Held& h, int64_t from, uint64_t from_input, const bt
 bool SnapStore::adopt(const std::string& name, const SnapKey& key, uint64_t written_bytes, int64_t trace_from,
                       uint64_t trace_input, const bts_trace_record* records) {
     std::error_code ec;
-    const fs::path written = dir_ / path_from_utf8(name);
+    const fs::path written = world_dir(key.world) / path_from_utf8(name);
     // what the engine wrote beyond the state's own file are surface files, whatever becomes of the state
     const uint64_t own = file_bytes(written);
-    if (written_bytes > own) shared_ += written_bytes - own, total_ += written_bytes - own;
+    if (written_bytes > own) shared_[key.world] += written_bytes - own, total_ += written_bytes - own;
     const std::string final_name = name_of(key);
-    const fs::path file = dir_ / final_name;
+    const fs::path file = world_dir(key.world) / final_name;
     if (entries_.count(final_name)) {  // the same snapshot again (another engine, an earlier session): one is enough
         fs::remove(written, ec);
         entries_[final_name].used = std::chrono::system_clock::now();
@@ -282,9 +659,9 @@ bool SnapStore::adopt(const std::string& name, const SnapKey& key, uint64_t writ
     return entries_.count(final_name) != 0;
 }
 
-void SnapStore::discard(const std::string& name) {
+void SnapStore::discard(uint64_t world, const std::string& name) {
     std::error_code ec;
-    fs::remove(dir_ / path_from_utf8(name), ec);
+    fs::remove(world_dir(world) / path_from_utf8(name), ec);
 }
 
 void SnapStore::remove(const SnapKey& key) { erase(name_of(key)); }
@@ -306,7 +683,7 @@ void SnapStore::erase(const std::string& name) {
                 std::vector<bts_trace_record> rest;
                 // ...as long as the joined trace stays smaller than the snapshot it lies beside: a folder too small
                 // for a record's trace keeps the snapshots (an edit needs them) and lets the trace go.
-                const uint64_t snap = file_bytes(dir_ / path_from_utf8(next.e.file));
+                const uint64_t snap = file_bytes(path_of(next.e));
                 if (have && trace(next.e, rest) && (own.size() + rest.size()) * sizeof(bts_trace_record) <= snap) {
                     std::vector<bts_trace_record> all = own;
                     all.insert(all.end(), rest.begin(), rest.end());
@@ -317,7 +694,7 @@ void SnapStore::erase(const std::string& name) {
             }
         }
     std::error_code ec;
-    const fs::path file = dir_ / path_from_utf8(name);
+    const fs::path file = path_of(gone);
     fs::remove(file, ec);
     fs::remove(trace_path(file), ec);
     it = entries_.find(name);
@@ -328,28 +705,27 @@ void SnapStore::erase(const std::string& name) {
     if (frames.empty()) by_world_.erase(gone.key.world);
     entries_.erase(it);
     ++generation_;
-    if (entries_.empty()) drop_shared();
+    // a world nothing uses and without a snapshot: its surface files and its folder go
+    if (!by_world_.count(gone.key.world) && !holds_.count(gone.key.world)) drop_loose(gone.key.world);
 }
 
-void SnapStore::drop_shared() {
-    std::error_code ec;
-    std::vector<fs::path> files;
-    for (fs::directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec))
-        if (path_to_utf8(it->path().filename()).rfind("surface-", 0) == 0) files.push_back(it->path());
-    for (const fs::path& p : files) fs::remove(p, ec);
-    total_ -= std::min(total_, shared_);
-    shared_ = 0;
-}
-
-// Over the size: of the snapshots used longest ago (those of one time of use: one record's, looked up together), the
-// one whose loss leaves the smallest gap between its neighbours goes, never the first or the last of them; a group
-// of one or two loses its older one. Then the next, until the folder fits.
+// Over the size, what was used longest ago goes. A pack of a world nothing uses goes whole. Of the loose snapshots
+// used longest ago (those of one time of use: one record's, looked up together), the one whose loss leaves the
+// smallest gap between its neighbours goes, never the first or the last of them; a group of one or two loses its
+// older one. Then the next, until the folder fits.
 void SnapStore::evict() {
     while (budget_ && total_ > budget_) {
         bool any = false;
         std::chrono::system_clock::time_point when{};
         for (const auto& [name, h] : entries_)
             if (!pinned_.count(name) && (!any || h.used < when)) any = true, when = h.used;
+        const Pack* oldest = nullptr;
+        for (const auto& [file, pack] : packs_)
+            if (!holds_.count(pack.world) && (!oldest || pack.used < oldest->used)) oldest = &pack;
+        if (oldest && (!any || oldest->used <= when)) {
+            remove_pack(std::string(oldest->file));
+            continue;
+        }
         if (!any) return;
         std::vector<const Held*> group;   // by world, then frame
         for (const auto& [name, h] : entries_)
@@ -373,7 +749,7 @@ bool SnapStore::trace(const Entry& e, std::vector<bts_trace_record>& out) const 
     const size_t count = static_cast<size_t>(e.key.frame - e.trace_from);
     std::vector<uint8_t> data;
     try {
-        data = read_file(trace_path(dir_ / path_from_utf8(e.file)));
+        data = read_file(trace_path(path_of(e)));
     } catch (const std::exception&) {
         return false;
     }

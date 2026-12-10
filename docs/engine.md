@@ -491,9 +491,10 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 ### 5.1 Latest results
 
 Builds with the snapshot store (`docs/snapshots.md`, "The store"; snapshot version 2)
-`bts-x64soft-ba5ba279-9da86f4a`, `bts-render-ba5ba279-7579c3aa` and `bts-x86p2002-ba5ba279-ba992c7e`,
+`bts-x64soft-ba5ba279-14b8ba71`, `bts-render-ba5ba279-36263ec8` and `bts-x86p2002-ba5ba279-479d28b9`,
 2026-12-10 (`runtime/engine/store1`, the final host sources on the kept source trees): they replace the builds below as
-the product's engines. Patch `0010` is new (section 1); every id changed with the host
+the product's engines. (A first form of the same day, `...-9da86f4a`, `...-7579c3aa` and `...-ba992c7e`, compressed
+each snapshot file; these write them plain, read them through a mapping and take the folder's path as UTF-8.) Patch `0010` is new (section 1); every id changed with the host
 files and `proto/bts_snapshot.h`. `scripts/gate_reference.py` through the CLI: PASS 37/37 on x64soft (CLI = batch
 37/37, retail 32/32 judged, HS 32/32), PASS 6/6 on x86p2002 with `--backend phys2002` (6 records); `drive_host.py` on
 SR01: x64soft 37/37, render 50/50 with `--view`, x86p2002 22/22. The snapshot gates on these engines are in

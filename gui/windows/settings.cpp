@@ -380,10 +380,13 @@ void snapshot_rows(App& app) {
     ImGui::EndDisabled();
 
     const char* budget_tip = tr("The most disk space the snapshot folder may use, for all records together. Snapshots "
-                                "are kept between sessions, so a record opened again continues from them; when the "
-                                "folder is full, the ones used longest ago are removed. Default 1024 MB.",
+                                "are kept between sessions, so a record opened again continues from them. A closed "
+                                "record's snapshots are one compressed file; while the record is open they are "
+                                "unpacked and take several times that space. When the folder is full, what was used "
+                                "longest ago is removed. Default 1024 MB.",
                                 "快照目录最多占用的磁盘空间（所有记录合计）。快照在两次启动之间会保留，再次打开记录时"
-                                "从快照继续；目录用满后，最久没用过的快照会被删除。默认 1024 MB。");
+                                "从快照继续。记录关闭时，它的快照压缩成一个文件；记录打开期间快照是解开的，占用的空间"
+                                "是压缩后的数倍。目录用满后，最久没用过的会被删除。默认 1024 MB。");
     row_label(tr("Snapshot folder size", "快照目录大小"));
     long_tip(budget_tip);
     ImGui::BeginDisabled(!on);

@@ -73,6 +73,9 @@ bts_view::~bts_view() {
     for (auto* p : {&exact_, &spare_, &poser_})
         if (*p) retire(std::move(*p));
     graveyard_.clear();  // each Engine's destructor joins its worker (BYE, then the handle after 3 s)
+    // The view's snapshots serve its seeks while it lives: a later view starts from frame 0, so they go with it.
+    if (store_)
+        for (uint64_t w : worlds_) store_->release(w);
 }
 
 const std::vector<bts_trace_record>& bts_view::records() const {
@@ -120,7 +123,11 @@ std::unique_ptr<ViewProc> bts_view::launch() {
     p->key = key_;
     p->engine = std::make_unique<Engine>(es, key_, static_cast<int64_t>(frames_.size()) + kInputHeadroom, false, signal_);
     // Sent once it has loaded; an engine without snapshots gets nothing and ends after its run as before.
-    if (snapshots()) p->engine->configure(spec_.snapshot_interval_ms, store_->dir());
+    if (snapshots()) {
+        const uint64_t w = world_of(key_);
+        if (worlds_.insert(w).second) store_->hold(w);
+        p->engine->configure(spec_.snapshot_interval_ms, store_->dir_of(w));
+    }
     return p;
 }
 
@@ -206,30 +213,32 @@ int64_t bts_view::restore_point(ViewProc& p, int64_t frame) const {
     return best;
 }
 
+uint64_t bts_view::world_of(const LoadKey& key) const {
+    uint64_t world = hash_mix(world_base_, &key.level, sizeof key.level);
+    world = hash_text(world, key.ball_order);
+    const int32_t q[] = {key.quirks.legacy_edit, key.quirks.reset_precision, key.quirks.orig_random,
+                         key.quirks.extra_x87,   key.quirks.default_mat,     key.quirks.screen_modes};
+    return hash_mix(world, q, sizeof q);
+}
+
 std::vector<SnapStore::Entry> bts_view::fitting() const {
     if (!store_) return {};
-    uint64_t world = hash_mix(world_base_, &key_.level, sizeof key_.level);
-    world = hash_text(world, key_.ball_order);
-    const int32_t q[] = {key_.quirks.legacy_edit, key_.quirks.reset_precision, key_.quirks.orig_random,
-                         key_.quirks.extra_x87,   key_.quirks.default_mat,     key_.quirks.screen_modes};
-    world = hash_mix(world, q, sizeof q);
-    last_world_ = world;
-    return store_->fit(world, frames_);
+    return store_->fit(world_of(key_), frames_);
 }
 
 // The states the exact engine took become the store's, named by the record's input before them. One taken on frames
 // an edit has since changed fits nothing: it goes.
 void bts_view::adopt(ViewProc& p, const EngineOutput& out) {
     if (out.saved.empty() || !store_) return;
-    fitting();   // last_world_
+    const uint64_t world = world_of(p.key);   // the engine's own: its files are in that world's folder
     for (const EngineOutput::Saved& s : out.saved) {
         if (s.frame <= 0 || s.frame > p.cut || s.frame > static_cast<int64_t>(frames_.size())) {
-            store_->discard(s.file);
+            store_->discard(world, s.file);
             continue;
         }
         uint64_t h = input_hash_start();
         for (int64_t f = 0; f < s.frame; ++f) h = input_hash_add(h, frames_[static_cast<size_t>(f)]);
-        store_->adopt(s.file, SnapKey{last_world_, s.frame, h}, s.bytes, -1, 0, nullptr);
+        store_->adopt(s.file, SnapKey{world, s.frame, h}, s.bytes, -1, 0, nullptr);
     }
 }
 

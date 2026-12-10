@@ -74,7 +74,7 @@ game's HS on the 32 finished reference records; a run in the game is still the p
 The core, the CLI and the tests (CMake ≥ 3.24, a C++20 compiler, Ninja):
 
 ```sh
-git submodule update --init third_party/miniz third_party/yyjson third_party/doctest
+git submodule update --init third_party/miniz third_party/yyjson third_party/zstd third_party/doctest
 cmake -S . -B build/x64 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo   # on Windows, from a VS x64 developer prompt
 cmake --build build/x64                                             # -> build/x64/bin/btstudio
 ctest --test-dir build/x64                                          # offline: fake engine, no game

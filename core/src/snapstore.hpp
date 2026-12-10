@@ -1,6 +1,5 @@
-// The snapshot store (docs/snapshots.md, "The store"): one folder of snapshot files that every engine of every
-// session writes into and restores from, kept between sessions and held to a size by removing the files used longest
-// ago. API thread only.
+// The snapshot store (docs/snapshots.md, "The store"): one folder that every engine of every session writes its
+// snapshots into and restores from, kept between sessions and held to a size. API thread only.
 //
 // A snapshot is named by what it is valid for, so nothing ever has to be invalidated: the world it was taken in (the
 // engine executable, the game files, the level and its options), its frame s, and the input frames [0, s). A record
@@ -9,6 +8,13 @@
 //
 // Beside each snapshot the core keeps the trace records of the frames up to it since the snapshot before it, so a
 // record opened later gets its trace from the store up to its last snapshot and only plays the rest.
+//
+// While a record is open its snapshots are loose files, one each, as the engines write them, in the folder of their
+// world (<store>/<world>/). When the record is closed they become one file, its pack (<store>/<world>-<slot>.pack:
+// the files of its snapshots, their traces and the world's collision surfaces as one zstd stream), and the world's
+// loose files go once nothing uses the world any more. Opening a record unpacks the packs that hold a snapshot its
+// input fits. The slot is only the pack's place (the record's file or name): what a pack's snapshots are valid for is
+// still in their names, so a pack that another record took over costs a replay, never a wrong restore.
 #pragma once
 
 #include "common.hpp"
@@ -56,14 +62,28 @@ public:
     static SnapStore& open(const fs::path& dir, uint64_t budget_bytes);
 
     const fs::path& dir() const { return dir_; }
-    // The snapshots a record of `world` with this input can continue from, ascending by frame. Marks them used.
+    // The folder of a world's loose files (made when it is not there): what the world's engines get as their store.
+    fs::path dir_of(uint64_t world);
+    // A session or a view begins and ends using a world. When the last use ends the world's loose files go: what
+    // its records' closing packed is in their packs, and the rest fits nothing any more. Call release only after
+    // the engines of the world have ended.
+    void hold(uint64_t world);
+    void release(uint64_t world);
+    // A record is opened: every pack of its world that holds a snapshot its input fits is unpacked into loose files.
+    void unpack_for(uint64_t world, const std::vector<bts_frame>& frames);
+    // A record is closed: the loose snapshots its input fits, their traces and the world's surface files become the
+    // pack of `slot`, written anew only when it would differ from the pack there. With no fitting snapshot the
+    // slot's pack goes (frames empty: the record's snapshots are not to be kept).
+    void pack(uint64_t world, uint64_t slot, const std::vector<bts_frame>& frames);
+    // The loose snapshots a record of `world` with this input can continue from, ascending by frame. Marks them used.
     std::vector<Entry> fit(uint64_t world, const std::vector<bts_frame>& frames);
     // Takes the file an engine wrote (`name` in the folder) as the snapshot of `key`, with the trace records of
     // [trace_from, key.frame) beside it (count = key.frame - trace_from; none when trace_from < 0; trace_input: the
     // input hash of frames [0, trace_from)). A snapshot of the key held already keeps its file and the new one
     // goes. Then makes room (below). False: nothing was taken (the file is gone).
     //
-    // Over its size the folder loses the snapshots used longest ago, one at a time, never one that is pinned. Where
+    // Over its size the folder loses what was used longest ago, never a pinned snapshot or the pack of a world in
+    // use: a pack goes whole, loose snapshots one at a time. Where
     // several were last used together (one record's, looked up in one go) the one goes whose loss leaves the
     // smallest gap between its neighbours, never the first or the last of them, so what stays is spread evenly.
     // The trace records of a snapshot that goes are joined to those of every snapshot whose trace started at it, so
@@ -75,8 +95,8 @@ public:
     // while any snapshot is left; with the last one they all go.
     bool adopt(const std::string& name, const SnapKey& key, uint64_t written, int64_t trace_from, uint64_t trace_input,
                const bts_trace_record* records);
-    // A file an engine wrote that nothing fits (a cancelled run's): removed.
-    void discard(const std::string& name);
+    // A file an engine of `world` wrote that nothing fits (a cancelled run's): removed.
+    void discard(uint64_t world, const std::string& name);
     // A snapshot that proved unusable (a restore of it was refused): removed with its trace.
     void remove(const SnapKey& key);
     // The trace records beside a snapshot (key.frame - trace_from of them); false when they do not read.
@@ -106,8 +126,8 @@ public:
         std::string name_;
     };
 
-    uint64_t bytes() const { return total_; }
-    size_t count() const { return entries_.size(); }
+    uint64_t bytes() const { return total_; }   // loose files and packs together
+    size_t count() const;                       // the snapshots held, loose or in a pack
     uint64_t budget() const { return budget_; }
     // Raised by every change of what the folder holds (callers cache fit() by it).
     uint64_t generation() const { return generation_; }
@@ -119,16 +139,39 @@ private:
         Entry e;
         std::chrono::system_clock::time_point used;
     };
+    struct Item {   // one file of a pack
+        std::string name;
+        uint64_t size = 0;
+        bool operator==(const Item&) const = default;
+    };
+    struct Pack {
+        std::string file;  // its name in the store folder
+        uint64_t world = 0;
+        uint64_t bytes = 0, body = 0;   // the file's size; where its zstd stream starts
+        std::chrono::system_clock::time_point used;
+        std::vector<Item> items;        // in the stream's order
+        std::vector<SnapKey> snaps;     // the snapshots among them
+    };
     void scan();
+    void scan_world(uint64_t world);
+    bool load_loose(uint64_t world, const std::string& name);
     void evict();
     void erase(const std::string& name);
+    void drop_loose(uint64_t world);
     bool write_trace(Held& h, int64_t from, uint64_t from_input, const bts_trace_record* records);
+    fs::path world_dir(uint64_t world) const;
+    fs::path path_of(const Entry& e) const { return world_dir(e.key.world) / path_from_utf8(e.file); }
+    static bool read_pack(const fs::path& file, Pack& out);
+    bool write_pack(const std::string& name, uint64_t world, const std::vector<Item>& items, Pack& out) const;
+    bool unpack(Pack& pack);
+    void remove_pack(const std::string& file);
 
     fs::path dir_;
     uint64_t budget_ = 0, total_ = 0, generation_ = 1;
-    uint64_t shared_ = 0;  // the surface files' bytes, part of total_
-    void drop_shared();    // no snapshot is left: the surface files go
-    std::map<std::string, Held> entries_;                          // by file name
+    std::map<uint64_t, uint64_t> shared_;  // by world: its loose surface files' bytes, part of total_
+    std::map<uint64_t, int> holds_;        // by world: the sessions and views using it
+    std::map<std::string, Pack> packs_;    // by file name
+    std::map<std::string, Held> entries_;  // the loose snapshots, by file name
     std::map<uint64_t, std::map<int64_t, std::set<std::string>>> by_world_;  // world -> frame -> names
     std::multiset<std::string> pinned_;
 };

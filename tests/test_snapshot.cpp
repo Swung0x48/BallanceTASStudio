@@ -257,6 +257,25 @@ TEST_CASE("snapshots: an edit behind the playhead continues from the newest stat
     check_equal(h, r, kFar);
 }
 
+// What a store folder holds: its packs (files) and its worlds' folders of loose files.
+struct Folder {
+    int packs = 0, worlds = 0, other = 0;
+    uintmax_t pack_bytes = 0;
+    fs::file_time_type pack_time{};
+    fs::path pack;
+};
+Folder folder(const std::string& store) {
+    Folder f;
+    std::error_code ec;
+    for (fs::directory_iterator it(fs::u8path(store), ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_directory(ec)) ++f.worlds;
+        else if (it->path().extension() == ".pack")
+            ++f.packs, f.pack = it->path(), f.pack_bytes = fs::file_size(it->path(), ec), f.pack_time = fs::last_write_time(it->path(), ec);
+        else ++f.other;
+    }
+    return f;
+}
+
 TEST_CASE("snapshots: a later session with the same folder gets the trace from it and plays only what follows") {
     const std::string store = u8(test_dir() / "snapshots-kept");
     fs::remove_all(fs::u8path(store));
@@ -271,7 +290,16 @@ TEST_CASE("snapshots: a later session with the same folder gets the trace from i
         CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == 0);
         states = h.states(r).states;
         REQUIRE(states > 30);
+        // while the record is open its snapshots are loose files in its world's folder
+        const Folder open = folder(store);
+        CHECK(open.packs == 0);
+        CHECK(open.worlds == 1);
     }
+    // closed: the record's snapshots are one file, and nothing else is left
+    const Folder closed = folder(store);
+    CHECK(closed.packs == 1);
+    CHECK(closed.worlds == 0);
+    CHECK(closed.other == 0);
     {   // another session, another engine process, the same record: nothing before its last snapshot is played
         Harness::Options o{kFar};
         o.store = store;
@@ -286,14 +314,15 @@ TEST_CASE("snapshots: a later session with the same folder gets the trace from i
         CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == s);
         CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
         CHECK(h.states(r).states == states);
+        CHECK(folder(store).worlds == 1);   // unpacked
         check_equal(h, r, kFar);  // the trace read from the folder and the frames played equal a run from frame 0
-        // An edit continues from a snapshot of the earlier session.
-        REQUIRE_OK(bts_edit_set_keys(h.p, r, 1000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
-        h.settle(r);
-        REQUIRE(h.count(BTS_NOTICE_RESTORED) == 2);
-        CHECK(h.last(BTS_NOTICE_RESTORED)->first <= 1000);
-        CHECK(h.last(BTS_NOTICE_RESTORED)->first > 1000 - 70);
-        check_equal(h, r, kFar);
+    }
+    {   // nothing changed while it was open: the pack is the file it was
+        const Folder again = folder(store);
+        CHECK(again.packs == 1);
+        CHECK(again.worlds == 0);
+        CHECK(again.pack == closed.pack);
+        CHECK(again.pack_bytes == closed.pack_bytes);
     }
     {   // a record that differs from frame 1500 on shares what comes before
         Harness::Options o{kFar};
@@ -309,6 +338,90 @@ TEST_CASE("snapshots: a later session with the same folder gets the trace from i
         CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
         check_equal(h, r, kFar);
     }
+    {   // That record has the same name, so its pack took the first one's place: the first record finds the part they
+        // share and plays the rest again. Then an edit continues from a snapshot of an earlier session.
+        CHECK(folder(store).packs == 1);
+        Harness::Options o{kFar};
+        o.store = store;
+        Harness h(o);
+        bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
+        REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+        h.settle(r);
+        REQUIRE(h.count(BTS_NOTICE_RESTORED) == 1);
+        CHECK(h.last(BTS_NOTICE_RESTORED)->first <= 1500);
+        CHECK(h.last(BTS_NOTICE_RESTORED)->first > 1500 - 70);
+        check_equal(h, r, kFar);
+        REQUIRE_OK(bts_edit_set_keys(h.p, r, 1000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
+        h.settle(r);
+        REQUIRE(h.count(BTS_NOTICE_RESTORED) == 2);
+        CHECK(h.last(BTS_NOTICE_RESTORED)->first <= 1000);
+        CHECK(h.last(BTS_NOTICE_RESTORED)->first > 1000 - 70);
+        CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
+        check_equal(h, r, kFar);
+    }
+}
+
+TEST_CASE("snapshots: the loose files stay while another session uses the world, and a pack cut short still serves") {
+    const std::string store = u8(test_dir() / "snapshots-two");
+    fs::remove_all(fs::u8path(store));
+    {
+        Harness::Options o{kFar};
+        o.store = store;
+        auto first = std::make_unique<Harness>(o);
+        bts_record_id r1 = first->record(3000, 132, BTS_KEY_UP);
+        REQUIRE_OK(bts_session_simulate(first->s, r1, BTS_PRIORITY_EDITING, 0));
+        first->settle(r1);
+        Harness second(o);   // the same folder and world, at the same time
+        bts_record_id r2 = second.record(3000, 132, BTS_KEY_UP);
+        REQUIRE_OK(bts_session_simulate(second.s, r2, BTS_PRIORITY_EDITING, 0));
+        second.settle(r2);
+        REQUIRE(second.count(BTS_NOTICE_RESTORED) == 1);
+        // A program that ended without closing leaves the folder as it is now, loose files and no pack: a later
+        // session takes them as they are and packs them when it closes.
+        const std::string left = u8(test_dir() / "snapshots-left");
+        fs::remove_all(fs::u8path(left));
+        fs::copy(fs::u8path(store), fs::u8path(left), fs::copy_options::recursive);
+        {
+            Harness::Options lo{kFar};
+            lo.store = left;
+            Harness later(lo);
+            bts_record_id r = later.record(3000, 132, BTS_KEY_UP);
+            REQUIRE_OK(bts_session_simulate(later.s, r, BTS_PRIORITY_EDITING, 0));
+            later.settle(r);
+            REQUIRE(later.count(BTS_NOTICE_RESTORED) == 1);
+            CHECK(later.last(BTS_NOTICE_RESTORED)->first > 2900);
+            check_equal(later, r, kFar);
+        }
+        CHECK(folder(left).packs == 1);
+        CHECK(folder(left).worlds == 0);
+        first.reset();   // packs its record; the second session still restores the loose files
+        CHECK(folder(store).packs == 1);
+        CHECK(folder(store).worlds == 1);
+        REQUIRE_OK(bts_edit_set_keys(second.p, r2, 2000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
+        second.settle(r2);
+        REQUIRE(second.count(BTS_NOTICE_RESTORED) == 2);
+        CHECK(second.last(BTS_NOTICE_RESTORED)->first > 2000 - 70);
+        check_equal(second, r2, kFar);
+    }
+    Folder f = folder(store);
+    REQUIRE(f.packs == 1);
+    CHECK(f.worlds == 0);
+    // The pack loses its second half. What unpacks whole is used, the rest is played again, and nothing is reported.
+    fs::resize_file(f.pack, f.pack_bytes / 2);
+    {
+        Harness::Options o{kFar};
+        o.store = store;
+        Harness h(o);
+        bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
+        REQUIRE_OK(bts_edit_set_keys(h.p, r, 2000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
+        REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+        h.settle(r);
+        CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
+        CHECK(h.count(BTS_NOTICE_RESTORED) <= 1);
+        check_equal(h, r, kFar);
+    }
+    CHECK(folder(store).packs == 1);
+    CHECK(folder(store).worlds == 0);
 }
 
 TEST_CASE("snapshots: an event published after the record of the frame before the edit is no fault") {

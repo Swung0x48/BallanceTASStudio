@@ -189,7 +189,8 @@ reads in the host's order.
   past the end are dropped. An ERROR gives `FAILED`; the partial trace is kept and the run is not retried
   automatically. A CANCELLED run that had played every frame (a released live run) counts as `COMPLETE`.
 - **Snapshots** (docs/snapshots.md "The store" and 10; on by default, settings below). A snapshot is a file in the
-  store folder (`core/src/snapstore.*`), named by what it is valid for: the world (the engine executable, the game
+  store folder (`core/src/snapstore.*`; loose in its world's folder while a record of the world is open, in the
+  record's pack, one zstd file, while it is closed), named by what it is valid for: the world (the engine executable, the game
   files, the backend, what the record loads), the frame and a hash of the input before it. A session with snapshots
   on tells every engine it starts for a record the interval (`snapshot_interval_ms`, else the setting `snapshots`)
   and the folder. The engine writes a file per state and reports it; the session names it and writes the trace

@@ -16,6 +16,17 @@ if (NOT TARGET bts_miniz)
     target_compile_definitions(bts_miniz PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
 endif ()
 
+# zstd: the pack a record's snapshot files become while it is closed (core/src/snapstore.cpp). The library's C files
+# without its assembly, its threads and its own CMake.
+if (NOT TARGET bts_zstd)
+    set(_zstd ${BTS_THIRD_PARTY}/zstd/lib)
+    file(GLOB _zstd_sources ${_zstd}/common/*.c ${_zstd}/compress/*.c ${_zstd}/decompress/*.c)
+    add_library(bts_zstd STATIC ${_zstd_sources})
+    target_include_directories(bts_zstd PUBLIC ${_zstd})
+    target_compile_definitions(bts_zstd PRIVATE ZSTD_DISABLE_ASM)
+    set_target_properties(bts_zstd PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif ()
+
 # yyjson: project files and JSON output.
 if (NOT TARGET bts_yyjson)
     add_library(bts_yyjson STATIC ${BTS_THIRD_PARTY}/yyjson/src/yyjson.c)

@@ -11,8 +11,8 @@ in-process store; 9, the protocol's fields; the homes and the stale-state rules 
 Status: design of 2026-12-08, built through step S7 (2026-12-09): the engine side in batch mode and over the
 protocol, the core, the CLI, the GUI and the Game View, gated on the engines `bts-x64soft-ba5ba279-41699a95`,
 `bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b` (section "Built"); the store of 2026-12-10 (the
-section after the decisions) on `bts-x64soft-ba5ba279-9da86f4a`, `bts-render-ba5ba279-7579c3aa` and
-`bts-x86p2002-ba5ba279-ba992c7e`. Snapshots are on by default
+section after the decisions) on `bts-x64soft-ba5ba279-14b8ba71`, `bts-render-ba5ba279-36263ec8` and
+`bts-x86p2002-ba5ba279-479d28b9`. Snapshots are on by default
 (a state every 2 s of game time; step S7). Where the first version of this design and the code
 disagreed, the text below follows the code. It replaces
 the plan in `docs/design.md` 8.5 and 10.3, whose premise ("the x87-soft tree already captures and restores the whole
@@ -48,42 +48,61 @@ engine** is the engine process that holds a record's states.
 
 ## The store: snapshots as files, shared by every engine, kept between sessions (2026-12-10)
 
-Until here a snapshot lived in the engine process that took it: each engine held its own, another engine could not
-use them, and they were gone with the process. Now a snapshot is a file in one folder. Every engine of every session
+Until here a snapshot lived in the engine process that took it: each engine held its own, another engine could not use
+them, and they were gone with the process. Now a snapshot is a file in one folder. Every engine of every session
 writes its snapshots there and restores from there, whichever engine wrote them; the folder outlives the program, so a
-record opened again is not played from frame 0; and the folder is held to a size by removing the files used longest
-ago. This section is the design as built. Of the sections below it replaces 7 (the store inside the engine, the
-per-engine budget), the fields of 9 (see `proto/bts_snapshot.h` and `proto/README.md`, snapshot version 2), and in 10
-and 11 the rules that follow from states belonging to one engine: the home engine as the only one that can restore,
-`drop_after` and the stale mark, the budget's thinning in the engine. What a state holds (4, 5), how it is captured,
-checked, applied and verified (6), the checks of a continued run (10) and the gates' rules stay.
+record opened again is not played from frame 0; a record that is closed has its snapshots in one compressed file; and
+the folder is held to a size by removing what was used longest ago. This section is the design as built. Of the
+sections below it replaces 7 (the store inside the engine, the per-engine budget), the fields of 9 (see
+`proto/bts_snapshot.h` and `proto/README.md`, snapshot version 2), and in 10 and 11 the rules that follow from states
+belonging to one engine: the home engine as the only one that can restore, `drop_after` and the stale mark, the
+budget's thinning in the engine. What a state holds (4, 5), how it is captured, checked, applied and verified (6), the
+checks of a continued run (10) and the gates' rules stay.
 
-### One file per snapshot
+### Loose files while a record is open, one pack while it is closed
 
-Not one large mapped file. A snapshot is written once and never changed, so a file each needs no allocator and no
-lock between the processes that write and read at the same time; removing one is removing a file; a write that is
-cut short is one file that does not parse, not a damaged store. The bytes are in memory once all the same: every
-process that reads a file reads it through the system's file cache. No file stays open: an engine opens a file to
-write it or to read it and closes it, and the core opens only the small trace files, when a record is first
-simulated.
+While a record is open each of its snapshots is a file of its own, as the engine wrote it, uncompressed. A snapshot
+is written once and never changed, so a file each needs no allocator and no lock between the processes that write
+and read at the same time; removing one is removing a file; a write that is cut short is one file that does not
+parse. An engine reads a file through a mapping (`studio_ipc::mapped_file`): the bytes it reads are the system's
+file cache, in memory once however many engines read them. The mapping lasts for the read only, since everything a
+state keeps is copied out of it, so no file stays open or mapped and any file can be removed at any time. The handle
+counts of the program and of its engines stay the same while 135 snapshots are written (measured).
+
+When the record is closed (its session ends) the snapshots its input fits, their trace files and the level's surface
+files become one file, the record's pack: one zstd stream (level 1, long-distance matching, a 16 MB window) over the
+files' bytes in the order of the frames. Neighbouring snapshots are mostly the same bytes a few megabytes apart, and
+that is what the long matcher finds. The loose files of a world go when no session or view uses the world any more.
+Opening a record (its first simulation in a session) unpacks every pack of its world that holds a snapshot its input
+fits, into loose files again.
 
 The folder is `<settings folder>/snapshots` unless the setting `snapshot_dir` or `bts_session_options.snapshot_dir`
-names another. In it:
+names another; its path may hold any characters (the core names it in UTF-8 and the engine opens it as such). In it:
 
 | File | Written by | Holds |
 |---|---|---|
-| `<world>-<frame>-<input>.snap` | an engine (as `<tag>-<n>.snap`, then renamed by the core) | the build id, then zstd-compressed: the state (6.2) with the names of its objects made after the first state, and the births its world has seen |
-| `<world>-<frame>-<input>.trc` | the core | the trace records of the frames from the snapshot before this one up to it, deflated |
-| `surface-<hash>-<size>.bin` | an engine | one collision surface's bytes, named by their hash: the snapshots of a level share them |
+| `<world>-<slot>.pack` | the core, when a record is closed | a header, the table of its files (name, size), one zstd stream of their bytes |
+| `<world>/` | | a world's loose files, while a session or a view uses the world: |
+| `<world>/<world>-<frame>-<input>.snap` | an engine (as `<tag>-<n>.snap`, then renamed by the core) | the build id, the state (6.2) with the names of its objects made after the first state, and the births its world has seen |
+| `<world>/<world>-<frame>-<input>.trc` | the core | the trace records of the frames from the snapshot before this one up to it, deflated |
+| `<world>/surface-<hash>-<size>.bin` | an engine | one collision surface's bytes, named by their hash: the snapshots of a level share them |
 
-On the longest reference (HS12, 65 243 frames, 135 snapshots) the folder holds 95 MB in 355 files: 135 snapshots of
-0.63 MB, 135 trace files of 0.04 MB and the level's 85 surfaces, 4.1 MB together. Uncompressed and with the surfaces
-in every file it was 886 MB. The default folder size holds about 1 500 snapshots, some 3 000 files, and none of them
-is open except while it is written or read.
+On the longest reference (HS12, 65 243 frames, 135 snapshots) an open record is 358 MB in 355 files: 135 snapshots
+of 2.55 MB, 135 trace files of 0.07 MB and the level's 85 surfaces, 4.1 MB together. Closed it is one file of
+19.5 MB, written in about 0.25 s. (Compressing each snapshot alone, the form before this one, gave 95 MB in 355
+files; with the surfaces in every file and no compression it was 886 MB.)
 
-One file per record was the other choice. It would hold fewer names, but a record's snapshots are not its own (the
-next point), a removal would be a hole inside a file instead of a file, and two engines writing at once would need
-a lock between processes.
+The slot is the pack's place: a hash of the record's `.tas` path, or of its name when it has no file, so a record
+has one pack. It carries no meaning. What a pack's snapshots are valid for is in their names (the next point), a
+record takes what fits it from every pack of its world, and two records that share a slot (the same name and no
+file) take the pack from each other, which costs the one that lost it a replay of what they do not share. A close
+writes the pack only when it would differ from the one there, and removes it when no snapshot fits the record any
+more.
+
+A close keeps what fits the record then. The snapshots of an input the record no longer has (those after an edit's
+frame) stay loose while the record is open, so an undo finds them, and go with the loose files. A program that ends
+without closing leaves its loose files and no new pack; the next session takes them as they are and packs them at
+its close. A pack that is cut short serves the files that unpack whole.
 
 ### What a snapshot is valid for is its name
 
@@ -141,19 +160,27 @@ references), takes its first state, and then restores the file.
 
 ### The folder's size
 
-`snapshot_budget_mb` (default 1024) is the size of the folder, for all records and sessions together. Over it, the
-snapshot used longest ago goes, then the next. Looking up a record's snapshots marks them all as used at that
-moment, so the snapshots of records not opened for longest go first. Where several were last used together (one
-record's), the one goes whose loss leaves the smallest gap between its neighbours, never the first or the last of
-them: what stays is spread over the record. The trace records of a snapshot that goes are joined to those of the
-snapshots whose trace started at it, so the trace up to a later snapshot stays whole, as long as the joined trace is
-smaller than that snapshot's file; a folder too small for a record's trace keeps snapshots and lets trace go. A
-snapshot being restored is not removed. The surface files stay while any snapshot is left and go with the last one.
+`snapshot_budget_mb` (default 1024) is the size of the folder, packs and loose files together, for all records and
+sessions. An open record takes many times its pack (HS12: 358 MB against 19.5 MB), so the default holds two long
+records open at once and some fifty of HS12's length closed. Over the size, what was used longest ago goes:
+
+- a pack goes whole, unless a session or view uses its world; its record then plays from frame 0 again;
+- loose snapshots go one at a time. Looking up a record's snapshots marks them all as used at that moment. Where
+  several were last used together (one record's), the one goes whose loss leaves the smallest gap between its
+  neighbours, never the first or the last of them: what stays is spread over the record. The trace records of a
+  snapshot that goes are joined to those of the snapshots whose trace started at it, so the trace up to a later
+  snapshot stays whole, as long as the joined trace is smaller than that snapshot's file; a folder too small for a
+  record's trace keeps snapshots and lets trace go. A snapshot being restored is not removed.
+
+Nothing in the folder that is not the store's is touched: the scan reads the packs and the worlds' folders and
+removes only half-written packs and, inside a world's folder, files no snapshot belongs to.
 
 ### Gates (2026-12-10)
 
-Engines `bts-x64soft-ba5ba279-9da86f4a`, `bts-render-ba5ba279-7579c3aa` and `bts-x86p2002-ba5ba279-ba992c7e`, built
-from the final host sources on the kept source trees, Windows x64.
+Engines `bts-x64soft-ba5ba279-14b8ba71`, `bts-render-ba5ba279-36263ec8` and `bts-x86p2002-ba5ba279-479d28b9`,
+built from the final host sources on the kept source trees, Windows x64. (The engines of the form before this
+one, with a compressed file per snapshot and no pack, `...-9da86f4a`, `...-7579c3aa` and `...-ba992c7e`, passed the
+same gates with the same counts.)
 
 - `engine/tools/gate_snapshot_files.py` (one process plays a record and writes every state; a fresh process plays
   to its first state, restores one file and plays to the end; a third restores a state the second took): x64soft,
@@ -168,27 +195,29 @@ from the final host sources on the kept source trees, Windows x64.
 - `engine/tools/drive_host.py` on SR01, the messages of version 2: x64soft 37 of 37 checks (a second engine
   process restoring the first's file among them), render 50 of 50 with the view session, x86p2002 22 of 22 (no
   snapshot bit, a RESTORE refused).
-- Through the program: `scripts/gate_reference.py` on x64soft, all 37, snapshots on by default into each record's
-  fresh folder: PASS 37/37 (CLI = batch 37/37, retail 32/32 judged, HS 32/32); on x86p2002 with
-  `--backend phys2002`, 6 records: PASS 6/6. `scripts/gate_edits.py`, 6 records, 3 edits each: 18 of 18 equal, all
-  18 continued from a stored snapshot (the restores 20.0 ms median, 45.7 ms at most), `verify` passed on each.
-- The test suite (the fake engine speaks version 2; a later session on the same folder gets its trace from it and
-  plays only what follows; eviction; a refused, a lost and an unanswered restore) and the reason table's check pass.
-- By hand, HS12 through the CLI: the first run wrote 135 snapshots; the next process continued from the snapshot
-  of frame 64 801 (restore 250 ms with the level's first frames) and was done in 0.98 s where the run from frame 0
-  takes 12.6 to 13.2 s, with the same TraceHash and `verify` passed; an edit at frame 3 000 continued from the
-  snapshot of frame 2 881 and verified. The GUI, hidden, twice on one folder: the second run continued SR01 from
-  the stored snapshot of frame 20 065 (0.13 s against 2.65 s), and the Game View drew frame 9 000 exactly in both. A
-  third run with seeks to 9 000, 3 000, 8 000 and 2 000: every picture exact, the last one 0.06 s after the request
-  (a stored snapshot restored in the render engine; the seek to 3 000, the first one back, replays as before).
-- An engine of the earlier snapshot version (`bts-x64soft-ba5ba279-41699a95`) with this core: it plays, writes no
-  snapshot, and an edit replays from frame 0 with the reason "no snapshot at or before frame ...".
-- Linux (the build image, GUI and tests on, no engine): builds without errors, the test suite passes twice with its
-  temporary folder on the container's disk. With that folder on the mounted Windows drive one case failed once (the
-  cancel came after the run's end; not again in three reruns): its record is longer now.
+- Through the program, each record in a fresh folder that is packed when its session ends:
+  `scripts/gate_reference.py` on x64soft, all 37: PASS 37/37 (CLI = batch 37/37, retail 32/32 judged, HS 32/32); on
+  x86p2002 with `--backend phys2002`, 6 records: PASS 6/6. `scripts/gate_edits.py`, 6 records, 3 edits each: 18 of
+  18 equal, all 18 continued from a stored snapshot, `verify` passed on each.
+- The test suite (the fake engine speaks version 2): a folder holds loose files while a session is open and one
+  pack after it closed; a later session unpacks it, gets its trace from it and plays only what follows; a pack that
+  nothing changed is not written again; a record of the same name takes the slot; the loose files stay while a
+  second session uses the world; a folder left by a program that did not close; a pack cut in half; eviction of
+  loose snapshots; a refused, a lost and an unanswered restore. The reason table's check passes.
+- By hand, HS12 through the CLI, the machine otherwise idle: the first session 14.65 s (12.5 s with snapshots off:
+  about 14 ms a snapshot and 0.25 s for the pack), leaving one file of 19.5 MB; a later process 1.25 to 1.43 s
+  (unpack, restore of frame 64 801 in 235 ms with the level's first frames, the last frames played), the same
+  TraceHash. With a compressed file per snapshot the later process took 0.98 s: unpacking the whole record costs
+  about 0.3 s here. A folder whose path holds Chinese characters and a space: the same (before this, the engine
+  could not open such a folder and kept no snapshot, silently).
+- The GUI, hidden, twice on one folder with seeks to 9 000, 3 000, 8 000 and 2 000: every picture exact; after
+  each run the folder holds the record's pack alone (5.3 MB for SR01; the view's files are gone with the view); the
+  second run continued SR01 from the stored snapshot of frame 20 065 (0.13 s against 2.62 s).
+- Linux (the build image; GUI and tests on, zstd built in; no engine): builds without errors and the test suite
+  passes twice, its temporary folder on the container's disk.
 - Not run: the engines and their gates on Linux (no Linux engine of this version was built); `gate_snapshot.py` on
-  the other 31 records and the render gates beyond the records named; a folder over its size in the real program
-  (the tests cover eviction with the fake engine); two programs on one folder.
+  the other 31 records and the render gates beyond the records named; the removal of a pack for size (the tests'
+  snapshots are too small to fill a folder with packs); two programs on one folder.
 
 ### Not built
 
@@ -197,12 +226,13 @@ from the final host sources on the kept source trees, Windows x64.
   to the state, and the view writes no trace files, so a state of an earlier run is used only after the engine has
   played past it again. The session's side (the trace, the edits) is what a later run gets from the store.
 - The 2002 backend keeps no snapshots, as before.
-- A snapshot costs more to take than before: the state is compressed and written. A first run of HS12 with
-  snapshots took 15.1 s against 12.6 to 13.2 s without (the whole command; 135 snapshots: about 16 ms each, where
-  the in-memory capture was 7.5 ms).
-- Surface files are not removed one by one. They are bounded by the game's levels (2 to 5 MB a level).
-- Two programs using one folder at the same time do not know of each other's removals; a file that is gone when a
-  restore asks for it is a refused restore, and the record plays from frame 0.
+- A snapshot costs more to take than when it stayed in the engine's memory: it is written (about 14 ms each on HS12
+  against 7.5 ms), and a close packs (0.25 s for HS12).
+- Opening a record unpacks its whole pack, not only the snapshot the run continues from: 0.3 s for HS12.
+- A record removed from its project while the session is open is not packed; its loose snapshots go with the rest.
+- The pack of a record whose file was renamed or deleted stays until the folder's size removes it.
+- Two programs using one folder at the same time do not know of each other: one that closes removes the loose
+  files of a world the other still uses. The other's next restore is refused and its record plays from frame 0.
 - The GUI has no field for the folder and no button to empty it (the setting `snapshot_dir`; deleting the folder's
   content while the program is closed is safe).
 

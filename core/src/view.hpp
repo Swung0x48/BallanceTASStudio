@@ -130,7 +130,8 @@ private:
     std::shared_ptr<bts::Signal> signal_;
     bts::SnapStore* store_ = nullptr;
     uint64_t world_base_ = 0;
-    mutable uint64_t last_world_ = 0;  // the world fitting() last looked up
+    uint64_t world_of(const bts::LoadKey& key) const;  // what a state of an engine with this load is taken in
+    std::set<uint64_t> worlds_;  // the worlds whose folders the view's engines write into (held in the store)
     uint32_t next_run_ = 1;
 
     // What the pictures are of.

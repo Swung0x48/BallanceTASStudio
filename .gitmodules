@@ -20,3 +20,6 @@
 [submodule "third_party/implot"]
 	path = third_party/implot
 	url = https://github.com/epezent/implot.git
+[submodule "third_party/zstd"]
+	path = third_party/zstd
+	url = https://github.com/facebook/zstd.git

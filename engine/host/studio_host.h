@@ -66,6 +66,7 @@
 // parse() in sim_tool.cpp (engine/patches/common/0001-studio-host-entry.diff), so the defaults are --tas's.
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -147,4 +148,25 @@ int receive(uint32_t &type, std::vector<uint8_t> &payload, bool wait);
 // Maps the block the core created; nullptr with error when it cannot.
 uint8_t *map_shared(const std::string &name, std::string &error);
 void sleep_ms(int ms);
+
+// A path given as UTF-8 (the core names its folders that way, whatever the system's code page is).
+std::filesystem::path utf8_path(const std::string &utf8);
+// A path given on the command line, in the system's own narrow form, as UTF-8.
+std::string native_to_utf8(const std::string &native);
+
+// A file (its path as UTF-8) mapped for reading for as long as the object lives; data() is nullptr when it could
+// not be mapped (an empty file cannot). The file itself is closed again before the constructor returns.
+class mapped_file {
+public:
+    explicit mapped_file(const std::string &utf8_file);
+    ~mapped_file();
+    mapped_file(const mapped_file &) = delete;
+    mapped_file &operator=(const mapped_file &) = delete;
+    const uint8_t *data() const { return data_; }
+    size_t size() const { return size_; }
+
+private:
+    const uint8_t *data_ = nullptr;
+    size_t size_ = 0;
+};
 }

@@ -64,6 +64,12 @@ std::string event_differs(const bts_event& ev, const std::string& text, const bt
     return {};
 }
 
+// The place of a record's pack in the store: its .tas file, or its name when it has none. Two records that share a
+// place take the pack from each other, which costs the loser a replay.
+uint64_t slot_of(const Record& r) {
+    return bts::hash_text(bts::input_hash_start(), r.tas_path.empty() ? r.name : bts::path_to_utf8(r.tas_path));
+}
+
 const char* failure_text(RestoreResult::Outcome o) {
     switch (o) {
         case RestoreResult::Outcome::refused: return "the engine refused the restore: ";
@@ -104,6 +110,18 @@ bts_session::~bts_session() {
     if (spare_) all.push_back(std::move(spare_));
     for (auto& e : all) e->retire();
     all.clear();
+    // No engine writes any more. Each record's snapshots become its pack, then the loose files go.
+    if (!store_) return;
+    for (auto& [id, t] : tracked_) {
+        if (!t.preloaded) continue;   // never simulated here: its pack was not opened
+        try {
+            const Record& r = project_->record(id);
+            // (a record whose restored run a check found wrong keeps none)
+            store_->pack(world(r), slot_of(r), t.ss_fault ? std::vector<bts_frame>{} : r.frames);
+        } catch (const std::exception&) {
+        }
+    }
+    for (uint64_t w : worlds_) store_->release(w);
 }
 
 bts_session::Tracked& bts_session::track(int32_t record) {
@@ -192,6 +210,13 @@ uint64_t bts_session::world(const Record& r) const {
     return bts::hash_mix(h, q, sizeof q);
 }
 
+// The folder the record's engines write their snapshots into: its world's, held by this session from now on.
+bts::fs::path bts_session::store_dir(const Record& r) {
+    const uint64_t w = world(r);
+    if (worlds_.insert(w).second) store_->hold(w);
+    return store_->dir_of(w);
+}
+
 // The store's snapshots the record's current input fits, looked up again when the record or the store changed.
 const std::vector<bts::SnapStore::Entry>& bts_session::fitting(Tracked& t) {
     const Record& r = project_->record(t.record);
@@ -215,7 +240,7 @@ void bts_session::adopt(Tracked& t, const EngineOutput& out, bool current) {
     const int64_t n = static_cast<int64_t>(r.frames.size());
     for (const EngineOutput::Saved& s : out.saved) {
         if (!current || !keeps_states(t) || s.frame <= 0 || s.frame > n || s.frame > tr.valid) {
-            store_->discard(s.file);
+            store_->discard(world(r), s.file);
             continue;
         }
         // the trace since the snapshot before this one (the whole trace when there is none)
@@ -239,6 +264,11 @@ void bts_session::adopt(Tracked& t, const EngineOutput& out, bool current) {
 void bts_session::preload(Tracked& t) {
     if (t.preloaded || !keeps_states(t)) return;
     t.preloaded = true;
+    {   // the record is opened: what its pack holds becomes loose files the engines can restore
+        const Record& r = project_->record(t.record);
+        store_dir(r);
+        store_->unpack_for(world(r), r.frames);
+    }
     bts_trace& tr = *t.trace;
     if (tr.valid > 0) return;
     std::vector<bts_trace_record> records;
@@ -720,7 +750,7 @@ void bts_session::start(Tracked& t) {
         engine = std::make_unique<Engine>(spec_, key, std::max(need + kInputHeadroom, kMinCapacity),
                                           !levels_.count(r.level), signal_);
     // The engine takes states while it plays, sent before its first run (an engine without the capability ignores it).
-    if (keeps_states(t) && !home) engine->configure(ss_.interval_ms, store_->dir());
+    if (keeps_states(t) && !home) engine->configure(ss_.interval_ms, store_dir(r));
     if (pick && engine->restore(pick->file, pick->key.frame, r.frames)) {
         Run run;
         run.pin = bts::SnapStore::Pin(*store_, pick->key);
@@ -744,7 +774,7 @@ void bts_session::start(Tracked& t) {
         retire(std::move(engine));
         engine = std::make_unique<Engine>(spec_, key, std::max(need + kInputHeadroom, kMinCapacity),
                                           !levels_.count(r.level), signal_);
-        if (keeps_states(t)) engine->configure(ss_.interval_ms, store_->dir());
+        if (keeps_states(t)) engine->configure(ss_.interval_ms, store_dir(r));
     }
     // A replay from frame 0: everything still valid is re-simulated and checked. A trace read from the store has no
     // events to check against, so it is played as new.

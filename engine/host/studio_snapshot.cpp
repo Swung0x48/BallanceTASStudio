@@ -3,6 +3,7 @@
 #ifndef BTS_PHYS2002_HOST
 
 #include "studio_snapshot.h"
+#include "studio_host.h"
 #include "studio_rand_state.h"
 #include "headless_engine.hpp"
 
@@ -26,8 +27,8 @@
 #include <set>
 #include <unordered_map>
 #include <filesystem>
+#include <fstream>
 
-#include <zstd.h>
 #include <unordered_set>
 #include <iterator>
 
@@ -1317,27 +1318,29 @@ struct sput {
 };
 
 struct sget {
-    const bytes &b;
+    const uint8_t *data;
+    size_t size;
     size_t at = 0;
     bool bad = false;
+    sget(const uint8_t *d, size_t n) : data(d), size(n) {}
     template <class T> T pod() {
         T v{};
-        if (at + sizeof(T) > b.size()) {
+        if (at + sizeof(T) > size) {
             bad = true;
             return v;
         }
-        std::memcpy(&v, b.data() + at, sizeof(T));
+        std::memcpy(&v, data + at, sizeof(T));
         at += sizeof(T);
         return v;
     }
     const uint8_t *raw(size_t &n) {
         n = static_cast<size_t>(pod<uint64_t>());
-        if (bad || at + n > b.size()) {
+        if (bad || at + n > size) {
             bad = true;
             n = 0;
             return nullptr;
         }
-        const uint8_t *p = b.data() + at;
+        const uint8_t *p = data + at;
         at += n;
         return p;
     }
@@ -1396,23 +1399,12 @@ uint64_t baseline_hash(const ck_baseline &base) {
     return fnv(base.dynamic.data(), base.dynamic.size() * sizeof(uint32_t), h);
 }
 
-bool read_all(const std::string &path, bytes &out) {
-    std::FILE *f = std::fopen(path.c_str(), "rb");
-    if (!f) return false;
-    std::fseek(f, 0, SEEK_END);
-    const long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    out.resize(n > 0 ? static_cast<size_t>(n) : 0);
-    const bool ok = out.empty() || std::fread(out.data(), 1, out.size(), f) == out.size();
-    std::fclose(f);
-    return ok;
-}
-
+// path: UTF-8.
 bool write_all(const std::string &path, const bytes &b) {
-    std::FILE *f = std::fopen(path.c_str(), "wb");
-    if (!f) return false;
-    const bool ok = b.empty() || std::fwrite(b.data(), 1, b.size(), f) == b.size();
-    return std::fclose(f) == 0 && ok;
+    std::ofstream f(studio_ipc::utf8_path(path), std::ios::binary | std::ios::trunc);
+    if (!b.empty()) f.write(reinterpret_cast<const char *>(b.data()), static_cast<std::streamsize>(b.size()));
+    f.close();
+    return !f.fail();
 }
 
 void put_state(sput &w, const state &s, uint64_t base_hash) {
@@ -1527,69 +1519,58 @@ bool get_births(sget &l, std::vector<engine_states::birth> &births) {
 
 }  // namespace
 
-// The file: the build id, then, zstd-compressed, the state and the births its world has seen. The collision surfaces
-// the state names are files of their own in the same folder (most states of a level name the same ones). Every file
-// is written beside its name and moved there, so a reader never sees half a file. `size`: the bytes this call
-// wrote, the surface files it made included.
+// The file: the build id, then the state and the births its world has seen, as they are (the core packs a record's
+// files when the record is closed). The collision surfaces the state names are files of their own in the same folder
+// (most states of a level name the same ones). Every file is written beside its name and moved there, so a reader
+// never sees half a file. Paths are UTF-8. `size`: the bytes this call wrote, the surface files it made included.
 bool engine_states::write_state_file(const state &s, const std::string &path, size_t &size, std::string &error) const {
+    using studio_ipc::utf8_path;
     const std::string dir = folder_of(path);
     std::error_code ec;
     size = 0;
     for (size_t i = 0; i < s.surfaces.size(); ++i) {
         if (!s.surface_bytes[i]) continue;
         const std::string file = surface_file(dir, s.surfaces[i].second, s.surface_bytes[i]->size());
-        if (surfaces_written_.count(file) || std::filesystem::exists(file, ec)) {
+        if (surfaces_written_.count(file) || std::filesystem::exists(utf8_path(file), ec)) {
             surfaces_written_.insert(file);
             continue;
         }
         const std::string part = file + "." + store_tag_ + ".part";
         if (!write_all(part, *s.surface_bytes[i])) return error = "cannot write " + part, false;
-        std::filesystem::rename(part, file, ec);
-        if (ec) std::filesystem::remove(part, ec);   // another engine wrote the same bytes first
+        std::filesystem::rename(utf8_path(part), utf8_path(file), ec);
+        if (ec) std::filesystem::remove(utf8_path(part), ec);   // another engine wrote the same bytes first
         else size += s.surface_bytes[i]->size();
         surfaces_written_.insert(file);
     }
-    bytes plain;
-    sput w{plain};
+    bytes b;
+    sput w{b};
+    w.str(build_);
     put_state(w, s, base_ ? baseline_hash(*base_) : 0);
     put_births(w, s.foreign ? s.birth_log : *births_, s.births);
-    bytes b;
-    sput head{b};
-    head.str(build_);
-    head.pod(static_cast<uint64_t>(plain.size()));
-    const size_t at = b.size(), room = ZSTD_compressBound(plain.size());
-    b.resize(at + room);
-    const size_t packed = ZSTD_compress(b.data() + at, room, plain.data(), plain.size(), 1);
-    if (ZSTD_isError(packed)) return error = "the state does not compress", false;
-    b.resize(at + packed);
     const std::string part = path + ".part";
     if (!write_all(part, b)) return error = "cannot write " + part, false;
-    std::filesystem::rename(part, path, ec);
+    std::filesystem::rename(utf8_path(part), utf8_path(path), ec);
     if (ec) {
-        std::filesystem::remove(part, ec);
+        std::filesystem::remove(utf8_path(part), ec);
         return error = "cannot name " + path, false;
     }
     size += b.size();
     return true;
 }
 
+// The file is mapped while it is read and no longer: everything the state keeps is copied out of it, so the file can
+// be removed as soon as this returns.
 std::unique_ptr<state> engine_states::read_state_file(const std::string &path, std::string &error) const {
     if (!base_) return error = "this engine has no first state yet", nullptr;
-    bytes file;
-    if (!read_all(path, file)) return error = "the snapshot file cannot be read", nullptr;
-    sget head{file};
-    if (head.str() != build_ || head.bad) return error = "the snapshot is another engine build's", nullptr;
-    const uint64_t plain = head.pod<uint64_t>();
-    if (head.bad || plain > (1ull << 31)) return error = "the snapshot file does not parse", nullptr;
-    bytes b(static_cast<size_t>(plain));
-    const size_t got = ZSTD_decompress(b.data(), b.size(), file.data() + head.at, file.size() - head.at);
-    if (ZSTD_isError(got) || got != b.size()) return error = "the snapshot file does not unpack", nullptr;
+    const studio_ipc::mapped_file file(path);
+    if (!file.data()) return error = "the snapshot file cannot be read", nullptr;
+    sget r{file.data(), file.size()};
+    if (r.str() != build_ || r.bad) return error = "the snapshot is another engine build's", nullptr;
     auto s = std::make_unique<state>();
-    sget r{b};
     uint64_t base_hash = 0;
     if (!get_state(r, *s, base_hash)) return error = "the snapshot file does not parse", nullptr;
     if (base_hash != baseline_hash(*base_)) return error = "the snapshot is stored against another first state", nullptr;
-    if (!get_births(r, s->birth_log) || r.at != r.b.size() || s->birth_log.size() != s->births)
+    if (!get_births(r, s->birth_log) || r.at != r.size || s->birth_log.size() != s->births)
         return error = "the snapshot's birth log does not parse", nullptr;
     // the surfaces' bytes, each file read once by this engine
     const std::string dir = folder_of(path);
@@ -1598,12 +1579,12 @@ std::unique_ptr<state> engine_states::read_state_file(const std::string &path, s
         const std::string name = surface_file(dir, s->surfaces[i].second, s->surface_bytes[i]->size());
         std::shared_ptr<const bytes> &have = surfaces_read_[name];
         if (!have) {
-            auto read = std::make_shared<bytes>();
-            if (!read_all(name, *read) || read->size() != s->surface_bytes[i]->size()) {
+            const studio_ipc::mapped_file surface(name);
+            if (!surface.data() || surface.size() != s->surface_bytes[i]->size()) {
                 surfaces_read_.erase(name);
                 return error = "a collision surface file of the snapshot is missing", nullptr;
             }
-            have = read;
+            have = std::make_shared<bytes>(surface.data(), surface.data() + surface.size());
         }
         s->surface_bytes[i] = have;
     }
