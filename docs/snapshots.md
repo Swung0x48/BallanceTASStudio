@@ -221,7 +221,15 @@ same gates with the same counts.)
 
 ### Not built
 
-- The render engine and the pool engines share no file (above).
+- The render engine and the pool engines share no file, and removing the build check would not make them. A trial
+  (2026-12-10, SR01, a copy of each file stamped with the reader's build id, three states per direction): x64soft to
+  render with and without a rasterizer, render to x64soft from both, and a drawing render engine to the same
+  executable without a rasterizer are all refused, "the snapshot is stored against another first state": the object
+  table, the class lists or the set of objects with pictures at the first state differ between the flavours and
+  between drawing and not drawing, and a state is a difference to that first state. The states differ too: at frame
+  20 065 a drawing engine's holds 3.99 MB against 1.49 MB, of which 2.5 MB is mesh geometry only a drawing engine
+  changes (`meshes` 2 529 110 bytes against 24 512; `render_lists` 1 178 against 698). What the two engines do share
+  is the input and the trace: the Game View checks every record its engine plays against the session's.
 - The Game View's engine starts from frame 0 in every run of the program: a restore needs the view's own records up
   to the state, and the view writes no trace files, so a state of an earlier run is used only after the engine has
   played past it again. The session's side (the trace, the edits) is what a later run gets from the store.
