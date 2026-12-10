@@ -1810,6 +1810,34 @@ session does until then. The REPL saves the change, says so in the `settings` re
 interval its session asked for (`Context::session_snapshot_ms`), and has the command `restart` to close the
 session. `tests/test_cli.cpp` checks the note, the kept session and `restart`.
 
+### Check: a restore forward from the level's first frames (2026-12-10)
+
+The question behind snapshots that outlive their process (stored in a file, used by another engine process, kept
+between sessions): can an engine that has only just loaded the level take a snapshot of a later frame? A snapshot
+lives in the process that took it, so the first check stays inside one process and asks only for the restore itself:
+the world a fresh process would hold is approximated by restoring the earliest snapshot the first-state rule allows.
+
+How. An engine copy outside the repository (the gated x64soft sources plus one batch option; not a product engine)
+takes one more snapshot at the first frame the rule allows (frames 114 to 309 on the references) and then, for every
+later snapshot of the record, restores that first one and at once restores forward to the later one, verifies, plays
+to the end and compares with the straight run (records, events, end), as `--ss-gate` does.
+
+Result on the 37 references (x64soft, a state every 2 s, 2336 snapshots): of 2299 forward restores, 1005 passed the
+check and all 1005 played to the end equal to the straight run; none differed, none lost its engine. 1294 were
+refused before anything changed, every one for the same reason: the snapshot holds a CK object the game made after
+the level's start, which the earlier world does not have and a restore cannot make. The objects are the life
+display's: the 2D entities `Interface_Life_Kugel00N` and the material `Interface_Life004`, made when the life count
+grows. From the first such object of a record on, every later snapshot is refused; the 10 records in which none is
+made (SR01 x3, SR02_1_28, SR03_1_46, SR08, SR09, SR10, SR12, HS09) had every snapshot restored.
+
+What it says. A restore forward is exact wherever its check lets it through, and the one thing in its way on these
+records is a pair of object classes the restore would have to make at their stored ids (it already does so for dead
+data-array cells and shadow materials, 5.4). What it does not say: nothing was written to a file, so the parts of a
+snapshot that are only valid in their process (the render callbacks' addresses, the initial-condition chunks'
+identity, the handle blocks' values, the physics blob's environment field, the held messages) and the travelling
+birth log are untested; and the world after a restore of the first snapshot is not a fresh process's in what a
+snapshot does not carry.
+
 ## Review points not taken
 
 - "`RCK3dEntity` is missing from the access patch's friend list": its members, and those of `CKSceneGraphNode` and
