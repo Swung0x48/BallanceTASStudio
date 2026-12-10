@@ -244,8 +244,8 @@ A drag is one undo step: `bts_edit_begin` at the start, edits while dragging, `b
 window is first drawn with the headless source chosen (the render engine: `--render-engine`, else the user setting
 `engine.render`, set in Settings → User, else the bundled one; the game folder: `--game-root`, else `game_root.x87soft`), and closed when
 the window is closed (the shell calls `win::game_view_close`) or the GUI exits. A change of the engine, the game folder
-or the picture size reopens it (the game folder and the process count only once the engines restart, while a session
-is open: Settings → User). Each UI frame the window sets the target to the playhead (`BTS_VIEW_FOLLOW` while
+or the picture size reopens it (an open view takes a changed game folder, process count or savestate setting only
+once the engines restart, while a session is open: Settings → User). Each UI frame the window sets the target to the playhead (`BTS_VIEW_FOLLOW` while
 playing) and polls; neither call waits, and the main loop does not sleep while the view still waits for a picture
 (`win::game_view_waiting`).
 
@@ -267,7 +267,8 @@ playing) and polls; neither call waits, and the main loop does not sleep while t
 - With savestates on (Settings → User), a seek back in the Game View puts the render engine back to its nearest
   savestate before the target and plays only from there; the status line shows the frame and the time its picture
   took as for any seek. A change of Savestates, the interval, the memory, the idle engines or the engine processes in
-  Settings reopens the Game View, so its render engine keeps states (or not) as the setting says. A savestate that
+  Settings reopens the Game View when the user restarts the engines (at once when no session is open), so its render
+  engine keeps states (or not) as the session's engines do. A savestate that
   cannot serve the seek is skipped silently and the record is played from its start, as without savestates; a
   restored run that differs from the trace is never shown (the view replays from the load and restores nothing more
   for that record).
@@ -691,10 +692,10 @@ Setup wizard…, Help → Setup wizard…, the button at the top of Settings →
 message. The answer is cached in `App::setup()` (x87-soft, which the wizard and the Game View need) and
 `App::run_setup()` (the project's backend, the one simulations use; the same answer on x87-soft), refreshed at start,
 when a project opens, when the project's backend changes (toolbar, Settings, undo), by every `restart_session()`, by a
-change in Settings of an engine or game folder of the backend that is not running, and when the wizard closes, never
-per frame. A change of the running backend's engine or game folder does not refresh it (the answer keeps describing
-what the session started with); the waiting line in Settings says when the engines would not start with the settings
-as they are now. For the 2002
+change in Settings that leaves what the running session read as it was (a row of the other backend), and when the
+wizard closes, never per frame. A change of a setting the running session read does not refresh `run_setup()` (the
+answer keeps describing what the session started with); the waiting line in Settings says when the engines would not
+start with the settings as they are now. For the 2002
 backend `bts_backend_ready` covers a missing `game_root.phys2002`, a missing engine, and a folder whose
 `physics_RT.dll` is not the 2002 file.
 
@@ -766,9 +767,9 @@ window on screen.
 when the user chose an engine on the Engines page, and on Windows `retail.copy` when the original game's page has a
 copy and `retail.mod` when a mod file was chosen there. It never writes a bundled engine's path: an empty engine setting
 means the bundled one. The command-line options the written values replace (`--game-root`, and `--engine` /
-`--render-engine` for a chosen engine) stop overriding them for the rest of the run, the engines restart when no
-session is open (with one open the changed values wait for the next engine start, as after a change in Settings), and
-the command-line file opens.
+`--render-engine` for a chosen engine) stop overriding them for the rest of the run, the engines start when no
+session is open (with one open the changed values wait for the user's restart of the engines, as after a change in
+Settings), and the command-line file opens.
 
 **Basis of the game folder text.** The engine opens `base.cmo` and the other files under the game folder and changes
 its working directory to `<root>/Bin` (`third_party/BallanceMMO/BallanceMMOServer/sim/headless_engine.cpp:126-147`);
@@ -793,23 +794,26 @@ empty game folder or scratch folder row says "not set" once, in its field. Every
   `--render-engine` on the render engine row) first shows the option's value greyed with a "given on the command line"
   mark and its own status, then the line "This run uses the value of --engine. The setting below takes effect in a run
   started without it.", then the setting's field as usual.
-- **When a change takes effect.** A changed engine (x87-soft, 2002), game folder, process count or scratch folder
-  is saved at once and leaves running engines alone: the session reads these settings only when it opens, and a
-  restart would throw away its traces and savestates and simulate every record again. The change takes effect the
-  next time the engines start: Simulate → Restart engines, a change of the backend or of a savestate setting,
-  opening a project, or the next start of the program. The note under the table says so;
-  after such a change a line in the warning colour, "Changed settings take effect the next time the engines start.",
-  with a **Restart engines** button stays until the engines restart, and the Log gets one line; when the backend
-  could not run with the settings as they are now, a red line under it says "With these settings the engines will not
-  start:" and why (the top line and the banner keep describing what the session started with). The process slider
-  is saved when it is let go, and only when its value differs. A row a command-line option overrides in this run
-  does not wait: the option stays in force after a restart too. The setup wizard's Finish follows the same rule
-  while a session is open, and restarts the engines only when none is. While no session is open
-  (the backend not set up yet, or nothing simulated) there is nothing to wait for: the setup is checked again and
-  the records that waited for it are simulated. A setting of the backend that is not running changes nothing that
-  runs and does not wait. The render engine row and the picture size reopen the Game View at once, as before; for
-  the x87-soft game folder and the process count an open Game View keeps what it opened with while the change
-  waits, and reopens with the session. A savestate setting restarts the engines at once ("Savestates" below).
+- **When a change takes effect: the engines restart only on the user's word.** The session reads the engine
+  (x87-soft, 2002), the game folder, the process count, the scratch folder and the savestate settings only when it
+  opens, and a restart throws away its traces and savestates and simulates every record again. So a change of one
+  of them is saved at once and restarts nothing. While what a session would read now differs from what the running
+  one read (`App::engine_settings_wait`), a line in the warning colour at the top of the page says "Changed
+  settings take effect when the engines restart; every record is then simulated again." with a **Restart engines**
+  button (Simulate → Restart engines does the same), and the Log gets one line. When the backend could not run
+  with the settings as they are now, a red line under it says "With these settings the engines will not start:"
+  and why (the top line and the banner keep describing what the session started with). The line goes away when
+  the engines restart, or when the settings are put back to what the session read (the savestate switch off and
+  on again, the slider back). The note under the table says that the engines never restart by themselves. The
+  process slider is saved when it is let go. A row a command-line option overrides in this run does not wait: the
+  option stays in force after a restart too; nor does a row of the backend that is not running, or a savestate
+  row on a 2002 project. The setup wizard's Finish follows the same rule. While no session is open (the backend
+  not set up yet, or nothing simulated) there is nothing to disturb: the setup is checked again and the records
+  that waited for it are simulated. What still restarts the engines by itself: a change of the project's backend
+  (toolbar, Settings → Project, undo), which no session can outlive, and opening another project. The render
+  engine row and the picture size reopen the Game View at once; for the x87-soft game folder, the process count
+  and the savestate settings an open Game View keeps what it opened with while the change waits, and reopens
+  with the session.
 
 **Scripts.** The wizard is a modal, centred, with the same size rules at every window size, so coordinates are stable
 for a size. Its path field takes the keyboard when a page opens, so `text PATH`, `probe`, `key Enter` goes on. The
@@ -964,8 +968,9 @@ Settings) the GUI shows nothing of it, and every line and status is as before.
   2; greyed while off; the value the switch writes when it goes on), *Savestate memory* (MB for the states of all
   records together, 64 MB and up, default 1024, the setting `savestate_budget_mb`; greyed while off). Each has a tooltip
   on its label and its control saying what it does and what it costs; the switch's adds that the 2002 DLL backend keeps
-  no savestates. The session reads these settings when it opens, so a change restarts the engines: the switch at
-  once, a number when its field is left (the engine, game folder, process and scratch folder rows do not: below).
+  no savestates. The session reads these settings when it opens, so a change (the switch at once, a number when its
+  field is left) takes effect when the user restarts the engines, like the engine rows ("When a change takes
+  effect" above); until then the run status and the Timeline's bar keep showing what the running session does.
   `savestate_homes` has no row. The setup wizard does not ask about savestates.
 - **The run status** (toolbar or menu bar, `App::status`). While a run that continued from a savestate plays:
   "Simulating · 44% · … · continued from frame 5 809"; a run that replays after an edit: "… · replayed from frame 0:
@@ -1001,10 +1006,9 @@ Settings) the GUI shows nothing of it, and every line and status is as before.
   warning bar under the toolbar (under the setup banner when both show) that stays until **Dismiss**: "SR01: a run
   that continued from a savestate did not equal its replay from frame 0 (first difference at frame 1 057). The
   replay's result is the one shown. Savestates are off for this record until the engines restart (Restart engines, a
-  change of the savestate settings or the backend, opening a project, or the next start of the program)." (a lost
-  restore: "a savestate could not be put back exactly (frame 1 500)"; Chinese "…在引擎重启之前（重启引擎、更改即时存档
-  设置或后端、打开工程，或下次启动程序），这个记录不再使用即时存档。"). A language, key binding, engine, game folder,
-  process count or scratch folder change does not restart the engines. The text wraps to more lines instead of being cut. **Show frame** (only
+  change of the backend, opening a project, or the next start of the program)." (a lost restore: "a savestate could
+  not be put back exactly (frame 1 500)"; Chinese "…在引擎重启之前（重启引擎、更改后端、打开工程，或下次启动程序），
+  这个记录不再使用即时存档。"). No change in Settings → User restarts the engines by itself. The text wraps to more lines instead of being cut. **Show frame** (only
   while that record is current) moves the playhead there. Several faults stack: the newest shows with "(and N
   earlier)", Dismiss takes it away and the next shows. Nothing blocks or asks; the core has already replayed the
   record.

@@ -113,8 +113,8 @@ void path_status(App& app, const std::string& id, Path what, int kind, const std
 
 // A path setting: the value in use when a command-line option overrides it (greyed, marked), the field with a Browse
 // button, and below it what the path is (bundled engine, found, a game folder that passes the check, ...). A changed
-// path is saved; the session's (every one but the render engine, whose Game View reopens by itself) waits for the
-// next engine start.
+// path is saved; the session's (every one but the render engine, whose Game View reopens by itself) takes effect
+// when the user restarts the engines.
 void path_setting(App& app, const std::string& key, Path what, int kind = 0) {
     const ImGuiStyle& st = ImGui::GetStyle();
     // Opened on this row (the shell's open_settings): scroll to it once and light it for two seconds.
@@ -143,7 +143,7 @@ void path_setting(App& app, const std::string& key, Path what, int kind = 0) {
     }
     float browse = ImGui::CalcTextSize(tr("Browse…", "浏览…")).x + st.FramePadding.x * 2;
     auto apply = [&app, key](const std::string& p) {
-        if (set_user_setting(app, key, p) && key != "engine.render") app.engine_setting_changed(key);
+        if (set_user_setting(app, key, p) && key != "engine.render") app.engine_settings_changed();
     };
     std::string text;
     if (text_field(key, value, ImGui::GetContentRegionAvail().x - browse - st.ItemSpacing.x, &text, hint.c_str())) apply(text);
@@ -329,9 +329,9 @@ void long_tip(const char* text) {
 }
 
 // The savestate rows of the user table: the switch, the interval and the memory budget (the user settings savestates,
-// seconds of game time or "off", and savestate_budget_mb). The session reads them when it opens, so a change restarts
-// the engines (true): the switch at once, a number when its field is left.
-bool savestate_rows(App& app) {
+// seconds of game time or "off", and savestate_budget_mb). The session reads them when it opens, so a change (the
+// switch at once, a number when its field is left) takes effect when the user restarts the engines.
+void savestate_rows(App& app) {
     static double interval = 2.0;  // shown, and written when the switch goes on, while the setting is "off"
     const double kDefaultInterval = 2.0, kMinInterval = 0.5, kMaxInterval = 600;
     const int kDefaultBudget = 1024, kMinBudget = 64, kMaxBudget = 1 << 20;
@@ -347,7 +347,6 @@ bool savestate_rows(App& app) {
         return std::string(buf);
     };
     const float em = ImGui::GetFontSize(), field = em * 6;
-    bool restart = false;
 
     const char* switch_tip = tr("After an edit the simulation continues from a stored moment of the game near the edit "
                                 "instead of replaying the record from its start. Uses memory. On by default. The 2002 DLL "
@@ -357,10 +356,8 @@ bool savestate_rows(App& app) {
     row_label(tr("Savestates", "即时存档"));
     long_tip(switch_tip);
     bool want = on;
-    if (ImGui::Checkbox(tr("On", "开启"), &want)) {
-        set_user_setting(app, "savestates", want ? seconds_text(interval) : "off");
-        restart = true;
-    }
+    if (ImGui::Checkbox(tr("On", "开启"), &want) && set_user_setting(app, "savestates", want ? seconds_text(interval) : "off"))
+        app.engine_settings_changed();
     long_tip(switch_tip);
 
     const char* interval_tip = tr("Game time between two savestates. A shorter interval leaves less to simulate again after "
@@ -375,7 +372,7 @@ bool savestate_rows(App& app) {
     long_tip(interval_tip);
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         interval = std::isfinite(f) && f > 0 ? std::clamp(double(f), kMinInterval, kMaxInterval) : kDefaultInterval;
-        if (on) restart |= set_user_setting(app, "savestates", seconds_text(interval));
+        if (on && set_user_setting(app, "savestates", seconds_text(interval))) app.engine_settings_changed();
     }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
@@ -397,14 +394,13 @@ bool savestate_rows(App& app) {
     long_tip(budget_tip);
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         budget = budget > 0 ? std::clamp(budget, kMinBudget, kMaxBudget) : kDefaultBudget;
-        if (set_user_setting(app, "savestate_budget_mb", budget == kDefaultBudget ? "" : std::to_string(budget)) && on)
-            restart = true;
+        if (set_user_setting(app, "savestate_budget_mb", budget == kDefaultBudget ? "" : std::to_string(budget)))
+            app.engine_settings_changed();
     }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("MB");
     ImGui::EndDisabled();
-    return restart;
 }
 
 void user_tab(App& app) {
@@ -426,9 +422,22 @@ void user_tab(App& app) {
         else ImGui::TextColored(ui::col::vec(ui::col::error), "%s", tr("The 2002 DLL backend of this project cannot run yet:", "这个工程的 2002 DLL 后端还不能运行："));
         if (!r.ready) ui::note(r.message.c_str());
     }
+    // Changed settings the running engines did not read: nothing restarts until the user says so.
+    if (app.engine_settings_wait()) {
+        ImGui::TextColored(ui::col::vec(ui::col::warn), "%s",
+                           tr("Changed settings take effect when the engines restart; every record is then simulated again.",
+                              "已修改的设置需要重启引擎才能生效；重启后会重新模拟所有记录。"));
+        ImGui::SameLine();
+        const bool restart = ImGui::SmallButton(tr("Restart engines", "重启引擎"));
+        if (!app.engine_settings_problem().empty()) {
+            ImGui::TextColored(ui::col::vec(ui::col::error), "%s",
+                               tr("With these settings the engines will not start:", "按现在的设置，引擎将无法启动："));
+            ui::note(app.engine_settings_problem().c_str());
+        }
+        if (restart) app.restart_session();
+    }
     ImGui::Spacing();
 
-    bool savestates_changed = false;
     if (ImGui::BeginTable("user", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
         ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.0f);
@@ -451,10 +460,10 @@ void user_tab(App& app) {
         if (ImGui::SliderInt("##pool", &pool, 0, 16, pool ? "%d" : tr("auto (cores - 2, at most 8)", "自动（核心数 - 2，最多 8）")))
             held = pool;
         if (held >= 0 && !ImGui::IsItemActive()) {
-            if (set_user_setting(app, "pool_size", held ? std::to_string(held) : "")) app.engine_setting_changed("pool_size");
+            if (set_user_setting(app, "pool_size", held ? std::to_string(held) : "")) app.engine_settings_changed();
             held = -1;
         }
-        savestates_changed = savestate_rows(app);
+        savestate_rows(app);
         row_label(tr("Scratch folder", "临时目录"));
         path_setting(app, "scratch_dir", Path::folder);
         row_label(tr("Language", "语言"));
@@ -463,24 +472,11 @@ void user_tab(App& app) {
         if (ImGui::RadioButton(ui::cjk() ? "中文" : "Chinese", app.chinese)) app.chinese = true, set_user_setting(app, "language", "zh");
         ImGui::EndTable();
     }
-    if (savestates_changed) app.restart_session();
-    ui::note(tr("A change of an engine, a game folder, the processes or the scratch folder takes effect the next time the "
-                "engines start: Simulate > Restart engines, or the next start of the program. A change of the "
-                "savestates restarts the engines at once.",
-                "修改引擎、游戏目录、进程数或临时目录后，下次启动引擎时生效：“模拟”菜单的“重启引擎”，或下次启动程序。"
-                "修改即时存档设置会立刻重启引擎。"));
-    if (app.engine_settings_wait()) {
-        ImGui::TextColored(ui::col::vec(ui::col::warn), "%s",
-                           tr("Changed settings take effect the next time the engines start.", "已修改的设置将在下次启动引擎时生效。"));
-        ImGui::SameLine();
-        const bool restart = ImGui::SmallButton(tr("Restart engines", "重启引擎"));
-        if (!app.engine_settings_problem().empty()) {
-            ImGui::TextColored(ui::col::vec(ui::col::error), "%s",
-                               tr("With these settings the engines will not start:", "按现在的设置，引擎将无法启动："));
-            ui::note(app.engine_settings_problem().c_str());
-        }
-        if (restart) app.restart_session();
-    }
+    ui::note(tr("A change of an engine, a game folder, the processes, the savestates or the scratch folder takes effect "
+                "when the engines restart. The engines never restart by themselves: after such a change a Restart "
+                "engines button appears at the top of this page (also Simulate > Restart engines).",
+                "修改引擎、游戏目录、进程数、即时存档或临时目录后，需要重启引擎才能生效。程序不会自行重启引擎："
+                "修改后本页顶部会出现“重启引擎”按钮（也可以用“模拟”菜单的“重启引擎”）。"));
 
     heading(tr("Key bindings", "快捷键"));
     if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {

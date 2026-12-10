@@ -486,10 +486,10 @@ void savestate_banner(App& app) {
                       f.name.c_str(), ui::frames(f.frame).c_str());
     std::string msg = std::string(head) +
                       tr("The replay's result is the one shown. Savestates are off for this record until the engines "
-                         "restart (Restart engines, a change of the savestate settings or the backend, opening a "
-                         "project, or the next start of the program).",
-                         "现在显示的是重放的结果。在引擎重启之前（重启引擎、更改即时存档设置或后端、打开工程，"
-                         "或下次启动程序），这个记录不再使用即时存档。");
+                         "restart (Restart engines, a change of the backend, opening a project, or the next start of "
+                         "the program).",
+                         "现在显示的是重放的结果。在引擎重启之前（重启引擎、更改后端、打开工程，或下次启动程序），"
+                         "这个记录不再使用即时存档。");
     const size_t more = app.savestate_faults.size() - 1;
     if (more) msg += std::string(tr(" (and ", "（另有 ")) + std::to_string(more) + tr(" earlier)", " 条更早的）");
     float em = ImGui::GetFontSize();

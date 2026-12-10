@@ -472,25 +472,31 @@ TEST_CASE("savestates: on by default in the REPL, states and verify; another one
     REQUIRE(cli({"settings", "savestates", "1e9"}).exit == 0);
     CHECK(yyjson_is_null(one({"states", a, "--level", "1"}, 0)["/result/interval_s"]));
     REQUIRE(cli({"settings", "--unset", "savestates"}).exit == 0);
-    // A REPL line that changes the setting closes the session: states then holds none, and the next run follows it.
-    // One that changes an engine setting leaves the session alone and says when the change takes effect.
+    // A REPL line that changes a setting the session read leaves the session alone and says so; the commands keep
+    // reporting what the session does. `restart` closes it, and the next run follows the settings.
     Replies changed(cli({"repl"}, "open " + shell_quote(a) + " --level 1\nsim\nsettings pool_size 2\nstates\n"
-                                  "settings savestates off\nstates\nsim\nsettings --unset savestates\nsim\n"));
-    REQUIRE(changed.run.out.size() == 10);
+                                  "settings savestates off\nstates\nsim\nrestart\nsim\n"
+                                  "settings --unset savestates\nrestart\nsim\n"));
+    REQUIRE(changed.run.out.size() == 13);
     CHECK(changed.at(2).str("/result/run_start/reason") == "first_run");
-    CHECK(changed.at(3).str("/result/note").find("when a session next opens") != std::string::npos);
+    CHECK(changed.at(3).str("/result/note").find("when the engines restart") != std::string::npos);
     CHECK(changed.at(4).num("/result/states") == 1);
-    CHECK(changed.at(5)["/result/note"] == nullptr);
-    CHECK(changed.at(6).num("/result/states") == 0);
-    CHECK(changed.at(7)["/result/run_start"] == nullptr);
-    CHECK(yyjson_get_bool(changed.at(9)["/result/savestates/enabled"]));
+    CHECK(changed.at(5).str("/result/note").find("when the engines restart") != std::string::npos);
+    CHECK(changed.at(6).num("/result/states") == 1);
+    CHECK(changed.at(6).num("/result/interval_s") == 2);
+    CHECK(yyjson_get_bool(changed.at(7)["/result/savestates/enabled"]));
+    CHECK(yyjson_get_bool(changed.at(8)["/result/closed"]));
+    CHECK(changed.at(9)["/result/run_start"] == nullptr);
+    CHECK(changed.at(10).str("/result/note").find("when the engines restart") != std::string::npos);
+    CHECK(yyjson_get_bool(changed.at(12)["/result/savestates/enabled"]));
     CHECK(one({"settings", "--unset", "pool_size"}, 0)["/result/note"] == nullptr);  // one-shot: no session to keep
-    // A line that changes nothing a session reads keeps the session: a savestate setting that --savestates overrides,
-    // and an engine setting left as it is (no note either).
+    // A line that changes nothing a session reads has no note: a savestate setting that --savestates overrides, and
+    // an engine setting left as it is.
     Replies kept(cli({"repl", "--savestates", "0.5"}, "open " + shell_quote(a) + " --level 1\nsim\n"
                                                       "settings savestates 7\nsettings --unset savestates\n"
                                                       "settings --unset pool_size\nstates\n"));
     REQUIRE(kept.run.out.size() == 7);
+    CHECK(kept.at(3)["/result/note"] == nullptr);
     CHECK(kept.at(5)["/result/note"] == nullptr);
     CHECK(kept.at(6).num("/result/states") >= 3);
     CHECK(one({"settings", "--unset", "savestates", "pool_size", "3"}, 2).str("/error/code") == "usage");

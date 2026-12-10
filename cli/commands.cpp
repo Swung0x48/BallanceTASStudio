@@ -405,6 +405,8 @@ void close_session(Context& ctx) {
     ctx.runs.clear();
 }
 
+int64_t savestate_setting_interval(Context& ctx);
+
 bts_session* session(Context& ctx) {
     std::string backend = backend_of(ctx);
     std::string key = ctx.engine + "|" + ctx.game_root + "|" + backend + "|" + std::to_string(ctx.savestate_ms) + "|" +
@@ -422,6 +424,7 @@ bts_session* session(Context& ctx) {
     if (bts_status st = bts_session_open(project(ctx), &o, &ctx.session); st != BTS_OK)
         throw Error{bts_status_name(st), bts_last_error() + setup_hint(ctx, backend)};
     ctx.session_key = key;
+    ctx.session_savestate_ms = savestate_setting_interval(ctx);  // what the core read just now, by the same rule
     return ctx.session;
 }
 
@@ -595,9 +598,9 @@ yyjson_mut_val* quirks_json(Context& ctx, Out& out, bts_record_id id) {
     return o;
 }
 
-// The game time between savestates the session asks for in ms: --savestates, else the user setting savestates
-// (seconds, or off; unset or on: 2 s); -1 when off.
-int64_t savestate_interval(Context& ctx) {
+// The game time between savestates a session opened now would ask for in ms: --savestates, else the user setting
+// savestates (seconds, or off; unset or on: 2 s); -1 when off.
+int64_t savestate_setting_interval(Context& ctx) {
     if (ctx.savestate_ms != 0) return ctx.savestate_ms > 0 ? ctx.savestate_ms : -1;
     const char* v = nullptr;
     if (bts_settings_get("savestates", &v) != BTS_OK) return -1;
@@ -606,6 +609,11 @@ int64_t savestate_interval(Context& ctx) {
     double x = std::strtod(v, &end);
     // The core's rule (savestate_settings): a number below 1e9, in milliseconds that fit 32 bits.
     return *end == 0 && x > 0 && x < 1e9 ? std::clamp<int64_t>(std::llround(x * 1000), 1, 4294967295) : -1;
+}
+// The one the open session asked for: a setting changed since then waits for the engines' restart. Without a
+// session, the one the next session would ask for.
+int64_t savestate_interval(Context& ctx) {
+    return ctx.session ? ctx.session_savestate_ms : savestate_setting_interval(ctx);
 }
 bool savestates_asked(Context& ctx) { return savestate_interval(ctx) > 0; }
 
@@ -2047,7 +2055,8 @@ std::string setting(const std::string& key) {
 // What a session opened now would read of the savestate settings: the interval (--savestates wins over the
 // setting), the budget unless --savestate-budget gives it, and the idle home engines.
 std::string savestates_read(Context& ctx) {
-    return std::to_string(savestate_interval(ctx)) + "|" + (ctx.savestate_budget_mb ? "" : setting("savestate_budget_mb")) +
+    return std::to_string(savestate_setting_interval(ctx)) + "|" +
+           (ctx.savestate_budget_mb ? "" : setting("savestate_budget_mb")) +
            "|" + setting("savestate_homes");
 }
 
@@ -2070,17 +2079,14 @@ yyjson_mut_val* cmd_settings(Context& ctx, const Args& a, Out& out) {
     if (const std::string* key = a.get("--unset")) set(*key, nullptr);
     if (a.pos.size() == 2) set(a.pos[0], a.pos[1].c_str());
     if (changed) check(bts_settings_save());
-    // The REPL's session read the savestate settings when it opened and the commands read them on every line: when
-    // what a session reads of them has changed, close it, so both agree and the next run opens a session with the
-    // new values (as after a changed --savestates).
-    if (savestates_read(ctx) != savestates) close_session(ctx);
+    later |= savestates_read(ctx) != savestates;
     yyjson_mut_val* o = out.obj();
     out.put(o, "path", bts_settings_path());
-    // An engine setting leaves the REPL's open session alone: the session keeps the values it started with.
+    // Nothing restarts the REPL's engines but the user's word: the open session keeps what it started with, and the
+    // commands keep reporting that.
     if (later && ctx.session)
-        out.put(o, "note", "saved; the open session keeps the engines, game folders, process count and scratch folder "
-                           "it started with: the change takes effect when a session next opens (a new btstudio repl, "
-                           "or a line that reopens the session)");
+        out.put(o, "note", "saved; the open session keeps the settings it started with: the change takes effect when "
+                           "the engines restart (the REPL command restart, or a new btstudio repl)");
     yyjson_mut_val* values = out.obj();
     if (a.pos.size() == 1) {
         const char* v = nullptr;
@@ -2091,6 +2097,16 @@ yyjson_mut_val* cmd_settings(Context& ctx, const Args& a, Out& out) {
         for (int32_t i = 0; bts_settings_at(i, &k, &v) == BTS_OK; ++i) out.put(values, k, v);
     }
     out.put(o, "values", values);
+    return o;
+}
+
+// Closes the REPL's session: its engines stop, and its traces and savestates go with it. The next run opens a session
+// with the settings as they are now.
+yyjson_mut_val* cmd_restart(Context& ctx, const Args& a, Out& out) {
+    if (!a.pos.empty()) usage("restart takes no arguments");
+    yyjson_mut_val* o = out.obj();
+    out.put(o, "closed", ctx.session != nullptr);
+    close_session(ctx);
     return o;
 }
 
@@ -2516,6 +2532,7 @@ const std::vector<Command>& commands() {
         {"redo", true, true, {}, cmd_redo},
         {"wait", true, true, {}, cmd_wait},
         {"status", true, true, {}, cmd_status},
+        {"restart", true, true, {}, cmd_restart},
     };
     return list;
 }
@@ -2575,7 +2592,9 @@ const char* help_text() {
                                  plays the record again from frame 0 on a fresh engine and compares
                                  every frame, every event and the run's end with its trace
   btstudio repl                  one command per line; also open, save, seek, undo, redo, wait, status,
-                                 quit (status: where each run is and how it started, without waiting)
+                                 restart, quit (status: where each run is and how it started, without
+                                 waiting; restart: stop the engines, so the next run starts them with the
+                                 settings as they are now)
 
 Ranges A:B are frames A to B-1. Global options: --json, --engine EXE, --game-root DIR,
 --backend x87soft|phys2002, --timeout SECONDS, --config-dir DIR,

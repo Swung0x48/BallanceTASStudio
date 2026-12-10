@@ -454,11 +454,8 @@ void Wizard::close(App& app) {
 
 void Wizard::finish(App& app) {
     // Only what the user chose: an engine path only when one was picked because none resolved; never the bundled one.
-    // What changed, for the engines: with a session open they are left alone, as after a change in Settings.
-    std::vector<std::string> changed;
-    auto set = [&](const char* key, const std::string& value) {
-        if (user_setting(key) == value) return;
-        if (app.check(bts_settings_set(key, value.c_str()), key)) changed.push_back(key);
+    auto set = [&app](const char* key, const std::string& value) {
+        if (user_setting(key) != value) app.check(bts_settings_set(key, value.c_str()), key);
     };
     set("language", app.chinese ? "zh" : "en");
     set("game_root.x87soft", absolute(root_));
@@ -475,14 +472,9 @@ void Wizard::finish(App& app) {
 #endif
     app.check(bts_settings_save(), "save settings");
     // The values written replace the command-line options that would otherwise still override them in this run.
-    // (A dropped --game-root changes what the next session reads even when the setting written is the old one.)
-    if (!app.options().game_root.empty()) changed.insert(changed.end(), {"game_root.x87soft", "game_root.phys2002"});
     app.drop_overrides(!pick_[BTS_ENGINE_KIND_X87SOFT].empty(), true, !pick_[BTS_ENGINE_KIND_RENDER].empty());
     app.log_line(1, tr("setup finished: settings saved", "设置完成：已保存设置"));
-    if (!app.session) app.restart_session();
-    else
-        for (const std::string& key : changed)
-            if (key == "engine.x87soft" || key.rfind("game_root.", 0) == 0) app.engine_setting_changed(key);
+    app.engine_settings_changed();  // with a session open the engines restart on the user's word, as after Settings
     close(app);
 }
 

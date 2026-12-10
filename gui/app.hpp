@@ -157,15 +157,16 @@ struct App {
     void simulate(bts_record_id id);
     void simulate_all();
     void cancel(bts_record_id id);
-    // Closes the session (its traces and levels go with it) and opens a new one with the current settings, then
-    // simulates the followed records again. Call it after changing the backend or a savestate setting.
+    // Closes the session (its traces, levels and savestates go with it) and opens a new one with the current
+    // settings, then simulates the followed records again. Only on the user's word (Restart engines) or for a
+    // change that cannot keep the session: another backend, another project.
     void restart_session();
-    // A user setting the session reads only when it opens was changed: an engine, a game folder, the processes or
-    // the scratch folder (`key`). Running engines are left alone: the change waits for the next engine start
-    // (Restart engines, another backend, a savestate setting, a project, the next launch), and
-    // engine_settings_wait() says so until then. With no session nothing would be disturbed: the setup is checked
-    // again and the records that waited for it are simulated.
-    void engine_setting_changed(const std::string& key);
+    // A user setting the session reads only when it opens was changed (an engine, a game folder, the processes,
+    // the scratch folder, a savestate setting). The engines never restart by themselves for it: while what a
+    // session would read now differs from what the running one read, engine_settings_wait() is true and the
+    // Settings window offers the restart. With no session nothing would be disturbed: the setup is checked again
+    // and the records that waited for it are simulated.
+    void engine_settings_changed();
     bool engine_settings_wait() const { return engine_settings_wait_; }
     // While a change waits: why the session's backend could not run with the settings as they are now ("" when
     // it could). setup() and run_setup() keep describing what the running session started with.
@@ -376,7 +377,11 @@ private:
     std::string setup_backend_;      // the backend run_setup_ is for
     std::string override_backend_;   // the backend --engine / --game-root belong to ("" = not bound yet)
     std::string session_backend_;
-    bool engine_settings_wait_ = false;  // a setting changed that the running session did not read
+    // What a session of `backend` reads of the user settings when it opens (a command-line option in place of the
+    // row it overrides), as one text; session_settings_: what the running session read.
+    std::string engine_settings(const std::string& backend) const;
+    std::string session_settings_;
+    bool engine_settings_wait_ = false;  // they differ now
     std::string engine_settings_problem_;
     std::set<bts_record_id> followed_;
     std::map<bts_record_id, double> run_start_;

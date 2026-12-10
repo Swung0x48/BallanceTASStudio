@@ -112,6 +112,7 @@ struct Context {
     bts_project* project = nullptr;
     bts_session* session = nullptr;
     std::string session_key;      // engine | game root | backend the session was opened with
+    int64_t session_savestate_ms = -1;  // the game time between savestates it asked for; -1 = off
     bts_record_id current = 0;    // the record a REPL command acts on when it names none
     std::map<bts_record_id, RunStart> runs;  // of the open session
 

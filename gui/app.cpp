@@ -718,6 +718,7 @@ bool App::open_session() {
         return false;
     }
     session_backend_ = backend;
+    session_settings_ = engine_settings(backend);
     session_error.clear();
     ss_on_ = savestates_setting_on();  // the session reads the same setting (bts_session_options: 0 = the setting)
     ss_.clear();
@@ -776,25 +777,33 @@ void App::restart_session() {
     for (bts_record_id id : again) simulate(id);
 }
 
-void App::engine_setting_changed(const std::string& key) {
+std::string App::engine_settings(const std::string& backend) const {
+    auto get = [](const std::string& key) {
+        const char* v = nullptr;
+        return std::string(bts_settings_get(key.c_str(), &v) == BTS_OK && v ? v : "");
+    };
+    const std::string engine = engine_override(backend), root = game_root_override(backend);
+    std::string s = (engine.empty() ? get("engine." + backend) : engine) + "|" +
+                    (root.empty() ? get("game_root." + backend) : root) + "|" + get("pool_size") + "|" + get("scratch_dir");
+    if (backend == "phys2002") return s;  // keeps no savestates
+    const std::string every = get("savestates");  // unset and "on" are the default, 2 s
+    return s + "|" + (every.empty() || every == "on" ? "2" : every) + "|" + get("savestate_budget_mb") + "|" +
+           get("savestate_homes");
+}
+
+void App::engine_settings_changed() {
     if (!session) return restart_session();
-    // engine.<backend> and game_root.<backend>: the running session read only its own backend's.
-    const size_t dot = key.find('.');
-    if (dot != std::string::npos && key.substr(dot + 1) != session_backend_) return refresh_setup();
-    // A row a command-line option overrides in this run: the option stays in force after a restart too, and the row
-    // says so.
-    if ((key.rfind("engine.", 0) == 0 && !engine_override(session_backend_).empty()) ||
-        (key.rfind("game_root.", 0) == 0 && !game_root_override(session_backend_).empty()))
-        return;
-    const Setup next = ready(session_backend_);
-    engine_settings_problem_ = next.ready ? "" : next.message;
-    if (!engine_settings_wait_)
-        log_line(1, tr("settings saved: a changed engine, game folder, process count or scratch folder takes effect "
-                       "the next time the engines start (Simulate > Restart engines, or the next start of the "
-                       "program)",
-                       "设置已保存：引擎、游戏目录、进程数或临时目录的修改在下次启动引擎时生效（“模拟”菜单的“重启引擎”，"
-                       "或下次启动程序）"));
-    engine_settings_wait_ = true;
+    const bool wait = engine_settings(session_backend_) != session_settings_;
+    if (wait && !engine_settings_wait_)
+        log_line(1, tr("settings saved: the change takes effect when the engines restart (Settings, or Simulate > "
+                       "Restart engines)",
+                       "设置已保存：重启引擎后生效（在“设置”里，或“模拟”菜单的“重启引擎”）"));
+    engine_settings_wait_ = wait;
+    engine_settings_problem_.clear();
+    if (!wait) return refresh_setup();  // nothing the session read changed: a row of the other backend, at most
+    // run_setup() stays what the running session started with; the x87-soft answer of a 2002 project is its own.
+    if (session_backend_ != "x87soft") setup_ = ready("x87soft");
+    if (Setup next = ready(session_backend_); !next.ready) engine_settings_problem_ = next.message;
 }
 
 bool App::blocked(bts_record_id id) const { return !run_setup_.ready && followed_.count(id); }
@@ -913,10 +922,8 @@ std::string App::status_tip() {
         const std::string who = name(record);
         if (it->second.fault)
             out += who + tr(": savestates are off for this record until the engines restart (Restart engines, a change "
-                            "of the savestate settings or the backend, opening a project, or the next start of the "
-                            "program).",
-                            "：在引擎重启之前（重启引擎、更改即时存档设置或后端、打开工程，或下次启动程序），"
-                            "这个记录不再使用即时存档。");
+                            "of the backend, opening a project, or the next start of the program).",
+                            "：在引擎重启之前（重启引擎、更改后端、打开工程，或下次启动程序），这个记录不再使用即时存档。");
         else if (!h.enabled)
             out += who + tr(": this engine keeps no savestates.", "：这个引擎不保存即时存档。");
         else if (h.states > 0) {

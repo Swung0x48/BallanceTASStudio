@@ -830,8 +830,8 @@ The render engine keeps states like a compute engine; the Game View uses them fo
 picture gate G6 passed in step S2). With savestates off the view sends no CONFIG and seeks back by replay
 as before. The view reads the settings `savestates`, `savestate_budget_mb`, `savestate_homes` and `pool_size` when it
 opens (`bts_view_open`) and gives its render engine one engine's share of the budget, as a session does (7); the GUI
-reopens the Game View when a savestate setting changes (a changed `pool_size` waits for the next engine start while
-a session is open). In `core/src/view.cpp`:
+keeps an open Game View on what it opened with until the user restarts the engines, while a session is open (the
+engines never restart by themselves for a changed setting: docs/gui.md, Settings → User). In `core/src/view.cpp`:
 
 - **Seek back to t, or forward more than one interval inside the range already played**, when the exact engine has a
   state at or before t: cancel its run and wait for DONE (or take its done state: an engine that ended with FINISH or
@@ -1795,6 +1795,14 @@ session (the commands read the setting on every line and the session only when i
 the REPL ended); the CLI's reader takes a number only below 1e9, as the core and the GUI do; the core clamps the
 interval in milliseconds to 32 bits instead of overflowing above about 4.29e6 s; `tests/test_cli.cpp` checks the
 empty value, 1e9 and the changed setting in a REPL.
+
+Restarts on the user's word (the maintainer's rule: an option must not restart the engines by surprise). No change
+of a setting restarts the engines by itself any more, the savestate settings included. The GUI saves the change,
+shows a line with a Restart engines button while what a session would read differs from what the running one read
+(`App::engine_settings_changed`), and keeps the run status, the Timeline's bar and an open Game View on what the
+session does until then. The REPL saves the change, says so in the `settings` result's `note`, keeps reporting the
+interval its session asked for (`Context::session_savestate_ms`), and has the command `restart` to close the
+session. `tests/test_cli.cpp` checks the note, the kept session and `restart`.
 
 ## Review points not taken
 

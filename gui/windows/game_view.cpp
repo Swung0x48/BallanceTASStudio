@@ -36,7 +36,7 @@ struct State {
 
     bts_view* view = nullptr;
     std::string opened;       // engine | game root | size the view was opened with
-    std::string root, pool;   // its game folder and process count (kept while a change of them waits)
+    std::string root, pool, savestates;  // what it opened with of the settings the session reads too
     std::string open_error;   // why it could not open (for `opened`)
     bts_view_status st{};
     int drawn_frame = -2;     // the UI frame (ImGui frame count) the window was last drawn in
@@ -81,18 +81,18 @@ void update_view(App& app) {
     }
     std::string exe = app.options().render_engine.empty() ? user_setting("engine.render") : app.options().render_engine;
     std::string root = app.options().game_root.empty() ? user_setting("game_root.x87soft") : app.options().game_root;
-    std::string pool = user_setting("pool_size");
-    // The game folder and the processes follow the session: while a change of them waits for the next engine start,
-    // an open view keeps the ones it opened with.
-    if (g.view && app.engine_settings_wait()) root = g.root, pool = g.pool;
     // The savestate settings too: the view reads them when it opens (its render engine's interval and budget share).
-    std::string size = view_size(), key = exe + "|" + root + "|" + size + "|" + user_setting("savestates") + "|" +
-                                          user_setting("savestate_budget_mb") + "|" + user_setting("savestate_homes") +
-                                          "|" + pool;
+    std::string pool = user_setting("pool_size"),
+                savestates = user_setting("savestates") + "|" + user_setting("savestate_budget_mb") + "|" +
+                             user_setting("savestate_homes");
+    // These follow the session: while a change of the settings waits for the user's restart of the engines, an open
+    // view keeps what it opened with.
+    if (g.view && app.engine_settings_wait()) root = g.root, pool = g.pool, savestates = g.savestates;
+    std::string size = view_size(), key = exe + "|" + root + "|" + size + "|" + savestates + "|" + pool;
     if (g.view && key != g.opened) close_view();
     if (!g.view && key != g.opened) {
         g.opened = key;
-        g.root = root, g.pool = pool;
+        g.root = root, g.pool = pool, g.savestates = savestates;
         g.open_error.clear();
         int w = 0, h = 0;
         std::sscanf(size.c_str(), "%dx%d", &w, &h);

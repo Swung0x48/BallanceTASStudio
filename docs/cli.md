@@ -436,7 +436,7 @@ shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` remov
 `engine.render` and `view.size` (the GUI's Game View), `key.*`, `savestates` (seconds of game time between
 savestates, or `off`; unset or `on`: 2), `savestate_budget_mb`, `savestate_homes` (idle engines that keep a record's savestates,
 default 2). Result: `path` (the settings file), `values`, and in a REPL with an open session `note` when the line
-changed an engine, a game folder, `pool_size` or `scratch_dir` (the session keeps the values it started with).
+changed a setting the session read when it opened (the session keeps what it started with until `restart`).
 
 ### check
 
@@ -539,6 +539,7 @@ engines, a booted spare engine, the traces) and the undo history between lines. 
 | `undo`, `redo` | one step of the edit history | `undone` / `redone` (the step's label), `undo_steps`, `redo_steps` |
 | `wait [RECORD...]` | waits until no run is going or due | `records[]`: run summaries of the records named, or of every record the session has simulated |
 | `status [RECORD...]` | where each run is now, without waiting | `busy` (a run or a restore is going or due), `records[]`: run summaries (without `wall_s`) of the records named, or of every record the session has simulated |
+| `restart` | closes the session: its engines stop, its traces and savestates go with it, and the next run starts the engines with the settings as they are now | `closed` (whether a session was open) |
 
 - **Edits re-simulate.** After `sim`, the session follows the record: an `edit`, `undo` or `redo` that changes frames
   the engine has already played restarts the run (debounced): from frame 0, or with savestates on from the newest
@@ -552,13 +553,14 @@ engines, a booted spare engine, the traces) and the undo history between lines. 
   `determinism_errors` / `first_mismatch` and a `determinism` notice, and is a bug to report.
 - Global options given on a REPL line stay in force for later lines. Changing `--engine`, `--game-root`, `--backend`
   (or the project's `backend` setting), `--savestates` or `--savestate-budget` closes the session and opens a new one;
-  its traces and savestates are lost. So do `open` and `project new`, and `settings` on a REPL line when it changes
-  what a session reads of `savestates`, `savestate_budget_mb` or `savestate_homes` (a value the options override, or
-  one that reads the same as before, changes nothing): the session is closed at once and the next run opens one with
-  the new value. The other settings a session reads when it opens (the engines, the game folders, `pool_size`,
-  `scratch_dir`) leave the open session alone and take effect when a session next opens: in a new REPL, or after
-  one of the changes above. The `settings` line that changes one while a session is open says so in its result's
-  `note`.
+  its traces and savestates are lost. So do `open` and `project new`.
+- A `settings` line never restarts the engines. The session reads its engine, the game folder, `pool_size`,
+  `scratch_dir` and the savestate settings (`savestates`, `savestate_budget_mb`, `savestate_homes`) when it opens;
+  a line that changes what a session would read of them while one is open is saved, leaves the session alone and
+  says so in its result's `note`. Until the engines restart, the commands keep reporting what the open session
+  does (`states`' `interval_s`, the summary's `run_start` and `savestates`). `restart` closes the session (result:
+  `closed`, whether one was open): its engines stop, its traces and savestates are lost, and the next run opens a
+  session with the settings as they are now.
 
 Example (an agent's edit-and-resimulate loop):
 
