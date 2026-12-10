@@ -1864,7 +1864,9 @@ Result on the 37 references (x64soft, a state every 2 s):
 | another process, every fourth snapshot of every record | 586 | 586 | 0 | 0 |
 | one process, every later snapshot from the first (as the previous section) | 2299 | 2299 (367 played to the end, 1932 restored and verified) | 0 | 0 |
 
-A restore in process B took 59 ms (median; 98 ms at most), the verify included.
+A restore in process B took 59 ms before its verify (median; 98 ms at most). With the gate's witness on (the saved
+state of every object, hashed: 47 161 objects on HS01), the one-process run on HS01, SR06 and HS13 (225 forward
+restores, the life display's objects made in most) showed no witness difference at any restore.
 
 What a snapshot held that only its own process could read, and what replaced it in the engine copy:
 
@@ -1904,7 +1906,17 @@ stored relative to its own executable, so the two flavours cannot exchange a sna
 Restores from a world other than the level's first frames (a later frame of the record, another record of the
 level) in another process were not run. A snapshot file of this check is 4.0 MB (median; 10.8 MB at most) against
 1.5 to 2 MB in memory, because each file holds its collision surfaces whole; a store shares them. The pointer codes
-are rebuilt for every capture and restore (an object table walk); the capture time with them was not measured.
+are rebuilt for every capture and restore (an object table walk), which costs: a capture took 8.8 ms against the
+gated engine's 5.7 ms on SR01 (mean of 38) and 11.7 ms against 7.5 ms on HS12 (mean of 135).
+
+Not run on the changed binary: the standard gate (every state restored backward in a shuffled order, the repeat,
+the edited continuations, the IPC session, the pictures); the cold runs replace its plan. The snapshots B takes
+after restoring A's were not compared with A's later ones, and in a shared store that chain is the invariant: it
+is the first check of the next step. A callback argument that fits none of the codes gets a number only its own
+process can read and is not yet refused when another process reads the snapshot (none occurred), and a decoded
+function address is not checked to lie in the executable. The engine copy keeps three tables for the whole process
+(the first bytes of constant locals, the chunk checksums, the pointer codes) and was run in batch mode, one level
+per process; in a product engine they belong to the engine's store and start again at a load.
 
 ## Review points not taken
 
