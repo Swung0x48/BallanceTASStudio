@@ -1843,6 +1843,69 @@ identity, the handle blocks' values, the physics blob's environment field, the h
 birth log are untested; and the world after a restore of the first snapshot is not a fresh process's in what a
 snapshot does not carry.
 
+### Check: a snapshot read by another process (2026-12-10)
+
+The aim behind it (the maintainer's): every engine of a session, the pool's and the Game View's, uses one set of
+snapshots, held once in a file and in memory, instead of each engine keeping its own. That needs a snapshot to be
+bytes any engine process of the build can restore. This check built that in the engine copy outside the repository
+(the gated x64soft sources plus the changes below; no product engine has them) and measured it.
+
+How. Per record, process A plays it and writes every snapshot and its birth log to files. For a chosen snapshot a
+fresh process B plays only to the first frame the first-state rule allows (114 to 309), takes its own first state
+there, reads A's snapshot from the file, restores it, verifies, and plays the record to its end. B's run must
+equal A's: the run fields of `done.json` (the trace hash covers every frame), `events.bin`, and every trace record
+from the restored frame on. B has never played the frames between, so nothing of them can come from its own
+memory. The in-process gate of the previous section was rerun on the same binary.
+
+Result on the 37 references (x64soft, a state every 2 s):
+
+| Run | Restores | Equal to the straight run | Refused | Differ or lost |
+|---|---|---|---|---|
+| another process, every fourth snapshot of every record | 586 | 586 | 0 | 0 |
+| one process, every later snapshot from the first (as the previous section) | 2299 | 2299 (367 played to the end, 1932 restored and verified) | 0 | 0 |
+
+A restore in process B took 59 ms (median; 98 ms at most), the verify included.
+
+What a snapshot held that only its own process could read, and what replaced it in the engine copy:
+
+- **Held messages** (kept as objects with a reference): made again from what the parts say of them; the form gained
+  the message's recipient, which it lacked.
+- **Sound sources and minions** (kept as structs): read from the sound part; the fields the part does not carry are
+  the live source's (they are fixed when a source is made).
+- **Render callbacks** (function and argument addresses): the function as its distance from a function of the same
+  executable; the argument as what it is: a CK object, a number (many callbacks take a block's id), what a block's
+  pointer local points to (a particle system's emitter), a block local's own buffer (TT Sky's struct), a manager.
+  Every callback argument of the 37 records is one of these.
+- **Initial conditions** (a hash of chunk addresses): a hash of each chunk's size and checksum, computed once per
+  chunk.
+- **Constant opaque locals** (their bytes, addresses included; an Op block keeps its operation's function there):
+  the state says whether each is set and how long; that the bytes are the ones the block first held is checked
+  inside the process.
+- **A Calculator's node stack**: a float node exported its whole union, whose other bytes are what was there before
+  (they differed between processes); it exports the float.
+- **Handle values** of blocks holding a physics handle: never equal to another process's, so every handled block is
+  reset and made again from its image, as a block whose handle changed.
+- **The physics blob**: restored as BallanceMMO's travelling blob (no environment identity).
+- **The birth log**: travels with the snapshots; the restoring engine's own log is its beginning.
+- **Objects made after the level's start** (the life display's 2D entities and materials, the refusals of the
+  previous section): a restore forward makes them first, by class and name at their stored ids, in the scenes the
+  state lists them in, an object the game had destroyed to free the id taken away first. A snapshot holds the names
+  of its objects the first state did not have. Once they are made the world has changed, so a refusal after that
+  loses the engine; none occurred.
+
+What differs between two processes at the same frame and needs no change: a parameter of TT GetMemoryStatus (the
+machine's free memory), render extents and 2D rects of entities never drawn, and other bytes the game never set;
+a restore writes them as it writes any value, and the run is the same.
+
+What it does not say. Nothing here is in the product: no shared store, no protocol, no core change. One snapshot
+in four was restored in another process, not every one. Only x64soft was run: whether the render engine can
+restore an x64soft snapshot (the Game View's engine sharing the pool's) is untested, and a callback's function is
+stored relative to its own executable, so the two flavours cannot exchange a snapshot that holds one as it stands.
+Restores from a world other than the level's first frames (a later frame of the record, another record of the
+level) in another process were not run. A snapshot file of this check is 4.0 MB (median; 10.8 MB at most) against
+1.5 to 2 MB in memory, because each file holds its collision surfaces whole; a store shares them. The pointer codes
+are rebuilt for every capture and restore (an object table walk); the capture time with them was not measured.
+
 ## Review points not taken
 
 - "`RCK3dEntity` is missing from the access patch's friend list": its members, and those of `CKSceneGraphNode` and
