@@ -1,8 +1,8 @@
-// In-process savestates of one engine (studio_savestate.h).
+// In-process snapshots of one engine (studio_snapshot.h).
 
 #ifndef BTS_PHYS2002_HOST
 
-#include "studio_savestate.h"
+#include "studio_snapshot.h"
 #include "studio_rand_state.h"
 #include "headless_engine.hpp"
 
@@ -25,6 +25,9 @@
 #include <cstring>
 #include <set>
 #include <unordered_map>
+#include <filesystem>
+
+#include <zstd.h>
 #include <unordered_set>
 #include <iterator>
 
@@ -113,6 +116,10 @@ struct state {
     size_t births = 0;   // the birth log's length at the state (the log is never cut: a restore forward needs it)
     double next_mark = 0;  // the game time of the next state after this one
     std::unique_ptr<ck_witness> witness;   // the gate's witness (--ss-witness), not part of what a restore writes
+    // Read from a file: the addresses it holds (handle values) are another process's, its physics blob has no
+    // environment identity, and its world's births came with it (the engine's own log becomes this at the restore).
+    bool foreign = false;
+    std::vector<engine_states::birth> birth_log;
 
     size_t physics_size() const {
         return queue.size() * sizeof(bmmo_physics_callback) + listeners.size() * sizeof(listeners[0]) +
@@ -323,7 +330,7 @@ void engine_states::test_hooks(int64_t frame) {
         for (double &x : now.gravity) x *= g.gravity_scale;
         if (g.factor >= 0) now.time_factor = static_cast<float>(g.factor);
         const bool ok = bmmo::physics::set_physics_globals(phys_, now, e);
-        std::printf("savestate test: before frame %lld the physics globals set to gravity (%g, %g, %g), time factor %g%s%s\n",
+        std::printf("snapshot test: before frame %lld the physics globals set to gravity (%g, %g, %g), time factor %g%s%s\n",
                     static_cast<long long>(frame), now.gravity[0], now.gravity[1], now.gravity[2],
                     static_cast<double>(now.time_factor), ok ? "" : ": failed, ", ok ? "" : e.c_str());
         std::fflush(stdout);
@@ -347,7 +354,7 @@ void engine_states::after_frame(int64_t f) {
             for (const char *ic : kIcBlocks)
                 if (!std::strcmp(proto, ic) && !ic_seen_.count(ic)) {
                     ic_seen_[ic] = f;
-                    std::printf("savestate census: the block %s (id %u) executed in frame %lld, after the first state\n",
+                    std::printf("snapshot census: the block %s (id %u) executed in frame %lld, after the first state\n",
                                 proto, static_cast<unsigned>(b->GetID()), static_cast<long long>(f));
                     std::fflush(stdout);
                 }
@@ -392,7 +399,16 @@ size_t engine_states::total_bytes() const {
 
 bool engine_states::maybe_capture(int64_t frame, double game_time_ms, bool ready, std::string &error) {
     if (!globals_changes_.empty() && !lost_) test_hooks(frame);
-    if (!ready || lost_ || game_time_ms < next_mark_) return false;
+    if (!ready || lost_) return false;
+    if (!store_dir_.empty() && !base_) {   // store mode: the first state, the baseline only
+        if (BtsCkAccess::deletions_pending(ctx_)) {
+            ++put_off_;
+            return false;
+        }
+        state first;
+        if (!capture(first, frame, error)) return false;
+    }
+    if (game_time_ms < next_mark_) return false;
     // An object waiting for its deferred deletion is neither alive nor gone: no state now, the next frame is tried.
     if (BtsCkAccess::deletions_pending(ctx_)) {
         ++put_off_;
@@ -446,7 +462,7 @@ bool engine_states::capture_now(int64_t frame, std::string &error) {
         }
         std::string line;
         for (auto &[p, n] : present) line += " " + p + " " + std::to_string(n) + ";";
-        std::printf("savestate census: initial-condition blocks at the first state (frame %lld):%s\n",
+        std::printf("snapshot census: initial-condition blocks at the first state (frame %lld):%s\n",
                     static_cast<long long>(frame), line.empty() ? " none" : line.c_str());
         std::fflush(stdout);
     }
@@ -458,6 +474,23 @@ bool engine_states::capture_now(int64_t frame, std::string &error) {
     last_.blob = s->blob.size();
     last_.physics = s->physics_size();
     last_.total = last_.host + last_.ck + last_.blob + last_.physics;
+    if (!store_dir_.empty()) {
+        // Store mode: the state goes to a file and is not kept here. A file that cannot be written is a state not
+        // taken, not an error of the run.
+        saved_ = saved_file{};
+        std::string why;
+        size_t bytes = 0;
+        const std::string name = store_tag_ + "-" + std::to_string(++store_seq_) + ".snap";
+        if (!write_state_file(*s, store_dir_ + "/" + name, bytes, why)) {
+            std::printf("snapshot not stored: %s\n", why.c_str());
+            std::fflush(stdout);
+            return false;
+        }
+        saved_ = saved_file{frame, bytes, name};
+        last_.total = bytes;
+        last_.ms = ms_since(t0);
+        return true;
+    }
     states_[frame] = std::move(s);   // a capture at a frame that holds a state replaces it
     log_.push_back({'c', frame, last_.total});
     thin();
@@ -804,9 +837,13 @@ std::string engine_states::compare(const state &a, const state &b, const ck_opti
     if (std::memcmp(&a.globals.time_factor, &b.globals.time_factor, sizeof(float)) ||
         std::memcmp(a.globals.gravity, b.globals.gravity, sizeof(a.globals.gravity)))
         return "physics globals";
-    if (a.blob != b.blob)
-        return "physics blob: " + bmmo::physics::diff_savestate(a.blob.data(), a.blob.size(), b.blob.data(),
-                                                                b.blob.size(), false, 2);
+    if (a.blob != b.blob) {
+        // a blob from another process has no environment identity: neither side's is compared then
+        bytes x = a.blob, y = b.blob;
+        if (a.foreign || b.foreign) bmmo::physics::clear_environment_identity(x), bmmo::physics::clear_environment_identity(y);
+        if (x != y)
+            return "physics blob: " + bmmo::physics::diff_savestate(x.data(), x.size(), y.data(), y.size(), false, 2);
+    }
     // last, so that a world change shows before the rand stream it may have moved
     if (a.rand_state != b.rand_state) return "rand state";
     return "";
@@ -852,7 +889,7 @@ void engine_states::tamper_check(const state &s) {
     state before, after;
     std::string e;
     if (!capture(before, s.frame, e)) {
-        std::printf("savestate test: tamper: the capture before failed: %s\n", e.c_str());
+        std::printf("snapshot test: tamper: the capture before failed: %s\n", e.c_str());
         return;
     }
     const bool ahead = s.ticks > BtsHostAccess::ticks(engine_);
@@ -865,22 +902,21 @@ void engine_states::tamper_check(const state &s) {
             refused = !BtsCkAccess::check(ctx_, ck, plan, why, ahead);
         }
         ck.parts[a.part] = kept;
-        std::printf("savestate test: tamper %s at state %lld: %s (%s)\n", a.what, static_cast<long long>(s.frame),
+        std::printf("snapshot test: tamper %s at state %lld: %s (%s)\n", a.what, static_cast<long long>(s.frame),
                     !altered ? "NOT ALTERED" : !refused ? "NOT REFUSED" : why.find(a.expect) != std::string::npos ? "refused" : "REFUSED FOR ANOTHER REASON",
                     why.c_str());
     }
     if (!capture(after, s.frame, e)) {
-        std::printf("savestate test: tamper: the capture after failed: %s\n", e.c_str());
+        std::printf("snapshot test: tamper: the capture after failed: %s\n", e.c_str());
         return;
     }
     const std::string d = compare(before, after);
-    std::printf("savestate test: tamper: the world after the refused checks %s%s\n", d.empty() ? "equals the world before" : "DIFFERS: ", d.c_str());
+    std::printf("snapshot test: tamper: the world after the refused checks %s%s\n", d.empty() ? "equals the world before" : "DIFFERS: ", d.c_str());
     std::fflush(stdout);
 }
 
 restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame) {
     restore_info out;
-    const auto t0 = std::chrono::steady_clock::now();
     // Stale states go first, whatever the outcome: a refused or lost restore must not leave them to a later one.
     out.dropped = drop_after(drop_after_frame);
     out.states_held = states_.size();
@@ -894,8 +930,33 @@ restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame)
         out.reason = "no state at or before frame " + std::to_string(frame_max);
         return out;
     }
-    state &s = *(--it)->second;   // not changed by a restore (only the corruption control writes it)
+    return restore_state(*(--it)->second, std::move(out));   // not changed by a restore (only the corruption control writes it)
+}
+
+restore_info engine_states::restore_file(const std::string &path) {
+    restore_info out;
+    out.states_held = states_.size();
+    if (lost_) {
+        out.reason = "an earlier restore failed; the engine cannot continue";
+        out.lost = true;
+        return out;
+    }
+    std::unique_ptr<state> s = read_state_file(path, out.reason);
+    if (!s) return out;
+    return restore_state(*s, std::move(out));
+}
+
+restore_info engine_states::restore_state(state &s, restore_info out) {
+    const auto t0 = std::chrono::steady_clock::now();
     out.frame = s.frame;
+    // The births the state's world has seen: its own log when it came from a file, else this engine's.
+    const std::vector<birth> &births = s.foreign ? s.birth_log : *births_;
+    // The collision surfaces its births name are looked at below (a name this engine never saw is only a name: a
+    // surface that is not live is passed by).
+    for (const birth &x : births) {
+        const char *cs = x.body.recipe.collision_surface;
+        if (cs[0]) surface_names_.insert(std::string(cs, std::find(cs, cs + sizeof(x.body.recipe.collision_surface), '\0')));
+    }
 
     if (tamper_) {
         tamper_ = false;
@@ -903,8 +964,30 @@ restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame)
     }
     // ---- check: nothing changes before every step is known to be possible
     ck_plan plan;
-    // A state later than the world (a restore forward): its tick count is ahead of the engine's.
-    if (!BtsCkAccess::check(ctx_, s.ck, plan, out.reason, s.ticks > BtsHostAccess::ticks(engine_))) return out;
+    // A state later than the world (a restore forward): its tick count is ahead of the engine's. The objects
+    // it holds that the world does not have yet are made first (the check and the apply then find them as
+    // any other object); from then on the world has changed, and a refusal loses the engine.
+    const bool ahead = s.ticks > BtsHostAccess::ticks(engine_);
+    bool made = false;
+    auto refuse = [&]() {
+        if (made) {
+            lost_ = true;
+            lost_reason_ = "refused after the state's objects were made: " + out.reason;
+            out.lost = true;
+            out.reason = lost_reason_;
+        }
+        return out;
+    };
+    if (ahead) {
+        std::vector<uint32_t> unborn;
+        if (!BtsCkAccess::unborn(ctx_, s.ck, unborn, out.reason)) return out;
+        if (!unborn.empty()) {
+            made = true;
+            out.unborn = static_cast<int>(unborn.size());
+            if (!BtsCkAccess::make_unborn(ctx_, s.ck, unborn, out.reason)) return refuse();
+        }
+    }
+    if (!BtsCkAccess::check(ctx_, s.ck, plan, out.reason, ahead)) return refuse();
     bmmo::physics::physics_direct pd(phys_);
     std::set<std::string> then(s.bodies.begin(), s.bodies.end()), now;
     for (const auto &b : pd.list_bodies()) now.insert(b.name);
@@ -922,14 +1005,14 @@ restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame)
         if (now.count(n) && !reborn.count(n)) continue;
         auto life = s.lifetimes.find(n);   // the birth of its life at the state
         const bmmo::session::local_birth *found =
-            life != s.lifetimes.end() && life->second < births_->size() ? &(*births_)[life->second].body : nullptr;
+            life != s.lifetimes.end() && life->second < births.size() ? &births[life->second].body : nullptr;
         if (!found) {
             out.reason = "the body " + n + " has no known birth";
-            return out;
+            return refuse();
         }
         if (!ctx_->GetObjectByNameAndParentClass(const_cast<CKSTRING>(n.c_str()), CKCID_3DENTITY, nullptr)) {
             out.reason = "the body " + n + " has no entity";
-            return out;
+            return refuse();
         }
         revive.emplace_back(n, found);
     }
@@ -961,11 +1044,13 @@ restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame)
                     if (sp.exists != 1) {
                         out.reason = "the block Set Physics Spring (id " + std::to_string(id) + ") held at the state " +
                                      "the address of a spring its body had taken with it";
-                        return out;
+                        return refuse();
                     }
                     spring = handled = true;
                 }
-            const bool same = std::binary_search(holding_now.begin(), holding_now.end(), std::make_pair(id, value));
+            // an address of another process is never this one's handle
+            const bool same = !s.foreign &&
+                              std::binary_search(holding_now.begin(), holding_now.end(), std::make_pair(id, value));
             const bool bodies_touched = touched.count(name(b->GetTarget())) ||
                                         touched.count(name(input_object(b, 0)));
             const bool joint = bmmo::game::script_replay::is_joint_block(b);
@@ -981,7 +1066,7 @@ restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame)
             if (!holds || bodies_touched) {
                 out.reason = std::string("the block ") + proto + " (id " + std::to_string(id) + ") held a physics " +
                              "handle at the state that cannot be made again" + (holds ? " (its body is made again)" : "");
-                return out;
+                return refuse();
             }
         }
     }
@@ -1011,13 +1096,13 @@ restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame)
         std::string kept_user, made_user;   // a body the restore leaves alive / makes again that names it
         for (const std::string &b : s.bodies) {
             const auto life = s.lifetimes.find(b);
-            if (life == s.lifetimes.end() || life->second >= births_->size()) {
+            if (life == s.lifetimes.end() || life->second >= births.size()) {
                 // which surface it names is unknown, so it may be one that changed
                 out.reason = "the collision surface " + n + " changed after the state and the body " + b +
                              " has no known birth";
-                return out;
+                return refuse();
             }
-            if (surface_of((*births_)[life->second].body) != n) continue;
+            if (surface_of(births[life->second].body) != n) continue;
             bool made = false;
             for (auto &[rn, rb] : revive) made |= rn == b;
             (made ? made_user : kept_user) = b;
@@ -1027,7 +1112,7 @@ restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame)
                          (!kept_user.empty() ? "the body " + kept_user + " the restore leaves alive uses it"
                           : !was ? "the body " + made_user + " the restore makes again names it"
                                  : "the state holds no bytes of it");
-            return out;
+            return refuse();
         }
         if (is) drop_surfaces.push_back(n);
         if (was) make_surfaces.push_back(at);
@@ -1161,10 +1246,14 @@ restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame)
     }
     if (!omit_globals_ && !bmmo::physics::set_physics_globals(phys_, s.globals, e)) return lose(e);   // P4
     bmmo::physics::savestate_report report;                                          // P5
-    if (!bmmo::physics::set_savestate(phys_, s.blob.data(), s.blob.size(), bmmo::physics::SAVESTATE_STRICT, e, &report))
+    if (!(s.foreign ? bmmo::physics::set_savestate(phys_, s.blob.data(), s.blob.size(), bmmo::physics::SAVESTATE_STRICT, e,
+                                                   &report, bmmo::physics::savestate_travel{})
+                    : bmmo::physics::set_savestate(phys_, s.blob.data(), s.blob.size(), bmmo::physics::SAVESTATE_STRICT, e,
+                                                   &report)))
         return lose("the physics: " + e);
     next_mark_ = s.next_mark;
     lifetime_ = s.lifetimes;
+    if (s.foreign) *births_ = s.birth_log;   // the engine's log is the restored world's from here on
     if (!BtsCkAccess::restore_final(ctx_, s.ck, config_.options, e)) return lose(e);   // E
     if (!host_.load(s.host, e)) return lose(e);                       // H1
     *rand_state_ = s.rand_state;                                       // H2
@@ -1205,6 +1294,429 @@ restore_info engine_states::restore(int64_t frame_max, int64_t drop_after_frame)
     log_.push_back({'r', s.frame, 0});
     out.ok = true;
     return out;
+}
+
+// ------------------------------------------------------------------------------------------------- a state as
+// a file any engine process of this build restores
+
+namespace {
+
+struct sput {
+    bytes &b;
+    template <class T> void pod(const T &v) {
+        const auto *p = reinterpret_cast<const uint8_t *>(&v);
+        b.insert(b.end(), p, p + sizeof(T));
+    }
+    void raw(const void *p, size_t n) {
+        pod(static_cast<uint64_t>(n));
+        b.insert(b.end(), static_cast<const uint8_t *>(p), static_cast<const uint8_t *>(p) + n);
+    }
+    void str(const std::string &s) { raw(s.data(), s.size()); }
+    void buf(const bytes &v) { raw(v.data(), v.size()); }
+    template <class T> void vec(const std::vector<T> &v) { raw(v.data(), v.size() * sizeof(T)); }
+};
+
+struct sget {
+    const bytes &b;
+    size_t at = 0;
+    bool bad = false;
+    template <class T> T pod() {
+        T v{};
+        if (at + sizeof(T) > b.size()) {
+            bad = true;
+            return v;
+        }
+        std::memcpy(&v, b.data() + at, sizeof(T));
+        at += sizeof(T);
+        return v;
+    }
+    const uint8_t *raw(size_t &n) {
+        n = static_cast<size_t>(pod<uint64_t>());
+        if (bad || at + n > b.size()) {
+            bad = true;
+            n = 0;
+            return nullptr;
+        }
+        const uint8_t *p = b.data() + at;
+        at += n;
+        return p;
+    }
+    std::string str() {
+        size_t n = 0;
+        const uint8_t *p = raw(n);
+        return std::string(reinterpret_cast<const char *>(p), n);
+    }
+    bytes buf() {
+        size_t n = 0;
+        const uint8_t *p = raw(n);
+        return bytes(p, p + n);
+    }
+    template <class T> std::vector<T> vec() {
+        size_t n = 0;
+        const uint8_t *p = raw(n);
+        std::vector<T> v(n / sizeof(T));
+        if (n) std::memcpy(v.data(), p, v.size() * sizeof(T));
+        return v;
+    }
+};
+
+constexpr uint64_t kStateMagic = 0x3350414e53535442ull;   // "BTSSNAP3"
+
+// A collision surface's file in a store folder: named by the hash of its bytes and their number, so every state
+// that names the surface shares one file, whichever engine wrote it first.
+std::string surface_file(const std::string &dir, uint64_t label, size_t size) {
+    char name[64];
+    std::snprintf(name, sizeof(name), "surface-%016llx-%zu.bin", static_cast<unsigned long long>(label), size);
+    return dir + "/" + name;
+}
+
+std::string folder_of(const std::string &path) {
+    const size_t at = path.find_last_of("/\\");
+    return at == std::string::npos ? std::string(".") : path.substr(0, at);
+}
+
+uint64_t fnv(const void *p, size_t n, uint64_t h = 1469598103934665603ull) {
+    for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t *>(p)[i]) * 1099511628211ull;
+    return h;
+}
+
+// What the states of an engine are stored against: equal in two processes that took their first state at the same
+// frame of the same record.
+uint64_t baseline_hash(const ck_baseline &base) {
+    uint64_t h = fnv(base.objects.data(), base.objects.size() * sizeof(uint64_t));
+    std::vector<uint32_t> ids;
+    for (auto &p : base.picture) ids.push_back(p.first);
+    std::sort(ids.begin(), ids.end());
+    h = fnv(ids.data(), ids.size() * sizeof(uint32_t), h);
+    for (auto &l : base.class_lists) {
+        const uint64_t n = l.size();
+        h = fnv(&n, sizeof(n), h);
+        h = fnv(l.data(), l.size() * sizeof(uint32_t), h);
+    }
+    return fnv(base.dynamic.data(), base.dynamic.size() * sizeof(uint32_t), h);
+}
+
+bool read_all(const std::string &path, bytes &out) {
+    std::FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::fseek(f, 0, SEEK_END);
+    const long n = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    out.resize(n > 0 ? static_cast<size_t>(n) : 0);
+    const bool ok = out.empty() || std::fread(out.data(), 1, out.size(), f) == out.size();
+    std::fclose(f);
+    return ok;
+}
+
+bool write_all(const std::string &path, const bytes &b) {
+    std::FILE *f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = b.empty() || std::fwrite(b.data(), 1, b.size(), f) == b.size();
+    return std::fclose(f) == 0 && ok;
+}
+
+void put_state(sput &w, const state &s, uint64_t base_hash) {
+    w.pod(kStateMagic), w.pod(base_hash), w.pod(s.frame);
+    w.buf(s.host);
+    w.pod(s.ck.object_count);
+    w.vec(s.ck.object_diff);
+    for (int p = 0; p < CK_PART_COUNT; ++p) w.buf(s.ck.parts[p]);
+    w.str(s.ck.unrestorable);
+    w.pod(static_cast<uint64_t>(s.ck.names.size()));
+    for (auto &[id, n] : s.ck.names) w.pod(id), w.str(n);
+    w.pod(s.ck.initial_conditions);
+    bytes blob = s.blob;
+    bmmo::physics::clear_environment_identity(blob);
+    w.buf(blob);
+    w.vec(s.queue);
+    w.pod(static_cast<uint64_t>(s.bodies.size()));
+    for (auto &n : s.bodies) w.str(n);
+    w.vec(s.forces), w.vec(s.joints);
+    {   // the blocks holding a handle, not the handles: an address means nothing to another process
+        std::vector<uint32_t> ids;
+        for (auto &h : s.handle_blocks) ids.push_back(h.first);
+        w.vec(ids);
+    }
+    w.pod(static_cast<uint64_t>(s.lifetimes.size()));
+    for (auto &[n, i] : s.lifetimes) w.str(n), w.pod(static_cast<uint64_t>(i));
+    w.vec(s.listeners), w.vec(s.contacts), w.vec(s.springs), w.vec(s.contact_records);
+    w.pod(static_cast<uint64_t>(s.surfaces.size()));
+    for (size_t i = 0; i < s.surfaces.size(); ++i) {
+        w.str(s.surfaces[i].first), w.pod(s.surfaces[i].second);
+        // its bytes are a file of their own (surface_file): here only whether it has any, and how many
+        w.pod(static_cast<uint8_t>(s.surface_bytes[i] ? 1 : 0));
+        w.pod(static_cast<uint64_t>(s.surface_bytes[i] ? s.surface_bytes[i]->size() : 0));
+    }
+    w.pod(s.globals), w.pod(s.x87), w.pod(s.rand_state), w.pod(s.ticks);
+    w.pod(static_cast<uint64_t>(s.births)), w.pod(s.next_mark);
+}
+
+bool get_state(sget &r, state &s, uint64_t &base_hash) {
+    if (r.pod<uint64_t>() != kStateMagic) return false;
+    base_hash = r.pod<uint64_t>();
+    s.frame = r.pod<int64_t>();
+    s.host = r.buf();
+    s.ck.object_count = r.pod<int32_t>();
+    s.ck.object_diff = r.vec<std::pair<uint32_t, uint64_t>>();
+    for (int p = 0; p < CK_PART_COUNT; ++p) s.ck.parts[p] = r.buf();
+    s.ck.unrestorable = r.str();
+    const uint64_t names = r.pod<uint64_t>();
+    for (uint64_t i = 0; i < names && !r.bad; ++i) {
+        const uint32_t id = r.pod<uint32_t>();
+        s.ck.names.emplace_back(id, r.str());
+    }
+    s.ck.initial_conditions = r.pod<uint64_t>();
+    s.blob = r.buf();
+    s.queue = r.vec<bmmo_physics_callback>();
+    const uint64_t bodies = r.pod<uint64_t>();
+    for (uint64_t i = 0; i < bodies && !r.bad; ++i) s.bodies.push_back(r.str());
+    s.forces = r.vec<std::pair<uint32_t, bmmo_physics_force_block>>();
+    s.joints = r.vec<std::pair<uint32_t, bmmo_physics_joint_image>>();
+    for (uint32_t id : r.vec<uint32_t>()) s.handle_blocks.emplace_back(id, uintptr_t{0});
+    const uint64_t lives = r.pod<uint64_t>();
+    for (uint64_t i = 0; i < lives && !r.bad; ++i) {
+        std::string n = r.str();
+        s.lifetimes[n] = static_cast<size_t>(r.pod<uint64_t>());
+    }
+    s.listeners = r.vec<std::pair<uint32_t, BtsCollDetectionImage>>();
+    s.contacts = r.vec<std::pair<uint32_t, BtsContactImage>>();
+    s.springs = r.vec<std::pair<uint32_t, BtsSpringImage>>();
+    s.contact_records = r.vec<BtsContactRecord>();
+    const uint64_t surfaces = r.pod<uint64_t>();
+    for (uint64_t i = 0; i < surfaces && !r.bad; ++i) {
+        std::string n = r.str();
+        const uint64_t label = r.pod<uint64_t>();
+        s.surfaces.emplace_back(n, label);
+        // read_state_file puts the bytes in place of this mark of their size
+        const bool has = r.pod<uint8_t>() != 0;
+        const uint64_t size = r.pod<uint64_t>();
+        s.surface_bytes.push_back(has ? std::make_shared<const bytes>(static_cast<size_t>(size)) : nullptr);
+    }
+    s.globals = r.pod<bmmo_physics_globals>(), s.x87 = r.pod<IVP_X87_Control>(), s.rand_state = r.pod<uint32_t>();
+    s.ticks = r.pod<uint64_t>();
+    s.births = static_cast<size_t>(r.pod<uint64_t>()), s.next_mark = r.pod<double>();
+    return !r.bad;
+}
+
+void put_births(sput &w, const std::vector<engine_states::birth> &births, size_t count) {
+    w.pod(static_cast<uint64_t>(count));
+    for (size_t i = 0; i < count; ++i) {
+        const engine_states::birth &x = births[i];
+        w.pod(x.frame), w.str(x.body.name), w.str(x.body.group), w.pod(x.body.recipe);
+        w.raw(x.body.matrix, sizeof(x.body.matrix)), w.raw(x.body.local_matrix, sizeof(x.body.local_matrix));
+        w.pod(static_cast<uint8_t>(x.body.has_parent)), w.pod(static_cast<uint8_t>(x.body.has_local));
+    }
+}
+
+bool get_births(sget &l, std::vector<engine_states::birth> &births) {
+    const uint64_t n = l.pod<uint64_t>();
+    for (uint64_t i = 0; i < n && !l.bad; ++i) {
+        engine_states::birth x{};
+        x.frame = l.pod<int64_t>(), x.body.name = l.str(), x.body.group = l.str();
+        x.body.recipe = l.pod<decltype(x.body.recipe)>();
+        size_t m = 0;
+        const uint8_t *p = l.raw(m);
+        if (m == sizeof(x.body.matrix)) std::memcpy(x.body.matrix, p, m);
+        p = l.raw(m);
+        if (m == sizeof(x.body.local_matrix)) std::memcpy(x.body.local_matrix, p, m);
+        x.body.has_parent = l.pod<uint8_t>() != 0, x.body.has_local = l.pod<uint8_t>() != 0;
+        births.push_back(std::move(x));
+    }
+    return !l.bad;
+}
+
+}  // namespace
+
+// The file: the build id, then, zstd-compressed, the state and the births its world has seen. The collision surfaces
+// the state names are files of their own in the same folder (most states of a level name the same ones). Every file
+// is written beside its name and moved there, so a reader never sees half a file. `size`: the bytes this call
+// wrote, the surface files it made included.
+bool engine_states::write_state_file(const state &s, const std::string &path, size_t &size, std::string &error) const {
+    const std::string dir = folder_of(path);
+    std::error_code ec;
+    size = 0;
+    for (size_t i = 0; i < s.surfaces.size(); ++i) {
+        if (!s.surface_bytes[i]) continue;
+        const std::string file = surface_file(dir, s.surfaces[i].second, s.surface_bytes[i]->size());
+        if (surfaces_written_.count(file) || std::filesystem::exists(file, ec)) {
+            surfaces_written_.insert(file);
+            continue;
+        }
+        const std::string part = file + "." + store_tag_ + ".part";
+        if (!write_all(part, *s.surface_bytes[i])) return error = "cannot write " + part, false;
+        std::filesystem::rename(part, file, ec);
+        if (ec) std::filesystem::remove(part, ec);   // another engine wrote the same bytes first
+        else size += s.surface_bytes[i]->size();
+        surfaces_written_.insert(file);
+    }
+    bytes plain;
+    sput w{plain};
+    put_state(w, s, base_ ? baseline_hash(*base_) : 0);
+    put_births(w, s.foreign ? s.birth_log : *births_, s.births);
+    bytes b;
+    sput head{b};
+    head.str(build_);
+    head.pod(static_cast<uint64_t>(plain.size()));
+    const size_t at = b.size(), room = ZSTD_compressBound(plain.size());
+    b.resize(at + room);
+    const size_t packed = ZSTD_compress(b.data() + at, room, plain.data(), plain.size(), 1);
+    if (ZSTD_isError(packed)) return error = "the state does not compress", false;
+    b.resize(at + packed);
+    const std::string part = path + ".part";
+    if (!write_all(part, b)) return error = "cannot write " + part, false;
+    std::filesystem::rename(part, path, ec);
+    if (ec) {
+        std::filesystem::remove(part, ec);
+        return error = "cannot name " + path, false;
+    }
+    size += b.size();
+    return true;
+}
+
+std::unique_ptr<state> engine_states::read_state_file(const std::string &path, std::string &error) const {
+    if (!base_) return error = "this engine has no first state yet", nullptr;
+    bytes file;
+    if (!read_all(path, file)) return error = "the snapshot file cannot be read", nullptr;
+    sget head{file};
+    if (head.str() != build_ || head.bad) return error = "the snapshot is another engine build's", nullptr;
+    const uint64_t plain = head.pod<uint64_t>();
+    if (head.bad || plain > (1ull << 31)) return error = "the snapshot file does not parse", nullptr;
+    bytes b(static_cast<size_t>(plain));
+    const size_t got = ZSTD_decompress(b.data(), b.size(), file.data() + head.at, file.size() - head.at);
+    if (ZSTD_isError(got) || got != b.size()) return error = "the snapshot file does not unpack", nullptr;
+    auto s = std::make_unique<state>();
+    sget r{b};
+    uint64_t base_hash = 0;
+    if (!get_state(r, *s, base_hash)) return error = "the snapshot file does not parse", nullptr;
+    if (base_hash != baseline_hash(*base_)) return error = "the snapshot is stored against another first state", nullptr;
+    if (!get_births(r, s->birth_log) || r.at != r.b.size() || s->birth_log.size() != s->births)
+        return error = "the snapshot's birth log does not parse", nullptr;
+    // the surfaces' bytes, each file read once by this engine
+    const std::string dir = folder_of(path);
+    for (size_t i = 0; i < s->surfaces.size(); ++i) {
+        if (!s->surface_bytes[i]) continue;
+        const std::string name = surface_file(dir, s->surfaces[i].second, s->surface_bytes[i]->size());
+        std::shared_ptr<const bytes> &have = surfaces_read_[name];
+        if (!have) {
+            auto read = std::make_shared<bytes>();
+            if (!read_all(name, *read) || read->size() != s->surface_bytes[i]->size()) {
+                surfaces_read_.erase(name);
+                return error = "a collision surface file of the snapshot is missing", nullptr;
+            }
+            have = read;
+        }
+        s->surface_bytes[i] = have;
+    }
+    // what both worlds have seen must be the same history
+    for (size_t i = 0; i < births_->size() && i < s->birth_log.size(); ++i)
+        if ((*births_)[i].frame != s->birth_log[i].frame || (*births_)[i].body.name != s->birth_log[i].body.name)
+            return error = "the snapshot's births are not this engine's history", nullptr;
+    s->ck.base = base_;
+    s->foreign = true;
+    if (!BtsCkAccess::revive(ctx_, s->ck, error)) return nullptr;
+    return s;
+}
+
+// Every state held into `dir` (state_<frame>.snap).
+bool engine_states::export_states(const std::string &dir, std::string &error) const {
+    for (auto &[f, s] : states_) {
+        size_t bytes = 0;
+        if (!write_state_file(*s, dir + "/state_" + std::to_string(f) + ".snap", bytes, error)) return false;
+    }
+    return true;
+}
+
+// The states another process wrote into `dir`, each compared with this engine's state of the same frame: one line per
+// state naming every field that differs ("" lines are equal states), then the birth log.
+std::string engine_states::census(const std::string &dir) const {
+    std::string out;
+    for (auto &[f, own] : states_) {
+        std::string why;
+        std::unique_ptr<state> read = read_state_file(dir + "/state_" + std::to_string(f) + ".snap", why);
+        if (!read) {
+            out += "state " + std::to_string(f) + ": " + why + "\n";
+            continue;
+        }
+        state &s = *read;
+        std::string d;
+        auto add = [&](bool differs, const std::string &name) {
+            if (differs) d += (d.empty() ? "" : ", ") + name;
+        };
+        add(s.host != own->host, "host");
+        add(!same_pod(s.x87, own->x87), "x87");
+        add(s.ticks != own->ticks, "ticks");
+        add(s.rand_state != own->rand_state, "rand");
+        add(s.ck.object_count != own->ck.object_count || s.ck.object_diff != own->ck.object_diff, "object_set");
+        add(s.ck.unrestorable != own->ck.unrestorable, "unrestorable");
+        add(s.ck.initial_conditions != own->ck.initial_conditions, "initial_conditions");
+        for (int p = 0; p < CK_PART_COUNT; ++p) {
+            if (s.ck.parts[p] == own->ck.parts[p]) continue;
+            // the part's first difference, with the object it names (class, name, a parameter's owners)
+            ck_options only;
+            for (int q = 0; q < CK_PART_COUNT; ++q)
+                if (q != p) only.omit.push_back(q);
+            std::string what = BtsCkAccess::compare(s.ck, own->ck, only);
+            const size_t at = what.find(": id ");
+            if (at != std::string::npos) {
+                CKObject *o = ctx_->GetObject(static_cast<CK_ID>(std::strtoul(what.c_str() + at + 5, nullptr, 10)));
+                std::string path = o ? std::string(CKClassIDToString(o->GetClassID())) + " " + (o->GetName() ? o->GetName() : "?") : "gone";
+                if (o && CKIsChildClassOf(o, CKCID_PARAMETER)) {
+                    CKObject *w = static_cast<CKParameter *>(o)->GetOwner();
+                    for (int depth = 0; w && depth < 6; ++depth) {
+                        path += std::string(" < ") + (w->GetName() ? w->GetName() : "?");
+                        if (CKIsChildClassOf(w, CKCID_BEHAVIOR) && static_cast<CKBehavior *>(w)->GetPrototypeName())
+                            path += std::string("(") + static_cast<CKBehavior *>(w)->GetPrototypeName() + ")";
+                        w = CKIsChildClassOf(w, CKCID_BEHAVIOR) ? static_cast<CKBehavior *>(w)->GetParent() : nullptr;
+                    }
+                }
+                what += " {" + path + "}";
+            }
+            for (char &ch : what)
+                if (ch == ',' || ch == '[' || ch == ']') ch = ';';
+            d += std::string(d.empty() ? "" : ", ") + "ck:" + ck_part_name(p) + "[" + what + "]";
+        }
+        std::vector<uint32_t> ha, hb;
+        for (auto &h : s.handle_blocks) ha.push_back(h.first);
+        for (auto &h : own->handle_blocks) hb.push_back(h.first);
+        add(ha != hb, "handle_block_ids");
+        add(ha == hb && s.handle_blocks != own->handle_blocks, "handle_block_values");
+        add(s.bodies != own->bodies, "bodies");
+        add(s.lifetimes != own->lifetimes, "lifetimes");
+        add(s.births != own->births, "births_count");
+        add(s.next_mark != own->next_mark, "next_mark");
+        bool surf = s.surfaces.size() != own->surfaces.size();
+        for (size_t i = 0; !surf && i < s.surfaces.size(); ++i)
+            surf = s.surfaces[i] != own->surfaces[i] || !same_kept_bytes(s.surface_bytes[i], own->surface_bytes[i]);
+        add(surf, "surfaces");
+        auto raw_differs = [](const auto &x, const auto &y) {
+            return x.size() != y.size() || (x.size() && std::memcmp(x.data(), y.data(), x.size() * sizeof(x[0])));
+        };
+        add(raw_differs(s.queue, own->queue), "queue");
+        add(raw_differs(s.forces, own->forces), "forces(raw)");
+        add(raw_differs(s.joints, own->joints), "joints(raw)");
+        add(raw_differs(s.listeners, own->listeners), "listeners(raw)");
+        add(raw_differs(s.contacts, own->contacts), "contacts(raw)");
+        add(raw_differs(s.springs, own->springs), "springs(raw)");
+        add(raw_differs(s.contact_records, own->contact_records), "contact_records(raw)");
+        add(std::memcmp(&s.globals, &own->globals, sizeof(s.globals)) != 0, "globals(raw)");
+        bytes mine = own->blob;
+        bmmo::physics::clear_environment_identity(mine);
+        if (s.blob != mine)
+            d += std::string(d.empty() ? "" : ", ") + "blob[" +
+                 bmmo::physics::diff_savestate(s.blob.data(), s.blob.size(), mine.data(), mine.size(), false, 2) + "]";
+        // the comparison a verify makes (field by field, handle values and padding left out)
+        const std::string cmp = compare(s, *own);
+        out += "state " + std::to_string(f) + ": " + d + (cmp.empty() ? "" : " | compare: " + cmp) + "\n";
+    }
+    return out;
+}
+
+// A state file of `dir` taken into this engine's store (the gates' cold restore).
+bool engine_states::import_state(const std::string &dir, int64_t frame, std::string &error) {
+    std::unique_ptr<state> s = read_state_file(dir + "/state_" + std::to_string(frame) + ".snap", error);
+    if (!s) return false;
+    states_[frame] = std::move(s);
+    return true;
 }
 
 }  // namespace bts_ss

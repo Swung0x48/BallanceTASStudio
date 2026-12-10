@@ -1,4 +1,4 @@
-// The CK half of a savestate (studio_ck_state.h).
+// The CK half of a snapshot (studio_ck_state.h).
 //
 // Lists come from the context's per-class lists (GetObjectListByType), never from a walk over every id, except the
 // object set itself, which is one pass over the id table. Members are read directly, never through getters that
@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -265,6 +266,7 @@ void write_message(writer &w, CKMessage *m) {
     w.put(static_cast<int32_t>(m->GetMsgType()));
     w.put(id_of(m->GetSender()));
     w.put(static_cast<int32_t>(m->GetSendingType()));
+    w.put(BtsCkAccess::message_recipient(m));
     const int n = m->GetParameterCount();
     w.put(static_cast<int32_t>(n));
     for (int i = 0; i < n; ++i) w.put(id_of(m->GetParameter(i)));
@@ -282,6 +284,7 @@ void skip_message(reader &r) {
     r.get<int32_t>();
     r.get<uint32_t>();
     r.get<int32_t>();
+    r.get<uint32_t>();
     const int n = r.get<int32_t>();
     for (int i = 0; i < n && !r.bad; ++i) r.get<uint32_t>();
 }
@@ -492,7 +495,27 @@ void write_opaque(CKContext *ctx, bytes &out, std::string &unrestorable) {
                 if (!p || !(p->GetGUID() == CKPGUID_POINTER || p->GetGUID() == CKPGUID_VOIDBUF)) continue;
                 w.put(k);
                 const void *v = p->GetReadDataPtr(FALSE);
-                w.put_bytes(v, v && p->GetDataSize() > 0 ? static_cast<size_t>(p->GetDataSize()) : 0);
+                const size_t size = v && p->GetDataSize() > 0 ? static_cast<size_t>(p->GetDataSize()) : 0;
+                if (true) {
+                    // An address, or a buffer that may hold one (an Op block keeps its operation's function there): the
+                    // state says whether it is set and how long it is; that the bytes are the ones this block first
+                    // held is this process's to check.
+                    static std::map<std::pair<uint32_t, int>, bytes> first;
+                    const bytes raw(static_cast<const uint8_t *>(v), static_cast<const uint8_t *>(v) + size);
+                    const bool set = std::any_of(raw.begin(), raw.end(), [](uint8_t x) { return x != 0; });
+                    if (set) {
+                        auto had = first.emplace(std::make_pair(id_of(b), k), raw).first;
+                        if (had->second != raw && unrestorable.empty())
+                            unrestorable = std::string("the constant state of the block ") +
+                                           (b->GetPrototypeName() ? b->GetPrototypeName() : "?") + " (id " +
+                                           std::to_string(id_of(b)) + ") changed";
+                    }
+                    const uint8_t flag[5] = {static_cast<uint8_t>(set ? 1 : 0), static_cast<uint8_t>(size), static_cast<uint8_t>(size >> 8),
+                                             static_cast<uint8_t>(size >> 16), static_cast<uint8_t>(size >> 24)};
+                    w.put_bytes(flag, sizeof(flag));
+                } else {
+                    w.put_bytes(v, size);
+                }
             }
         if (is_calculator(b)) {   // its node stack as values (entry 1000): the verify sees one not parsed again
             std::vector<int> nodes(4 * 256);
@@ -506,7 +529,7 @@ void write_opaque(CKContext *ctx, bytes &out, std::string &unrestorable) {
         w.put(-1);
         if (!kind && unrestorable.empty())
             unrestorable = std::string("the block ") + (b->GetPrototypeName() ? b->GetPrototypeName() : "?") + " (id " +
-                           std::to_string(id_of(b)) + ") holds state no savestate carries";
+                           std::to_string(id_of(b)) + ") holds state no snapshot carries";
     }
 }
 
@@ -618,6 +641,110 @@ struct mesh_peek : RCKMesh {
     static CKCallbacksContainer *RCKMesh::*own() { return &mesh_peek::m_RenderCallbacks; }
     static CKCallbacksContainer *RCKMesh::*sub() { return &mesh_peek::m_SubMeshCallbacks; }
 };
+// A callback's function and argument as values that mean the same in another process of this build. The function:
+// its distance from a function of this file (the engine is one executable). The argument: the CK object or the
+// particle emitter it is; any other address gets a number that only this process can read back, and a state
+// holding one is not for another process.
+void pointer_anchor() {}
+constexpr uint64_t kNoFunction = 0x8000000000000000ull;
+struct pointer_codec {
+    CKContext *ctx = nullptr;
+    // by address: a block (its id), what a block's pointer local points to and a block local's own buffer (the
+    // block's id, the local's index << 24)
+    std::unordered_map<const void *, uint32_t> blocks, pointees, buffers;
+    std::unordered_map<const void *, uint32_t> objects;   // every other object, made when an argument needs it
+    bool objects_made = false;
+    std::vector<void *> local;   // addresses known to this process only, by index
+    std::unordered_map<const void *, uint32_t> local_index;
+    int local_written = 0;       // codes written since the last capture began that only this process reads
+};
+pointer_codec g_codec;
+// Before every capture, check and restore step that reads or writes a callback: the blocks and their locals as the
+// world holds them now. Never inside a walk of an object list (GetObjectListByType hands out one shared array).
+void codec_reset(CKContext *ctx) {
+    g_codec.ctx = ctx;
+    g_codec.blocks.clear(), g_codec.pointees.clear(), g_codec.buffers.clear(), g_codec.objects.clear();
+    g_codec.objects_made = false;
+    const XObjectPointerArray &bs = ctx->GetObjectListByType(CKCID_BEHAVIOR, TRUE);
+    for (int i = 0; i < bs.Size(); ++i) {
+        auto *b = static_cast<CKBehavior *>(bs[i]);
+        const uint32_t id = static_cast<uint32_t>(b->GetID());
+        g_codec.blocks.emplace(b, id);
+        if (!b->IsUsingFunction()) continue;
+        // a particle system keeps its emitter in local 0, whatever that local's type
+        if (ParticleEmitter *em = BtsParticleEmitterOf(b)) g_codec.pointees.emplace(em, id);
+        for (int k = 0; k < b->GetLocalParameterCount() && k < 255; ++k) {
+            CKParameter *p = b->GetLocalParameter(k);
+            if (!p) continue;
+            if (p->GetGUID() == CKPGUID_VOIDBUF && p->GetReadDataPtr(FALSE))   // the buffer itself (TT Sky's struct)
+                g_codec.buffers.emplace(p->GetReadDataPtr(FALSE), id | static_cast<uint32_t>(k) << 24);
+            if (p->GetGUID() != CKPGUID_POINTER || p->GetDataSize() < static_cast<int>(sizeof(void *))) continue;
+            void *v = nullptr;
+            std::memcpy(&v, p->GetReadDataPtr(FALSE), sizeof(v));
+            if (v) g_codec.pointees.emplace(v, id | static_cast<uint32_t>(k) << 24);
+        }
+    }
+}
+uint64_t function_code(const void *fn) {
+    if (!fn) return kNoFunction;
+    return static_cast<uint64_t>(reinterpret_cast<intptr_t>(fn) - reinterpret_cast<intptr_t>(&pointer_anchor));
+}
+void *function_of(uint64_t code) {
+    if (code == kNoFunction) return nullptr;
+    return reinterpret_cast<void *>(reinterpret_cast<intptr_t>(&pointer_anchor) + static_cast<intptr_t>(code));
+}
+uint64_t argument_code(const void *arg) {
+    if (!arg) return 0;
+    if (auto e = g_codec.pointees.find(arg); e != g_codec.pointees.end()) return 2ull << 56 | e->second;
+    // a block's id passed as the argument (many callbacks take `(void *) beh->GetID()`): a number, not an address
+    if (const uintptr_t v = reinterpret_cast<uintptr_t>(arg); v < (1u << 24) && g_codec.ctx && g_codec.ctx->GetObject(static_cast<CK_ID>(v)))
+        return 4ull << 56 | v;
+    if (auto e = g_codec.blocks.find(arg); e != g_codec.blocks.end()) return 1ull << 56 | e->second;
+    if (auto e = g_codec.buffers.find(arg); e != g_codec.buffers.end()) return 6ull << 56 | e->second;
+    // a manager (its place among the context's managers is the build's)
+    for (int i = 0; g_codec.ctx && i < g_codec.ctx->GetManagerCount(); ++i)
+        if (g_codec.ctx->GetManager(i) == arg) return 5ull << 56 | static_cast<uint32_t>(i);
+    // any other object: the id table is walked once (not an object list: a caller may be walking one)
+    if (!g_codec.objects_made && g_codec.ctx) {
+        g_codec.objects_made = true;
+        CKObjectManager *om = g_codec.ctx->m_ObjectManager;
+        for (int id = 1; id <= om->m_ObjectCount; ++id)
+            if (om->m_Objects[id]) g_codec.objects.emplace(om->m_Objects[id], static_cast<uint32_t>(id));
+    }
+    if (auto o = g_codec.objects.find(arg); o != g_codec.objects.end()) return 1ull << 56 | o->second;
+    // an address nothing here can name: only this process reads its number back (capture marks such a state)
+    auto l = g_codec.local_index.find(arg);
+    if (l == g_codec.local_index.end()) {
+        l = g_codec.local_index.emplace(arg, static_cast<uint32_t>(g_codec.local.size())).first;
+        g_codec.local.push_back(const_cast<void *>(arg));
+    }
+    ++g_codec.local_written;
+    return 0xFEull << 56 | l->second;
+}
+void *argument_of(uint64_t code) {
+    const uint32_t low = static_cast<uint32_t>(code);
+    switch (code >> 56) {
+        case 1: return g_codec.ctx ? g_codec.ctx->GetObject(low) : nullptr;
+        case 2: {   // what local (low >> 24) of the block (low & 0xFFFFFF) points to
+            CKObject *o = g_codec.ctx ? g_codec.ctx->GetObject(low & 0xFFFFFFu) : nullptr;
+            auto *b = o && o->GetClassID() == CKCID_BEHAVIOR ? static_cast<CKBehavior *>(o) : nullptr;
+            CKParameter *p = b && static_cast<int>(low >> 24) < b->GetLocalParameterCount() ? b->GetLocalParameter(static_cast<int>(low >> 24)) : nullptr;
+            void *v = nullptr;
+            if (p && p->GetDataSize() >= static_cast<int>(sizeof(v))) std::memcpy(&v, p->GetReadDataPtr(FALSE), sizeof(v));
+            return v;
+        }
+        case 4: return reinterpret_cast<void *>(static_cast<uintptr_t>(low));
+        case 6: {   // the buffer of local (low >> 24) of the block (low & 0xFFFFFF)
+            CKObject *o = g_codec.ctx ? g_codec.ctx->GetObject(low & 0xFFFFFFu) : nullptr;
+            auto *b = o && o->GetClassID() == CKCID_BEHAVIOR ? static_cast<CKBehavior *>(o) : nullptr;
+            CKParameter *p = b && static_cast<int>(low >> 24) < b->GetLocalParameterCount() ? b->GetLocalParameter(static_cast<int>(low >> 24)) : nullptr;
+            return p ? p->GetReadDataPtr(FALSE) : nullptr;
+        }
+        case 5: return g_codec.ctx && static_cast<int>(low) < g_codec.ctx->GetManagerCount() ? g_codec.ctx->GetManager(static_cast<int>(low)) : nullptr;
+        case 0xFE: return low < g_codec.local.size() ? g_codec.local[low] : nullptr;
+        default: return nullptr;
+    }
+}
 void put_callbacks(writer &w, const CKCallbacksContainer *c) {
     w.put(static_cast<uint8_t>(c ? 1 : 0));
     if (!c) return;
@@ -625,13 +752,13 @@ void put_callbacks(writer &w, const CKCallbacksContainer *c) {
         w.put(list->Size());
         for (int i = 0; i < list->Size(); ++i) {
             const VxCallBack &cb = (*list)[i];
-            w.put(reinterpret_cast<uint64_t>(cb.callback)), w.put(reinterpret_cast<uint64_t>(cb.argument));
+            w.put(function_code(cb.callback)), w.put(argument_code(cb.argument));
             w.put(static_cast<int32_t>(cb.temp));
         }
     }
     w.put(static_cast<uint8_t>(c->m_Callback ? 1 : 0));
     if (c->m_Callback)
-        w.put(reinterpret_cast<uint64_t>(c->m_Callback->callback)), w.put(reinterpret_cast<uint64_t>(c->m_Callback->argument));
+        w.put(function_code(c->m_Callback->callback)), w.put(argument_code(c->m_Callback->argument));
 }
 // A container made from its stored bytes (null when the object had none), the temporary callbacks registered with the
 // render manager as the container's own calls register them.
@@ -640,14 +767,14 @@ void fill_callbacks(reader &r, CKCallbacksContainer *c, CKRenderManager *rm) {
     for (int pre = 1; pre >= 0; --pre) {
         const int n = r.get<int>();
         for (int i = 0; i < n && !r.bad; ++i) {
-            void *fn = reinterpret_cast<void *>(r.get<uint64_t>()), *arg = reinterpret_cast<void *>(r.get<uint64_t>());
+            void *fn = function_of(r.get<uint64_t>()), *arg = argument_of(r.get<uint64_t>());
             const CKBOOL temp = r.get<int32_t>();
             if (pre) c->AddPreCallback(fn, arg, temp, rm);
             else c->AddPostCallback(fn, arg, temp, rm);
         }
     }
     if (r.get<uint8_t>()) {
-        void *fn = reinterpret_cast<void *>(r.get<uint64_t>()), *arg = reinterpret_cast<void *>(r.get<uint64_t>());
+        void *fn = function_of(r.get<uint64_t>()), *arg = argument_of(r.get<uint64_t>());
         c->SetCallBack(fn, arg);
     }
 }
@@ -752,8 +879,14 @@ uint64_t BtsCkAccess::initial_conditions(CKContext *ctx, const std::unordered_se
             const uint32_t id = static_cast<uint32_t>(it.GetKey());
             CKStateChunk *c = (*it).m_InitialValue;
             if (!c || skip.count(id)) continue;
-            all.emplace_back(static_cast<uint64_t>(id_of(scene)) << 32 | id,
-                             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(c)) * 31 + static_cast<uint64_t>(c->GetDataSize()));
+            // The chunk's content (its size and checksum), computed once per chunk: a chunk is replaced, never
+            // edited, so the same address and size hold the same content.
+            static std::unordered_map<uint64_t, uint64_t> seen;
+            const uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(c)) * 31 + static_cast<uint64_t>(c->GetDataSize());
+            auto have = seen.find(key);
+            if (have == seen.end())
+                have = seen.emplace(key, static_cast<uint64_t>(c->GetDataSize()) << 32 | c->ComputeCRC(0)).first;
+            all.emplace_back(static_cast<uint64_t>(id_of(scene)) << 32 | id, have->second);
         }
     }
     std::sort(all.begin(), all.end());
@@ -762,6 +895,17 @@ uint64_t BtsCkAccess::initial_conditions(CKContext *ctx, const std::unordered_se
 
 
 void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_baseline> &base) {
+    codec_reset(ctx);
+    g_codec.local_written = 0;
+    // A callback argument nothing can name (argument_code) would be another process's address in a state read from a
+    // file: such a state is for no restore.
+    struct mark_local {
+        ck_state &s;
+        ~mark_local() {
+            if (g_codec.local_written && s.unrestorable.empty())
+                s.unrestorable = "a render callback's argument is known to its own process only";
+        }
+    } mark{s};
     CKObjectManager *om = ctx->m_ObjectManager;
     // The object set: one pass over the id table (ids 1..m_ObjectCount).
     std::vector<uint64_t> objects(static_cast<size_t>(om->m_ObjectCount) + 1, 0);
@@ -780,9 +924,12 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
     s.base = base;
     s.object_count = om->m_ObjectCount;
     s.object_diff.clear();
+    s.names.clear();
     for (uint32_t id = 1; id < objects.size(); ++id) {
         const uint64_t was = id < base->objects.size() ? base->objects[id] : 0;
         if (objects[id] != was) s.object_diff.emplace_back(id, objects[id]);
+        if (objects[id] && !same_object(objects[id], was))
+            s.names.emplace_back(id, om->m_Objects[id]->GetName() ? om->m_Objects[id]->GetName() : "");
     }
     for (uint32_t id = static_cast<uint32_t>(objects.size()); id < base->objects.size(); ++id)
         if (base->objects[id]) s.object_diff.emplace_back(id, 0);
@@ -1003,7 +1150,7 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
                 const CKParameterTypeDesc *t = ctx->GetParameterManager()->GetParameterTypeDescription(g);
                 if (opaque(g) || !t || t->DeleteFunction)   // a delete function frees memory the bytes point at
                     s.unrestorable = std::string("the data array ") + (a->GetName() ? a->GetName() : "?") +
-                                     " has a column whose cells hold memory no savestate carries";
+                                     " has a column whose cells hold memory no snapshot carries";
             }
             for (int r = 0; r < rows; ++r)
                 for (int c = 0; c < cols; ++c) {
@@ -1444,7 +1591,7 @@ void BtsCkAccess::picture_record(CKObject *o, int part, bytes &out) {
             w.put(m->m_TextureAddressMode), w.put(m->m_TextureBorderColor), w.put(m->m_Flags), w.put(m->m_AlphaRef);
             w.put(id_of(m->m_EffectParameter));
             // The render callback and its argument: compared, never written (a restore refuses when they changed).
-            w.put(reinterpret_cast<uint64_t>(m->m_Callback)), w.put(reinterpret_cast<uint64_t>(m->m_CallbackArgument));
+            w.put(function_code(reinterpret_cast<const void *>(m->m_Callback))), w.put(argument_code(m->m_CallbackArgument));
             break;
         }
         case CK_LIGHTS: {
@@ -1733,6 +1880,7 @@ bool BtsCkAccess::picture_write(CKContext *ctx, CKObject *o, int part, const uin
 // ------------------------------------------------------------------------------------------------- check
 
 bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::string &why, bool ahead) {
+    codec_reset(ctx);
     CKObjectManager *om = ctx->m_ObjectManager;
     plan = ck_plan{};
     // Parameter cells of data arrays at the state: the one kind of dead object a restore makes again.
@@ -1769,6 +1917,7 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
             if (x.exists) shadow_materials.insert(x.matID);
         }
     }
+    std::string not_made;
     const int top = std::max<int>(om->m_ObjectCount, s.object_count);
     for (int id = 1; id <= top; ++id) {
         CKObject *now = id <= om->m_ObjectCount ? om->m_Objects[id] : nullptr;
@@ -1794,11 +1943,19 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
                 plan.dead_shadow_materials.push_back(static_cast<uint32_t>(id));
                 continue;
             }
+            if (ahead) {
+                not_made += std::string(not_made.empty() ? "" : " ") + CKClassIDToString(class_of(was)) + "#" +
+                            std::to_string(id);
+                continue;
+            }
             why = std::string("a ") + CKClassIDToString(class_of(was)) + " (id " + std::to_string(id) +
-                  (ahead ? ") of the state is not made yet in the current world and a restore cannot make it"
-                         : ") destroyed after the state cannot be made again");
+                  ") destroyed after the state cannot be made again";
             return false;
         }
+    }
+    if (!not_made.empty()) {
+        why = "not made yet: " + not_made;
+        return false;
     }
     if (!s.unrestorable.empty()) {
         why = s.unrestorable;
@@ -1892,8 +2049,26 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
         // changed (the same blocks holding them, the same bytes); the handled ones are made again by their handlers
         std::string unused;
         write_opaque(ctx, now, unused);
+        if (unused.find("the constant state") == 0) {
+            why = unused;
+            return false;
+        }
         if (constant_entries(now) != constant_entries(s.parts[CK_OPAQUE])) {
             why = "the state of a block the restore does not write changed after the state";
+            const auto x = constant_entries(now), y = constant_entries(s.parts[CK_OPAQUE]);
+            int listed = 0;
+            for (const auto *m : {&x, &y})
+                for (auto &[id, e] : *m) {
+                    const auto &other = m == &x ? y : x;
+                    auto o = other.find(id);
+                    if (o != other.end() && (o->second == e || m == &y)) continue;
+                    if (listed++ >= 12) continue;
+                    auto *beh = static_cast<CKBehavior *>(ctx->GetObject(id));
+                    why += std::string("; ") + (beh && beh->GetPrototypeName() ? beh->GetPrototypeName() : "?") + " " +
+                           std::to_string(id) + (o == other.end() ? (m == &x ? " only now" : " only in the state") : " differs") +
+                           " (" + std::to_string(e.size()) + " bytes)";
+                }
+            why += "; " + std::to_string(listed) + " in all";
             return false;
         }
         write_dependencies(ctx, now, born);
@@ -2100,6 +2275,7 @@ void BtsCkAccess::write_param(CKParameter *p, const uint8_t *data, uint32_t n) {
 
 bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options &o, std::string &error,
                              int *parsed) {
+    codec_reset(ctx);
     auto fail = [&](const char *part) {
         error = std::string("the stored part ") + part + " does not read back";
         return false;
@@ -2547,6 +2723,7 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
             }
         }
     }
+    codec_reset(ctx);   // every object the steps above made is in it
     if (!o.omits(CK_RENDER_ENV)) {   // C7 render contexts' ambient light, fog and attached camera, where they differ
         reader r{s.parts[CK_RENDER_ENV]};
         while (!r.bad && r.at < r.b.size()) {
@@ -2597,6 +2774,7 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
         }
         if (!r.done()) return fail("render_context");
     }
+    codec_reset(ctx);   // the objects made or destroyed above are not in it
     if (!o.omits(CK_CALLBACKS)) {   // C7 render callbacks: an object whose containers are not the state's gets them again
         std::unordered_map<uint32_t, std::pair<const uint8_t *, uint32_t>> listed;
         reader r{s.parts[CK_CALLBACKS]};
@@ -2677,6 +2855,7 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
 }
 
 bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_options &o, std::string &error) {
+    codec_reset(ctx);
     auto fail = [&](const char *part) {
         error = std::string("the stored part ") + part + " does not read back";
         return false;
@@ -2906,6 +3085,193 @@ std::string compare_parts(const ck_state &a, const ck_state &b, const ck_options
 
 // The first difference named (compare_parts), with the bytes around it in both states (16 from the first differing
 // byte, hex), so a log shows the values and not only the field.
+uint32_t BtsCkAccess::message_recipient(CKMessage *m) { return static_cast<uint32_t>(m->m_Recipient); }
+
+bool BtsCkAccess::unborn(CKContext *ctx, const ck_state &s, std::vector<uint32_t> &ids, std::string &why) {
+    (void)why;
+    CKObjectManager *om = ctx->m_ObjectManager;
+    // a TT Simple Shadow's material is made again by its block's handler, not here
+    std::unordered_set<uint32_t> shadow_materials;
+    {
+        reader r{s.parts[CK_SHADOW]};
+        while (!r.bad && r.at < r.b.size()) {
+            r.get<uint32_t>();
+            const BtsShadowImage x = read_shadow(r);
+            if (x.exists) shadow_materials.insert(x.matID);
+        }
+    }
+    for (int id = 1; id <= s.object_count; ++id) {
+        const uint64_t was = s.object_entry(static_cast<uint32_t>(id));
+        CKObject *now = id <= om->m_ObjectCount ? om->m_Objects[id] : nullptr;
+        if (!was || (now && same_object(was, entry_of(now)))) continue;
+        const CK_CLASSID c = class_of(was);
+        if (!(c == CKCID_2DENTITY || (c == CKCID_MATERIAL && !shadow_materials.count(static_cast<uint32_t>(id)))))
+            continue;   // a class not made here: the check's to judge
+        // Its id may be another object's now (one the game destroyed before it made this one): that one goes first,
+        // as the restore would take it away anyway, when it is of a class a restore may destroy.
+        if (now && !born_allowed(now->GetClassID())) continue;
+        ids.push_back(static_cast<uint32_t>(id));
+    }
+    return true;
+}
+
+bool BtsCkAccess::make_unborn(CKContext *ctx, const ck_state &s, const std::vector<uint32_t> &ids, std::string &error) {
+    CKObjectManager *om = ctx->m_ObjectManager;
+    // every object made here gets an id past the state's last one first, then moves to its own
+    if (om->m_AllocatedObjectCount <= s.object_count + 1 + static_cast<int>(ids.size())) {
+        const int grown = s.object_count + 4096 + static_cast<int>(ids.size());
+        auto **table = new CKObject *[grown];
+        std::memset(table, 0, sizeof(CKObject *) * static_cast<size_t>(grown));
+        if (om->m_Objects) {
+            std::memcpy(table, om->m_Objects, sizeof(CKObject *) * static_cast<size_t>(om->m_AllocatedObjectCount));
+            delete[] om->m_Objects;
+        }
+        om->m_Objects = table;
+        om->m_AllocatedObjectCount = grown;
+    }
+    if (om->m_ObjectCount < s.object_count) om->m_ObjectCount = s.object_count;
+    om->m_FreeObjectIDs.Resize(0);
+    {   // the objects sitting at their ids go first (their array cells cleared, as before any destruction)
+        ck_plan gone;
+        for (uint32_t id : ids)
+            if (static_cast<int>(id) <= om->m_ObjectCount && om->m_Objects[id]) gone.born.push_back(id);
+        if (!gone.born.empty()) {
+            clear_born_cells(ctx, gone);
+            destroy_born(ctx, gone);
+            om->m_FreeObjectIDs.Resize(0);
+        }
+    }
+    std::unordered_map<uint32_t, std::string> names(s.names.begin(), s.names.end());
+    std::unordered_set<uint32_t> made(ids.begin(), ids.end());
+    for (uint32_t id : ids) {
+        const uint64_t was = s.object_entry(id);
+        const bool dynamic = (static_cast<CKDWORD>(was) & CK_OBJECT_DYNAMIC) != 0;
+        const std::string &name = names[id];
+        CKObject *o = ctx->CreateObject(class_of(was), name.empty() ? nullptr : const_cast<CKSTRING>(name.c_str()),
+                                        dynamic ? CK_OBJECTCREATION_DYNAMIC : CK_OBJECTCREATION_NONAMECHECK);
+        if (!o || om->m_Objects[id]) return error = "an object of the state could not be made", false;
+        const CK_ID fresh = o->GetID();
+        om->m_Objects[fresh] = nullptr;
+        om->m_Objects[id] = o;
+        o->m_ID = id;
+        // the lists that name it by id (the steps before the allocator's final write walk them)
+        for (int c = 0; c < om->m_ClassLists.Size(); ++c)
+            for (int k = 0; k < om->m_ClassLists[c].Size(); ++k)
+                if (om->m_ClassLists[c][k] == fresh) om->m_ClassLists[c][k] = id;
+        for (int k = 0; k < om->m_DynamicObjects.Size(); ++k)
+            if (om->m_DynamicObjects[k] == fresh) om->m_DynamicObjects[k] = id;
+    }
+    {   // the scenes the state lists them in
+        reader r{s.parts[CK_SCENES]};
+        const int n = r.get<int>();
+        for (int i = 0; i < n && !r.bad; ++i) {
+            auto *scene = static_cast<CKScene *>(ctx->GetObject(r.get<uint32_t>()));
+            const int count = r.get<int>();
+            for (int k = 0; k < count && !r.bad; ++k) {
+                const uint32_t id = r.get<uint32_t>();
+                r.get<CKDWORD>();
+                if (scene && made.count(id)) scene->AddObjectToScene(static_cast<CKSceneObject *>(ctx->GetObject(id)), FALSE);
+            }
+        }
+        if (r.bad) return error = "the stored scenes do not read back", false;
+    }
+    {   // a 2D entity's homogeneous rect is made with it (the restore writes its value)
+        reader e{s.parts[CK_2D]};
+        const int m = e.get<int>();
+        for (int i = 0; i < m && !e.bad; ++i) {
+            const uint32_t id = e.get<uint32_t>();
+            e.get<uint32_t>(), e.get<uint32_t>();
+            const int children = e.get<int>();
+            e.at += static_cast<size_t>(children > 0 ? children : 0) * 4 + sizeof(VxRect) * 2 + 8;
+            const bool homogeneous = e.get<uint8_t>() != 0;
+            if (homogeneous) e.at += sizeof(VxRect);
+            if (!made.count(id)) continue;
+            auto *x = static_cast<RCK2dEntity *>(ctx->GetObject(id));
+            if (x && homogeneous && !x->m_HomogeneousRect) x->m_HomogeneousRect = new VxRect();
+        }
+    }
+    return true;
+}
+
+// The live members of a state read from bytes: its messages made as objects from what the parts say of them, in the
+// order a restore takes them, and the sound sources and minions (the fields a part does not carry are the live
+// source's: they are fixed when a source is made).
+bool BtsCkAccess::revive(CKContext *ctx, ck_state &s, std::string &error) {
+    auto message = [&](reader &r) {
+        auto *m = new CKMessage(ctx);
+        m->m_MessageType = r.get<int32_t>();
+        m->m_Sender = r.get<uint32_t>();
+        m->m_SendingType = static_cast<CK_MESSAGE_SENDINGTYPE>(r.get<int32_t>());
+        m->m_Recipient = r.get<uint32_t>();
+        const int n = r.get<int32_t>();
+        for (int i = 0; i < n && !r.bad; ++i) {
+            if (!m->m_Parameters) m->m_Parameters = new XObjectArray();
+            m->m_Parameters->PushBack(r.get<uint32_t>());
+        }
+        s.messages.push_back(m);
+    };
+    {
+        reader r{s.parts[CK_BEOBJECTS]};
+        const int n = r.get<int>();
+        for (int i = 0; i < n && !r.bad; ++i) {
+            r.get<uint32_t>(), r.get<int>(), r.get<int>(), r.get<float>();
+            const int count = r.get<int>();
+            for (int k = 0; k < count && !r.bad; ++k) message(r);
+        }
+        if (!r.done()) return error = "the BeObjects part of the state does not parse", false;
+    }
+    {
+        reader r{s.parts[CK_MESSAGES]};
+        const int types = r.get<int>();
+        for (int t = 0; t < types && !r.bad; ++t) {
+            const int n = r.get<int>();
+            for (int k = 0; k < n && !r.bad; ++k) r.get<uint32_t>(), r.get<uint32_t>(), r.get<uint32_t>();
+        }
+        const int received = r.get<int>();
+        for (int k = 0; k < received && !r.bad; ++k) message(r);
+        const int last = r.get<int>();
+        for (int k = 0; k < last && !r.bad; ++k) r.get<uint32_t>();
+        if (!r.done()) return error = "the messages part of the state does not parse", false;
+    }
+    {
+        auto source = [&](reader &r, bmmo::sim::null_sound_source &x) {
+            x.exists = r.get<int>(), x.type = r.get<int>(), x.play_position = r.get<int>(), x.playing = r.get<int>();
+            x.settings.m_Gain = r.get<float>(), x.settings.m_Eq = r.get<float>(), x.settings.m_Pitch = r.get<float>();
+            x.settings.m_Priority = r.get<float>(), x.settings.m_Pan = r.get<float>();
+            x.settings_3d.m_Position = r.get<VxVector>();
+        };
+        reader r{s.parts[CK_SOUND]};
+        const int n = r.get<int>();
+        std::unordered_map<uint32_t, bmmo::sim::null_sound_source> live;
+        for (int i = 0; i < n && !r.bad; ++i) {
+            const uint32_t id = r.get<uint32_t>();
+            auto *w = static_cast<CKWaveSound *>(ctx->GetObject(id));
+            r.get<CKDWORD>(), r.get<CK_ID>(), r.get<VxVector>(), r.get<VxVector>(), r.get<VxVector>();
+            r.get<float>(), r.get<float>(), r.get<float>();
+            for (int k = 0; k < 7; ++k) r.get<int>();
+            bmmo::sim::null_sound_source x{};
+            if (!w || !bmmo::sim::null_sound_source_get(w->m_Source, x))
+                return error = "a wave sound of the state is not in this world", false;
+            live[id] = x;
+            source(r, x);
+            s.sources.push_back(x);
+        }
+        const int m = r.get<int>();
+        for (int k = 0; k < m && !r.bad; ++k) {
+            bmmo::sim::null_sound_minion x{};
+            const uint32_t original = r.get<uint32_t>();
+            x.entity = r.get<CK_ID>(), x.original_sound = r.get<CK_ID>(), x.position = r.get<VxVector>();
+            x.direction = r.get<VxVector>(), x.old_position = r.get<VxVector>(), x.time_stamp = r.get<float>();
+            if (!live.count(original)) return error = "a sound minion's wave sound is not in this world", false;
+            x.source = live[original];
+            source(r, x.source);
+            s.minions.push_back(x);
+        }
+        if (!r.done()) return error = "the sound part of the state does not parse", false;
+    }
+    return true;
+}
+
 std::string BtsCkAccess::compare(const ck_state &a, const ck_state &b, const ck_options &o) {
     std::string named = compare_parts(a, b, o);
     if (named.empty()) return named;

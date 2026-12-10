@@ -113,13 +113,19 @@ UCRT's. It changes no behaviour except two places that left bytes as the memory 
 depend on the heap; no reader of those bytes exists. The gates of `docs/snapshots.md` (section "Built") show the
 traces, events and level blobs unchanged on every flavour.
 
+`engine/patches/common/0010-studio-snapshot-portable.diff` is what a snapshot needs to be read by another engine
+process (`docs/snapshots.md`, "The store"): a `friend` in `CKMessage`, so a restore makes a frame's messages again from
+their fields, and the Calculator's node export, which writes a float node's float and no longer the other bytes of its
+union (they were whatever the memory held, so two processes exported different bytes for one expression). Neither
+changes what the game computes.
+
 Host sources (`engine/host/`): `studio_host.h` (arguments, entry, IPC functions), `studio_host.cpp` (the run, the
 readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or Unix socket, shared block mapping),
-`studio_savestate.h/.cpp` (the per-engine store of snapshots, the physics half and the restore's check, apply and
+`studio_snapshot.h/.cpp` (the per-engine store of snapshots, the physics half and the restore's check, apply and
 verify), `studio_ck_state.h/.cpp` (the CK half of a snapshot and the gate's witness), `studio_rand.h/.cpp` and
 `studio_rand_state.h` (the `rand` redirect). The snapshot files are compiled out of x86p2002.
 
-The snapshot protocol (`proto/bts_savestate.h`, `docs/snapshots.md` 9) is in every flavour's hash: `build_engine.py`
+The snapshot protocol (`proto/bts_snapshot.h`, `docs/snapshots.md` 9) is in every flavour's hash: `build_engine.py`
 copies the header beside `bts_proto.h` into the build. The gated engines with it are those of section 5.1.
 
 ## 2. Running the host
@@ -208,9 +214,9 @@ launches the engine. The engine connects, maps the block (checking magic, versio
 - **LOG**: the engine's log lines (the random-block patch, the legacy edit's links, the load and level-blob lines)
   go to the core as `BTS_MSG_LOG` level 1 besides stderr. SimTool's own `fprintf` lines (`tas: legacy: no script`)
   reach only the engine log.
-- **Snapshots** (x64soft and render; `proto/bts_savestate.h`, `docs/snapshots.md` 9): HELLO sets
-  `BTS_ENGINE_SAVESTATES`; CONFIG and RESTORE are served between runs; SAVED is sent during a run after each
-  capture; RESTORED answers every RESTORE. x86p2002 answers RESTORE with REFUSED "this engine keeps no savestates"
+- **Snapshots** (x64soft and render; `proto/bts_snapshot.h`, `docs/snapshots.md` 9): HELLO sets
+  `BTS_ENGINE_SNAPSHOTS`; CONFIG and RESTORE are served between runs; SAVED is sent during a run after each
+  capture; RESTORED answers every RESTORE. x86p2002 answers RESTORE with REFUSED "this engine keeps no snapshots"
   and ignores CONFIG. With `--ss-test` (alone) an IPC engine takes the test switches of `docs/snapshots.md` 8.4.
 - **BYE**, or the stream closing: exit.
 
@@ -460,7 +466,11 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   run's `done.json`. Session 2 runs with the record's length as `end_frame`, so a record that ends with its input
   (HS09) ends; the second RUN of session 4 may end with the input as well.
 - `compare_records.py DIR_A DIR_B` compares two runs' `trace.bin` field by field (section 8.4).
-- `gate_savestate.py` (`docs/snapshots.md` 13) runs the snapshot gates in batch mode: read only (snapshots off,
+- `gate_snapshot_files.py` (`docs/snapshots.md`, "The store") is the gate of snapshots as files: one process plays
+  a record and writes every state (`--ss-export`), a fresh process plays only to its first state, restores a file
+  and plays to the end (`--ss-cold-import DIR --ss-cold-frame F`), and a third restores a state the second took;
+  both runs must equal the first's.
+- `gate_snapshot.py` (`docs/snapshots.md` 13) runs the snapshot gates in batch mode: read only (snapshots off,
   on, and with the witness, byte-equal; `--against DIR` compares the `off` runs with an earlier gate output) and the
   continuations (`--ss-gate` in several processes per record, `--shards`, `--seed`; `--witness`; `--engine-args` for
   the negative controls; `--compare SUMMARY` lists the restores whose outcome changed), the edited continuations
@@ -469,28 +479,39 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   `--no-stale`), the state budget (`--budget MB`: every run keeps at most MB of states, and the store's history is
   replayed against its thinning rule) and, in the render flavour, the pictures (`--pictures [--render-size WxH]`:
   the gate processes draw a seeded list of frames into the hidden window, and every continuation's pictures must be
-  byte-equal to the straight run's). The engine's batch options for it (`--savestates`, `--savestate-budget`,
+  byte-equal to the straight run's). The engine's batch options for it (`--snapshots`, `--snapshot-budget`,
   `--ss-gate`, `--ss-states`, `--ss-witness`, `--ss-dump`, `--ss-edit RAW` with `--ss-edit-from K` and
   `--ss-edit-stale A,P,Q[,T]`, `--ss-pictures`, `--rand-selftest` and the test switches `--ss-capture-at`,
   `--ss-omit`, `--ss-corrupt`, `--ss-test`, `--ss-keep-stale`, `--ss-keep-render`) are listed in
   `engine/host/studio_host.h` and `docs/snapshots.md` 8.4; they are refused in IPC mode (except `--ss-test` alone)
-  and by x86p2002. `--ipc` runs the same checks through the protocol, one engine process per record driven as the core
-  drives it (`--ipc-restores`, `--exe-x86` for the x86p2002 engine's refusal); its verdict counts restores forward
-  that are refused apart and fails on any other refusal, a lost, differing, unplayed or crashed restore.
+  and by x86p2002. Its verdict counts restores forward that are refused apart and fails on any other refusal, a
+  lost, differing, unplayed or crashed restore. (Its `--ipc` mode went with the engine-held store: the messages are
+  `drive_host.py`'s, another process's files `gate_snapshot_files.py`'s.)
 
 ### 5.1 Latest results
+
+Builds with the snapshot store (`docs/snapshots.md`, "The store"; snapshot version 2)
+`bts-x64soft-ba5ba279-9da86f4a`, `bts-render-ba5ba279-7579c3aa` and `bts-x86p2002-ba5ba279-ba992c7e`,
+2026-12-10 (`runtime/engine/store1`, the final host sources on the kept source trees): they replace the builds below as
+the product's engines. Patch `0010` is new (section 1); every id changed with the host
+files and `proto/bts_snapshot.h`. `scripts/gate_reference.py` through the CLI: PASS 37/37 on x64soft (CLI = batch
+37/37, retail 32/32 judged, HS 32/32), PASS 6/6 on x86p2002 with `--backend phys2002` (6 records); `drive_host.py` on
+SR01: x64soft 37/37, render 50/50 with `--view`, x86p2002 22/22. The snapshot gates on these engines are in
+`docs/snapshots.md`, "The store", Gates. Not rerun on these builds: `gate_host.py` (GATE R, B and the byte-equality
+with earlier builds; the CLI = batch and retail results above stand in for it on x64soft only), GATE A, GATE X,
+`events_vs_retail.py`, anything on Linux.
 
 Builds with snapshots over the protocol (`docs/snapshots.md`, steps S3a to S6) `bts-x64soft-ba5ba279-41699a95`,
 `bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b`, 2026-12-09, fresh builds (`runtime/engine/final6`):
 they replace the builds with the `followers` count below as the product's engines. The patches did not change; every id
-changed because the host files and `proto/bts_savestate.h` are in every flavour's hash. x64soft and render set the
+changed because the host files and `proto/bts_snapshot.h` are in every flavour's hash. x64soft and render set the
 snapshot bit in HELLO (engine_flags 17), x86p2002 does not (2). With snapshots off, `gate_host.py` (exit 0 on each) on
 x64soft, render NULL, x86 source and x86 2002: GATE R 32/32, GATE B finish 32/32, SR 32/32, events 32/32, and against
 the runs of the builds below `trace.bin` (with the `followers` byte), `events.bin`, `level.bin` and `done.json`'s run
 fields byte-equal on 37/37 on each of the four; the generator self-test is equal on the x64 and the x86 build.
 `scripts/gate_reference.py` through the CLI: PASS 37/37 (CLI = batch 37/37, retail 32/32 judged; HS collected = `hs_mod`
 32, total = `hs` 32) on x64soft with snapshots off and with them on (a state every 2 s; that run gave the CLI its
-snapshots through a wrapper, the script's own `--savestates` option came after it and ran on two records), and on
+snapshots through a wrapper, the script's own `--snapshots` option came after it and ran on two records), and on
 x86p2002 with `--backend phys2002`; not run on render. `drive_host.py` on SR01_1_14_457_264: x64soft 35/35 checks,
 render 35/35, x86p2002 (2002 physics) 22/22, its snapshot session included. The snapshot gates of `docs/snapshots.md`
 13 on these engines (compute: every state of all 37 references, the edited continuations and the IPC mode on all 37;
@@ -1024,7 +1045,7 @@ The x64soft engine of the snapshot protocol (`bts-x64soft-ba5ba279-41699a95`, th
 in the Linux build image, RelWithDebInfo, `-fsanitize=address,undefined -fno-sanitize=vptr`, ASan in recover mode,
 leak detection off) ran the continuation gate with the witness on SR01_1_14_457_264, HS09_6170_2_04_662 and
 HS11_6040_2_59_745 (3 gate processes each: 195 restores, 183 played and equal everywhere, 9 restored, 3 refused
-forward, none lost or differing; read only on 3/3) and `gate_savestate.py --ipc` on the same three (247 of 247
+forward, none lost or differing; read only on 3/3) and `gate_snapshot.py --ipc` on the same three (247 of 247
 checks: restores, the stale-state case and edits through the control stream, a refused and a lost restore, the lost
 engine exiting 0 at BYE without teardown). This was also the first run of `drive_host.py`'s POSIX path (a Unix
 socket and POSIX shared memory). AddressSanitizer reported nothing. UndefinedBehaviorSanitizer reported only the

@@ -16,6 +16,7 @@ struct Harness {
     bts_session* s = nullptr;
     std::vector<bts_notice> seen;  // every notice so far (texts copied below)
     std::vector<std::string> texts;
+    std::string store;             // its snapshot folder
 
     struct Options {
         std::vector<std::string> args;
@@ -24,6 +25,7 @@ struct Harness {
         int stall_ms = 0;
         int32_t backend = BTS_BACKEND_X87SOFT;
         bts_project* shared = nullptr;
+        std::string store;          // the snapshot folder; "": one of this harness alone, empty at its start
     };
 
     explicit Harness(Options o) {
@@ -44,6 +46,10 @@ struct Harness {
         so.load_timeout_ms = 20000;
         so.snapshot_interval_ms = o.interval_ms;
         so.snapshot_budget_mb = o.budget_mb;
+        static int stores = 0;
+        store = o.store.empty() ? u8(test_dir() / ("snapshots-" + std::to_string(++stores))) : o.store;
+        if (o.store.empty()) fs::remove_all(fs::u8path(store));
+        so.snapshot_dir = store.c_str();
         REQUIRE_OK(bts_session_open(p, &so, &s));
     }
     ~Harness() {
@@ -213,7 +219,8 @@ TEST_CASE("snapshots: an edit behind the playhead continues from the newest stat
     bts_snapshot_info ss = h.states(r);
     CHECK(ss.enabled == 1);
     CHECK(ss.states > 30);  // one per 500 ms of game time: about one per 66 frames of 3000
-    CHECK(ss.bytes == uint64_t(ss.states) * (100u << 10));
+    CHECK(ss.bytes > uint64_t(ss.states) * (100u << 10));  // each state's file, and the trace records beside it
+    CHECK(ss.bytes < uint64_t(ss.states) * (200u << 10));
     CHECK(ss.oldest_frame > 0);
     CHECK(ss.newest_frame <= 3000);
     CHECK(h.logs("fake engine: snapshot CONFIG interval 500") == 1);
@@ -225,7 +232,7 @@ TEST_CASE("snapshots: an edit behind the playhead continues from the newest stat
     CHECK(s <= 1000);
     CHECK(s > 1000 - 70);
     CHECK(h.last(BTS_NOTICE_RESTORED)->code == 1500);  // the fake's restore time in microseconds
-    CHECK(h.last_log("RESTORE frame_max").find("frame_max 1000 drop_after 1000") != std::string::npos);
+    CHECK(h.last_log("RESTORE frame ").find("RESTORE frame " + std::to_string(s) + " file ") != std::string::npos);
     CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == s);
     // The continued run's trace notices start at the state.
     for (size_t i = h.seen.size(); i-- > 0;) {
@@ -248,6 +255,60 @@ TEST_CASE("snapshots: an edit behind the playhead continues from the newest stat
     CHECK(h.logs("fake engine: snapshot CONFIG") == 1);  // one engine, configured once
     CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
     check_equal(h, r, kFar);
+}
+
+TEST_CASE("snapshots: a later session with the same folder gets the trace from it and plays only what follows") {
+    const std::string store = u8(test_dir() / "snapshots-kept");
+    fs::remove_all(fs::u8path(store));
+    int32_t states = 0;
+    {
+        Harness::Options o{kFar};
+        o.store = store;
+        Harness h(o);
+        bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
+        REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+        h.settle(r);
+        CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == 0);
+        states = h.states(r).states;
+        REQUIRE(states > 30);
+    }
+    {   // another session, another engine process, the same record: nothing before its last snapshot is played
+        Harness::Options o{kFar};
+        o.store = store;
+        Harness h(o);
+        bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
+        REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+        h.settle(r);
+        REQUIRE(h.count(BTS_NOTICE_RESTORED) == 1);
+        const int64_t s = h.last(BTS_NOTICE_RESTORED)->first;
+        CHECK(s > 2900);
+        CHECK(h.count(BTS_NOTICE_RUN_STARTED) == 1);
+        CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == s);
+        CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
+        CHECK(h.states(r).states == states);
+        check_equal(h, r, kFar);  // the trace read from the folder and the frames played equal a run from frame 0
+        // An edit continues from a snapshot of the earlier session.
+        REQUIRE_OK(bts_edit_set_keys(h.p, r, 1000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
+        h.settle(r);
+        REQUIRE(h.count(BTS_NOTICE_RESTORED) == 2);
+        CHECK(h.last(BTS_NOTICE_RESTORED)->first <= 1000);
+        CHECK(h.last(BTS_NOTICE_RESTORED)->first > 1000 - 70);
+        check_equal(h, r, kFar);
+    }
+    {   // a record that differs from frame 1500 on shares what comes before
+        Harness::Options o{kFar};
+        o.store = store;
+        Harness h(o);
+        bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
+        REQUIRE_OK(bts_edit_set_keys(h.p, r, 1500, 50, BTS_KEY_LEFT, BTS_KEY_LEFT));
+        REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+        h.settle(r);
+        REQUIRE(h.count(BTS_NOTICE_RESTORED) == 1);
+        CHECK(h.last(BTS_NOTICE_RESTORED)->first <= 1500);
+        CHECK(h.last(BTS_NOTICE_RESTORED)->first > 1500 - 70);
+        CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
+        check_equal(h, r, kFar);
+    }
 }
 
 TEST_CASE("snapshots: an event published after the record of the frame before the edit is no fault") {
@@ -367,7 +428,7 @@ TEST_CASE("snapshots: a restore that gets no answer in time is given up and the 
     check_equal(h, r, args);
 }
 
-TEST_CASE("snapshots: a home engine that died while idle is replaced without a notice") {
+TEST_CASE("snapshots: a home engine that died while idle is replaced, and the new engine restores the same files") {
     const auto args = far_with({"--die-idle-ms", "200"});
     Harness h({args});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
@@ -377,16 +438,20 @@ TEST_CASE("snapshots: a home engine that died while idle is replaced without a n
     const size_t before = h.seen.size();
     REQUIRE_OK(bts_edit_set_keys(h.p, r, 1000, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
     h.settle(r);
-    CHECK(h.count(BTS_NOTICE_RESTORED) == 0);
+    // The snapshots are the store's, not the engine's: a fresh engine loads the level and restores one.
+    CHECK(h.count(BTS_NOTICE_RESTORED) == 1);
     CHECK(h.count(BTS_NOTICE_RESTORE_REFUSED) == 0);
     CHECK(h.count(BTS_NOTICE_ENGINE_ERROR) == 0);
     for (size_t i = before; i < h.seen.size(); ++i) CHECK(h.seen[i].kind != BTS_NOTICE_DETERMINISM);
-    CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == 0);
+    CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == h.last(BTS_NOTICE_RESTORED)->first);
+    CHECK(h.last(BTS_NOTICE_RESTORED)->first <= 1000);
+    CHECK(h.last(BTS_NOTICE_RESTORED)->first > 1000 - 70);
+    CHECK(h.logs("fake engine: snapshot CONFIG") == 2);  // the second engine was configured too
     CHECK(h.states(r).enabled == 1);
     check_equal(h, r, args);
 }
 
-TEST_CASE("snapshots: a record that grew past its engine's input replays from frame 0") {
+TEST_CASE("snapshots: a record that grew past its engine's input continues on a larger engine") {
     Harness h({kFar});
     bts_record_id r = h.record(3000, 264, BTS_KEY_UP);
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
@@ -394,10 +459,12 @@ TEST_CASE("snapshots: a record that grew past its engine's input replays from fr
     // The engine's input holds 65 536 frames (at least the record plus 16 384); the record grows past it.
     REQUIRE_OK(bts_edit_insert_frames(h.p, r, 1000, 70000, nullptr));
     h.settle(r, 120000);
-    CHECK(h.count(BTS_NOTICE_RESTORED) == 0);
+    // Its home engine cannot hold the input, so a larger one loads the level and restores a state before the edit.
+    CHECK(h.count(BTS_NOTICE_RESTORED) == 1);
     CHECK(h.count(BTS_NOTICE_RESTORE_REFUSED) == 0);
-    CHECK(h.logs("RESTORE frame_max") == 0);
-    CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == 0);
+    CHECK(h.last(BTS_NOTICE_RESTORED)->first <= 1000);
+    CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == h.last(BTS_NOTICE_RESTORED)->first);
+    CHECK(h.logs("fake engine: snapshot CONFIG") == 2);
     CHECK(h.info(r).frames == 73000);
     check_equal(h, r, kFar);
 }
@@ -412,9 +479,9 @@ TEST_CASE("snapshots: debounced edits restore once, to a state at or before the 
     h.settle(r);
     CHECK(h.count(BTS_NOTICE_RUN_STARTED) == started + 1);
     REQUIRE(h.count(BTS_NOTICE_RESTORED) == 1);
-    CHECK(h.logs("RESTORE frame_max") == 1);
-    CHECK(h.last_log("RESTORE frame_max").find("frame_max 1200 drop_after 1200") != std::string::npos);
+    CHECK(h.logs("RESTORE frame ") == 1);
     CHECK(h.last(BTS_NOTICE_RESTORED)->first <= 1200);
+    CHECK(h.last(BTS_NOTICE_RESTORED)->first > 1200 - 70);
     check_equal(h, r, kFar);
 }
 
@@ -435,14 +502,13 @@ TEST_CASE("snapshots: a run the user cancelled keeps its engine, and simulating 
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
     h.settle(r);
     REQUIRE(h.count(BTS_NOTICE_RESTORED) == 1);
-    // No edit since the last restore: nothing is dropped.
-    CHECK(h.last_log("RESTORE frame_max").find("frame_max " + std::to_string(valid) + " drop_after -1") != std::string::npos);
     CHECK(h.last(BTS_NOTICE_RESTORED)->first <= valid);
+    CHECK(h.last(BTS_NOTICE_RESTORED)->first > valid - 70);
     CHECK(h.last(BTS_NOTICE_RUN_STARTED)->first == h.last(BTS_NOTICE_RESTORED)->first);
     check_equal(h, r, args);
 }
 
-TEST_CASE("snapshots: an edit ahead of the playhead after a restore back drops the states after it") {
+TEST_CASE("snapshots: after an edit ahead of the playhead the states taken on the old frames fit no more") {
     const auto args = far_with({"--frame-sleep-us", "200"});
     Harness h({args});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
@@ -455,16 +521,24 @@ TEST_CASE("snapshots: an edit ahead of the playhead after a restore back drops t
     REQUIRE_OK(bts_edit_set_keys(h.p, r, 2000, 50, BTS_KEY_LEFT, BTS_KEY_LEFT));
     h.poll();
     CHECK(h.count(BTS_NOTICE_EDIT_AHEAD) == 1);
+    // At once, while the run has not reached the edit: the states the first run took after frame 2000 were taken on
+    // other frames, so none of them fits the record now.
+    {
+        int64_t held[256];
+        int32_t n = 0;
+        REQUIRE_OK(bts_session_snapshot_frames(h.s, r, held, 256, &n));
+        REQUIRE(n > 0);
+        if (ready(h, r) < 2000) CHECK(held[std::min(n, 256) - 1] <= 2000);
+    }
     h.settle(r);
     CHECK(h.count(BTS_NOTICE_RESTORED) == 1);
     check_equal(h, r, args);
-    // An edit at 2500: the engine's states after 2000 (the first frame edited since its restore) are dropped first, so
-    // the restore goes to a state at or before 2000.
+    // An edit at 2500: the run that went on took states on the edited frames, and the newest at or before 2500 serves.
     REQUIRE_OK(bts_edit_set_keys(h.p, r, 2500, 20, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
     h.settle(r);
     REQUIRE(h.count(BTS_NOTICE_RESTORED) == 2);
-    CHECK(h.last_log("RESTORE frame_max").find("frame_max 2500 drop_after 2000") != std::string::npos);
-    CHECK(h.last(BTS_NOTICE_RESTORED)->first <= 2000);
+    CHECK(h.last(BTS_NOTICE_RESTORED)->first <= 2500);
+    CHECK(h.last(BTS_NOTICE_RESTORED)->first > 2000);
     CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
     check_equal(h, r, args);
 }
@@ -535,19 +609,25 @@ TEST_CASE("snapshots: the re-check from frame 0 passes a right restore, on reque
     check_equal(h, r, kFar);
 }
 
-TEST_CASE("snapshots: a small budget thins the states and restores still work") {
+TEST_CASE("snapshots: a small folder keeps few states, spread over the record, and restores still work") {
     Harness::Options o{kFar};
-    o.budget_mb = 2;  // about 400 KB per engine (pool 2, the spare and 2 homes): 4 states of the fake's 100 KB
+    o.budget_mb = 1;  // about 7 of the fake's 100 KB states with their trace records
     Harness h(o);
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
     REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
     h.settle(r);
     bts_snapshot_info ss = h.states(r);
     CHECK(ss.states >= 2);
-    CHECK(ss.states <= 4);
-    CHECK(ss.bytes <= 2u << 20);
-    CHECK(ss.oldest_frame < 100);    // never the oldest
-    CHECK(ss.newest_frame > 2900);   // nor the newest
+    CHECK(ss.states <= 9);
+    CHECK(ss.bytes <= 1u << 20);
+    CHECK(ss.oldest_frame < 100);    // never the first
+    CHECK(ss.newest_frame > 2900);   // the newest stays
+    {   // spread: no gap of more than a third of the record
+        int64_t held[64];
+        int32_t n = 0;
+        REQUIRE_OK(bts_session_snapshot_frames(h.s, r, held, 64, &n));
+        for (int32_t i = 1; i < n; ++i) CHECK(held[i] - held[i - 1] < 1000);
+    }
     REQUIRE_OK(bts_edit_set_keys(h.p, r, 1500, 50, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
     h.settle(r);
     REQUIRE(h.count(BTS_NOTICE_RESTORED) == 1);
@@ -613,8 +693,7 @@ TEST_CASE("engines: what the session runs with, and its engine processes") {
     CHECK(si.backend == BTS_BACKEND_X87SOFT);
     CHECK(si.pool_size >= 1);
     CHECK(si.snapshot_interval_ms > 0);
-    CHECK(si.engine_budget_bytes > 0);
-    CHECK(si.engine_budget_bytes <= si.snapshot_budget_bytes);
+    CHECK(std::string(si.snapshot_dir) == h.store);
     CHECK(std::string(si.engine_path).find("bts_fake_engine") != std::string::npos);
     CHECK(std::string(si.scratch_dir).size() > 0);
 
@@ -626,7 +705,7 @@ TEST_CASE("engines: what the session runs with, and its engine processes") {
     REQUIRE_OK(bts_session_engines(h.s, e, 8, &n));
     REQUIRE(n >= 1);
     REQUIRE(n <= 8);
-    // The record's engine waits with its snapshots.
+    // The record's engine waits with the level loaded; the snapshots it wrote are the store's.
     const bts_engine_state* home = nullptr;
     for (int32_t i = 0; i < n; ++i)
         if (e[i].role == BTS_ENGINE_ROLE_HOME && e[i].record == r) home = &e[i];
@@ -636,9 +715,12 @@ TEST_CASE("engines: what the session runs with, and its engine processes") {
     CHECK(home->pid != 0);
     CHECK(home->level == 1);
     CHECK(home->frame == -1);
-    CHECK(home->states == held.states);
+    CHECK(home->states == held.states);  // what this engine wrote: every state of the record here
     CHECK(home->states > 0);
-    CHECK(home->state_bytes == held.bytes);
+    CHECK(home->state_bytes == uint64_t(home->states) * (100u << 10));
+    REQUIRE_OK(bts_session_get_info(h.s, &si));
+    CHECK(si.snapshot_count == held.states);
+    CHECK(si.snapshot_bytes == held.bytes);
     CHECK(std::string(home->build).size() > 0);
 #if defined(_WIN32) || defined(__linux__)
     CHECK(home->memory_bytes > 0);
@@ -761,7 +843,7 @@ TEST_CASE("snapshots: the frames of the states held are the ones a restore choos
     CHECK(frames_held(h, r) == before);
 }
 
-TEST_CASE("snapshots: the frames listed leave out the states after an edit ahead of a restored run") {
+TEST_CASE("snapshots: the frames listed after an edit ahead of a restored run are the ones the next restore takes from") {
     const auto args = far_with({"--frame-sleep-us", "200"});
     Harness h({args});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
@@ -775,16 +857,21 @@ TEST_CASE("snapshots: the frames listed leave out the states after an edit ahead
     h.poll();
     REQUIRE(h.count(BTS_NOTICE_EDIT_AHEAD) == 1);
     h.settle(r);
-    // The engine holds states past 2000 (the run played on to 3000), but the next restore drops them first.
+    // The run played on to 3000 on the edited frames, so the states past 2000 are of the record as it is now: every
+    // one listed can be restored, and the list is all the record has.
     CHECK(h.states(r).newest_frame > 2000);
     const std::vector<int64_t> held = frames_held(h, r);
     REQUIRE(!held.empty());
-    CHECK(held.back() <= 2000);
-    CHECK(int32_t(held.size()) < h.states(r).states);
+    CHECK(int32_t(held.size()) == h.states(r).states);
     REQUIRE_OK(bts_edit_set_keys(h.p, r, 2500, 20, BTS_KEY_RIGHT, BTS_KEY_RIGHT));
     h.settle(r);
     REQUIRE(h.count(BTS_NOTICE_RESTORED) == 2);
-    CHECK(h.last(BTS_NOTICE_RESTORED)->first == held.back());
+    int64_t want = -1;
+    for (int64_t f : held)
+        if (f <= 2500) want = f;
+    CHECK(h.last(BTS_NOTICE_RESTORED)->first == want);
+    CHECK(want > 2000);
+    check_equal(h, r, args);
 }
 
 TEST_CASE("snapshots: no frames are listed when no state can be used") {

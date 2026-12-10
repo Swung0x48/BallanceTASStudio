@@ -1,13 +1,15 @@
-// In-process savestates of one engine (x87-soft source physics): the store, the physics half (BallanceMMO's IVP blob,
-// the PreSimulate queue, the body set with its birth log, the force and joint blocks, the physics globals), the
-// restore sequence and its verify. The CK half is studio_ck_state.*, the host's own members are the host's
-// (studio_host.cpp hands them in as bytes). A state lives only in the process that took it.
+// The snapshots of one engine (x87-soft source physics): the capture of a state, the physics half (BallanceMMO's IVP
+// blob, the PreSimulate queue, the body set with its birth log, the force and joint blocks, the physics globals), a
+// state as a file any engine process of this build restores, the restore sequence and its verify. The CK half is
+// studio_ck_state.*, the host's own members are the host's (studio_host.cpp hands them in as bytes). Over the
+// protocol a state is written to the core's store folder and not kept here; the gates' batch modes keep states in
+// memory.
 //
 // A restore is checked first and refused, with the reason, before anything changes; once it has started, any failure,
 // or a verify (a capture right after the restore) that differs from the stored state, makes the engine lost: it must
 // not play on.
 //
-// Compiled out in the x86p2002 build, which keeps no savestates.
+// Compiled out in the x86p2002 build, which keeps no snapshots.
 #pragma once
 
 #ifndef BTS_PHYS2002_HOST
@@ -58,7 +60,7 @@ struct host_half {
     std::function<std::string()> ball;   // the active ball's entity name (the corruption test moves it)
 };
 
-struct state;   // studio_savestate.cpp
+struct state;   // studio_snapshot.cpp
 
 struct capture_info {
     int64_t frame = -1;
@@ -76,6 +78,7 @@ struct restore_info {
     double ms = 0, verify_ms = 0;
     int born = 0, dead_cells = 0, bodies_destroyed = 0, bodies_revived = 0, blocks_reset = 0, springs_made = 0;
     int calculators_parsed = 0;      // Calculators whose expression the restore changed (their node stack parsed again)
+    int unborn = 0;                  // objects of the state the world did not have, made first (a restore forward)
     int surfaces_dropped = 0;        // named collision surfaces dropped (gained after the state, or not the state's)
     int surfaces_made = 0;           // named collision surfaces of the state built again by a body made again
     std::string witness;             // the witness after the restore against the state's (gate, --ss-witness)
@@ -115,6 +118,31 @@ public:
     std::vector<int64_t> drop_after(int64_t frame);
 
     std::vector<int64_t> frames() const;
+    // ---- A state as a file any engine process of this build restores (docs/snapshots.md, "The store") ----
+    // The build id written into every file and asked of every file read.
+    void set_build(const std::string &id) { build_ = id; }
+    // Store mode (IPC): every state taken is written to `dir` as <tag>-<n>.snap and not kept in memory, and the
+    // first state is taken at the first frame the first-state rule allows, whatever the interval, and kept as the
+    // baseline only. Every engine that plays the same input takes that first state at the same frame, so the
+    // files they write and read are stored against equal first states. "": in memory, as the gates use it.
+    void set_store(const std::string &dir, const std::string &tag) { store_dir_ = dir, store_tag_ = tag; }
+    bool has_first_state() const { return base_ != nullptr; }
+    // The file of the last state taken in store mode (frame -1: the capture wrote none).
+    struct saved_file {
+        int64_t frame = -1;
+        size_t bytes = 0;
+        std::string name;
+    };
+    const saved_file &last_saved() const { return saved_; }
+    // Restores the state a file holds (this engine's or another's). Refused, with nothing changed, when the file
+    // does not read, is another build's or is stored against another first state.
+    restore_info restore_file(const std::string &path);
+    // The gates' tools: every state held into `dir` (state_<frame>.snap); one of them taken back into the store;
+    // each compared, field by field, with the state this engine holds at the same frame.
+    bool export_states(const std::string &dir, std::string &error) const;
+    bool import_state(const std::string &dir, int64_t frame, std::string &error);
+    std::string census(const std::string &dir) const;
+    struct birth;
     size_t total_bytes() const;
     // The engine's first-state baseline every state is stored against (object table, lists, picture records) and the
     // named collision surfaces' bytes the states share, counted once and not in total_bytes().
@@ -164,6 +192,9 @@ private:
     // `checks`: with the witness on, also take the witness twice and the state again after it (the read-only checks
     // of a capture that is kept; a capture compared with a kept state or a verify needs the witness once).
     bool capture(state &s, int64_t frame, std::string &error, bool checks = false);
+    restore_info restore_state(state &s, restore_info out);
+    bool write_state_file(const state &s, const std::string &path, size_t &size, std::string &error) const;
+    std::unique_ptr<state> read_state_file(const std::string &path, std::string &error) const;
     std::string compare(const state &a, const state &b, const ck_options &o = {}) const;
     // Over the budget, the state whose removal leaves the smallest gap between its neighbours goes (ties: the older
     // one), never the oldest or the newest: a restore's cost is the frames played after it, bounded by the largest
@@ -180,8 +211,13 @@ private:
     std::map<int64_t, std::unique_ptr<state>> states_;
     std::vector<int64_t> dropped_;
     std::vector<store_event> log_;
-    struct birth;
     std::vector<birth> *births_;   // every body's births, in order, with the frame that made it
+    std::string build_, store_dir_, store_tag_;
+    // The collision surface files this engine knows to be in a store folder, and the ones it has read.
+    mutable std::set<std::string> surfaces_written_;
+    mutable std::map<std::string, std::shared_ptr<const bytes>> surfaces_read_;
+    int store_seq_ = 0;
+    saved_file saved_;
     std::map<std::string, size_t> lifetime_;   // per body name, the index of its current life's birth in births_
     std::set<std::string> surface_names_;   // every collision surface name a birth has used (the physics' cache keys)
     std::unordered_map<uint64_t, std::weak_ptr<const bytes>> surface_pool_;   // compact surfaces the states hold, by FNV-1a

@@ -43,8 +43,10 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
   the mod; a record played to the end in the game keeps the game's trace, and Records, Compare and the Timeline
   show whether it equals the headless one ([docs/gui.md](docs/gui.md)).
 - **Snapshots** (on by default, a state every 2 s of game time; Settings or `--snapshots`): after an edit the
-  simulation continues from a stored moment of the game near the edit instead of replaying the record from frame 0,
-  and the Game View seeks back the same way ([docs/snapshots.md](docs/snapshots.md)).
+  record continues from the newest snapshot at or before the edit instead of from frame 0, and the Game View seeks
+  back the same way. Snapshots are files in one folder that every engine writes and restores and that is kept
+  between sessions (held to a size, the ones used longest ago removed first), so a record opened again, or one
+  that begins like another, is not simulated from its start ([docs/snapshots.md](docs/snapshots.md)).
 - **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux.
   The render engine was tried on Linux only in WSL2 (WSLg, X11, a CPU renderer): the Game View picture works there.
   macOS is untested.

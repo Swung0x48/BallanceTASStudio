@@ -1,0 +1,33 @@
+Ballance TAS Studio, common patch 0010: what a snapshot needs to be read by another engine process (docs/snapshots.md).
+
+Why each hunk:
+- CKMessage: `friend class BtsCkAccess;`. A snapshot no longer holds the messages of a frame as objects; a restore
+  makes them again from their type, sender, sending type, recipient and parameters, which have no setter together.
+- Calculator, BtsCalculatorNodes: a node holding a float exports that float, not its whole union. The union's other
+  bytes are whatever was there before (often part of an address), so two processes exported different bytes for
+  the same expression.
+
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp b/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp
+index 73266eb..dd3f237 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp
++++ b/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp
+@@ -1056,6 +1056,7 @@ int BtsCalculatorNodes(CKBehavior *beh, int *out, int max)
+     o[0] = n.type;
+     if( n.type == OP ) o[1] = n.opid;
+     else if( n.type == PARAM_FLOAT_PTR || n.type == PARAM_VECTOR_PTR ) o[1] = n.ptr ? (int)((CKObject*)n.ptr)->GetID() : 0;
++    else if( n.type == FLOAT_VALUE ) memcpy( o + 1, n.v, sizeof(float) );
+     else memcpy( o + 1, n.v, sizeof(n.v) );
+   }
+   return nts->nb_node;
+diff --git a/submodule/Ballanced/Source/CK2/include/CKMessage.h b/submodule/Ballanced/Source/CK2/include/CKMessage.h
+index 64d5ea8..80f9f87 100644
+--- a/submodule/Ballanced/Source/CK2/include/CKMessage.h
++++ b/submodule/Ballanced/Source/CK2/include/CKMessage.h
+@@ -36,6 +36,7 @@ See also: CKMessageManager, CKMessageManager::SendMessageSingle, CKMessageManage
+ class CKMessage
+ {
+     friend class CKMessageManager;
++    friend class BtsCkAccess;   // Ballance TAS Studio: a snapshot makes a message again from its members
+ 
+ public:
+     //--------------------------------------------------------------

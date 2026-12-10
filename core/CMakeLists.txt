@@ -11,6 +11,7 @@ add_library(btstudio SHARED
         src/retail.cpp
         src/retail_verify.cpp
         src/session.cpp
+        src/snapstore.cpp
         src/settings.cpp
         src/setup.cpp
         src/tas.cpp

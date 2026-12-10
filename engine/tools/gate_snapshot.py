@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""Savestate gates of the engine host (batch mode): captures are read only, and a run continued from a restored state
+"""Snapshot gates of the engine host (batch mode): captures are read only, and a run continued from a restored state
 equals the straight run.
 
-    python engine/tools/gate_savestate.py --exe ENGINE --root GAME --reference DIR --out DIR
+    python engine/tools/gate_snapshot.py --exe ENGINE --root GAME --reference DIR --out DIR
         [--records A,B] [--interval MS] [--seed N] [--shards N] [-j N] [--against DIR] [--compare SUMMARY]
         [--witness] [--engine-args "ARGS"] [--pictures [--render-size WxH]] [--budget MB]
         [--g4 [--edits N] [--edit-frames N] [--stale-control] [--no-stale]]
-        [--ipc [--ipc-restores N] [--exe-x86 ENGINE]]
 
 Per record (REFERENCE/<record>/record.tas and meta.json):
-  off            a straight run without savestates
+  off            a straight run without snapshots
   on             the same run keeping a state every --interval ms of game time (no restore)
   witness        (--witness) the `on` run with the witness taken at every state as well
   read only      trace.bin, events.bin, level.bin and done.json's run fields of `on` (and `witness`) byte-equal to
                  `off`; inside the process the witness changes nothing (every capture taken again after it is equal) and
                  is reproducible (taken twice with nothing between, it is equal); with --against (a gate_host.py or
-                 gate_savestate.py output, DIR/<record>/ or DIR/<record>/off/), `off` equal to that run
+                 gate_snapshot.py output, DIR/<record>/ or DIR/<record>/off/), `off` equal to that run
   continuations  --ss-gate: every state restored once in a seeded shuffled order and played to the end, compared in
                  the process with the straight run (records, events, end), plus a state restored twice and a restore
                  forward; at every later state frame the continuation's state is compared with the straight run's, and
@@ -25,7 +24,7 @@ Per record (REFERENCE/<record>/record.tas and meta.json):
   edits          (--g4) edited continuations: per record --edits seeded edits (a key of the arrows held or released
                  for --edit-frames frames from a seeded frame k at or after the first state), each played as --ss-edit
                  (the record to its end, then a restore of the newest state at or before k and the edited record to
-                 its end) and compared with a run of the edited record from frame 0 without savestates: trace.bin,
+                 its end) and compared with a run of the edited record from frame 0 without snapshots: trace.bin,
                  events.bin, level.bin and done.json's run fields byte-equal. The restore must be of the newest state
                  at or before k and must have dropped exactly the states after k; the process's own run of the record
                  (OUT/record/) must equal `off`. An edit changes the run when the from-0 trace differs from `off`'s at
@@ -40,20 +39,9 @@ Per record (REFERENCE/<record>/record.tas and meta.json):
                  leaves the smallest gap between its neighbours (ties: the older), never the oldest or the newest, and
                  the states held at the end must be the ones the replay holds. The largest gap between kept states is
                  reported per record.
-  ipc            (--ipc) the same through the engine's control stream and shared block (proto/bts_savestate.h), as
-                 the core drives it, one engine process per record: CONFIG, the straight run (records, events, level
-                 blob and DONE equal to `off`; the SAVED messages, their sizes and budget drops equal to the store of
-                 `on`); --ipc-restores seeded states restored after the run ended (RESTORED names the state, the block's
-                 trace_count, frames_consumed and event_bytes are the state's) and played to the end equal to `off`;
-                 a restore forward (refused or played equal); the stale-state case and the edits of --g4 (an edit
-                 rewrites the input from its first changed frame k, and its RESTORE drops the states after the lowest
-                 changed frame since the last restore and restores the newest state at or before k), each played to
-                 the end equal to a run of its input from frame 0; a RESTORE before the first state (REFUSED, the
-                 block's counters unchanged, the next RUN refused) and a RESTORE that succeeds after it. A second
-                 process with --ss-test lose: a RUN without CONFIG (no SAVED), CONFIG, the run to the end, then a
-                 RESTORE answered LOST, the next RUN and RESTORE refused, and exit code 0 at BYE. With --exe-x86 (the
-                 x86p2002 engine, its default physics) a third: no savestate bit, CONFIG ignored, RESTORE answered
-                 REFUSED "this engine keeps no savestates", and the next RUN equal to that engine's batch run.
+The states an engine keeps over the protocol are files of the core's store (docs/snapshots.md, "The store"):
+gate_snapshot_files.py gates them across processes, drive_host.py over the control stream, and
+scripts/gate_edits.py and gate_reference.py through the program.
 A record passes only with at least one state; every state must have exactly one `each` restore, and every restore
 whose continuation was found equal must have compared every frame after its state and every kept state after it.
 Pictures (--pictures, the render build only): the gate processes draw into a hidden window (--render-size, default
@@ -278,15 +266,12 @@ def main():
     ap.add_argument("--pictures", action="store_true", help="the gate processes draw a seeded list of frames and "
                     "compare every continuation's pictures with the straight run's (the render build only)")
     ap.add_argument("--render-size", default="960x720", help="the picture size with --pictures")
-    ap.add_argument("--ipc", action="store_true", help="the restores, edits and refusals through the control stream")
-    ap.add_argument("--ipc-restores", type=int, default=4, help="seeded states each --ipc process restores")
-    ap.add_argument("--exe-x86", help="with --ipc: the x86p2002 engine, whose restores must be refused")
     a = ap.parse_args()
     exe, root, out = str(Path(a.exe).resolve()), str(Path(a.root).resolve()), Path(a.out).resolve()
     ref = Path(a.reference)
     records = [r for r in a.records.split(",") if r]
     out.mkdir(parents=True, exist_ok=True)
-    interval = ["--savestates", f"{a.interval:g}"] + (["--savestate-budget", f"{a.budget:g}"] if a.budget else [])
+    interval = ["--snapshots", f"{a.interval:g}"] + (["--snapshot-budget", f"{a.budget:g}"] if a.budget else [])
     witness = ["--ss-witness"] if a.witness else []
     engine_args = a.engine_args.split()
     modes = ("off", "on", "witness") if a.witness else ("off", "on")
@@ -500,7 +485,7 @@ def main():
                              "args": args + ["--ss-keep-stale"], "stale": [A, P, Q], "control": True})
         return plan
 
-    plans = {r: make_plan(r) for r in records} if a.g4 or a.ipc else {}
+    plans = {r: make_plan(r) for r in records} if a.g4 else {}
     g4 = {}
     if a.g4:
         jobs = {}
@@ -599,263 +584,6 @@ def main():
     else:
         g4_ok = True
 
-    ipc = {}
-    if a.ipc:
-        import drive_host as dh   # noqa: E402 (the protocol client: Block, Stream, Engine)
-
-        def frames_of(path):
-            data = Path(path).read_bytes()
-            return [data[i:i + 8] for i in range(0, len(data), 8)]
-
-        def outputs(d):
-            """trace records (without the file header), events, level blob and done.json's run fields of a batch run."""
-            d = Path(d)
-            dj = json.loads((d / "done.json").read_text()) if (d / "done.json").exists() else {}
-            tb = (d / "trace.bin").read_bytes()[32:] if (d / "trace.bin").exists() else b""
-            return (tb, (d / "events.bin").read_bytes() if (d / "events.bin").exists() else b"",
-                    (d / "level.bin").read_bytes() if (d / "level.bin").exists() else b"", dj)
-
-        END = {0: "input", 1: "finish", 2: "gameover", 3: "end_frame", 4: "cancelled", 5: "error"}
-
-        def done_equal(done, dj):
-            return (done["end"] == END.get(dj.get("end_reason")) and done["frames_played"] == dj.get("frames_played")
-                    and done["finish_frame"] == dj.get("finish_frame") and done["trace_hash"] == dj.get("trace_hash")
-                    and struct.pack("<d", done["sr_ms"]) == struct.pack("<d", dj.get("sr_ms", -1.0)))
-
-        run_flags = dh.STOP_AT_FINISH
-        budget_bytes = int(a.budget * 1024 * 1024)
-
-        def ipc_record(r):
-            checks = []
-
-            def check(label, ok, detail=""):
-                checks.append({"check": label, "pass": bool(ok), "detail": str(detail)[:300]})
-                return ok
-
-            d = out / r / "ipc"
-            d.mkdir(parents=True, exist_ok=True)
-            level = meta[r]["level"]
-            record = frames_of(raws[r])
-            off = outputs(out / r / "off")
-            rep = json.loads((out / r / "on" / "ss_states.json").read_text())
-            run_id = [0]
-
-            def plain(e):
-                """The batch run of an edit plan's input from frame 0 (made by --g4 or here)."""
-                pd = out / r / ("plain_" + e["name"].replace("edit_", ""))
-                if not (pd / "done.json").exists():
-                    run_engine(exe, root, e["raw"], level, pd, [])
-                return outputs(pd)
-
-            def equal_to(eng, want, done, label):
-                tb, ev, lv, dj = want
-                bad = [n for n, x, y in (("records", eng.block.trace(), tb), ("events", eng.block.events(), ev),
-                                         ("level blob", eng.level, lv)) if x != y]
-                if not done_equal(done, dj):
-                    bad.append(f"DONE {done} / {done_fields(dj)}")
-                return check(label, not bad, bad)
-
-            def run(eng, end_frame=-1):
-                run_id[0] += 1
-                return eng.run(run_id[0], run_flags, end_frame)
-
-            # ---- the main process
-            eng = dh.Engine(exe, root, f"{r}-main", record, d, name=f"bts-gate-{r}")
-            entry = {"restores": []}
-            try:
-                check("HELLO has the savestate bit", eng.savestates, eng.engine_flags)
-                ok, err = eng.load(level)
-                if not check("LOAD", ok, err):
-                    raise RuntimeError(err)
-                eng.config(a.interval, budget_bytes)
-                done = run(eng)
-                equal_to(eng, off, done, "straight run equal to off")
-                # the SAVED messages are the store of `on`: its captures with their bytes, and its budget drops
-                caps = [(f, b) for kind, f, b in rep.get("store_log", []) if kind == "c"]
-                check("SAVED frames and sizes equal the batch store's captures", [(x[0], x[1]) for x in eng.saved] == caps,
-                      f"{len(eng.saved)} SAVED, {len(caps)} captures")
-                check("SAVED budget drops equal the batch store's", [f for x in eng.saved for f in x[5]] ==
-                      rep.get("dropped_for_budget", []))
-                held = set()
-                for x in eng.saved:
-                    held.add(x[0])
-                    held -= set(x[5])
-                check("states held after the run equal the batch run's", sorted(held) == rep.get("frames"),
-                      f"{len(held)} / {len(rep.get('frames', []))}")
-                cur, stale_from = record, None
-
-                def restore(frame_max, drop_after, what, want=None, played_want=None, forward=False):
-                    """RESTORE (then the run to the end compared with played_want); returns the outcome."""
-                    nonlocal held, stale_from
-                    expect_held = {f for f in held if drop_after < 0 or f <= drop_after}
-                    expect = max((f for f in expect_held if f <= frame_max), default=None) if want is None else want
-                    res = eng.restore(frame_max, drop_after)
-                    stale_from = None
-                    held = expect_held
-                    k = eng.counters()
-                    item = {"what": what, "frame_max": frame_max, "drop_after": drop_after, **res}
-                    entry["restores"].append(item)
-                    check(f"{what}: states held after drop_after", res["states_held"] == len(held),
-                          f"{res['states_held']} / {len(held)}")
-                    if res["outcome"] == "refused" and forward:
-                        item["direction"] = "forward"
-                        return "refused"
-                    if not check(f"{what}: restored the newest state at or before {frame_max}",
-                                 res["outcome"] == "ok" and res["frame"] == expect,
-                                 f"{res['outcome']} {res['frame']} (want {expect}) {res['reason']}"):
-                        return res["outcome"]
-                    s = res["frame"]
-                    check(f"{what}: the block's counters are state {s}'s", k["trace_count"] == s and
-                          k["frames_consumed"] == s and k["event_bytes"] == res["event_bytes"] ==
-                          dh.event_bytes_before(off[1] if played_want is None else played_want[1], s), k)
-                    if played_want is not None:
-                        done = run(eng)
-                        equal_to(eng, played_want, done, f"{what}: the run from state {s} to the end")
-                        for x in eng.saved:   # captures of this run (a frame captured again replaces its state)
-                            held.add(x[0])
-                            held -= set(x[5])
-                        eng.saved.clear()
-                    return res["outcome"]
-
-                def switch(new, name, k_first=None):
-                    """The core's edit: the input rewritten from its first changed frame k, stale_from lowered."""
-                    nonlocal cur, stale_from
-                    k = next((i for i, (x, y) in enumerate(zip(cur, new)) if x != y), min(len(cur), len(new)))
-                    if k_first is not None:
-                        check(f"{name}: first changed frame {k_first}", k == k_first, k)
-                    eng.write_input(k, new[k:], len(new))
-                    cur = new
-                    stale_from = k if stale_from is None else min(stale_from, k)
-                    return k
-
-                eng.saved.clear()
-                rng = random.Random(f"{a.seed}:{r}:ipc")
-                picks = sorted(rng.sample(sorted(held), min(a.ipc_restores, len(held))))
-                rng.shuffle(picks)
-                for s in picks:
-                    restore(s, -1, f"restore {s}", s, off)
-                if len(held) > 1:   # a restore forward: the first state, then (unplayed) the last one
-                    hs = sorted(held)
-                    restore(hs[0], -1, f"restore {hs[0]} (before the forward one)", hs[0])
-                    if restore(hs[-1], -1, f"restore forward {hs[-1]}", hs[-1], off, forward=True) == "refused":
-                        restore(hs[0], -1, f"restore {hs[0]} again after the refused forward one", hs[0], off)
-                plan = {e["name"]: e for e in plans[r]}
-                if "stale" in plan:   # the stale-state case, as --ss-edit-stale plays it
-                    e = plan["stale"]
-                    A, P, Q = e["stale"]
-                    want = plain(e)
-                    restore(A, -1, "stale case: restore at or before A")
-                    done = run(eng, P)
-                    check("stale case: the record played to P", done["end"] == "end_frame" and done["frames_played"] == P, done)
-                    k = switch(frames_of(e["raw"]), "stale case", e["k"])
-                    done = run(eng, Q)
-                    check("stale case: the edited record played to Q", done["end"] == "end_frame" and
-                          done["frames_played"] == Q, done)
-                    for x in eng.saved:
-                        held.add(x[0])
-                        held -= set(x[5])
-                    eng.saved.clear()
-                    T = min((f for f in held if f > Q), default=None)
-                    stale = [f for f in held if f > Q]
-                    check("stale case: states taken on the record after Q are held", bool(stale), stale[:3])
-                    if T is not None:
-                        restore(T, stale_from, f"stale case: restore at or before {T} dropping after {k}", None, want)
-                for i in range(a.edits):
-                    e = plan.get(f"edit_{i}")
-                    if not e:
-                        continue
-                    if cur != record:   # back to the record first (an edit as well), so each edit starts from it
-                        k = switch(record, f"back to the record before {e['name']}")
-                        restore(k, stale_from, f"back to the record before {e['name']} (first change {k})", None, off)
-                    want = plain(e)
-                    k = switch(frames_of(e["raw"]), e["name"], e["k"])
-                    restore(k, stale_from, f"{e['name']} (k {k})", None, want)
-                # a RESTORE with no state at or before its frame: refused, nothing changed, the next RUN refused
-                before = eng.counters()
-                first = min(held)
-                res = eng.restore(first - 1, -1)
-                entry["restores"].append({"what": "refused", **res})
-                check("RESTORE before the first state refused", res["outcome"] == "refused" and res["frame"] == -1 and
-                      res["states_held"] == len(held), res)
-                check("nothing changed in the block", eng.counters() == before, eng.counters())
-                done = run(eng)
-                check("the next RUN refused", done["end"] == "error" and eng.counters() == before, done["error"])
-                last = cur
-                want = outputs(out / r / "off") if last == record else None
-                if want is None:
-                    want = plain(next(e for e in plans[r] if frames_of(e["raw"]) == last))
-                restore(len(last), -1, "a RESTORE that succeeds after the refusal", max(held), want)
-                check("exit code 0 at BYE", eng.bye() == 0)
-            except Exception as ex:   # noqa: BLE001 (a protocol failure is a failed check)
-                check("session", False, repr(ex))
-            finally:
-                eng.close()
-
-            # ---- a lost engine (--ss-test lose)
-            eng = dh.Engine(exe, root, f"{r}-lost", record, d, name=f"bts-gate-{r}", args=["--ss-test", "lose"])
-            try:
-                eng.load(level)
-                P = rep["frames"][0] + 1 if rep.get("frames") else 1000
-                done = run(eng, P)
-                check("lost process: a RUN before CONFIG takes no state", not eng.saved and done["end"] == "end_frame", done)
-                eng.config(a.interval, budget_bytes)
-                done = run(eng)
-                equal_to(eng, off, done, "lost process: its two runs equal off")
-                check("lost process: states taken after CONFIG", bool(eng.saved), len(eng.saved))
-                mid = sorted(x[0] for x in eng.saved)[len(eng.saved) // 2] if eng.saved else 0
-                res = eng.restore(mid, -1)
-                entry["lost"] = res
-                check("lost process: RESTORE answered LOST", res["outcome"] == "lost" and res["frame"] == -1, res)
-                done = run(eng)
-                check("lost process: the next RUN refused", done["end"] == "error", done["error"])
-                res = eng.restore(mid, -1)
-                check("lost process: the next RESTORE answered LOST", res["outcome"] == "lost", res["reason"])
-                eng.config(a.interval, budget_bytes)
-                check("lost process: exit code 0 at BYE (no teardown)", eng.bye() == 0)
-            except Exception as ex:   # noqa: BLE001
-                check("lost process", False, repr(ex))
-            finally:
-                eng.close()
-
-            # ---- the x86p2002 engine: no savestates
-            if a.exe_x86:
-                x86_off = out / r / "off_x86"
-                if not (x86_off / "done.json").exists():
-                    run_engine(str(Path(a.exe_x86).resolve()), root, raws[r], level, x86_off, [])
-                eng = dh.Engine(str(Path(a.exe_x86).resolve()), root, f"{r}-x86", record, d, name=f"bts-gate-{r}")
-                try:
-                    check("x86p2002: no savestate bit in HELLO", not eng.savestates, eng.engine_flags)
-                    eng.load(level)
-                    eng.config(a.interval, budget_bytes)
-                    res = eng.restore(1000, -1)
-                    entry["x86"] = res
-                    check("x86p2002: RESTORE refused, this engine keeps no savestates",
-                          res["outcome"] == "refused" and res["reason"] == "this engine keeps no savestates", res)
-                    done = run(eng)
-                    equal_to(eng, outputs(x86_off), done, "x86p2002: the next RUN equals its batch run")
-                    check("x86p2002: no SAVED", not eng.saved)
-                    check("x86p2002: exit code 0 at BYE", eng.bye() == 0)
-                except Exception as ex:   # noqa: BLE001
-                    check("x86p2002 process", False, repr(ex))
-                finally:
-                    eng.close()
-            entry["checks"] = checks
-            entry["pass"] = all(c["pass"] for c in checks)
-            return entry
-
-        jobs = {r: pool.submit(ipc_record, r) for r in records}
-        for r in records:
-            ipc[r] = jobs[r].result()
-            bad = [c for c in ipc[r]["checks"] if not c["pass"]]
-            rs = ipc[r]["restores"]
-            print(f"ipc {r}: {'PASS' if ipc[r]['pass'] else 'FAIL'}: {len(ipc[r]['checks'])} checks, {len(bad)} failing;"
-                  f" restores {sum(x['outcome'] == 'ok' for x in rs)} ok,"
-                  f" {sum(x['outcome'] == 'refused' and x.get('direction') == 'forward' for x in rs)} refused forward,"
-                  f" {sum(x['outcome'] == 'refused' and x.get('direction') != 'forward' for x in rs)} refused (asked),"
-                  f" {sum(x['outcome'] == 'lost' for x in rs)} lost", flush=True)
-            for c in bad:
-                print(f"  FAIL {c['check']}: {c['detail']}", flush=True)
-    ipc_ok = all(v["pass"] for v in ipc.values())
 
     # the store's rule in every run that kept states (the edited runs included)
     store = {}
@@ -928,7 +656,7 @@ def main():
         continuations["pictures_compared"] = sum(x.get("pictures_compared") or 0 for x in played)
         continuations["pictures_differing"] = sum(x.get("pictures_differing") or 0 for x in played)
     summary = {"interval_ms": a.interval, "seed": a.seed, "budget_mb": a.budget, "read_only": g0,
-               "continuations": continuations, "store": store, "gaps": gaps, "edits": g4, "ipc": ipc,
+               "continuations": continuations, "store": store, "gaps": gaps, "edits": g4,
                "bookkeeping": bookkeeping,
                "outcomes": counts, "gate_processes": shard_checks if not a.no_g1 else {}, "restores": restores}
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
@@ -971,14 +699,14 @@ def main():
     processes_ok = a.no_g1 or not any(shard_checks.values())
     ok = all(e["pass"] for e in g0.values()) and processes_ok and not bookkeeping and \
         all(x["outcome"] in ("pass", "restored") or (x["outcome"] == "refused" and x["direction"] == "forward")
-            for x in restores) and store_ok and g4_ok and ipc_ok
+            for x in restores) and store_ok and g4_ok
     print(f"read only {'PASS' if all(e['pass'] for e in g0.values()) else 'FAIL'};"
           f" bookkeeping {'OK' if not bookkeeping else f'{len(bookkeeping)} problems'};"
           f" gate processes {'equal to off' if processes_ok else 'DIFFER'}; continuations {continuations};"
           f" outcomes {counts}; store {'OK' if store_ok else 'RULE BROKEN'};"
           f" refused forward {refused_forward}, refused backward {refused_backward};"
           f" edits {'PASS' if g4_ok else 'FAIL'}{'' if a.g4 else ' (not run)'};"
-          f" ipc {'PASS' if ipc_ok else 'FAIL'}{'' if a.ipc else ' (not run)'}; {'ALL PASS' if ok else 'NOT ALL PASS'}")
+          f" {'ALL PASS' if ok else 'NOT ALL PASS'}")
     for r, g in gaps.items():
         print(f"states {r}: {g['states']} kept, {g['bytes']} bytes, {g['budget_drops']} dropped for the budget,"
               f" largest gap {g['largest_gap']} frames, first {g['first']}, end {g['tail']} frames after the last")

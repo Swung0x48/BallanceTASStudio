@@ -1,6 +1,6 @@
 // The generator behind studio_rand.h, in every flavour. Its state is a 32-bit word: by default one per thread seeded
 // 1 (as the UCRT's is), or, once a host binds one, the host's own member, so that the state is per engine and a
-// savestate can take it and put it back (studio_savestate.*).
+// snapshot can take it and put it back (studio_snapshot.*).
 
 #include <cstdint>
 

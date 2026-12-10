@@ -17,14 +17,15 @@
 // The environment variable BTS_FAKE_NO_HELLO=1 acts as --no-hello (for a child process whose arguments a test cannot
 // give, such as the CLI's probe), and BTS_FAKE_ENGINE_ARGS adds knobs (blank-separated) after the command line's.
 //
-// Snapshots (proto/bts_savestate.h): the fake engine advertises BTS_ENGINE_SAVESTATES (not with --phys2002 or
-// --no-snapshots) and keeps no state until a CONFIG with an interval. Its states are copies of its whole world taken
-// while it plays, at the frames the interval of game time gives, thinned under the CONFIG's budget by the smallest-gap
-// rule; it reports them with SAVED and answers RESTORE as the engine does (drop_after first, then the newest state at
-// or before frame_max; a refusal locks its runs, a lost restore locks runs and restores). A RUN after an OK restore
-// continues from the state; a RUN after a run that ended the level is refused unless a restore came between. Every
-// snapshot message it receives, every RESTORE's fields and every answer is a debug LOG line ("fake engine: ..."), so
-// a test can see what the core sent. In the render mode a restore sets the view block's engine_frame to s - 1. Knobs:
+// Snapshots (proto/bts_snapshot.h): the fake engine advertises BTS_ENGINE_SNAPSHOTS (not with --phys2002 or
+// --no-snapshots) and takes no state until a CONFIG with an interval and a store folder. Its states are copies of
+// its whole world with the events so far, taken while it plays at the frames the interval of game time gives and
+// written as files into the folder (<tag>-<n>.snap); it reports each with SAVED and answers RESTORE as the engine
+// does (the file named is read, by whichever fake engine process; a refusal locks its runs, a lost restore locks
+// runs and restores). A RUN after an OK restore continues from the state, also on an engine that never ran; a RUN
+// after a run that ended the level is refused unless a restore came between. Every snapshot message it receives,
+// every RESTORE's fields and every answer is a debug LOG line ("fake engine: ..."), so a test can see what the
+// core sent. In the render mode a restore sets the view block's engine_frame to s - 1. Knobs:
 // --state-kb N (every state's size, default 100), --refuse-restore N / --lose-restore N (from the Nth restore on,
 // refuse / lose it), --refuse-forward (refuse a restore whose state is past the engine's frame, as the engine may),
 // --restore-delay-ms N (answer a restore that late: the core's timeout), --log-after-restore-kb N (N KB of debug
@@ -36,7 +37,7 @@
 //
 // Built with BTS_FAKE_PLAYER defined it is bts_fake_player, the retail game's stand-in (Windows only): see player_main.
 #include "bts_proto.h"
-#include "bts_savestate.h"
+#include "bts_snapshot.h"
 #ifdef BTS_FAKE_PLAYER
 #include "bts_retail.h"
 
@@ -356,21 +357,16 @@ struct Sim {
     double next_mark = -1;      // the game time of the next state (-1: none taken yet)
 };
 
-// Snapshots (bts_savestate.h): the restore model of the core's tests. States are real copies of the Sim taken while
-// it plays, so a state that went stale after an edit of the input continues on the old input (as the engine's do).
-struct SavedState {
-    Sim sim;
-    uint64_t event_bytes = 0;
-    uint64_t bytes = 0;
-};
+// Snapshots (bts_snapshot.h): the restore model of the core's tests. A state is a real copy of the Sim and of the
+// events published so far, written as a file, so a state taken on an input that was edited since continues on the
+// old input (as the engine's do): the core must not offer it for the edited record.
 struct Snapshots {
-    bool capable = true;              // HELLO sets BTS_ENGINE_SAVESTATES
-    uint32_t interval_ms = 0;         // 0: keep none
-    uint64_t budget = 0;              // 0: no limit
+    bool capable = true;              // HELLO sets BTS_ENGINE_SNAPSHOTS
+    uint32_t interval_ms = 0;         // 0: take none
     uint32_t flags = 0;
-    uint64_t state_bytes = 100 << 10;  // --state-kb: the size every state reports
-    std::vector<std::pair<int64_t, SavedState>> states;  // ascending by frame
-    std::vector<int64_t> dropped;     // budget drops since the last SAVED
+    std::string store, tag;           // CONFIG's folder and file tag
+    int written = 0;                  // files written (the n of <tag>-<n>.snap)
+    uint64_t state_bytes = 100 << 10;  // --state-kb: the size of every state's file
     // Test knobs (applied to restores, counted from 1).
     int refuse_from = 0, lose_from = 0, restores = 0;
     int restore_delay_ms = 0;
@@ -385,48 +381,29 @@ struct Snapshots {
     bool restored = false;            // the next RUN continues from a restored state
 } g_ss;
 
-uint64_t held_bytes() {
-    uint64_t total = 0;
-    for (auto& s : g_ss.states) total += s.second.bytes;
-    return total;
-}
+constexpr char kStateMagic[8] = {'F', 'A', 'K', 'E', 'S', 'N', 'P', '2'};
 
-// Over the budget: drop the state whose removal leaves the smallest gap between its neighbours (ties: the older one;
-// never the oldest or the newest), as docs/snapshots.md 7 says.
-void thin() {
-    while (g_ss.budget && held_bytes() > g_ss.budget && g_ss.states.size() > 2) {
-        size_t best = 1;
-        int64_t best_gap = INT64_MAX;
-        for (size_t k = 1; k + 1 < g_ss.states.size(); ++k) {
-            int64_t gap = g_ss.states[k + 1].first - g_ss.states[k - 1].first;
-            if (gap < best_gap) best_gap = gap, best = k;
-        }
-        g_ss.dropped.push_back(g_ss.states[best].first);
-        g_ss.states.erase(g_ss.states.begin() + long(best));
-    }
-}
-
+// The state as a file of the store folder: the magic, the Sim, the events so far, then zeros up to --state-kb.
 void capture(const Sim& sim) {
-    SavedState st;
-    st.sim = sim;
-    st.event_bytes = at(hdr()->event_bytes).load();
-    st.bytes = g_ss.state_bytes;
-    auto it = std::find_if(g_ss.states.begin(), g_ss.states.end(), [&](auto& s) { return s.first >= sim.frame; });
-    if (it != g_ss.states.end() && it->first == sim.frame) it->second = st;  // a capture at a held frame replaces it
-    else g_ss.states.insert(it, {sim.frame, st});
-    thin();
-    std::vector<uint8_t> m(sizeof(bts_msg_saved) + g_ss.dropped.size() * 8);
+    if (g_ss.store.empty()) return;
+    const uint64_t events = at(hdr()->event_bytes).load();
+    std::vector<uint8_t> file(sizeof kStateMagic + sizeof sim + sizeof events + events);
+    std::memcpy(file.data(), kStateMagic, sizeof kStateMagic);
+    std::memcpy(file.data() + sizeof kStateMagic, &sim, sizeof sim);
+    std::memcpy(file.data() + sizeof kStateMagic + sizeof sim, &events, sizeof events);
+    if (events) std::memcpy(file.data() + sizeof kStateMagic + sizeof sim + sizeof events, g_shm + hdr()->event_offset, events);
+    if (file.size() < g_ss.state_bytes) file.resize(g_ss.state_bytes);
+    const std::string name = g_ss.tag + "-" + std::to_string(++g_ss.written) + ".snap";
+    std::FILE* f = std::fopen((g_ss.store + "/" + name).c_str(), "wb");
+    if (!f) return send_log(2, "fake engine: the state of frame " + std::to_string(sim.frame) + " could not be written");
+    std::fwrite(file.data(), 1, file.size(), f);
+    std::fclose(f);
     bts_msg_saved s{};
     s.frame = sim.frame;
-    s.bytes = st.bytes;
-    s.total_bytes = held_bytes();
-    s.count = uint32_t(g_ss.states.size());
+    s.bytes = file.size();
     s.capture_us = 10;
-    s.dropped_count = uint32_t(g_ss.dropped.size());
-    std::memcpy(m.data(), &s, sizeof s);
-    if (!g_ss.dropped.empty()) std::memcpy(m.data() + sizeof s, g_ss.dropped.data(), g_ss.dropped.size() * 8);
-    g_ss.dropped.clear();
-    send_msg(BTS_MSG_SAVED, m.data(), uint32_t(m.size()));
+    std::snprintf(s.file, sizeof s.file, "%s", name.c_str());
+    send_msg(BTS_MSG_SAVED, &s, sizeof s);
 }
 
 // Plays from sim.frame. fresh: the run starts the level (frame 0's LEVEL_START and SR_START events). restored: the
@@ -856,10 +833,9 @@ void send_restored(uint32_t outcome, int64_t frame, uint64_t event_bytes, const 
     m.restore_us = 1500;
     m.frame = frame;
     m.event_bytes = event_bytes;
-    m.states_held = uint32_t(g_ss.states.size());
     std::snprintf(m.reason, sizeof m.reason, "%s", reason.c_str());
     send_log(0, "fake engine: restored outcome " + std::to_string(outcome) + " frame " + std::to_string(frame) +
-                    " held " + std::to_string(g_ss.states.size()) + (reason.empty() ? "" : ": " + reason));
+                    (reason.empty() ? "" : ": " + reason));
     if (!g_ss.log_after_restore_kb) return send_msg(BTS_MSG_RESTORED, &m, sizeof m);
     // Short LOG lines in the same write as the answer keep the core's reader busy after it handed the answer on.
     const std::string text = "fake engine: a log line after the restore's answer";
@@ -875,29 +851,28 @@ void send_restored(uint32_t outcome, int64_t frame, uint64_t event_bytes, const 
 }
 
 void on_config(const std::vector<uint8_t>& p) {
-    bts_msg_savestate_config c{};
+    bts_msg_snapshot_config c{};
     if (p.size() < sizeof c) return send_log(2, "fake engine: short snapshot CONFIG ignored");
     std::memcpy(&c, p.data(), sizeof c);
-    send_log(0, "fake engine: snapshot CONFIG interval " + std::to_string(c.interval_ms) + " budget " +
-                    std::to_string(c.budget_bytes) + " flags " + std::to_string(c.flags));
+    c.store[sizeof c.store - 1] = 0, c.tag[sizeof c.tag - 1] = 0;
+    send_log(0, "fake engine: snapshot CONFIG interval " + std::to_string(c.interval_ms) + " flags " +
+                    std::to_string(c.flags) + " store " + c.store);
     if (!g_ss.capable) return send_log(2, "fake engine: this engine keeps no snapshots; CONFIG ignored");
-    if (c.version != BTS_SAVESTATE_VERSION || c.reserved || (c.flags & ~BTS_SS_KNOWN_FLAGS))
+    if (c.version != BTS_SNAPSHOT_VERSION || c.reserved || (c.flags & ~BTS_SS_KNOWN_FLAGS) ||
+        (c.interval_ms && (!c.store[0] || !c.tag[0])))
         return send_log(2, "fake engine: snapshot CONFIG with another version or unknown fields ignored");
     g_ss.interval_ms = c.interval_ms;
-    g_ss.budget = c.budget_bytes;
     g_ss.flags = c.flags;
-    if (!c.interval_ms) g_ss.states.clear();  // a new budget thins at the next capture, which reports its drops
+    g_ss.store = c.store, g_ss.tag = c.tag;
 }
 
 void on_restore(const std::vector<uint8_t>& p, bool last_run_error, Sim& sim, int64_t& consumed) {
     bts_msg_restore m{};
     if (p.size() < sizeof m) return send_restored(BTS_RESTORE_REFUSED, -1, 0, "short RESTORE");
     std::memcpy(&m, p.data(), sizeof m);
-    send_log(0, "fake engine: RESTORE frame_max " + std::to_string(m.frame_max) + " drop_after " +
-                    std::to_string(m.drop_after));
-    if (!g_ss.capable) return send_restored(BTS_RESTORE_REFUSED, -1, 0, "this engine keeps no savestates");
-    if (m.drop_after >= 0)
-        std::erase_if(g_ss.states, [&](auto& s) { return s.first > m.drop_after; });
+    m.file[sizeof m.file - 1] = 0;
+    send_log(0, "fake engine: RESTORE frame " + std::to_string(m.frame) + " file " + m.file);
+    if (!g_ss.capable) return send_restored(BTS_RESTORE_REFUSED, -1, 0, "this engine keeps no snapshots");
     if (g_ss.lost) return send_restored(BTS_RESTORE_REFUSED, -1, 0, "the engine lost its world in an earlier restore");
     ++g_ss.restores;
     if (g_ss.restore_delay_ms) std::this_thread::sleep_for(std::chrono::milliseconds(g_ss.restore_delay_ms));
@@ -907,26 +882,40 @@ void on_restore(const std::vector<uint8_t>& p, bool last_run_error, Sim& sim, in
     };
     if (last_run_error) return refuse("the last run ended with an error");
     if (g_ss.refuse_from && g_ss.restores >= g_ss.refuse_from) return refuse("asked to refuse the restore");
-    const SavedState* st = nullptr;
-    for (auto& s : g_ss.states)
-        if (s.first <= m.frame_max) st = &s.second;
-    if (!st) return refuse("no state at or before frame " + std::to_string(m.frame_max));
-    if (g_ss.refuse_forward && st->sim.frame > consumed) return refuse("asked to refuse a restore forward");
+    std::vector<uint8_t> file;
+    if (std::FILE* f = std::fopen((g_ss.store + "/" + m.file).c_str(), "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        const long n = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        file.resize(n > 0 ? size_t(n) : 0);
+        if (!file.empty() && std::fread(file.data(), 1, file.size(), f) != file.size()) file.clear();
+        std::fclose(f);
+    }
+    Sim state;
+    uint64_t events = 0;
+    const size_t head = sizeof kStateMagic + sizeof state + sizeof events;
+    if (file.size() < head || std::memcmp(file.data(), kStateMagic, sizeof kStateMagic))
+        return refuse("the snapshot file cannot be read");
+    std::memcpy(&state, file.data() + sizeof kStateMagic, sizeof state);
+    std::memcpy(&events, file.data() + sizeof kStateMagic + sizeof state, sizeof events);
+    if (state.frame != m.frame || head + events > file.size() || events > hdr()->event_capacity)
+        return refuse("the snapshot file does not hold the state of frame " + std::to_string(m.frame));
+    if (g_ss.refuse_forward && state.frame > consumed) return refuse("asked to refuse a restore forward");
     if (g_ss.lose_from && g_ss.restores >= g_ss.lose_from) {
         g_ss.lost = true;
-        g_ss.states.clear();
         return send_restored(BTS_RESTORE_LOST, -1, 0, "asked to lose the restore");
     }
-    const int64_t s = st->sim.frame;
+    const int64_t s = state.frame;
+    if (events) std::memcpy(g_shm + hdr()->event_offset, file.data() + head, events);
     at(hdr()->trace_count).store(uint64_t(s), std::memory_order_release);
-    at(hdr()->event_bytes).store(st->event_bytes, std::memory_order_release);
+    at(hdr()->event_bytes).store(events, std::memory_order_release);
     at(hdr()->frames_consumed).store(uint64_t(s), std::memory_order_release);
     if (g_view) at(g_view->engine_frame).store(s - 1, std::memory_order_release);
-    sim = st->sim;
+    sim = state;
     consumed = s;
     g_ss.locked = false;
     g_ss.restored = true;
-    send_restored(BTS_RESTORE_OK, s, st->event_bytes, "");
+    send_restored(BTS_RESTORE_OK, s, events, "");
 }
 
 }  // namespace
@@ -999,7 +988,7 @@ int main(int argc, char** argv) {
     bts_msg_hello hello{};
     hello.proto_version = BTS_PROTO_VERSION;
     hello.engine_flags = opt.phys2002 ? BTS_ENGINE_PHYS2002 : BTS_ENGINE_X87_SOFT;
-    if (g_ss.capable) hello.engine_flags |= BTS_ENGINE_SAVESTATES;
+    if (g_ss.capable) hello.engine_flags |= BTS_ENGINE_SNAPSHOTS;
     if (opt.phys2002)  // the 2002 physics_RT.dll (core/src/engine.hpp kPhys2002Sha256)
         std::snprintf(hello.physics_sha256, sizeof hello.physics_sha256, "%s",
                       "e72e4afcfa5c33a7d3d27776137f8c997b3c52d89d8a8a4745f1ca21e45893ec");
@@ -1025,7 +1014,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!recv_msg(&type, p)) break;
-        if (type >= BTS_MSG_SAVESTATE_FIRST && type <= BTS_MSG_SAVESTATE_LAST)
+        if (type >= BTS_MSG_SNAPSHOT_FIRST && type <= BTS_MSG_SNAPSHOT_LAST)
             send_log(0, "fake engine: snapshot message " + std::to_string(type));
         if (type == BTS_MSG_LOAD && p.size() >= sizeof(bts_msg_load)) {
             bts_msg_load load;
@@ -1063,20 +1052,20 @@ int main(int argc, char** argv) {
                                                        : "the level has ended");
             } else {
                 const bool restored = g_ss.restored;
-                d = run_sim(r, level, sim, !ran, restored);
+                d = run_sim(r, level, sim, !ran && !restored, restored);
                 g_ss.restored = false;
                 ran = true;
                 consumed = sim.frame;
             }
             last_end = d.end_reason;
             send_msg(BTS_MSG_DONE, &d, sizeof d);
-        } else if (type == BTS_MSG_SAVESTATE_CONFIG) {
+        } else if (type == BTS_MSG_SNAPSHOT_CONFIG) {
             on_config(p);
         } else if (type == BTS_MSG_RESTORE) {
             on_restore(p, last_end == BTS_END_ERROR, sim, consumed);
         } else if (type == BTS_MSG_BYE) {
             break;
-        } else if (type >= BTS_MSG_SAVESTATE_FIRST && type <= BTS_MSG_SAVESTATE_LAST) {
+        } else if (type >= BTS_MSG_SNAPSHOT_FIRST && type <= BTS_MSG_SNAPSHOT_LAST) {
             send_log(2, "fake engine: unknown snapshot message " + std::to_string(type));
         }
     }

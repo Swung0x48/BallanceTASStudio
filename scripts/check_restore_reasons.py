@@ -3,9 +3,9 @@
 
 The GUI (gui/app.cpp, restore_why) turns the engine's English reason text into a short phrase and a sentence in the
 user's language by matching fixed parts of the text. This script reads the reason texts the engine's host files can
-produce (the string literals of every assignment to a reason, of every refusing RESTORED answer and of the mesh and
-material checks; each alternative of a conditional on its own) and fails when one of them contains no text the table
-matches. A text the table does not know still gets the table's general sentence in the GUI, so a failure here is a
+produce (the string literals of every assignment to a reason, of every refusing RESTORED answer, of the reader of a
+snapshot file and of the mesh and material checks; each alternative of a conditional on its own) and fails when one of
+them contains no text the table matches. A detail appended to a reason (it starts with "; ") is no reason of its own. A text the table does not know still gets the table's general sentence in the GUI, so a failure here is a
 missing translation, not a wrong result.
 
 Reasons of a lost restore are left out: the GUI words a lost restore by its failure code alone.
@@ -16,10 +16,12 @@ import pathlib
 import re
 import sys
 
-ENGINE_FILES = ["engine/host/studio_host.cpp", "engine/host/studio_savestate.cpp", "engine/host/studio_ck_state.cpp"]
+ENGINE_FILES = ["engine/host/studio_host.cpp", "engine/host/studio_snapshot.cpp", "engine/host/studio_ck_state.cpp"]
 GUI_FILE = "gui/app.cpp"
 # Functions whose texts are no restore reasons (the batch options' parse errors).
 NOT_REASONS = ["test_spec_ok"]
+# Functions that refuse by `return error = "..."`: file, function.
+ERROR_RETURNS = [("engine/host/studio_snapshot.cpp", "engine_states::read_state_file")]
 
 LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
 ASSIGN = re.compile(r"(?<![\w.>])(?:\w+(?:\.|->))?(reason|why|unrestorable|lost_reason)\s*\+?=(?!=)")
@@ -102,7 +104,7 @@ def statement(text, start):
 
 
 def function_body(text, name):
-    m = re.search(r"\b" + re.escape(name) + r"\s*\([^;{]*\)\s*\{", text)
+    m = re.search(r"\b" + re.escape(name) + r"\s*\([^;{]*\)\s*(?:const\s*)?\{", text)
     if not m:
         return ""
     depth, i = 1, m.end()
@@ -121,6 +123,11 @@ def alternatives(expr):
     return [p for p in (LITERAL.findall(alt) for alt in top_level(expr, "?:")) if p]
 
 
+def appended_detail(pieces):
+    """A text added to a reason already given (`why += "; ..."`): the reason it follows has the entry."""
+    return pieces[0].startswith("; ")
+
+
 def reasons(tree):
     found = []  # (file, line, literal pieces of one text)
     for rel in ENGINE_FILES:
@@ -134,7 +141,13 @@ def reasons(tree):
             if m.group(1) == "lost_reason":
                 continue  # sent as LOST
             for pieces in alternatives(statement(text, m.end())):
-                found.append((rel, line_of(m.start()), pieces))
+                if not appended_detail(pieces):
+                    found.append((rel, line_of(m.start()), pieces))
+        for name in (f for r, f in ERROR_RETURNS if r == rel):
+            body = function_body(text, name)
+            for m in re.finditer(r"\breturn\s+error\s*=", body):
+                for pieces in alternatives(statement(body, m.end())):
+                    found.append((rel, 0, pieces))
         for m in re.finditer(r"\bsend_restored\s*\(", text):
             body = statement(text, m.end())
             if body.lstrip().startswith("uint32_t") or "BTS_RESTORE_REFUSED" not in body:

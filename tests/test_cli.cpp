@@ -46,8 +46,13 @@ std::string shell_quote(const std::string& s) {
 #endif
 }
 
+// The snapshot folder of the CLI's settings directory is emptied before each run, so a run finds no snapshot of an
+// earlier one; a case about the folder being kept sets this for its runs.
+bool g_keep_snapshots = false;
+
 // Runs btstudio --json with the fake engine and a settings directory of its own; input (if any) goes to stdin.
 Run cli(const std::vector<std::string>& args, const std::string& input = {}) {
+    if (!g_keep_snapshots) fs::remove_all(test_dir() / "cli-config" / "snapshots");
     std::string cmd = shell_quote(BTS_CLI) + " --json --config-dir " + shell_quote(u8(test_dir() / "cli-config")) + " --engine " +
                       shell_quote(BTS_FAKE_ENGINE);
     for (const auto& a : args) cmd += " " + shell_quote(a);
@@ -396,7 +401,9 @@ TEST_CASE("snapshots: wait, status and states say how a run started; verify re-c
     CHECK(yyjson_get_bool(sim["/result/snapshots/enabled"]));
     CHECK(sim.num("/result/snapshots/states") >= 3);
     CHECK(sim.num("/result/snapshots/oldest_frame") > 0);
-    CHECK(sim.num("/result/snapshots/bytes") == sim.num("/result/snapshots/states") * 102400);
+    // each state's file and the trace records beside it
+    CHECK(sim.num("/result/snapshots/bytes") > sim.num("/result/snapshots/states") * 102400);
+    CHECK(sim.num("/result/snapshots/bytes") < sim.num("/result/snapshots/states") * 204800);
     CHECK(sim.str("/result/snapshots/check") == "none");
     CHECK_FALSE(yyjson_get_bool(r.at(3)["/result/busy"]));
     CHECK(r.at(3).str("/result/records/0/run_start/reason") == "first_run");
@@ -617,10 +624,10 @@ TEST_CASE("snapshots: a refused or lost restore replays from frame 0, and wait s
         CHECK(w2.str("/result/records/0/trace_hash") == hash);
     }
     {
-        // The engine that held the states ends while idle (1 ms after its run; verify, a run from frame 0 on a fresh
-        // engine slowed to 0.4 ms a frame, over 100 ms, lets the session see that it ended: the core looks at an idle
-        // engine every 50 ms): the edit is played from frame 0 with no notice, and the reason names the engine, not a
-        // missing state (the polls after its end see no states).
+        // The engine that played the record ends while idle (1 ms after its run; verify, a run from frame 0 on a
+        // fresh engine slowed to 0.4 ms a frame, over 100 ms, lets the session see that it ended: the core looks at an
+        // idle engine every 50 ms). The snapshots are the folder's, not that engine's: a fresh engine restores one,
+        // with no notice.
         FakeKnobs knobs("--die-idle-ms 1 --frame-sleep-us 400");
         std::string died = "open " + shell_quote(a) + " --level 1\nsim\nverify\nstatus\nedit --set-keys 250:280 right=1\n"
                            "wait\n";
@@ -628,8 +635,9 @@ TEST_CASE("snapshots: a refused or lost restore replays from frame 0, and wait s
         REQUIRE(r.run.out.size() == 7);
         for (size_t i = 0; i < 7; ++i) CHECK(r.at(i).ok());
         const Doc& w = r.at(6);
-        CHECK(w.num("/result/records/0/run_start/from_frame") == 0);
-        CHECK(w.str("/result/records/0/run_start/reason") == "no_engine");
+        CHECK(w.num("/result/records/0/run_start/from_frame") > 0);
+        CHECK(w.num("/result/records/0/run_start/from_frame") <= 250);
+        CHECK(yyjson_get_bool(w["/result/records/0/run_start/from_snapshot"]));
         CHECK(yyjson_arr_size(w["/result/records/0/notices"]) == 0);
         CHECK(w.str("/result/records/0/trace_hash") == fresh(edited(a, "250:280", "right=1", "cli_ss_d1.tas")).first);
     }

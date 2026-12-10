@@ -16,7 +16,9 @@ const char* const kKeys[] = {"game_root.x87soft", "game_root.phys2002", "engine.
                              "retail.copy",       "retail.mod",  // the game copy for retail runs; the mod ("" = bundled)
                              // Snapshots: seconds of game time between states (default 2) or "off"; the states of a
                              // session's engines together in MB (default 1024); idle home engines kept (default 2).
-                             "snapshots",        "snapshot_budget_mb", "snapshot_homes"};
+                             "snapshots",        "snapshot_budget_mb", "snapshot_homes",
+                             // The folder the snapshots are kept in (default: snapshots in the settings' folder).
+                             "snapshot_dir"};
 
 [[maybe_unused]] fs::path env_path(const char* name) {
     const char* v = std::getenv(name);
@@ -124,6 +126,9 @@ SnapshotSettings snapshot_settings(const UserSettings& s) {
     if (every.empty() || every == "on") every = "2";
     if (number(every, v)) out.interval_ms = static_cast<uint32_t>(std::clamp(v * 1000 + 0.5, 1.0, 4294967295.0));
     if (number(s.get("snapshot_budget_mb"), v)) out.budget_mb = static_cast<uint64_t>(v);
+    const std::string dir = s.get("snapshot_dir");
+    // Absolute: an engine runs in its own scratch directory, where a relative path would point elsewhere.
+    out.dir = fs::absolute(dir.empty() ? s.file.parent_path() / "snapshots" : path_from_utf8(dir));
     if (std::string h = s.get("snapshot_homes"); h == "0") out.homes = 0;
     else if (number(h, v)) out.homes = static_cast<int>(std::min(v, 64.0));
     return out;

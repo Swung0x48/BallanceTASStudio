@@ -3,16 +3,25 @@
 // writing one bts_trace_record per input frame (bts_proto.h). Two modes:
 //   --studio-host --batch --tas RAW --level N --root GAME --out DIR [--trace-text FILE] [--stop-at-gameover]
 //   --studio-host --pipe NAME --shm NAME --root GAME
-// In IPC mode the x64soft and render builds keep savestates as the core configures them (proto/bts_savestate.h); the
+// In IPC mode the x64soft and render builds keep snapshots as the core configures them (proto/bts_snapshot.h); the
 // x86p2002 build keeps none and refuses every restore.
 // plus the accuracy switches of docs/engine.md 10 (--screen-modes N, --no-extra-x87, --no-default-mat; the other three
 // are SimTool's --tas-no-legacy, --tas-reset-precision and --tas-orig-random) and, in the x86p2002 build, --physics 2002 (the default: GAME/BuildingBlocks/physics_RT.dll, which must be the 2002
 // file) or --physics source.
 // Batch mode only, off unless given (x64soft and render builds; refused elsewhere):
-//   --savestates MS       keep a state every MS ms of game time (from the first frame after the level has started)
-//   --savestate-budget MB keep at most MB megabytes of states: over it, the state whose removal leaves the smallest
+//   --snapshots MS       keep a state every MS ms of game time (from the first frame after the level has started)
+//   --snapshot-budget MB keep at most MB megabytes of states: over it, the state whose removal leaves the smallest
 //                         gap between its neighbours goes (never the first or the last); no bound when not given
 //   --ss-dump F           write the state kept at frame F as text (OUT/ss_dump_F.txt) after the run
+//   --ss-cold N           take a state also at the first frame the first-state rule allows (as every engine does
+//                         over the protocol); with --ss-gate the plan becomes: for every later state, restore that
+//                         first one and at once the later one (a restore forward), played to the end for every N-th
+//   --ss-export DIR       after the run, write every state held as a file (DIR/state_<frame>.snap) with the
+//                         collision surface files they name
+//   --ss-cold-import DIR  with --ss-cold-frame F: play only to the first state, read DIR/state_F.snap (another
+//                         process's), restore it and play to the end; OUT/ss_cold.json says how it went
+//   --ss-census DIR       after the run, compare each state held with DIR's file of its frame, field by field
+//                         (OUT/ss_census.txt)
 //   --ss-gate SEED        after the run, restore every state once (in an order shuffled with SEED), play each to the
 //                         end and compare it with the run's records, events and end; plus repeated, chained and
 //                         forward restores. Writes OUT/ss_gate.json
@@ -31,10 +40,10 @@
 //                         first restore first checks the state with each of five stored fields altered: each must be
 //                         refused and the world must not change), omit-surfaces (restores leave the named collision
 //                         surfaces as they are and do not compare them), lose (every restore fails after its apply,
-//                         so the engine is lost). Also accepted in IPC mode, without --savestates
+//                         so the engine is lost). Also accepted in IPC mode, without --snapshots
 //   --ss-edit RAW         after the run, the edited continuation: restore the newest state at or before the first
 //                         frame RAW changes and play RAW from there to its end. OUT/ then holds the edited run's
-//                         outputs (equal to a run of RAW from frame 0 without savestates), OUT/record/ the record's,
+//                         outputs (equal to a run of RAW from frame 0 without snapshots), OUT/record/ the record's,
 //                         OUT/ss_edit.json every restore and play. States after the changed frame are dropped first
 //   --ss-edit-from K      with --ss-edit: the first changed frame (default: the first frame RAW differs from the record);
 //                         RAW must equal the record before it
@@ -86,8 +95,13 @@ struct studio_host_args {
     bool stop_at_gameover = false;
     std::string physics;        // --physics: "source" or "2002"; "" = the build's default
     std::string out_dir, trace_text, pipe, shm;
-    double savestate_ms = 0;    // --savestates MS (0: off)
+    double snapshot_ms = 0;    // --snapshots MS (0: off)
     bool ss_gate = false;       // --ss-gate SEED
+    int ss_cold = 0;            // --ss-cold STRIDE (the cold-restore check)
+    std::string ss_export;      // --ss-export DIR: every state held, as files (the gates' second process reads them)
+    std::string ss_census;      // --ss-census DIR: each of those files against this run's state of the same frame
+    std::string ss_cold_import; // --ss-cold-import DIR with --ss-cold-frame F: play to the first state, restore the file
+    int64_t ss_cold_frame = -1;
     uint32_t ss_seed = 0;
     std::string ss_states;      // --ss-states LIST
     int64_t ss_capture_at = -1; // --ss-capture-at F
@@ -96,7 +110,7 @@ struct studio_host_args {
     bool ss_corrupt = false;    // --ss-corrupt
     bool ss_pictures = false;   // --ss-pictures
     std::string ss_keep_render; // --ss-keep-render LIST
-    double ss_budget_mb = 0;    // --savestate-budget MB (0: no bound)
+    double ss_budget_mb = 0;    // --snapshot-budget MB (0: no bound)
     int64_t ss_dump = -1;       // --ss-dump F
     std::string ss_test;        // --ss-test LIST
     std::string ss_edit;        // --ss-edit RAW
@@ -107,7 +121,7 @@ struct studio_host_args {
 };
 
 // The render build's batch pictures (render/studio_view.cpp fills this at install when --view-frames is given; it
-// stays empty in the other builds). The savestate gate takes the pictures through `sink` instead of PNG files.
+// stays empty in the other builds). The snapshot gate takes the pictures through `sink` instead of PNG files.
 struct studio_pictures {
     bool available = false;   // the render build draws the --view-frames list
     // Called after the view drew and read back a listed frame (RGBA8, row 0 at the top; ms: drawing and read-back).

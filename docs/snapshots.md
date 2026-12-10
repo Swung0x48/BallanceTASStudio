@@ -1,15 +1,18 @@
 # Snapshots for the x87-soft TAS engine — design
 
-Name: a snapshot was called a savestate until release 1.0. The Studio's API, CLI, GUI and settings say snapshot,
-and 1.0's spellings (`--savestates`, `--savestate-budget`, the settings `savestates`, `savestate_budget_mb`,
-`savestate_homes`) are not taken: an old option is an unknown option, and an old key in a settings file is kept
-there and never read. The protocol (`proto/bts_savestate.h`), the engine host's files, its
-batch options and its log and refusal texts keep the old word until the engines are next rebuilt, since any change
-there changes the engines' build ids; the pinned BallanceMMO tree keeps its own names.
+Name: a snapshot was called a savestate until release 1.0. Everything says snapshot now, the protocol
+(`proto/bts_snapshot.h`), the engine host's files and its batch options included; 1.0's spellings are not taken. The
+pinned BallanceMMO tree keeps its own names (`get_savestate`, `physics_savestate_*`), and so do the engine patches.
+
+**Since 2026-12-10 a snapshot is a file in a store folder that every engine restores and that is kept between
+sessions: section "The store" below describes it and says which of the earlier sections it replaces** (7, the
+in-process store; 9, the protocol's fields; the homes and the stale-state rules of 10 and 11).
 
 Status: design of 2026-12-08, built through step S7 (2026-12-09): the engine side in batch mode and over the
 protocol, the core, the CLI, the GUI and the Game View, gated on the engines `bts-x64soft-ba5ba279-41699a95`,
-`bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b` (section "Built"). Snapshots are on by default
+`bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b` (section "Built"); the store of 2026-12-10 (the
+section after the decisions) on `bts-x64soft-ba5ba279-9da86f4a`, `bts-render-ba5ba279-7579c3aa` and
+`bts-x86p2002-ba5ba279-ba992c7e`. Snapshots are on by default
 (a state every 2 s of game time; step S7). Where the first version of this design and the code
 disagreed, the text below follows the code. It replaces
 the plan in `docs/design.md` 8.5 and 10.3, whose premise ("the x87-soft tree already captures and restores the whole
@@ -40,8 +43,161 @@ engine** is the engine process that holds a record's states.
 | Budget | Per engine 256 MB of states by default, lowered by the core so that all engines together stay under the session budget (7); over the budget the state whose removal leaves the smallest gap goes first. The numbers are fixed after S1 measures a complete state | 0.66-0.79 MB per state measured for the spike's subset; the complete state is larger (7). |
 | Default | On (a state every 2 s of game time), behind a switch (the user setting `snapshots`, the CLI's `--snapshots`, Settings in the GUI) that turns them off | The maintainer's rule (design 8.5): off until the full gate (13) passed on the engines that ship (section "Built"), then on in its own commit (step S7). With snapshots off the core sends no snapshot message and every behaviour is as before. |
 | Flavours | x64soft and render get snapshots; the Game View uses them for seeks (the picture gate G6 passed in step S2). x86p2002 has none: it does not advertise them and answers a restore with a refusal, and a refused restore forward stays refused (the caller plays forward or replays) | The 2002 DLL's state is not reachable. |
-| Protocol | No change of `BTS_PROTO_VERSION`. The snapshot messages live in a new header `proto/bts_savestate.h` (the maintainer's answer to question 1), versioned on its own like `bts_retail.h` and the view block, and are used only with an engine that advertises them in HELLO | The retail mod checks the protocol version in the shared block and in HELLO (`mod/src/channel.cpp`, `mod/src/player.cpp`) and its build id hashes `proto/bts_proto.h` (`mod/build/build_mod.py`); a bump or an edit of that file would force the mod's rebuild and re-gate in the middle of the retail work. |
+| Protocol | No change of `BTS_PROTO_VERSION`. The snapshot messages live in a new header `proto/bts_snapshot.h` (the maintainer's answer to question 1), versioned on its own like `bts_retail.h` and the view block, and are used only with an engine that advertises them in HELLO | The retail mod checks the protocol version in the shared block and in HELLO (`mod/src/channel.cpp`, `mod/src/player.cpp`) and its build id hashes `proto/bts_proto.h` (`mod/build/build_mod.py`); a bump or an edit of that file would force the mod's rebuild and re-gate in the middle of the retail work. |
 | One engine change | One host and header change, one rebuild of all three flavours, one re-gate | Every engine build id hashes the patches, `engine/host/*` and the proto headers the host compiles (`engine/build/build_engine.py`, `host_files`); doing it twice re-gates twice. |
+
+## The store: snapshots as files, shared by every engine, kept between sessions (2026-12-10)
+
+Until here a snapshot lived in the engine process that took it: each engine held its own, another engine could not
+use them, and they were gone with the process. Now a snapshot is a file in one folder. Every engine of every session
+writes its snapshots there and restores from there, whichever engine wrote them; the folder outlives the program, so a
+record opened again is not played from frame 0; and the folder is held to a size by removing the files used longest
+ago. This section is the design as built. Of the sections below it replaces 7 (the store inside the engine, the
+per-engine budget), the fields of 9 (see `proto/bts_snapshot.h` and `proto/README.md`, snapshot version 2), and in 10
+and 11 the rules that follow from states belonging to one engine: the home engine as the only one that can restore,
+`drop_after` and the stale mark, the budget's thinning in the engine. What a state holds (4, 5), how it is captured,
+checked, applied and verified (6), the checks of a continued run (10) and the gates' rules stay.
+
+### One file per snapshot
+
+Not one large mapped file. A snapshot is written once and never changed, so a file each needs no allocator and no
+lock between the processes that write and read at the same time; removing one is removing a file; a write that is
+cut short is one file that does not parse, not a damaged store. The bytes are in memory once all the same: every
+process that reads a file reads it through the system's file cache. No file stays open: an engine opens a file to
+write it or to read it and closes it, and the core opens only the small trace files, when a record is first
+simulated.
+
+The folder is `<settings folder>/snapshots` unless the setting `snapshot_dir` or `bts_session_options.snapshot_dir`
+names another. In it:
+
+| File | Written by | Holds |
+|---|---|---|
+| `<world>-<frame>-<input>.snap` | an engine (as `<tag>-<n>.snap`, then renamed by the core) | the build id, then zstd-compressed: the state (6.2) with the names of its objects made after the first state, and the births its world has seen |
+| `<world>-<frame>-<input>.trc` | the core | the trace records of the frames from the snapshot before this one up to it, deflated |
+| `surface-<hash>-<size>.bin` | an engine | one collision surface's bytes, named by their hash: the snapshots of a level share them |
+
+On the longest reference (HS12, 65 243 frames, 135 snapshots) the folder holds 95 MB in 355 files: 135 snapshots of
+0.63 MB, 135 trace files of 0.04 MB and the level's 85 surfaces, 4.1 MB together. Uncompressed and with the surfaces
+in every file it was 886 MB. The default folder size holds about 1 500 snapshots, some 3 000 files, and none of them
+is open except while it is written or read.
+
+One file per record was the other choice. It would hold fewer names, but a record's snapshots are not its own (the
+next point), a removal would be a hole inside a file instead of a file, and two engines writing at once would need
+a lock between processes.
+
+### What a snapshot is valid for is its name
+
+`world`: a hash of the engine executable (its path, size and time), the game files (the names, sizes and times of
+the game folder's top files and of `3D Entities`), the backend, the extra engine arguments, and what the record
+loads (level, ball order, quirks). `frame`: s. `input`: a hash of the input frames [0, s). A record fits a snapshot
+when all three are its own, so:
+
+- nothing is ever invalidated. An edit at frame k changes the input hash of every frame after k: the snapshots
+  after k no longer fit the record, the ones at or before k still do, and nothing is told to any engine;
+- two records with the same beginning (a record and its edited copy, the same `.tas` in two projects) share the
+  snapshots of that beginning;
+- another engine build, another game folder or changed game files fit nothing, and the file itself names its build:
+  an engine refuses another build's.
+
+The core is the only index (`core/src/snapstore.*`): it scans the folder once per process and folder, and asks it
+"which snapshots fit this input" by hashing the input once. An engine never looks into the folder.
+
+### Any engine restores any file
+
+A file holds no address. What a state held that only its own process could read was given another form (the list is
+in "Check: a snapshot read by another process" at the end): messages and sound sources are made again from the
+state's parts, render callbacks are written as what they are, the physics blob travels without its environment
+identity, the birth log travels in the file, handle values are left out (a handled block is reset and made again
+from its image), and a restore forward makes the objects the game made after the level's start.
+
+A state is stored as its difference to the engine's first state. In store mode every engine takes that first state
+at the first frame boundary after the level has started, whatever the interval, and keeps it to itself; two engines
+that played the same input up to there have equal first states, and a file says which one it is stored against.
+RESTORE on an engine that has just loaded therefore plays the level's first frames itself (114 to 309 on the
+references), takes its first state, and then restores the file.
+
+### The core's side
+
+- **A run's states.** The engine reports each file it wrote (SAVED). The core names it by the record's world, the
+  frame and the input before it, and writes the trace records since the snapshot before it beside it. A run whose
+  input is no longer the record's (an edit behind the playhead cancelled it) leaves files that fit nothing: they are
+  removed.
+- **A run's start** (`bts_session::start`). The newest snapshot that fits the record at or before the trace's valid
+  frames is restored and the run plays from there: on the record's home engine if it is alive (it has the level
+  loaded), else on a spare or a new engine, which loads the level first. The home engines are now only that: engines
+  kept with a level loaded (`snapshot_homes`), not the holders of the states.
+- **A record's first simulation.** The store may hold its snapshots from an earlier session, or from another record
+  with the same beginning. The trace up to the last snapshot whose trace files join without a gap is read from the
+  store, that snapshot is restored (its events come with it: the engine publishes the events of every frame before
+  the state), and only the frames after it are played. On HS12 this takes 1.0 to 1.2 s for the whole command
+  (engine start, level load, restore, the last frames) against 12.7 s played from frame 0.
+- **A restore that does not succeed.** A refused or lost snapshot is removed from the store, and the next run of the
+  record plays from frame 0 once (not the next older snapshot at once: a refusal may be the engine's, not the
+  file's). A lost restore turns the record's snapshots off for the session, as before.
+- **The Game View** uses the same store through its render engine, for its seeks inside the frames it has played in
+  this run of the program. Its files are its own: the world's hash holds the executable, and a file names its
+  engine build, which another build refuses, so a render engine's and a pool engine's snapshots never fit each
+  other.
+
+### The folder's size
+
+`snapshot_budget_mb` (default 1024) is the size of the folder, for all records and sessions together. Over it, the
+snapshot used longest ago goes, then the next. Looking up a record's snapshots marks them all as used at that
+moment, so the snapshots of records not opened for longest go first. Where several were last used together (one
+record's), the one goes whose loss leaves the smallest gap between its neighbours, never the first or the last of
+them: what stays is spread over the record. The trace records of a snapshot that goes are joined to those of the
+snapshots whose trace started at it, so the trace up to a later snapshot stays whole, as long as the joined trace is
+smaller than that snapshot's file; a folder too small for a record's trace keeps snapshots and lets trace go. A
+snapshot being restored is not removed. The surface files stay while any snapshot is left and go with the last one.
+
+### Gates (2026-12-10)
+
+Engines `bts-x64soft-ba5ba279-9da86f4a`, `bts-render-ba5ba279-7579c3aa` and `bts-x86p2002-ba5ba279-ba992c7e`, built
+from the final host sources on the kept source trees, Windows x64.
+
+- `engine/tools/gate_snapshot_files.py` (one process plays a record and writes every state; a fresh process plays
+  to its first state, restores one file and plays to the end; a third restores a state the second took): x64soft,
+  all 37 references, every 4th state: 586 of 586 restores equal to the straight run from the state to the end
+  (records, events, end), 581 chains equal. The 5 restores without a chain are of a record's last state, after
+  which the second process takes none. Render, 3 records, every 6th state: 23 of 23, 23 chains.
+- `engine/tools/gate_snapshot.py` (the gates of 13 in one process, the engine's own store in memory): x64soft, 6
+  records of 6 levels with `--g4 --edits 2`: read only equal, 484 restores (472 played to the end and equal, 12
+  restored and not played, the first half of a restore forward; none refused, lost or differing), 12 edits and 6
+  stale cases equal to their runs from frame 0. Render with `--pictures` on SR01: 46 restores, 44 played and
+  equal, 1 328 pictures compared, none differing.
+- `engine/tools/drive_host.py` on SR01, the messages of version 2: x64soft 37 of 37 checks (a second engine
+  process restoring the first's file among them), render 50 of 50 with the view session, x86p2002 22 of 22 (no
+  snapshot bit, a RESTORE refused).
+- Through the program: `scripts/gate_reference.py` on x64soft, all 37, snapshots on by default into each record's
+  fresh folder: PASS 37/37 (CLI = batch 37/37, retail 32/32 judged, HS 32/32); on x86p2002 with
+  `--backend phys2002`, 6 records: PASS 6/6. `scripts/gate_edits.py`, 6 records, 3 edits each: 18 of 18 equal, all
+  18 continued from a stored snapshot (the restores 20.0 ms median, 45.7 ms at most), `verify` passed on each.
+- The test suite (the fake engine speaks version 2; a later session on the same folder gets its trace from it and
+  plays only what follows; eviction; a refused, a lost and an unanswered restore) and the reason table's check pass.
+- By hand, HS12 through the CLI: the first run wrote 135 snapshots; the next process continued from the snapshot
+  of frame 64 801 (restore 250 ms with the level's first frames) and was done in 0.98 s where the run from frame 0
+  takes 12.6 to 13.2 s, with the same TraceHash and `verify` passed; an edit at frame 3 000 continued from the
+  snapshot of frame 2 881 and verified. The GUI, hidden, twice on one folder: the second run continued SR01 from
+  the stored snapshot of frame 20 065 (0.13 s against 2.65 s), and the Game View drew frame 9 000 exactly in both.
+- Not run: anything on Linux (the store's own code there is the folder scan and the file rename); `gate_snapshot.py`
+  on the other 31 records and the render gates beyond the records named; a folder over its size in the real program
+  (the tests cover eviction with the fake engine); two programs on one folder.
+
+### Not built
+
+- The render engine and the pool engines share no file (above).
+- The Game View's engine starts from frame 0 in every run of the program: a restore needs the view's own records up
+  to the state, and the view writes no trace files, so a state of an earlier run is used only after the engine has
+  played past it again. The session's side (the trace, the edits) is what a later run gets from the store.
+- The 2002 backend keeps no snapshots, as before.
+- A snapshot costs more to take than before: the state is compressed and written. A first run of HS12 with
+  snapshots took 15.1 s against 12.6 to 13.2 s without (the whole command; 135 snapshots: about 16 ms each, where
+  the in-memory capture was 7.5 ms).
+- Surface files are not removed one by one. They are bounded by the game's levels (2 to 5 MB a level).
+- Two programs using one folder at the same time do not know of each other's removals; a file that is gone when a
+  restore asks for it is a refused restore, and the record plays from frame 0.
+- The GUI has no field for the folder and no button to empty it (the setting `snapshot_dir`; deleting the folder's
+  content while the program is closed is safe).
 
 ## 2. What the evidence says
 
@@ -545,7 +701,7 @@ The patch header gives every hunk's reason:
   (`PhysicsContinuousContact.cpp`), TT Sky (`Sky.cpp`), Set Physics Spring (`SetPhysicsSpring.cpp`, item 6) and the
   Calculator (`Calculator.cpp`: parse again, read the node stack; item 15). TT_TextureSine needs none (32e).
 - CMake (in `BallanceMMOServer/CMakeLists.txt`, beside patch 0001's source line): the new host sources
-  (`studio_savestate.cpp`, `studio_ck_state.cpp`, `studio_rand.cpp`) in `BallanceMMOSim`; the `RenderEngine/include`
+  (`studio_snapshot.cpp`, `studio_ck_state.cpp`, `studio_rand.cpp`) in `BallanceMMOSim`; the `RenderEngine/include`
   and `TT_Toolbox_RT` include directories for `studio_ck_state.cpp`; the forced include of `studio_rand.h` (8.2) on
   `CK2Static`, `ParameterOperationsStatic` and every `<module>Static` of the building-block list (the targets are
   named `3DTransStatic` and `CollisionStatic`, not after their folders) in
@@ -587,16 +743,16 @@ The engines link the dynamic UCRT, which defines `rand`: a definition of `rand` 
 
 | File | Content |
 |---|---|
-| `engine/host/studio_savestate.h/.cpp` (new) | the store, the host half, the physics half (bodies, birth log, queue, globals, blob), the restore sequence and the verify; per engine, held by `Host`; compiled out under `BTS_PHYS2002_HOST` |
+| `engine/host/studio_snapshot.h/.cpp` (new) | the store, the host half, the physics half (bodies, birth log, queue, globals, blob), the restore sequence and the verify; per engine, held by `Host`; compiled out under `BTS_PHYS2002_HOST` |
 | `engine/host/studio_ck_state.h/.cpp` (new) | `BtsCkAccess`: the CK half (items 7-31), the census and the allocator; compiled out under `BTS_PHYS2002_HOST` |
 | `engine/host/studio_rand.h/.cpp` (new) | 8.2; every flavour |
 | `engine/host/studio_rand_state.h` (new) | the host's side of the redirect: binds the engine's state word to the game thread |
-| `engine/host/studio_host.cpp/.h` | the capture point in `run()` (a lost engine ends the run with an error), the host half (`save_host` / `load_host`), the batch options, the in-process gate, the states report, the rand self-test; later (S3a) the IPC messages (in every flavour: x86p2002 answers a restore with `REFUSED`, "this engine keeps no savestates"), `shared_block::rewind(s, event_bytes)`, `Host` accessors |
+| `engine/host/studio_host.cpp/.h` | the capture point in `run()` (a lost engine ends the run with an error), the host half (`save_host` / `load_host`), the batch options, the in-process gate, the states report, the rand self-test; later (S3a) the IPC messages (in every flavour: x86p2002 answers a restore with `REFUSED`, "this engine keeps no snapshots"), `shared_block::rewind(s, event_bytes)`, `Host` accessors |
 | `engine/host/render/studio_view.cpp` | after a restore, `engine_frame` = s - 1 in the view block; the picture handlers' registration |
 
 ### 8.4 Batch options (gate and diagnostics; not used by the core)
 
-Built (listed in `engine/host/studio_host.h`): `--savestates MS` (a state every MS ms of game time), `--savestate-budget
+Built (listed in `engine/host/studio_host.h`): `--snapshots MS` (a state every MS ms of game time), `--snapshot-budget
 MB` (the thinning of 7; without it batch keeps every state, the 256 MB default belongs to the core's CONFIG), `--ss-gate
 SEED` (G1-G2b in the process: every state restored once in a shuffled order, plus a state restored twice, a chained
 restore and a restore forward; `OUT/ss_gate.json`), `--ss-states LIST` (only these state indices; an index past the last
@@ -619,7 +775,7 @@ capture times, the baseline, budget drops, the type census, the witness's checks
 `store_log`: every kept capture with its bytes, every state dropped for the budget, every `drop_after` and every
 restore, in order, so a reader can replay the store's rules). `--ss-dump F` also writes `OUT/ss_dump_F_names.txt` (every
 object's id, class and name, and every attribute type's name, as the world holds them at the end of the run), since the
-dump names objects by id only. A restore that fails after its check loses the engine: the run ends with "a savestate
+dump names objects by id only. A restore that fails after its check loses the engine: the run ends with "a snapshot
 restore failed (...); this engine can no longer be used", exit 1. A lost engine is not torn down at the end of a batch
 run either: the process exits without destroying the world (a world whose restore failed may hold half-made objects).
 
@@ -648,13 +804,13 @@ and compares them byte for byte, a restore whose run is otherwise equal but whos
 is after a restore, so the picture comparison must find it; `--ss-omit render_context` and `--ss-omit
 render_callbacks` leave out those parts.
 
-## 9. Protocol: `proto/bts_savestate.h`
+## 9. Protocol: `proto/bts_snapshot.h`
 
 `BTS_PROTO_VERSION` stays 3 and `proto/bts_proto.h` is not edited. The snapshot messages are a capability in their
-own header, like `bts_retail.h` (question 1). `BTS_SAVESTATE_VERSION` 1 changes whenever a layout or meaning in this
+own header, like `bts_retail.h` (question 1). `BTS_SNAPSHOT_VERSION` 1 changes whenever a layout or meaning in this
 header changes. `engine/build/build_engine.py` gains the header in `host_files` (one line: copied into the build and
 hashed into the build id); `tests/c_header.c` includes it and checks the sizes in C; `proto/README.md` gets a section.
-The header is `proto/bts_savestate.h` (the maintainer's answer to question 1): `engine/build/build_engine.py` adds it
+The header is `proto/bts_snapshot.h` (the maintainer's answer to question 1): `engine/build/build_engine.py` adds it
 to `host_files` after `bts_proto.h`, so it is copied beside it into the engine build and hashed into every engine
 build id; the core reaches it through the `bts_proto` include directory. Besides the four messages it defines the
 range 0x0300..0x03FF (engine to core below 0x0380, core to engine from 0x0380 on) and `BTS_SS_KNOWN_FLAGS`. A CONFIG
@@ -663,7 +819,7 @@ version, a reserved field not 0 or an unknown flag (with a warning line), keepin
 `budget_bytes` 0 means no limit; a negative `drop_after` drops nothing. A LOST engine touches the world no more and
 exits at BYE without tearing the level down.
 
-- **Capability.** `BTS_ENGINE_SAVESTATES = 1u << 4`, a bit of HELLO's `engine_flags`, set by x64soft and render engines.
+- **Capability.** `BTS_ENGINE_SNAPSHOTS = 1u << 4`, a bit of HELLO's `engine_flags`, set by x64soft and render engines.
   x86p2002 and the retail mod never set it. The core sends the messages below only to an engine that set it, and only
   between runs (after LOADED or after DONE): the host reads only CANCEL and BYE during a run (`run_ipc`, the `stop`
   lambda) and logs and drops unknown types outside one.
@@ -673,20 +829,20 @@ exits at BYE without tearing the level down.
 |---|---|---|---|
 | `BTS_MSG_SAVED` | 0x0301 | engine → core, also during a run | `bts_msg_saved` + `dropped_count` × `int64_t` |
 | `BTS_MSG_RESTORED` | 0x0302 | engine → core | `bts_msg_restored` |
-| `BTS_MSG_SAVESTATE_CONFIG` | 0x0381 | core → engine, between runs | `bts_msg_savestate_config` |
+| `BTS_MSG_SNAPSHOT_CONFIG` | 0x0381 | core → engine, between runs | `bts_msg_snapshot_config` |
 | `BTS_MSG_RESTORE` | 0x0382 | core → engine, between runs | `bts_msg_restore` |
 
 - **Layouts** (naturally aligned, padding explicit, sizes checked by array typedefs whose size is negative when a
   size is wrong, in C and in C++):
 
 ```c
-typedef struct bts_msg_savestate_config {   /* 24 bytes */
-    uint32_t version;            /* BTS_SAVESTATE_VERSION */
+typedef struct bts_msg_snapshot_config {   /* 24 bytes */
+    uint32_t version;            /* BTS_SNAPSHOT_VERSION */
     uint32_t interval_ms;        /* game time between states; 0 = keep none (and drop all) */
     uint64_t budget_bytes;       /* per engine; over it the engine thins its states */
     uint32_t flags;              /* BTS_SS_VERIFY (1): verify every restore (on by default) */
     uint32_t reserved;
-} bts_msg_savestate_config;
+} bts_msg_snapshot_config;
 
 typedef struct bts_msg_saved {              /* 40 bytes, then dropped_count x int64_t frames */
     int64_t frame;               /* the state just taken (s) */
@@ -723,7 +879,7 @@ typedef struct bts_msg_restored {           /* 288 bytes */
   on input the core may since have rewritten), so the engine refuses every RUN until a RESTORE succeeds; the session
   does not send one and retires it (10); the Game View asks once more after a refused restore forward (11). An engine
   without the capability (x86p2002, or a RESTORE sent by mistake) answers REFUSED with the reason "this engine keeps no
-  savestates", changes nothing and locks nothing: its next RUN proceeds as today. LOST: the engine refuses every RUN and
+  snapshots", changes nothing and locks nothing: its next RUN proceeds as today. LOST: the engine refuses every RUN and
   RESTORE. OK: the engine is at s; `trace_count` = `frames_consumed` = s and `event_bytes` = RESTORED's `event_bytes`
   (the events up to frame s - 1; the host puts back its events from the state and writes the whole event area again); a
   RUN after OK is allowed after FINISH and GAMEOVER ends; DONE's `frames_played`, `trace_hash`, `sr_ms` and
@@ -732,7 +888,7 @@ typedef struct bts_msg_restored {           /* 288 bytes */
   render engine, `engine_frame` in the view block may go down after an OK restore; the view block's own version does not
   change, because only a core that sent the RESTORE can see it.
 - **Built, engine side** (step S3a; `engine/host/studio_host.cpp` `run_ipc`). The x64soft and render engines set
-  `BTS_ENGINE_SAVESTATES` in HELLO and create the store at LOAD, with the birth log listening before the level's
+  `BTS_ENGINE_SNAPSHOTS` in HELLO and create the store at LOAD, with the birth log listening before the level's
   bodies are made, but take no state until a CONFIG with `interval_ms` > 0 (a CONFIG that comes before LOAD is applied
   at the load). With no CONFIG the engine keeps no state, sends no SAVED and its records, events and level blob are
   byte-equal to an engine without this header. CONFIG: another interval than before makes the next state due at the
@@ -750,7 +906,7 @@ typedef struct bts_msg_restored {           /* 288 bytes */
   engine plays again only after a restore succeeds", until a RESTORE answers OK. LOST locks every RUN and every
   RESTORE (answered LOST, "an earlier restore failed (...)") and CONFIG; at BYE or when the stream closes a lost engine
   exits 0 without destroying its world (no teardown of physics objects that may be half made). x86p2002 answers every
-  RESTORE with REFUSED "this engine keeps no savestates", `states_held` 0, changes nothing and locks nothing (the next
+  RESTORE with REFUSED "this engine keeps no snapshots", `states_held` 0, changes nothing and locks nothing (the next
   RUN plays as before), and logs and ignores CONFIG. `restore_us` covers the restore, its verify and the rewind. A RUN
   continues from the engine's current frame (as before), after a restore from s; a RUN after a run that ended with
   FINISH, GAMEOVER or ERROR is refused unless an OK restore came between (FINISH and GAMEOVER).
@@ -932,7 +1088,7 @@ engines never restart by themselves for a changed setting: docs/gui.md, Settings
 
 ## 13. Gates
 
-All run by `engine/tools/gate_savestate.py` (new) against the 37 references (`BTS_REFERENCE_DIR`), one engine process
+All run by `engine/tools/gate_snapshot.py` (new) against the 37 references (`BTS_REFERENCE_DIR`), one engine process
 per record, 6-8 jobs, TMP and TEMP in the run folder.
 
 1. **G0 regression.** With snapshots off, and with captures on (every 2 s, no restore), and with the witness on,
@@ -975,15 +1131,21 @@ per record, 6-8 jobs, TMP and TEMP in the run folder.
    the state's), the run to the end byte-equal to the batch run; a RESTORE after FINISH; `input_count` lowered to s +
    100 and raised again; a RESTORE before the first state (REFUSED, the counters unchanged, the next RUN refused); a
    RESTORE that succeeds after it; a CONFIG without `BTS_SS_VERIFY`; a CONFIG with half the budget and one with
-   interval 0; BYE, exit code 0. On x86p2002: CONFIG ignored, RESTORE refused with "this engine keeps no savestates",
+   interval 0; BYE, exit code 0. On x86p2002: CONFIG ignored, RESTORE refused with "this engine keeps no snapshots",
    the next RUN byte-equal to the batch run, no SAVED. Session 6 (`--view WxH`, render) checks `engine_frame` = s - 1
-   after a restore and the picture drawn after it against a straight run's. `engine/tools/gate_savestate.py --ipc`
+   after a restore and the picture drawn after it against a straight run's. `engine/tools/gate_snapshot.py --ipc`
    runs through the messages what the batch gate runs in process, one engine process per record driven as the core
    drives it: CONFIG and the straight run (records, events, level blob and DONE equal to `off`; the SAVED frames and
    sizes equal to the `on` run's store log), seeded restores played to the end (`--ipc-restores`, default 4), a restore
    forward, the stale-state case and the G4 edits, a RESTORE before the first state and one that succeeds after it; a
    second process with `--ss-test lose` (LOST answered, the next RUN and RESTORE refused, exit 0 at BYE); with
    `--exe-x86` a third process on x86p2002.
+   With the store (2026-12-10, snapshot version 2) session 5 writes its states into a folder and names the file in
+   each RESTORE; the budget's CONFIGs are gone, the RESTORE with no state asks for a file that is not there, and a
+   second engine process that has only loaded the level restores a file the first wrote and plays to the end.
+   `gate_snapshot.py --ipc` is removed: what it ran through the messages is run by `gate_snapshot_files.py`
+   (another process's files), `drive_host.py` (the messages) and `scripts/gate_edits.py` (the edits, through the
+   program).
 6. **G4 edited continuations.** Per record 3 seeded edits (a key run changed for 50 frames at a seeded frame k): the
    engine plays the original, restores the newest state at or before k and plays the edited input (`--ss-edit`); the
    result must equal a batch run of the edited record from 0, byte for byte. This is the product's case, which rule
@@ -993,7 +1155,7 @@ per record, 6-8 jobs, TMP and TEMP in the run folder.
    play to the end, and compare with a run of the edited record from 0. Run in batch with a scripted sequence and in
    G3's IPC session.
 
-   Built in batch (S2; `gate_savestate.py --g4`, engine options of 8.4). Per record the edit's first frame k is
+   Built in batch (S2; `gate_snapshot.py --g4`, engine options of 8.4). Per record the edit's first frame k is
    seeded among the frames with the ball under control (between BALLNAV on and off, before a game over, at or after
    the first state), and the key is one of the arrows, held for 50 frames where it was released at k or released where
    it was held, so k is the first changed frame and the edit reaches the ball. Each edit runs as `--ss-edit RAW
@@ -1018,7 +1180,7 @@ per record, 6-8 jobs, TMP and TEMP in the run folder.
    record. A gate that passes any of them is broken.
 8. **G6 render.** The render flavour passes G0-G2b; then its pictures: for 6 records, frames drawn after a restore
    equal the straight run's pictures of the same frames byte for byte (batch `--view-frames`). As built:
-   `gate_savestate.py --pictures` (render build only) gives each gate process `--render 960x720`, `--ss-pictures` and a
+   `gate_snapshot.py --pictures` (render build only) gives each gate process `--render 960x720`, `--ss-pictures` and a
    seeded `--view-frames` list: for each of its states s, frame s (the first frame played after the restore), one
    frame 1-40 frames later and one 600-12 000 frames later (at most the run's last frame). The straight run keeps its
    pictures in memory (the host takes them from the view instead of PNG files); every played continuation draws the
@@ -1059,9 +1221,9 @@ own commit after that work.
 
 | Step | Deliverable | Files owned | Gate | Needs |
 |---|---|---|---|---|
-| S1 | Engine-side round trip in batch mode: the inventory of section 4, the census and allocator, patch 0009, the `rand` redirect, the batch options, the witness; the parameter-type census; the size of a complete state | `engine/host/studio_savestate.*`, `studio_ck_state.*`, `studio_rand.*`, `studio_host.cpp/.h` (batch only), `engine/patches/common/0009-*.diff`, `engine/tools/gate_savestate.py` | the patch-order check of 8.1; G0 on 37 (x64soft); G1 + G2 + G2b + G5 on SR01_1_14_457_264, SR09_1_29_321_264, HS01_4736_1_32_258, HS12_9670_4_24_849 (every state); the generator test x86 and x64 | a non-gated `--out` under `runtime/` |
+| S1 | Engine-side round trip in batch mode: the inventory of section 4, the census and allocator, patch 0009, the `rand` redirect, the batch options, the witness; the parameter-type census; the size of a complete state | `engine/host/studio_snapshot.*`, `studio_ck_state.*`, `studio_rand.*`, `studio_host.cpp/.h` (batch only), `engine/patches/common/0009-*.diff`, `engine/tools/gate_snapshot.py` | the patch-order check of 8.1; G0 on 37 (x64soft); G1 + G2 + G2b + G5 on SR01_1_14_457_264, SR09_1_29_321_264, HS01_4736_1_32_258, HS12_9670_4_24_849 (every state); the generator test x86 and x64 | a non-gated `--out` under `runtime/` |
 | S2 (built) | Full gate: G1, G2, G2b, G4, G5 on 37/37; fixes found there; the render picture handlers and G6 in a non-gated render build | as S1, `engine/host/render/*` | G0-G2b, G4-G6 | S1 |
-| S3a (built) | Engine-side protocol: `proto/bts_savestate.h` (or `engine/host/`, question 1), the host's IPC messages and counters, `studio_view.cpp`'s restore hook, `drive_host.py`, the `host_files` line of `build_engine.py`, `proto/README.md` section; then ONE rebuild of x64soft, x86p2002 and render into fresh folders and the full re-gate: `gate_host.py`, `gate_reference.py`, the checks of `docs/engine.md` 11.4, G0-G6 | `proto/bts_savestate.h`, `proto/README.md` (one section), `engine/host/studio_host.cpp` (IPC), `engine/host/render/studio_view.cpp`, `engine/tools/drive_host.py`, `engine/build/build_engine.py` (one line) | all | S2 |
+| S3a (built) | Engine-side protocol: `proto/bts_snapshot.h` (or `engine/host/`, question 1), the host's IPC messages and counters, `studio_view.cpp`'s restore hook, `drive_host.py`, the `host_files` line of `build_engine.py`, `proto/README.md` section; then ONE rebuild of x64soft, x86p2002 and render into fresh folders and the full re-gate: `gate_host.py`, `gate_reference.py`, the checks of `docs/engine.md` 11.4, G0-G6 | `proto/bts_snapshot.h`, `proto/README.md` (one section), `engine/host/studio_host.cpp` (IPC), `engine/host/render/studio_view.cpp`, `engine/tools/drive_host.py`, `engine/build/build_engine.py` (one line) | all | S2 |
 | S3b (built) | Core-side test support: the fake engine's restore model, `tests/c_header.c` | `tests/fake_engine/main.cpp`, `tests/c_header.c` | offline tests | S3a's header frozen; after the retail job's S2 (it gives the fake engine a retail mode) |
 | S4 (built) | Core: home engines, restore, fallback, checks, pool, API, settings | `core/src/engine.*`, `core/src/session.*`, `core/src/api.cpp`, `core/include/btstudio/btstudio.h`, `core/src/settings.*`, `tests/test_session.cpp` | offline tests against the fake engine (edit at k with a state, without one, REFUSED, LOST, a timeout, death while idle, capacity exceeded, debounced edits, user cancel keeps the home); a CLI script on 8 records: edits at seeded frames, results equal to replays from 0 | S3b; after the retail job's S2 (same core files) |
 | S5 (built) | CLI and GUI surface | `cli/commands.cpp`, `cli/main.cpp`, `tests/test_cli.cpp`, `docs/cli.md` (with S7); `gui/app.cpp`, `gui/shell.cpp`, `gui/windows/settings.cpp` | `tests/test_cli.cpp`; GUI screenshot runs | S4; CLI after the retail job's `cli/commands.cpp` steps in flight; GUI after the GUI repair |
@@ -1069,7 +1231,7 @@ own commit after that work.
 | S7 (built) | Docs and the default switch | `docs/snapshots.md` (this), `docs/design.md` 8.5, 10.3, 10.4, 19; `docs/engine.md` (new section), `docs/core.md`, `docs/cli.md`, `docs/gui.md` | the full gate's results recorded; the default flips in its own commit | S1-S6 |
 
 Parallel work: S1 splits into the CK half (`studio_ck_state.*`, patch 0009's friend hunks and accessor hunks), the
-physics and host half (`studio_savestate.*`, `studio_rand.*`, the CMake hunk) and the gate script, joined in
+physics and host half (`studio_snapshot.*`, `studio_rand.*`, the CMake hunk) and the gate script, joined in
 `studio_host.cpp` by one owner. S3b and S4 can start against the fake engine once S3a has frozen the header, while
 S3a's rebuild and re-gate run. S6 waits for S4's `Engine` changes.
 
@@ -1098,15 +1260,15 @@ touched by any step.
 Answered for steps S3a to S6 (2026-12-09): questions 1, 3, 4, 6, 7 and 9 by the maintainer, as marked **Answer**; the
 others are marked with what the work did (**As built**), which is not a decision.
 
-1. **Protocol.** Recommendation: a new header `proto/bts_savestate.h` with its own version, a HELLO capability bit,
+1. **Protocol.** Recommendation: a new header `proto/bts_snapshot.h` with its own version, a HELLO capability bit,
    `BTS_PROTO_VERSION` unchanged, so the retail mod and its gate are untouched (its build id hashes `bts_proto.h`); it
    needs one line in `engine/build/build_engine.py`, a file outside the set this work was told it may change. Default
-   without an answer: the same header at `engine/host/bts_savestate.h` (copied and hashed by the existing glob, no
+   without an answer: the same header at `engine/host/bts_snapshot.h` (copied and hashed by the existing glob, no
    script edit; the core includes it in place). Alternatives: (a) the same messages added to `bts_proto.h` without a version bump: no build-script
    change, but the mod's build id moves at its next build and the file's own rule ("changes whenever any layout or
    meaning here changes") is bent; (b) protocol 4: the mod rebuilt, reinstalled in the retail copies, `docs/retail.md`
    and `docs/retail-design.md` edited, the retail gate re-run, and S3a ordered after the retail gate (its S4).
-   **Answer**: the recommendation. `proto/bts_savestate.h` with its own version and a HELLO capability bit;
+   **Answer**: the recommendation. `proto/bts_snapshot.h` with its own version and a HELLO capability bit;
    `BTS_PROTO_VERSION` and `proto/bts_proto.h` do not change; `engine/build/build_engine.py` gets the one line that
    copies and hashes the header.
 2. **`rand()` on Linux and macOS.** The redirect reproduces MSVC's generator everywhere, which changes the decoration
@@ -1179,7 +1341,7 @@ others are marked with what the work did (**As built**), which is not a decision
   materials and named collision surfaces are made again; the core falls back to a replay.
 - Patch 0009 touches many CK headers and block sources; a BallanceMMO bump must carry it, and it must keep applying
   under `render/0001` and `x86p2002/0001`.
-- Every later change of `engine/host/*`, the patches or `proto/bts_savestate.h` changes the engine ids and needs the
+- Every later change of `engine/host/*`, the patches or `proto/bts_snapshot.h` changes the engine ids and needs the
   gates of 13 again.
 - The full gate takes about an hour for x64soft with the witness on 4 engines (measured in step S2) and must be
   rerun on every engine rebuild.
@@ -1190,7 +1352,7 @@ others are marked with what the work did (**As built**), which is not a decision
 
 Step S1, the engine side in batch mode, is built: the inventory of section 4 with the corrections above, the census
 and allocator, patch 0009, the `rand` redirect, the batch options of 8.4, the witness, and
-`engine/tools/gate_savestate.py`. Nothing the core or the user can reach uses it yet; the protocol (9) and everything
+`engine/tools/gate_snapshot.py`. Nothing the core or the user can reach uses it yet; the protocol (9) and everything
 after it are later steps. The gated engines stay those of `docs/engine.md` 5.1; the tree's engine ids from this
 commit on are not gated builds (14).
 
@@ -1230,7 +1392,7 @@ every later frame and every kept later state, and every gate process's own strai
 states as `on`. Restores made 3 476 born objects go, 1 958 data-array cells again, revived 4 543 bodies, destroyed
 7 841, reset 9 798 handle blocks, made 158 springs and parsed a Calculator's expression again 144 times (other runs
 of the same gate reset 9 820 blocks or made 155 springs: a block is reset when the address its handle local holds
-changed, `handle_blocks` in `studio_savestate.cpp`, and heap addresses differ between runs; two identical runs of
+changed, `handle_blocks` in `studio_snapshot.cpp`, and heap addresses differ between runs; two identical runs of
 the older base varied the same way; every outcome was the same). Restore median 6.7 ms, max 15.4 ms; verify median
 32.4 ms, max 50.5 ms (witness on, 6 engines of this work and other jobs on the machine). Every outcome is the same
 as on the older base's final build, restore by restore.
@@ -1260,7 +1422,7 @@ id 59100 twice). Only data-array cells and shadow materials are made again (5.4)
 kept"). A gate process with an extra state fails on its straight run and on the bookkeeping (11 problems named).
 
 **Rand generator.** 3 seeds x 10^6 draws equal to the UCRT's on the 64-bit (x64soft) and the 32-bit (x86p2002) build.
-x86p2002 refuses `--savestates` (exit 2).
+x86p2002 refuses `--snapshots` (exit 2).
 
 **Size.** A state at the end of the record: SR01 1.49 MB, SR09 1.87 MB, SR11 1.93 MB, HS01 1.62 MB, HS12 2.37 MB
 (HS12: particles 1.10 MB, parameters 0.27, entities 0.19, behaviours 0.18, allocator 0.17, links 0.09, meshes 0.05,
@@ -1278,7 +1440,7 @@ ended in "stack smashing detected". The restore's check asked `CKBehavior::GetIn
 block holding a handle, and that engine function copies the input's value, whatever its type and size, into a
 4-byte local; an input that is a vector or a string wrote past it. The MSVC builds made the same overwrite without
 a visible effect. The host now reads the input only when its type is an object's and its size an id's
-(`input_object` in `studio_savestate.cpp`); every figure of this section is from the builds after that fix, except
+(`input_object` in `studio_snapshot.cpp`); every figure of this section is from the builds after that fix, except
 the capture cost and the gate script's own failing cases, which were run on the build before it (the fix changes
 one line of the restore's check and the self-test below). On Linux with the fixed build: `gate_host.py` with
 snapshots off on x64soft and render, GATE R and GATE B 32/32 each, byte-equal on 37/37 to the Linux runs of the
@@ -1295,14 +1457,14 @@ restores, 6 refused (the same forward restores), 0 lost or differing; a review a
 run passed on 37/37 against that base's gated x64soft engine. On the way it found and fixed: a joint and a force
 controller made again without their order or core, Set Physics Spring's actuator (no joint image), the scene-graph
 children order, the witness's two sources of heap bytes, the Calculator's node stack, and the picture state and
-cameras outside the first inventory. A state budget (`--savestate-budget 20` on SR01: 14 of 38 states kept, 17 of 17
+cameras outside the first inventory. A state budget (`--snapshot-budget 20` on SR01: 14 of 38 states kept, 17 of 17
 played restores equal) and `--ss-dump` were run there, and `--ss-omit meshes` was named by the witness at every
 restore.
 
 **Not run or not exercised.** Continuations on the other 32 references (S2's full gate); the render flavour
 with captures (it keeps states but was run with snapshots off only; x86p2002 has none); the edited continuations, the IPC session and
 the picture gate; intervals other than 2 s; `--ss-capture-at` outside the gate script's own failing case;
-`--savestate-budget`, `--ss-dump` and `--ss-omit meshes` on this base. Not run on this tree either, since no
+`--snapshot-budget`, `--ss-dump` and `--ss-omit meshes` on this base. Not run on this tree either, since no
 program changed and the engines' output with snapshots off is byte-equal to the gated engines': GATE A against
 plain SimTool, GATE X, `scripts/gate_reference.py` through the CLI, and ctest. Built but not triggered by any run: `BtsSkySet` (no restore made a sky go; the born classes were
 2dEntity, Material and Parameter Out only) and the refusals for a constant block's bytes, a dependency option, a
@@ -1502,7 +1664,7 @@ camera's coming on is not exact (5.6: the sky); the first-state rule keeps state
 
 After an edit behind the playhead the core continues the record from the newest snapshot at or before the edit
 instead of replaying it from frame 0, and the Game View seeks back by restoring its render engine. Built: the
-protocol (`proto/bts_savestate.h`, section 9) in the engine and the core, the session's home engines, restores and
+protocol (`proto/bts_snapshot.h`, section 9) in the engine and the core, the session's home engines, restores and
 checks (10), the Game View's restores (11), the CLI and GUI surface with the Timeline's snapshot bar (12), and the
 scripts `scripts/gate_edits.py` and `scripts/check_restore_reasons.py`. Snapshots were off by default in this step
 (on since step S7): with them off the core sends no snapshot message and every behaviour and every earlier test is
@@ -1511,11 +1673,11 @@ the Timeline's bar), merged without a conflict (every merge a clean three-way me
 
 **Engines** (2026-12-09, one rebuild of the three flavours from the merged tree): `bts-x64soft-ba5ba279-41699a95`,
 `bts-render-ba5ba279-a2aef565`, `bts-x86p2002-ba5ba279-c4f70c2b`. The patches did not change; every id moved because
-the host files and `bts_savestate.h` are hashed into it. These are the product's gated engines from this step on
+the host files and `bts_snapshot.h` are hashed into it. These are the product's gated engines from this step on
 (`docs/engine.md` 5.1). x64soft and render set the snapshot bit in HELLO (engine_flags 17), x86p2002 does not (2).
 
 **Engine side** (step S3a): the IPC messages and locks of section 9, the shared block's rewind, the render engine's
-`engine_frame` after a restore (11), `drive_host.py`'s snapshot and view sessions and `gate_savestate.py --ipc` (13,
+`engine_frame` after a restore (11), `drive_host.py`'s snapshot and view sessions and `gate_snapshot.py --ipc` (13,
 G3), and the review points of step S2: the named collision surfaces compared as bytes (4b, the FNV-1a assumption
 gone), a state body with no known birth refused when a surface changed, the test switch `--ss-test omit-surfaces`
 (the repeatable negative control of 4b), no bound on a mesh's material channels, the gate's verdict by direction,
@@ -1524,8 +1686,8 @@ step S2 printed "?"), and a lost engine that is neither torn down nor touched ag
 (SR01_1_14_457_264, HS12_9670_4_24_849, HS09_6170_2_04_662, HS11_6040_2_59_745, HS02_5885_1_57_481,
 SR11_2_00_382_132), on the same ids: `drive_host.py` sessions 1-4 byte-equal to the batch runs on the three flavours;
 sessions 5 and 6 pass on x64soft (210 checks) and render (288, 960 x 720, each picture checked not blank); on
-x86p2002 every RESTORE refused with "this engine keeps no savestates" and the next RUN byte-equal to the batch run
-(132 checks); `gate_savestate.py --ipc` 526 of 526 checks on x64soft (90 restores OK, each played run equal to its
+x86p2002 every RESTORE refused with "this engine keeps no snapshots" and the next RUN byte-equal to the batch run
+(132 checks); `gate_snapshot.py --ipc` 526 of 526 checks on x64soft (90 restores OK, each played run equal to its
 run from 0; 4 restores forward refused; 6 refusals asked for; 6 of 6 lost processes and 6 of 6 x86p2002 processes as
 designed) and 496 of 496 on render. HS12 played over IPC without CONFIG at 5 271-5 348 frames/s against 5 303-5 367 on
 step S2's engine (three runs each, alternating, no other engine on the machine): the birth log an IPC engine keeps

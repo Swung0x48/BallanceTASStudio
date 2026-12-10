@@ -1,8 +1,8 @@
-// The CK half of a savestate (studio_savestate.h): the run-time data of the CK objects, by CK id, read and written
+// The CK half of a snapshot (studio_snapshot.h): the run-time data of the CK objects, by CK id, read and written
 // through the friends of common patch 0009, and the object set (which ids exist, with which class) with the id
 // allocator. Every part is written as canonical bytes that hold no address (objects by id, messages by content, lists
 // in their order, floats as their bits), so a restore can be verified by capturing again and comparing.
-// Compiled out in the x86p2002 build, which keeps no savestates.
+// Compiled out in the x86p2002 build, which keeps no snapshots.
 #pragma once
 
 #ifndef BTS_PHYS2002_HOST
@@ -111,6 +111,8 @@ struct ck_state {
     std::vector<bmmo::sim::null_sound_source> sources;   // the wave sounds' null sources, in the sound part's order
     std::vector<bmmo::sim::null_sound_minion> minions;   // the sound minions (sources named again at the restore)
     std::string unrestorable;                       // why no restore can be exact to this state ("": it can)
+    // The names of the state's objects the first state did not have (a restore forward makes them by class and name).
+    std::vector<std::pair<uint32_t, std::string>> names;
     // The identity of every scene object's initial conditions (the chunks TT Save IC and Set IC write and Restore IC
     // reads): per scene and object, the chunk's address and size, hashed in id order. Checked at a restore, not
     // written and not in the comparison form (addresses): a chunk is replaced, never edited, by
@@ -162,6 +164,14 @@ class BtsCkAccess {
 public:
     // Reads every part. base: the engine's baseline, made from this capture when null.
     static void capture(CKContext *ctx, bts_ss::ck_state &out, std::shared_ptr<const bts_ss::ck_baseline> &base);
+    static uint32_t message_recipient(CKMessage *m);
+    // The live members of a state read from a file (its messages, sound sources and minions), made from its parts.
+    static bool revive(CKContext *ctx, bts_ss::ck_state &s, std::string &error);
+    // The objects of the state the world does not have (a restore forward): false with `why` when one is of a class
+    // a restore cannot make or its id is another object's now. Touches nothing.
+    static bool unborn(CKContext *ctx, const bts_ss::ck_state &s, std::vector<uint32_t> &ids, std::string &why);
+    // Makes them, at their ids, in the scenes the state lists them in. The world has changed after this.
+    static bool make_unborn(CKContext *ctx, const bts_ss::ck_state &s, const std::vector<uint32_t> &ids, std::string &error);
     // The census of heap-owning parameter types and of blocks holding set opaque locals.
     static void census(CKContext *ctx, bts_ss::ck_census &out);
     // Whether a capture now would hold a deferred deletion (no state is taken then: the next frame is tried).

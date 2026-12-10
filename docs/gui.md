@@ -1021,13 +1021,14 @@ Settings) the GUI shows nothing of it, and every line and status is as before.
 
 - **Settings → User**, after "Engine processes": *Snapshots* (a switch, on by default, the user setting `snapshots`:
   seconds of game time, or `off`; unset is on at 2 s), *Snapshot interval* (seconds of game time, 0.5 to 600, default
-  2; greyed while off; the value the switch writes when it goes on), *Snapshot memory* (MB for the states of all
-  records together, 64 MB and up, default 1024, the setting `snapshot_budget_mb`; greyed while off). Each has a tooltip
+  2; greyed while off; the value the switch writes when it goes on), *Snapshot folder size* (MB of disk for the
+  snapshots of all records together, 64 MB and up, default 1024, the setting `snapshot_budget_mb`; greyed while off;
+  the snapshots are files kept between sessions, docs/snapshots.md "The store"). Each has a tooltip
   on its label and its control saying what it does and what it costs; the switch's adds that the 2002 DLL backend keeps
   no snapshots. The session reads these settings when it opens, so a change (the switch at once, a number when its
   field is left) takes effect when the user restarts the engines, like the engine rows ("When a change takes
   effect" above); until then the run status and the Timeline's bar keep showing what the running session does.
-  `snapshot_homes` has no row. The setup wizard does not ask about snapshots.
+  `snapshot_homes` and `snapshot_dir` (the folder) have no row. The setup wizard does not ask about snapshots.
 - **The run status** (toolbar or menu bar, `App::status`). While a run that continued from a snapshot plays:
   "Simulating · 44% · … · continued from frame 5 809"; a run that replays after an edit: "… · replayed from frame 0:
   <why>". When idle it no longer goes blank while snapshots are on: it shows the current record's last run after
@@ -1054,7 +1055,7 @@ Settings) the GUI shows nothing of it, and every line and status is as before.
   the engine that held them had ended, was needed for another record, or the record outgrew it. A record's first run
   says nothing. The engine's own reason text is a debug line of the log. `scripts/check_restore_reasons.py [TREE]`
   (the ctest `restore_reasons` when CMake finds Python 3) reads every reason the engine's host files can give for a
-  refused restore (`engine/host/studio_host.cpp`, `studio_savestate.cpp`, `studio_ck_state.cpp`) and fails when one
+  refused restore (`engine/host/studio_host.cpp`, `studio_snapshot.cpp`, `studio_ck_state.cpp`) and fails when one
   has no entry in the table (`restore_why` in `gui/app.cpp`); a lost restore's reasons are left out (the GUI words a
   lost restore by its code).
 - **A snapshot fault** (`BTS_NOTICE_DETERMINISM` with code 1: a run that continued from a snapshot differed from
@@ -1474,7 +1475,7 @@ On the GUI's own tree (34 pictures, every one looked at whole):
   1000`, 600 ms after the edit) "Simulating · 7% · 1 632 / 20 590 · 0.61 s · continued from frame 1 057" (English,
   Chinese); `--refuse-restore 1`: "Replayed from frame 0: the engine could not use its snapshot" (the sentence for an
   unlisted reason); `--die-idle-ms 200` and the edit 0.8 s after the run: "its snapshots were no longer held";
-  `--no-snapshots`: "this engine keeps no savestates"; snapshots off: no snapshot message reached the engine (no
+  `--no-snapshots`: "this engine keeps no snapshots"; snapshots off: no snapshot message reached the engine (no
   CONFIG or RESTORE line in its log) and no status; `--lose-restore 1`: the warning bar "a snapshot could not be put
   back exactly (frame 1 500)" and the status "the snapshot could not be put back"; `--wrong-after-restore -1`: the
   warning bar "… did not equal its replay from frame 0 (first difference at frame 1 057)" and the status "Replayed

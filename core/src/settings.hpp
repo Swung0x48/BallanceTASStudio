@@ -31,6 +31,7 @@ struct SnapshotSettings {
     uint32_t interval_ms = 0;      // snapshots: seconds of game time (default 2), or "off"
     uint64_t budget_mb = 1024;     // snapshot_budget_mb
     int homes = 2;                 // snapshot_homes
+    fs::path dir;                  // snapshot_dir, else <config dir>/snapshots
 };
 SnapshotSettings snapshot_settings(const UserSettings& s);
 

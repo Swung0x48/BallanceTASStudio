@@ -379,12 +379,12 @@ void snapshot_rows(App& app) {
     ImGui::TextUnformatted(tr("s of game time", "秒（游戏时间）"));
     ImGui::EndDisabled();
 
-    const char* budget_tip = tr("The most memory the snapshots of all records may use together. When it is full, states "
-                                "are thinned out evenly, so an edit may have a little more to simulate again. Default "
-                                "1024 MB.",
-                                "所有记录的快照合计最多占用的内存。用满后会均匀地去掉一部分存档，修改后可能要多重新模拟一些。"
-                                "默认 1024 MB。");
-    row_label(tr("Snapshot memory", "快照内存"));
+    const char* budget_tip = tr("The most disk space the snapshot folder may use, for all records together. Snapshots "
+                                "are kept between sessions, so a record opened again continues from them; when the "
+                                "folder is full, the ones used longest ago are removed. Default 1024 MB.",
+                                "快照目录最多占用的磁盘空间（所有记录合计）。快照在两次启动之间会保留，再次打开记录时"
+                                "从快照继续；目录用满后，最久没用过的快照会被删除。默认 1024 MB。");
+    row_label(tr("Snapshot folder size", "快照目录大小"));
     long_tip(budget_tip);
     ImGui::BeginDisabled(!on);
     int budget = std::atoi(user_setting("snapshot_budget_mb").c_str());

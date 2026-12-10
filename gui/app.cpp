@@ -93,7 +93,7 @@ Why restore_why(int32_t code, const std::string& text) {
         return why("the engine did not answer", "引擎没有回应",
                    "The engine did not answer the request to go back to the snapshot in time, or it ended.",
                    "引擎没有及时回应回到快照的请求，或者已经退出。");
-    if (has("keeps no savestates"))
+    if (has("keeps no snapshots"))
         return why("this engine keeps no snapshots", "这个引擎不保存快照",
                    "This engine keeps no snapshots (the 2002 DLL backend never does).",
                    "这个引擎不保存快照（2002 DLL 后端一律不保存）。");
@@ -111,12 +111,31 @@ Why restore_why(int32_t code, const std::string& text) {
     if (has("no level loaded"))
         return why("the engine had no level loaded", "引擎没有载入关卡",
                    "The engine had no level loaded, so it held no snapshot.", "引擎没有载入关卡，所以没有快照。");
-    if (has("not made yet in the current world"))
+    if (has("another engine build") || has("another first state") || has("not this engine's history"))
+        return why("the snapshot is another engine's", "快照来自另一个引擎",
+                   "The stored snapshot was written by another engine build or for another start of the level, so this "
+                   "engine cannot use it.",
+                   "保存的快照由另一个引擎版本写入，或对应关卡的另一次开局，所以这个引擎不能用它。");
+    if (has("cannot be read") || has("does not parse") || has("does not unpack") ||
+        has("file of the snapshot is missing") || has("the file holds the state of frame"))
+        return why("the snapshot file could not be read", "快照文件无法读取",
+                   "The snapshot's file in the snapshot folder is missing or damaged.",
+                   "快照目录中这个快照的文件缺失或已损坏。");
+    if (has("no first state"))
+        return why("the level had not started yet", "关卡尚未开始",
+                   "The engine had not reached the start of the level, so it could not take a stored snapshot.",
+                   "引擎还没有运行到关卡开始，所以无法使用保存的快照。");
+    if (has("shared block cannot hold"))
+        return why("no room for the snapshot's records", "放不下快照的记录",
+                   "The session has no room for the records and events up to the snapshot.",
+                   "会话放不下到这个快照为止的记录和事件。");
+    if (has("not made yet"))
         return why("an object of the snapshot does not exist yet", "快照中的物体尚未出现",
                    "The snapshot holds an object the game has not made yet at this point, and the engine cannot make "
                    "it.",
                    "快照中有一个游戏此时还没有创建的物体，引擎无法创建它。");
-    if (has("no savestate carries") || has("more than 256 nodes"))
+    if (has("no snapshot carries") || has("more than 256 nodes") || has("constant state of the block") ||
+        has("its own process only"))
         return why("part of the game cannot be stored", "游戏的一部分无法保存",
                    "At the snapshot a script held data of its own that a snapshot cannot carry.",
                    "快照时，某个脚本持有快照无法保存的数据。");
@@ -143,7 +162,8 @@ Why restore_why(int32_t code, const std::string& text) {
     if (has("do not read back") || has("does not read back") || has("not a tree") || has("cannot be made"))
         return why("the snapshot could not be read", "快照无法读取",
                    "The engine could not read its snapshot back.", "引擎无法读回它的快照。");
-    if (has("short RESTORE") || has("unknown restore flags"))
+    if (has("short RESTORE") || has("unknown restore flags") || has("names no file of the store") ||
+        has("no store folder"))
         return why("the engine did not understand the request", "引擎无法理解请求",
                    "The engine did not understand the request to go back to a snapshot (another version of the "
                    "engine?).",
@@ -323,16 +343,17 @@ void App::handle(const bts_notice& n) {
                            first < 0 || (t.edit_frame >= 0 && first > t.edit_frame)) {
                     // No state yet in this run, or the edit is before the first one.
                     r.why = tr("no snapshot before the edit", "修改处之前没有快照");
-                    r.why_long = first < 0 ? tr("No snapshot was held yet when the record was edited.",
+                    r.why_long = first < 0 ? tr("No snapshot of the record was stored yet when it was edited.",
                                                 "修改记录时还没有保存任何快照。")
                                            : std::string(tr("The edit is before the first snapshot, at frame ",
                                                             "修改处在第一个快照（第 ")) +
                                                  ui::frames(first) + tr(".", " 帧）之前。");
                 } else {
-                    r.why = tr("its snapshots were no longer held", "它的快照已不存在");
-                    r.why_long = tr("The engine that held this record's snapshots had ended or was needed for another "
-                                    "record, or the record had grown past what that engine could take.",
-                                    "保存这个记录快照的引擎已经结束或被别的记录占用，或者记录变长，超出了该引擎的容量。");
+                    r.why = tr("no stored snapshot could be used", "没有可用的快照");
+                    r.why_long = tr("No snapshot stored for this record could be used: the one tried was refused, or "
+                                    "the snapshots before the edit were removed to keep the snapshot folder within "
+                                    "its size.",
+                                    "这个记录已保存的快照都用不上：尝试的那个被拒绝，或者修改处之前的快照为了控制快照目录的大小已被删除。");
                 }
                 t.run = r;
                 log_line(1, who + tr("replayed from frame 0: ", "从第 0 帧重放：") + r.why_long);
@@ -979,7 +1000,7 @@ std::string App::status_tip() {
                           ui::frames(h.newest).c_str());
             out += buf;
         } else {
-            out += who + tr(": no snapshot held yet.", "：还没有快照。");
+            out += who + tr(": no snapshot stored yet.", "：还没有快照。");
         }
         if (h.restores || h.refusals) {
             std::snprintf(buf, sizeof buf, tr("\nRuns after an edit: %d continued from a snapshot, %d replayed after a restore was not possible.",

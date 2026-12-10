@@ -90,12 +90,6 @@ struct RunStart {
     int32_t refusal = 0;       // bts_restore_failure of a restore that did not happen, and its reason
     std::string refusal_text;
     std::string fault_text;
-    // The record's snapshots before the latest poll.
-    int32_t held_states = 0;
-    int64_t held_oldest = -1;
-    // The first state's frame at the last poll that saw states since the last run started (-1: none): an engine that
-    // ended while idle holds none at the next poll, and this tells its loss from an edit before every state.
-    int64_t seen_oldest = -1;
 };
 
 // What one process (one-shot) or one REPL keeps between commands.

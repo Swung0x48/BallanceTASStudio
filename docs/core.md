@@ -108,8 +108,8 @@ This is the host's own command line (`engine/host/studio_host.h`).
   while input is outstanding, a cancel is pending or a batch run (no `BTS_RUN_WAIT_FOR_INPUT`) has not sent DONE, the
   core kills the process by its own handle or PID, keeps the partial trace and reports the stall. The stall clock starts again whenever the engine owes nothing, so a live run may
   wait for input for any time. Nothing is ever killed by name.
-- An engine runs one level. An engine that keeps snapshots (HELLO sets `BTS_ENGINE_SAVESTATES`,
-  proto/bts_savestate.h) and was configured with an interval serves several runs: after each DONE it waits for a
+- An engine runs one level. An engine that keeps snapshots (HELLO sets `BTS_ENGINE_SNAPSHOTS`,
+  proto/bts_snapshot.h) and was configured with an interval serves several runs: after each DONE it waits for a
   CONFIG, a RESTORE or the next RUN. Every other engine is sent BYE after its run, as before. Either way, a retired
   engine that does not exit within 3 s is killed by its handle or PID, and an engine retired before it has loaded
   (still starting, connecting or loading) is killed at once.
@@ -134,7 +134,7 @@ reads in the host's order.
 
 ### Snapshots in the engine client
 
-`Engine` speaks proto/bts_savestate.h with an engine that advertises it, and sends nothing of it to any other.
+`Engine` speaks proto/bts_snapshot.h with an engine that advertises it, and sends nothing of it to any other.
 
 - `configure(interval_ms, budget_bytes)` is sent as CONFIG by the worker once the engine has loaded and is between runs
   (before its first RUN, or after a DONE). With interval 0 the engine keeps nothing and the core forgets its states.
@@ -188,24 +188,33 @@ reads in the host's order.
 - **End of a run**: INPUT, FINISH, GAMEOVER or END_FRAME for the current version gives `COMPLETE`, and stale frames
   past the end are dropped. An ERROR gives `FAILED`; the partial trace is kept and the run is not retried
   automatically. A CANCELLED run that had played every frame (a released live run) counts as `COMPLETE`.
-- **Snapshots** (docs/snapshots.md 7, 10; on by default, settings below). A session with snapshots on configures
-  every engine it starts for a record (`snapshot_interval_ms`, else the setting `snapshots`), with a budget of
-  `min(256 MB, session budget / (pool + 1 + homes))` per engine. The 2002-physics backend and an engine without the
-  capability get no snapshot message. With snapshots off the core sends no snapshot message at all.
+- **Snapshots** (docs/snapshots.md "The store" and 10; on by default, settings below). A snapshot is a file in the
+  store folder (`core/src/snapstore.*`), named by what it is valid for: the world (the engine executable, the game
+  files, the backend, what the record loads), the frame and a hash of the input before it. A session with snapshots
+  on tells every engine it starts for a record the interval (`snapshot_interval_ms`, else the setting `snapshots`)
+  and the folder. The engine writes a file per state and reports it; the session names it and writes the trace
+  records since the snapshot before beside it. The 2002-physics backend and an engine without the capability get
+  no snapshot message; with snapshots off the core sends none at all.
 - **Home engines.** The engine that played a record stays its home after FINISH, GAMEOVER, the end of the input or a
-  cancel (a user's cancel and a live run released after catching up included); it is retired after an error, a lost
+  cancel: an engine with the record's level loaded, which need not load again. It is retired after an error, a lost
   restore, a change of the record's load key, the record's removal, a snapshot fault, or when more than
-  `snapshot_homes` (default 2) idle homes are kept (the least recently used goes). An idle home is drained at every
-  poll; one that died is dropped there without a notice.
-- **An edit behind the playhead** of a record whose engine keeps states cancels the run and waits for its DONE without
-  merging anything of it (no RUN_FINISHED); the engine stays home. After the debounce the run restarts with a RESTORE:
-  frame_max = the trace's `valid_frames` v, drop_after = the engine's `stale_from` (every edit since its last restore,
-  edits written ahead of a playhead included). It is sent only when the record still fits the engine's input and a
-  state at or before both exists. On OK at s the session posts `BTS_NOTICE_RESTORED` (first = s, code = µs) and starts
-  the run with `BTS_NOTICE_RUN_STARTED` first = s; frames [s, v) are checked. A refused, lost or unanswered restore
-  posts `BTS_NOTICE_RESTORE_REFUSED` (first = v, code = `bts_restore_failure`, text = the reason), retires the engine
-  and replays from frame 0 at once; a home that died, a record that grew past the engine's input, or no state before
-  v replay from frame 0 without a notice. An edit while a RESTORE is outstanding discards its answer the same way.
+  `snapshot_homes` (default 2) idle homes are kept (the least recently used goes). It does not hold the record's
+  snapshots: any engine restores them.
+- **Where a run starts.** The newest snapshot of the store that fits the record's input at or before the trace's
+  `valid_frames` v is restored and the run plays from there: on the home engine when it is alive and large enough,
+  else on the spare or a new engine, which loads the level and plays its first frames before it restores. On OK at
+  s the session posts `BTS_NOTICE_RESTORED` (first = s, code = µs) and starts the run with
+  `BTS_NOTICE_RUN_STARTED` first = s; frames [s, v) are checked. With no fitting snapshot the run plays from frame
+  0. An edit needs nothing told to an engine: the snapshots after its first changed frame no longer fit.
+- **A record's first simulation** reads the trace up to the record's last stored snapshot from the store (the trace
+  files beside the snapshots, as far as they join without a gap), restores that snapshot and plays only what
+  follows; the events before the state come with the restore. So a record simulated in an earlier session, or one
+  that begins like another, is not played from frame 0.
+- **An edit behind the playhead** cancels the run and waits for its DONE without merging anything of it (no
+  RUN_FINISHED); the engine stays home, and the files it wrote on the old frames are removed. After the debounce the
+  run restarts as above. A refused, lost or unanswered restore posts `BTS_NOTICE_RESTORE_REFUSED` (first = v, code =
+  `bts_restore_failure`, text = the reason), retires the engine, removes a refused or lost snapshot from the store
+  and replays from frame 0 at once. An edit while a RESTORE is outstanding discards its answer the same way.
 - **Checks of a run that continued from a snapshot.** (1) Frames [s, v) field by field as for every run, and their
   events in order against the cached events of those frames (only for such runs; a run from frame 0 skips them as
   before). (2) The engine's verify: a LOST answer. (3) The DONE's TraceHash against the core's FNV over the trace's
@@ -222,26 +231,23 @@ reads in the host's order.
   background work. The pool counts runs, restores under way and the re-check; idle homes hold memory only.
 - **An inspector's view.** `bts_session_get_info` gives what the session read when it opened: the backend, the
   engine, the game folder and the scratch folder as resolved, the pool size and whether a spare is kept, and the
-  snapshot interval, budget, one engine's share and the idle homes (interval 0 when the session keeps none). A
+  snapshot interval, the idle homes, the store folder, the size it is held to and what it holds now (interval 0
+  when the session keeps none). A
   setting changed since then is not in it. `bts_session_engines(session, out, capacity, count)` lists the engine
   processes now as `bts_engine_state`: the role (a run, an idle home, the spare, the re-check, one retired and still
   ending), the activity (starting, loading, playing, restoring, waiting, ended; `Engine::activity`), the record and
   the level, the process id, for a run or a re-check how far the engine has played (as of the last poll) and the
   record's length, the
-  snapshots held and their bytes, the process's private memory (`os::process_memory`: private bytes on Windows,
+  snapshots it has written and their bytes, the process's private memory (`os::process_memory`: private bytes on Windows,
   the resident set on Linux, 0 on macOS) and the build string. `bts_view_engines` does the same for a game view's
   exact, spare and preview engines. Each call asks the operating system for every process's memory: a few times a
   second, not every frame. Nothing here changes a run.
-- **What is held.** `bts_session_snapshots` reports per record whether snapshots are in use, the states its engine
-  holds (count, bytes, first and last frame), the restores and refusals of this session, the last restore's frame and
-  time, the last refusal's reason and the check from frame 0. `bts_session_snapshot_frames(session, record, frames,
-  capacity, count)` lists the frames of the record's snapshots that an edit could continue from now, ascending: the
-  states the engine holding the record's states has (the running engine, or the idle home engine between runs),
-  without those after its stale mark, the first frame edited since that engine last went back to a state. Those would
-  be dropped by the next restore's `drop_after` anyway (docs/snapshots.md 7, rules 1 and 2), so the list is exactly
-  what the next restore chooses from. It is empty when the session keeps no snapshots, the backend or the engine keeps
-  none, no engine holds the record's states (never simulated, the home retired, its input too small for the record
-  now) or a fault turned the record's snapshots off. `*count` is always the number of such states; the first
+- **What is stored.** `bts_session_snapshots` reports per record whether snapshots are in use, the store's
+  snapshots that fit its input now (count, bytes with their trace files, first and last frame), the restores and
+  refusals of this session, the last restore's frame and time, the last refusal's reason and the check from frame
+  0. `bts_session_snapshot_frames(session, record, frames, capacity, count)` lists their frames, ascending: exactly
+  what the next restore chooses from. It is empty when the session keeps no snapshots, the backend keeps none, the
+  record was never simulated, nothing stored fits its input, or a fault turned the record's snapshots off. `*count` is always the number of such states; the first
   `min(*count, capacity)` are written, so a call with `capacity` 0 and `frames` NULL gives the size, and a count above
   the capacity says how large a buffer to pass. `BTS_E_ARG` for a NULL `count`, a negative `capacity`, or a NULL
   `frames` with a capacity above 0. After an edit behind the playhead the list holds no frame past the edit until the
@@ -388,8 +394,9 @@ never flipped).
   `language`, `engine.render` and `view.size` (the game view's render engine and the GUI's picture size), `ui.scale`
   (the GUI's interface scale, a factor from 0.75 to 2; the core only stores it),
   `key.<action>`, and the snapshot keys `snapshots` (seconds of game time between states, or `off`; unset, empty
-  and `on` are 2; any other value that is not a positive number is off), `snapshot_budget_mb` (the states of a session's engines together,
-  default 1024) and `snapshot_homes` (idle home engines kept, default 2). `bts_session_options.snapshot_interval_ms`
+  and `on` are 2; any other value that is not a positive number is off), `snapshot_budget_mb` (the size the snapshot folder is held to,
+  default 1024), `snapshot_dir` (the folder; default `snapshots` in the settings' folder) and `snapshot_homes` (idle
+  engines kept with a level loaded, default 2). `bts_session_options.snapshot_interval_ms`
   (milliseconds; -1 off) and `snapshot_budget_mb` override the first two; 0 means the setting. A file that does not
   parse is never written over: every settings call fails with
   `BTS_E_FORMAT` (naming the file) until it is fixed. `bts_config_dir` names the directory even then, for a front end's own files.

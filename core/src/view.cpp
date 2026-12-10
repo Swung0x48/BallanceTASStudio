@@ -57,6 +57,16 @@ int64_t first_difference(const std::vector<bts_frame>& a, const std::vector<bts_
 
 bts_view::bts_view(ViewSpec spec) : spec_(std::move(spec)), signal_(std::make_shared<Signal>()) {
     spec_.engine.stall_timeout_ms = kNoStall;
+    if (spec_.snapshot_interval_ms > 0 && spec_.snapshot_budget_bytes > 0 && !spec_.snapshot_dir.empty()) {
+        store_ = &SnapStore::open(spec_.snapshot_dir, spec_.snapshot_budget_bytes);
+        // the render engine and the game files; the picture size is part of what a render engine's state holds
+        world_base_ = hash_file_identity(input_hash_start(), spec_.engine.exe);
+        const uint64_t game = game_identity(spec_.engine.game_root);
+        world_base_ = hash_mix(world_base_, &game, sizeof game);
+        const int32_t size[] = {spec_.width, spec_.height};
+        world_base_ = hash_mix(world_base_, size, sizeof size);
+        for (const std::string& a : spec_.engine.extra_args) world_base_ = hash_text(world_base_, a);
+    }
 }
 
 bts_view::~bts_view() {
@@ -110,7 +120,7 @@ std::unique_ptr<ViewProc> bts_view::launch() {
     p->key = key_;
     p->engine = std::make_unique<Engine>(es, key_, static_cast<int64_t>(frames_.size()) + kInputHeadroom, false, signal_);
     // Sent once it has loaded; an engine without snapshots gets nothing and ends after its run as before.
-    if (snapshots()) p->engine->configure(spec_.snapshot_interval_ms, spec_.snapshot_budget_bytes);
+    if (snapshots()) p->engine->configure(spec_.snapshot_interval_ms, store_->dir());
     return p;
 }
 
@@ -189,11 +199,38 @@ int64_t bts_view::restore_point(ViewProc& p, int64_t frame) const {
     int64_t played = static_cast<int64_t>(p.records.size());
     if (p.phase == ViewProc::Phase::run && !p.done)
         played = std::max(played, std::min(at(p.h()->engine_frame).load(std::memory_order_acquire) + 1, p.cut));
-    const int64_t limit = std::min({frame, played, p.engine->stale_from()});
+    const int64_t limit = std::min(frame, played);
     int64_t best = -1;
-    for (int64_t s : p.engine->state_frames())
-        if (s <= limit) best = s;
+    for (const auto& e : fitting())
+        if (e.key.frame <= limit) best = e.key.frame;
     return best;
+}
+
+std::vector<SnapStore::Entry> bts_view::fitting() const {
+    if (!store_) return {};
+    uint64_t world = hash_mix(world_base_, &key_.level, sizeof key_.level);
+    world = hash_text(world, key_.ball_order);
+    const int32_t q[] = {key_.quirks.legacy_edit, key_.quirks.reset_precision, key_.quirks.orig_random,
+                         key_.quirks.extra_x87,   key_.quirks.default_mat,     key_.quirks.screen_modes};
+    world = hash_mix(world, q, sizeof q);
+    last_world_ = world;
+    return store_->fit(world, frames_);
+}
+
+// The states the exact engine took become the store's, named by the record's input before them. One taken on frames
+// an edit has since changed fits nothing: it goes.
+void bts_view::adopt(ViewProc& p, const EngineOutput& out) {
+    if (out.saved.empty() || !store_) return;
+    fitting();   // last_world_
+    for (const EngineOutput::Saved& s : out.saved) {
+        if (s.frame <= 0 || s.frame > p.cut || s.frame > static_cast<int64_t>(frames_.size())) {
+            store_->discard(s.file);
+            continue;
+        }
+        uint64_t h = input_hash_start();
+        for (int64_t f = 0; f < s.frame; ++f) h = input_hash_add(h, frames_[static_cast<size_t>(f)]);
+        store_->adopt(s.file, SnapKey{last_world_, s.frame, h}, s.bytes, -1, 0, nullptr);
+    }
 }
 
 // Docs/snapshots.md 11. The first seek back after the exact engine started still hands it over as the poser, as
@@ -239,10 +276,14 @@ void bts_view::advance_restore() {
         const int64_t point = max < 0 ? -1 : restore_point(e, max);
         // The engine's frame: the next one it would play (its last played + 1). A state past it is a restore forward.
         const int64_t own = at(e.h()->engine_frame).load(std::memory_order_acquire) + 1;
-        if (point < 0 || !e.engine->restore(max, e.engine->drop_after_for())) {
+        bool sent = false;
+        for (const auto& s : fitting())
+            if (point >= 0 && s.key.frame == point) sent = e.engine->restore(s.file, s.key.frame, frames_);
+        if (!sent) {
             fall_back();
             return;
         }
+        e.asked_version = version_;
         e.own_frame = own;
         e.forward = point > own;
         e.ask_max = max;
@@ -255,7 +296,7 @@ void bts_view::advance_restore() {
     if (r.outcome == RestoreResult::Outcome::ok) {
         // The target moved back past the state, or an edit since the RESTORE went out made it stale (its drop_after
         // did not know the edit): ask again with what is known now.
-        if (r.frame > drawn_target() || r.frame > e.engine->stale_from() || r.frame > static_cast<int64_t>(e.records.size())) {
+        if (r.frame > drawn_target() || e.asked_version != version_ || r.frame > static_cast<int64_t>(e.records.size())) {
             e.phase = ViewProc::Phase::ask;
             e.ask_max = Engine::kNoFrame;
             advance_restore();
@@ -339,7 +380,6 @@ bool bts_view::edit_in_place(int64_t keep) {
     if (!restores() || !e.engine->snapshots() || !e.error.empty() || e.dead || e.posing || at(e.h()->failed).load() ||
         e.engine->capacity() < static_cast<int64_t>(frames_.size()))
         return false;
-    e.engine->mark_stale(keep);
     if (static_cast<int64_t>(e.records.size()) > keep) e.records.resize(static_cast<size_t>(keep));
     e.written = std::min(e.written, keep);
     e.cut = std::min(e.cut, keep);
@@ -470,6 +510,7 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
 
 void bts_view::drain(ViewProc& p) {
     EngineOutput o = p.engine->take();
+    adopt(p, o);
     // A run cancelled for a restore still hands over the records it played (below an edit's frame); a run from a
     // state writes over the records from s.
     const size_t first = static_cast<size_t>(o.first_frame);

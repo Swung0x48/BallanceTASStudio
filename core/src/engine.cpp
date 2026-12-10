@@ -117,7 +117,7 @@ Engine::Ahead Engine::write_ahead(int64_t k, const bts_frame* frames, int64_t ol
     return Ahead::Written;
 }
 
-// ---- Snapshots (proto/bts_savestate.h) ----
+// ---- Snapshots (proto/bts_snapshot.h) ----
 
 bool Engine::snapshots() const {
     std::lock_guard lock(mutex_);
@@ -140,21 +140,27 @@ bts_engine_state engine_state(const Engine& e, int32_t role) {
     s.level = e.key().level;
     s.pid = e.pid();
     s.frame = s.frames = -1;
-    s.states = static_cast<int32_t>(e.state_frames().size());
-    s.state_bytes = e.state_bytes();
+    s.states = e.states_written();
+    s.state_bytes = e.bytes_written();
     // Not of a process that ended: its handle would still answer on Windows, and its id may be another process's by now.
     s.memory_bytes = s.activity == BTS_ENGINE_ENDED ? 0 : os::process_memory(s.pid);
     s.build = "";
     return s;
 }
 
-void Engine::configure(uint32_t interval_ms, uint64_t budget_bytes, uint32_t flags) {
+void Engine::configure(uint32_t interval_ms, const fs::path& store, uint32_t flags) {
+    const std::string dir = path_to_utf8(store);
     {
         std::lock_guard lock(mutex_);
-        config_ = bts_msg_savestate_config{BTS_SAVESTATE_VERSION, interval_ms, budget_bytes, flags, 0};
+        config_ = bts_msg_snapshot_config{};
+        config_.version = BTS_SNAPSHOT_VERSION;
+        // A folder whose name does not fit the message cannot be told to the engine: it takes no states.
+        config_.interval_ms = dir.size() < sizeof config_.store ? interval_ms : 0;
+        config_.flags = flags;
+        std::snprintf(config_.store, sizeof config_.store, "%s", config_.interval_ms ? dir.c_str() : "");
+        std::snprintf(config_.tag, sizeof config_.tag, "%s", unique_.c_str());
         config_pending_ = true;
-        keep_runs_ = interval_ms > 0;
-        if (!interval_ms) states_.clear();
+        keep_runs_ = config_.interval_ms > 0;
     }
     cv_.notify_all();
 }
@@ -169,33 +175,35 @@ bool Engine::between_runs() const {
     return between_runs_locked();
 }
 
-bool Engine::restore(int64_t frame_max, int64_t drop_after) {
+bool Engine::restore(const std::string& file, int64_t frame, const std::vector<bts_frame>& frames) {
+    bts_shm_header* h = header();
     {
         std::lock_guard lock(mutex_);
-        if (!between_runs_locked()) return false;
-        restore_msg_ = bts_msg_restore{frame_max, drop_after, 0, 0};
+        // Between runs, or never run (loaded or still loading: the worker sends it once the engine has loaded).
+        const bool fresh = !run_given_ && !run_requested_ && keep_runs_ && !restore_untaken_ && !failed_ && !lost_ && !stop_;
+        if (!fresh && !between_runs_locked()) return false;
+        if (static_cast<int64_t>(frames.size()) > capacity_ || frame < 0 || frame > static_cast<int64_t>(frames.size()) ||
+            file.size() >= sizeof restore_msg_.file)
+            return false;
+        std::memcpy(shm_->data() + h->input_offset, frames.data(), frames.size() * sizeof(bts_frame));
+        at(h->input_count).store(frames.size());
+        restore_msg_ = bts_msg_restore{};
+        restore_msg_.frame = frame;
+        std::snprintf(restore_msg_.file, sizeof restore_msg_.file, "%s", file.c_str());
         restore_pending_ = restore_waiting_ = restore_untaken_ = true;
-        // The engine drops these whatever the outcome; SAVED will not list them (bts_savestate.h).
-        if (drop_after >= 0) states_.erase(states_.upper_bound(drop_after), states_.end());
     }
-    stale_from_ = kNoFrame;
     cv_.notify_all();
     return true;
 }
 
-std::vector<int64_t> Engine::state_frames() const {
+int32_t Engine::states_written() const {
     std::lock_guard lock(mutex_);
-    std::vector<int64_t> v;
-    v.reserve(states_.size());
-    for (const auto& [frame, bytes] : states_) v.push_back(frame);
-    return v;
+    return states_written_;
 }
 
-uint64_t Engine::state_bytes() const {
+uint64_t Engine::bytes_written() const {
     std::lock_guard lock(mutex_);
-    uint64_t total = 0;
-    for (const auto& [frame, bytes] : states_) total += bytes;
-    return total;
+    return bytes_written_;
 }
 
 void Engine::cancel() {
@@ -296,7 +304,7 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
                 build_ = hello.build;
                 physics_sha256_ = hello.physics_sha256;
                 proto_version_ = hello.proto_version;
-                ss_capable_ = (hello.engine_flags & BTS_ENGINE_SAVESTATES) != 0;
+                ss_capable_ = (hello.engine_flags & BTS_ENGINE_SNAPSHOTS) != 0;
             }
             hello_ = true;
             break;
@@ -356,23 +364,14 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
             bts_msg_saved m{};
             if (payload.size() < sizeof m) fail(BTS_E_ENGINE, "short SAVED");
             std::memcpy(&m, payload.data(), sizeof m);
-            if (payload.size() < sizeof m + uint64_t{m.dropped_count} * sizeof(int64_t)) fail(BTS_E_ENGINE, "short SAVED");
-            size_t held;
-            {
-                std::lock_guard lock(mutex_);
-                for (uint32_t i = 0; i < m.dropped_count; ++i) {
-                    int64_t f;
-                    std::memcpy(&f, payload.data() + sizeof m + i * sizeof f, sizeof f);
-                    states_.erase(f);
-                }
-                states_[m.frame] = m.bytes;  // a capture at a held frame replaces it
-                held = states_.size();
-            }
-            if (held != m.count)
-                push([&](EngineOutput& o) {
-                    o.logs.emplace_back(2, "the engine reports " + std::to_string(m.count) + " snapshots, the core counts " +
-                                               std::to_string(held));
-                });
+            if (!std::memchr(m.file, 0, sizeof m.file) || !m.file[0] || m.frame < 0) fail(BTS_E_ENGINE, "malformed SAVED");
+            // The records of the frames before the state go out first, so whoever takes the state has them.
+            copy_shared();
+            push([&](EngineOutput& o) {
+                o.saved.push_back({m.frame, m.bytes, m.file});
+                ++states_written_;
+                bytes_written_ += m.bytes;
+            });
             break;
         }
         case BTS_MSG_RESTORED: {
@@ -391,22 +390,21 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
             }
             RestoreResult r;
             r.restore_us = m.restore_us;
-            r.states_held = m.states_held;
             r.reason = m.reason;
             if (m.outcome == BTS_RESTORE_OK) {
                 // Fail closed: an answer that does not fit the question or the shared block ends the engine.
                 bts_shm_header* h = header();
-                const bool fits = m.frame >= 0 && m.frame <= asked.frame_max &&
-                                  (asked.drop_after < 0 || m.frame <= asked.drop_after) &&
+                const bool fits = m.frame == asked.frame &&
                                   static_cast<uint64_t>(m.frame) <= h->trace_capacity && m.event_bytes <= h->event_capacity &&
                                   at(h->trace_count).load(std::memory_order_acquire) == static_cast<uint64_t>(m.frame) &&
                                   at(h->event_bytes).load(std::memory_order_acquire) == m.event_bytes;
                 if (!fits)
                     fail(BTS_E_ENGINE, "engine restored frame " + std::to_string(m.frame) + ", which does not fit the restore of frame " +
-                                           std::to_string(asked.frame_max) + " it was asked for");
+                                           std::to_string(asked.frame) + " it was asked for");
                 r.outcome = RestoreResult::Outcome::ok;
                 r.frame = m.frame;
                 r.event_bytes = m.event_bytes;
+                r.events.assign(shm_->data() + h->event_offset, shm_->data() + h->event_offset + m.event_bytes);
                 seen_records_ = static_cast<uint64_t>(m.frame);
                 seen_event_bytes_ = m.event_bytes;
                 caught_up_ = false;
@@ -418,7 +416,6 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
                 fail(BTS_E_ENGINE, "engine answered a restore with outcome " + std::to_string(m.outcome));
             }
             if (r.reason.empty() && r.outcome != RestoreResult::Outcome::ok) r.reason = "no reason given";
-            size_t held;
             push([&](EngineOutput& o) {
                 if (r.outcome == RestoreResult::Outcome::ok) {
                     // Output of the earlier run not yet taken is dropped: the next records start at s.
@@ -427,19 +424,10 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
                     o.first_frame = 0;
                     o.caught_up = false;
                 }
-                if (r.outcome == RestoreResult::Outcome::lost) {
-                    lost_ = true;
-                    states_.clear();
-                }
-                held = states_.size();
+                if (r.outcome == RestoreResult::Outcome::lost) lost_ = true;
                 o.restored = r;
                 restore_waiting_ = false;
             });
-            if (r.outcome != RestoreResult::Outcome::lost && held != m.states_held)
-                push([&](EngineOutput& o) {
-                    o.logs.emplace_back(2, "the engine holds " + std::to_string(m.states_held) +
-                                               " snapshots after a restore, the core counts " + std::to_string(held));
-                });
             break;
         }
         default:
@@ -624,7 +612,7 @@ void Engine::run_engine() {
 }
 
 void Engine::send_config() {
-    bts_msg_savestate_config c;
+    bts_msg_snapshot_config c;
     bool capable;
     {
         std::lock_guard lock(mutex_);
@@ -633,7 +621,7 @@ void Engine::send_config() {
         capable = ss_capable_;
     }
     // Without the capability nothing is sent: such an engine is used as one that never heard of snapshots.
-    if (capable && !send(BTS_MSG_SAVESTATE_CONFIG, &c, sizeof c)) exited("while it was configured");
+    if (capable && !send(BTS_MSG_SNAPSHOT_CONFIG, &c, sizeof c)) exited("while it was configured");
 }
 
 void Engine::do_restore() {

@@ -5,6 +5,7 @@
 #include "engine.hpp"
 #include "level.hpp"
 #include "project.hpp"
+#include "snapstore.hpp"
 #include "trace.hpp"
 
 #include <chrono>
@@ -18,8 +19,9 @@ struct bts_session final : bts::ProjectListener {
     // Snapshots (docs/snapshots.md 7, 10): off when interval_ms is 0 or the backend keeps none.
     struct Snapshots {
         uint32_t interval_ms = 0;   // game time between states
-        uint64_t budget_bytes = 0;  // the states of all the session's engines together
-        int homes = 2;              // idle home engines kept at most
+        uint64_t budget_bytes = 0;  // the store folder's files together
+        int homes = 2;              // idle engines kept with a record's level loaded, at most
+        bts::fs::path dir;          // the store folder
     };
 
     bts_session(bts::Project* project, const bts::EngineSpec& spec, int pool_size, bool spare, int debounce_ms,
@@ -41,7 +43,7 @@ struct bts_session final : bts::ProjectListener {
     // bts_session_snapshots and bts_session_verify.
     void snapshot_info(int32_t record, bts_snapshot_info& out);
     // bts_session_snapshot_frames: the frames of the states an edit could continue from now, ascending.
-    std::vector<int64_t> snapshot_frames(int32_t record) const;
+    std::vector<int64_t> snapshot_frames(int32_t record);
     // A check found a run of the record that continued from a snapshot wrong: its snapshots are off for the session
     // (the Game View then restores nothing for it either).
     bool snapshots_faulted(int32_t record) const {
@@ -70,7 +72,9 @@ private:
         // playhead cancelled it; nothing of its output is merged, and its engine stays the record's home.
         bool restoring = false;
         bool discard = false;
-        int64_t frame_max = 0;        // restoring: the frame asked for (the trace's valid frames then)
+        int64_t frame_max = 0;        // restoring: the trace's valid frames when it was asked (the run's check limit)
+        bts::SnapKey restoring_key;   // restoring: the snapshot asked for
+        bts::SnapStore::Pin pin;      // ...kept in the store until the answer (or until the run is dropped)
         int64_t restored_from = -1;   // s when the run continues from a snapshot, else -1
         int64_t played = 0;           // how far the engine has played (bts_session_engines); the trace's valid count
                                       // stays at the edit point while a replay checks the frames before it
@@ -88,8 +92,16 @@ private:
         bool caught_up = false;
         std::unique_ptr<bts_trace> trace;
         std::optional<Run> run;
-        // Snapshots: the engine that holds the record's states between runs (while a run plays, it is the run's).
+        // Snapshots: the engine that last played the record, kept between runs with the level loaded (while a run
+        // plays, it is the run's). Any engine restores the record's snapshots; this one need not load first.
         std::unique_ptr<bts::Engine> home;
+        // The store's snapshots that fit the record's input, by frame, as of the record version and the store's
+        // state they were looked up for.
+        std::vector<bts::SnapStore::Entry> fit;
+        uint64_t fit_version = 0, fit_store = 0;
+        bool preloaded = false;       // the trace before the last fitting snapshot was read from the store once
+        bool events_missing = false;  // ...and its events are not known yet: they come with the snapshot's restore
+        bool replay_once = false;     // a restore just failed: the next run replays from frame 0, restoring nothing
         Clock::time_point home_used{};
         bool ss_fault = false;        // a check found a restored run wrong: no more snapshots for the record
         bool no_capability = false;   // its engine keeps no snapshots
@@ -126,6 +138,11 @@ private:
     void restored(Tracked& t, const bts::RestoreResult& rr);
     void merge_discarded(Tracked& t, bts::EngineOutput& out);
     bool keeps_states(const Tracked& t) const;
+    uint64_t world(const bts::Record& r) const;
+    const std::vector<bts::SnapStore::Entry>& fitting(Tracked& t);
+    void adopt(Tracked& t, const bts::EngineOutput& out, bool current);
+    void preload(Tracked& t);
+    void take_events(Tracked& t, const std::vector<uint8_t>& events, int64_t before);
     void to_home(Tracked& t, std::unique_ptr<bts::Engine> engine);
     void snapshot_fault(Tracked& t, int64_t frame, const std::string& text);
     void replay_from(Tracked& t, int64_t frame);
@@ -151,7 +168,8 @@ private:
     uint32_t next_run_id_ = 1;
     Snapshots ss_;
     bool ss_on_ = false;
-    uint64_t engine_budget_ = 0;  // CONFIG's budget: the session's, split over the engines that can hold states
+    bts::SnapStore* store_ = nullptr;  // the store folder (snapshots on)
+    uint64_t world_base_ = 0;          // the engine executable, the game files and the backend
     std::optional<Recheck> recheck_;
     std::vector<std::string> info_texts_, engine_builds_;  // info() and engines()' texts
 };

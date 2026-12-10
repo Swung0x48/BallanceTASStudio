@@ -574,8 +574,11 @@ typedef struct bts_session_options {
      * x87-soft backend; never the 2002-physics backend). A caller whose struct_size ends before these fields gets 0
      * for both, the settings. */
     int32_t snapshot_interval_ms;  /* game time between states; 0 = the setting snapshots, -1 = off */
-    int32_t snapshot_budget_mb;    /* the states of all this session's engines together; 0 = the setting
-                                       snapshot_budget_mb */
+    int32_t snapshot_budget_mb;    /* the size the snapshot folder is held to; 0 = the setting snapshot_budget_mb */
+    /* The folder the snapshots are kept in, as files every engine of every session writes and restores, between
+     * sessions too: a record opened again continues from them instead of being played from frame 0. NULL = the
+     * setting snapshot_dir, else <config dir>/snapshots. */
+    const char* snapshot_dir;
 } bts_session_options;
 
 enum bts_priority {
@@ -701,12 +704,15 @@ typedef struct bts_session_info {
     int32_t pool_size;                /* runs at a time */
     int32_t spare;                    /* 1: one engine is kept loaded ahead of the next run */
     int32_t snapshot_interval_ms;    /* game time between snapshots; 0: the session keeps none */
-    int32_t snapshot_homes;          /* idle engines kept for their records' snapshots, at most */
-    uint64_t snapshot_budget_bytes;  /* the snapshots of all engines together */
-    uint64_t engine_budget_bytes;     /* one engine's share of it */
+    int32_t snapshot_homes;          /* idle engines kept with their record's level loaded, at most */
+    uint64_t snapshot_budget_bytes;  /* the size the snapshot folder is held to */
+    uint64_t snapshot_bytes;         /* what the folder holds now: every record's, earlier sessions' included */
+    int32_t snapshot_count;          /* snapshots in the folder now */
+    int32_t reserved;
     const char* engine_path;          /* as the session resolved them when it opened; valid while it is open */
     const char* game_root;
     const char* scratch_dir;
+    const char* snapshot_dir;         /* the snapshot folder ("" when the session keeps none) */
 } bts_session_info;
 /* What the session read when it opened (set out->struct_size first). A setting changed since then is not in it. */
 BTS_API bts_status bts_session_get_info(bts_session* session, bts_session_info* out);

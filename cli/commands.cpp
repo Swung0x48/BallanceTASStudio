@@ -478,7 +478,7 @@ void run_started(Context& ctx, bts_record_id id, int64_t first) {
             r.reason_text = r.fault_text;
         } else if (!r.started) {
             r.reason = "first_run";
-            r.reason_text = "the record's first run in this session";
+            r.reason_text = "the record's first run in this session, and no stored snapshot fits it";
         } else if (!snapshots_of(ctx, id).enabled) {
             r.reason = "off";
             r.reason_text = r.lost    ? "an earlier restore could not be put back: snapshots are off for this record"
@@ -486,19 +486,15 @@ void run_started(Context& ctx, bts_record_id id, int64_t first) {
                             : ctx.snapshot_ms < 0          ? "snapshots are off"
                             : backend_of(ctx) == "phys2002" ? "the 2002 physics keeps no snapshots"
                                                             : "snapshots are off, or the engine keeps none";
-        } else if (const int64_t oldest = r.held_states > 0 ? r.held_oldest : r.seen_oldest;
-                   oldest < 0 || (r.edit_frame >= 0 && oldest > r.edit_frame)) {
+        } else {
+            // Any engine restores a stored snapshot, so a run from frame 0 means none fits before the edit.
             r.reason = "no_state";
             r.reason_text = r.edit_frame >= 0 ? "no snapshot at or before frame " + std::to_string(r.edit_frame)
-                                               : std::string("no snapshot was held");
-        } else {
-            r.reason = "no_engine";
-            r.reason_text = "the engine that held the snapshots could not continue (it ended, or the record no longer fits it)";
+                                               : std::string("no stored snapshot fits the record");
         }
     }
     r.started = true;
     r.edit_frame = -1;
-    r.seen_oldest = -1;  // the run's own states come with its polls
     r.pending_ms = -1;
     r.refusal = 0;
     r.refusal_text.clear();
@@ -509,15 +505,6 @@ void drain(Context& ctx, std::vector<Note>& notes) {
     bts_notice n[64];
     int32_t count = 0;
     do {
-        // What each record held before this poll: a replay from frame 0 that the poll starts is explained by it.
-        for (int32_t i = 0; i < bts_project_record_count(ctx.project); ++i) {
-            bts_record_id id = bts_project_record_at(ctx.project, i);
-            bts_snapshot_info si = snapshots_of(ctx, id);
-            RunStart& r = ctx.runs[id];
-            r.held_states = si.states;
-            r.held_oldest = si.oldest_frame;
-            if (si.states > 0) r.seen_oldest = si.oldest_frame;
-        }
         check(bts_session_poll(ctx.session, n, 64, &count));
         for (int32_t i = 0; i < count; ++i) {
             const bts_notice& x = n[i];
@@ -2165,7 +2152,9 @@ yyjson_mut_val* cmd_engines(Context& ctx, const Args& a, Out& out) {
     yyjson_mut_val* ss = out.obj();
     out.put(ss, "interval_s", si.snapshot_interval_ms > 0 ? out.num(si.snapshot_interval_ms / 1000.0) : out.null());
     out.put(ss, "budget_mb", double(si.snapshot_budget_bytes) / mb);
-    out.put(ss, "engine_budget_mb", double(si.engine_budget_bytes) / mb);
+    out.put(ss, "stored_mb", double(si.snapshot_bytes) / mb);
+    out.put(ss, "stored", si.snapshot_count);
+    out.put(ss, "dir", si.snapshot_dir);
     out.put(ss, "homes", si.snapshot_homes);
     out.put(s, "snapshots", ss);
     out.put(o, "session", s);

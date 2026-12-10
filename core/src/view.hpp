@@ -7,6 +7,7 @@
 #pragma once
 
 #include "engine.hpp"
+#include "snapstore.hpp"
 #include "project.hpp"
 
 #include <chrono>
@@ -28,7 +29,8 @@ struct ViewSpec {
     int cache = 16;       // exact pictures kept by frame
     int hang_ms = 60000;  // the exact engine owes frames and has not moved for this long of polling: it failed
     uint32_t snapshot_interval_ms = 0;   // game time between the render engine's states; 0: snapshots off
-    uint64_t snapshot_budget_bytes = 0;  // the most bytes of states it keeps
+    uint64_t snapshot_budget_bytes = 0;  // the store folder's size
+    fs::path snapshot_dir;               // the store folder (the sessions' own)
 };
 
 // One render engine process and its view block (bts_proto.h).
@@ -53,7 +55,8 @@ struct ViewProc {
     // A restore in progress (docs/snapshots.md 11): the run is being cancelled, the RESTORE is to be sent, or its
     // answer is awaited. Records and pictures that come meanwhile are not taken.
     enum class Phase { run, cancel, ask, answer } phase = Phase::run;
-    int64_t ask_max = -1;       // frame_max of the restore to send (ask) or sent (answer)
+    int64_t ask_max = -1;       // the frame the restore to send (ask) or sent (answer) may not pass
+    uint64_t asked_version = 0; // the record version the restore sent was chosen for
     std::optional<RestoreResult> answer;
     uint32_t end_reason = 0;    // the DONE's end reason, once done
     bool dead = false;          // it failed while it waited after its run's DONE: no restore, the next seek replays
@@ -90,7 +93,11 @@ struct bts_view {
 
 private:
     std::unique_ptr<bts::ViewProc> launch();
-    bool snapshots() const { return spec_.snapshot_interval_ms > 0 && spec_.snapshot_budget_bytes > 0; }
+    bool snapshots() const { return spec_.snapshot_interval_ms > 0 && spec_.snapshot_budget_bytes > 0 && store_; }
+    // The store's snapshots that fit the record's input now. They are the render engine's own: a snapshot is for
+    // the engine build that took it, so the sessions' engines' files never fit here.
+    std::vector<bts::SnapStore::Entry> fitting() const;
+    void adopt(bts::ViewProc& p, const bts::EngineOutput& out);
     // Restores may serve the current record: snapshots on, and no fault found for it (by the view or the session).
     bool restores() const;
     // A restored render run differs from the session's trace: the record's restores end for the life of the view and
@@ -121,6 +128,9 @@ private:
 
     bts::ViewSpec spec_;
     std::shared_ptr<bts::Signal> signal_;
+    bts::SnapStore* store_ = nullptr;
+    uint64_t world_base_ = 0;
+    mutable uint64_t last_world_ = 0;  // the world fitting() last looked up
     uint32_t next_run_ = 1;
 
     // What the pictures are of.

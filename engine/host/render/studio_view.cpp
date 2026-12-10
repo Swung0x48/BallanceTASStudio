@@ -6,7 +6,7 @@
 //
 //   --view-shm NAME          the view block the core created (IPC mode)
 //   --view-frames LIST       batch mode: draw only these frames and save them as DIR/frame_<i>.png (with the host's
-//                            --ss-pictures the savestate gate takes them instead and compares them, studio_host.h)
+//                            --ss-pictures the snapshot gate takes them instead and compares them, studio_host.h)
 //   --view-dir DIR           where those go (default: the working directory at start-up)
 //   --view-draw-every N      batch mode, a diagnostic: also draw (without reading back) every N-th frame
 //
@@ -197,7 +197,7 @@ void after_tick(headless_engine &engine) {
             if (g_view) {
                 publish(frame, BTS_VIEW_PIC_EXACT, w, h, rgba, ms);
             } else if (g_studio_pictures.sink && g_studio_pictures.sink(frame, w, h, rgba, ms)) {
-                // taken by the host (the savestate gate's picture comparison)
+                // taken by the host (the snapshot gate's picture comparison)
             } else {
                 const std::string path = (o.dir / ("frame_" + std::to_string(frame) + ".png")).string();
                 std::error_code ec;
@@ -246,7 +246,7 @@ bool studio_view_take_options(std::vector<char *> &args) {
 void studio_view_install(int frame0_tick) {
     if (o.shm.empty() && o.frames.empty() && o.draw_every <= 0) return;
     g_frame0 = frame0_tick;
-    if (o.shm.empty() && !o.frames.empty()) {   // batch pictures: the host's savestate gate may take them
+    if (o.shm.empty() && !o.frames.empty()) {   // batch pictures: the host's snapshot gate may take them
         g_studio_pictures.available = true;
         g_studio_pictures.save_png = shared::save_png;
     }

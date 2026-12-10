@@ -60,7 +60,7 @@ void read(App& app) {
 const char* role_name(int32_t role) {
     switch (role) {
         case BTS_ENGINE_ROLE_RUN: return tr("Simulation", "模拟");
-        case BTS_ENGINE_ROLE_HOME: return tr("Idle, keeps snapshots", "空闲，持有快照");
+        case BTS_ENGINE_ROLE_HOME: return tr("Idle, level loaded", "空闲，已载入关卡");
         case BTS_ENGINE_ROLE_SPARE: return tr("Spare", "预备");
         case BTS_ENGINE_ROLE_CHECK: return tr("Check from frame 0", "从第 0 帧校验");
         case BTS_ENGINE_ROLE_ENDING: return tr("Ending", "正在退出");
@@ -128,12 +128,13 @@ void session_block() {
     if (g.info.snapshot_interval_ms > 0)
         std::snprintf(t, sizeof t,
                       g.info.snapshot_homes == 1
-                          ? tr("one every %g s of game time · %s for all records · at most %s per engine · %d idle engine kept",
-                               "每 %g 秒游戏时间一个 · 所有记录合计 %s · 每个引擎最多 %s · 保留 %d 个空闲引擎")
-                          : tr("one every %g s of game time · %s for all records · at most %s per engine · %d idle engines kept",
-                               "每 %g 秒游戏时间一个 · 所有记录合计 %s · 每个引擎最多 %s · 保留 %d 个空闲引擎"),
-                      g.info.snapshot_interval_ms / 1000.0, megabytes(g.info.snapshot_budget_bytes).c_str(),
-                      megabytes(g.info.engine_budget_bytes).c_str(), g.info.snapshot_homes);
+                          ? tr("one every %g s of game time · %d on disk, %s of at most %s · %d idle engine kept",
+                               "每 %g 秒游戏时间一个 · 磁盘上 %d 个，%s（上限 %s）· 保留 %d 个空闲引擎")
+                          : tr("one every %g s of game time · %d on disk, %s of at most %s · %d idle engines kept",
+                               "每 %g 秒游戏时间一个 · 磁盘上 %d 个，%s（上限 %s）· 保留 %d 个空闲引擎"),
+                      g.info.snapshot_interval_ms / 1000.0, g.info.snapshot_count,
+                      megabytes(g.info.snapshot_bytes).c_str(), megabytes(g.info.snapshot_budget_bytes).c_str(),
+                      g.info.snapshot_homes);
     else
         std::snprintf(t, sizeof t, "%s", g.info.backend == BTS_BACKEND_PHYS2002
                                              ? tr("none: the 2002 DLL backend keeps no snapshots", "无：2002 DLL 后端不保存快照")
@@ -217,10 +218,10 @@ void win::engines(App& app) {
     for (const Row& r : g.rows) memory += r.e.memory_bytes, state_bytes += r.e.state_bytes, states += r.e.states;
     char t[200];
     const char* total = g.rows.size() == 1
-                            ? tr("%d engine process · %s of memory · snapshots held: %d (%s)",
-                                 "%d 个引擎进程 · 占用内存 %s · %d 个快照（%s）")
-                            : tr("%d engine processes · %s of memory · snapshots held: %d (%s)",
-                                 "%d 个引擎进程 · 占用内存 %s · %d 个快照（%s）");
+                            ? tr("%d engine process · %s of memory · snapshots written: %d (%s)",
+                                 "%d 个引擎进程 · 占用内存 %s · 已写入 %d 个快照（%s）")
+                            : tr("%d engine processes · %s of memory · snapshots written: %d (%s)",
+                                 "%d 个引擎进程 · 占用内存 %s · 已写入 %d 个快照（%s）");
     std::snprintf(t, sizeof t, total, int(g.rows.size()), megabytes(memory).c_str(), states, megabytes(state_bytes).c_str());
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(t);

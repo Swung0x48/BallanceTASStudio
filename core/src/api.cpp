@@ -800,6 +800,7 @@ BTS_API bts_status bts_session_open(bts_project* p, const bts_session_options* o
                                                          : ss.interval_ms;
         sv.budget_bytes = (opt.snapshot_budget_mb > 0 ? static_cast<uint64_t>(opt.snapshot_budget_mb) : ss.budget_mb) << 20;
         sv.homes = ss.homes;
+        sv.dir = opt.snapshot_dir && *opt.snapshot_dir ? fs::absolute(path_from_utf8(opt.snapshot_dir)) : ss.dir;
         *out = new bts_session(&pr, spec, pool, opt.spare >= 0, opt.debounce_ms > 0 ? opt.debounce_ms : 30, sv);
     });
 }
@@ -911,7 +912,8 @@ BTS_API bts_status bts_view_open(const bts_view_options* o, bts_view** out) {
             int pool = std::atoi(us.get("pool_size", "0").c_str());
             if (pool <= 0) pool = os::default_pool_size();
             spec.snapshot_interval_ms = ss.interval_ms;
-            spec.snapshot_budget_bytes = std::min<uint64_t>(256ull << 20, (ss.budget_mb << 20) / uint64_t(pool + 1 + std::max(ss.homes, 0)));
+            spec.snapshot_budget_bytes = ss.budget_mb << 20;
+            spec.snapshot_dir = ss.dir;
         }
         if (opt.width < 0 || opt.height < 0 || opt.width > 4096 || opt.height > 4096) fail(BTS_E_ARG, "bad picture size");
         if (opt.width > 0 || opt.height > 0) {
