@@ -529,8 +529,8 @@ the same frame, and the Frame Inspector's header and editors show the frame its 
 
 ### Compare workspace (2026-12-10)
 
-Edit and Compare are workspaces (the toolbar's Edit and Compare; `App::workspace`, kept in the layout ini as
-`Workspace=`). Each has its own windows in its own dock space, so each keeps its layout while the other is shown; the
+Edit and Compare are workspaces (the toolbar's Edit and Compare; `App::workspace`). The program always starts in
+Edit. Each has its own windows in its own dock space, so each keeps its layout while the other is shown; the
 View menu lists the shown workspace's windows and Reset layout resets that one. Original game is the Edit workspace
 with the Game View on the original game. The Compare workspace's windows: Game View (`cmp_views`), Map (`cmp_map`),
 Curves (`compare`, the window below), Dashboard (`cmp_dashboard`), Timeline (`cmp_timeline`), and its own Records and

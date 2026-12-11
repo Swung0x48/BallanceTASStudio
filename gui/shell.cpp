@@ -129,8 +129,6 @@ void ini_line(ImGuiContext*, ImGuiSettingsHandler* h, void*, const char* line) {
     std::string key(line, eq), value(eq + 1);
     if (key == "Recent" && !value.empty()) {
         app.recent.push_back(value);
-    } else if (key == "Workspace") {
-        app.workspace = value == "compare" ? App::Workspace::compare : App::Workspace::edit;
     } else if (key == "Open") {
         for (Window& w : windows()) w.open = (("," + value + ",").find(std::string(",") + w.id + ",") != std::string::npos);
     }
@@ -143,7 +141,6 @@ void ini_write(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
     for (const Window& w : windows())
         if (w.open) open += std::string(open.empty() ? "" : ",") + w.id;
     out->appendf("Open=%s\n", open.c_str());
-    out->appendf("Workspace=%s\n", app.workspace == App::Workspace::compare ? "compare" : "edit");
     for (const std::string& r : app.recent) out->appendf("Recent=%s\n", r.c_str());
     out->append("\n");
 }
