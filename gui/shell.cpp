@@ -721,7 +721,7 @@ void dialogs(App& app) {
         ui::note(many ? tr("Which level is each record for?", "每个记录分别是哪一关的？")
                       : tr("Which level is this record for?", "这个记录是哪一关的？"));
         const float em = ImGui::GetFontSize();
-        if (ImGui::BeginTable("##imports", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
+        if (ImGui::BeginTable("##imports", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
             for (size_t i = 0; i < app.imports.size(); ++i) {
                 App::Import& im = app.imports[i];
                 ImGui::PushID(int(i));
@@ -729,14 +729,13 @@ void dialogs(App& app) {
                 ImGui::TableNextColumn();
                 {
                     const size_t cut = im.path.find_last_of("/\\");
+                    ImGui::AlignTextToFramePadding();
                     ImGui::TextUnformatted(im.path.c_str() + (cut == std::string::npos ? 0 : cut + 1));
                 }
                 ui::tip(im.path.c_str());
                 ImGui::TableNextColumn();
                 ImGui::SetNextItemWidth(em * 8.5f);
                 ImGui::SliderInt("##level", &im.level, 1, 13, tr("Level %d", "第 %d 关"));
-                ImGui::TableNextColumn();
-                ui::note(im.guessed ? tr("from the name", "按名字预选") : tr("name says no level", "名字里没有关卡"));
                 ImGui::PopID();
             }
             ImGui::EndTable();
