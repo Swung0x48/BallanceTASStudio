@@ -59,6 +59,12 @@ std::vector<Field> make_fields() {
         add(p + "pressure", base + offsetof(bts_trace_contact, pressure), T::F32, 1, 0, c);
         add(p + "gap", base + offsetof(bts_trace_contact, gap), T::F32, 1, 0, c);
     }
+    add("push_keys", OFF(push_keys), T::F32, 3, BTS_TF_FORCES);
+    add("push_other", OFF(push_other), T::F32, 3, BTS_TF_FORCES);
+    add("inv_mass", OFF(inv_mass), T::F32, 1, BTS_TF_FORCES);
+    add("damp_scale", OFF(damp_scale), T::F32, 1, BTS_TF_FORCES);
+    add("gravity", OFF(gravity), T::F32, 3, BTS_TF_FORCES);
+    add("psi_dt", OFF(psi_dt), T::F32, 1, BTS_TF_FORCES);
 #undef OFF
     return f;
 }
@@ -95,6 +101,24 @@ std::string component_suffix(const Field& f, int c) {
     return "." + std::to_string(c);
 }
 
+}  // namespace
+
+const std::vector<ForceTerm>& force_terms() {
+    static const std::vector<ForceTerm> terms = {
+        {"total", "the ball's acceleration in its last PSI: the speed change over the physics time since the PSI before"},
+        {"gravity", "gravity (the environment's)"},
+        {"keys", "the keys' push: Gameplay_Ingame's SetPhysicsForce controllers on the ball x inverse mass, per PSI"},
+        {"other", "the other SetPhysicsForce controllers on the ball (fans, ...) x inverse mass, per PSI"},
+        {"damping", "the speed damping: the speed before the PSI x (damp_scale - 1); one PSI in the frame only"},
+        {"contact", "what the contacts did: total - gravity - keys - other - damping; one PSI in the frame only"},
+        {"normal", "the contact term along the contact's normal; one contact only"},
+        {"friction", "the contact term across the contact's normal; one contact only"},
+    };
+    return terms;
+}
+
+namespace {
+
 std::vector<ChannelDesc> make_channels() {
     std::vector<ChannelDesc> out;
     auto derived = [&](const char* name, const char* unit, const char* desc) {
@@ -121,6 +145,10 @@ std::vector<ChannelDesc> make_channels() {
     derived("psi_phase", "", "PSIs the frame ran (up to 132 fps); above, frames since the last frame that ran one");
     derived("camera_quarter", "", "camera_yaw's nearest quarter turn, 0..3; NaN without a camera");
     derived("sector_time_ms", "ms", "SR time since the last checkpoint lit (or the SR start); NaN before the SR start");
+    // The split of the ball's acceleration in its last PSI (record version 2, docs/core.md "Forces"), world axes.
+    for (const ForceTerm& t : force_terms())
+        for (int c = 0; c < 3; ++c)
+            out.push_back({std::string("acc.") + t.id + "." + "xyz"[c], "g", t.description, true, -1, c});
     for (int k = 0; k < 9; ++k)
         out.push_back({std::string("key.") + kKeyNames[k], "", "1 while the key is held", true, -1, k});
     const auto& f = trace_fields();
@@ -274,6 +302,66 @@ const std::vector<double>& bts_trace::derived(const std::string& name) const {
     out.assign(size_t(count), kNaN);
     compute(name, out);
     return out;
+}
+
+// The split of the ball's speed change in a PSI (bts_trace_record's forces block): IVP damps the speed, adds the
+// controllers' pushes, then gravity; the friction and collision solver runs after them, so with one PSI in the frame
+// the contacts' part is what is left. With two or more PSIs in a frame only the total, gravity and the pushes are
+// known (each PSI damps a speed the trace does not have).
+const std::vector<bts::Forces>& bts_trace::forces() const {
+    if (forces_generation_ == generation && forces_.size() == size_t(count)) return forces_;
+    static const int f_vel = bts::field_index("velocity"), f_psis = bts::field_index("psis_this_frame"),
+                     f_ivp = bts::field_index("ivp_time"), f_nc = bts::field_index("contact_count"),
+                     f_keys = bts::field_index("push_keys"), f_other = bts::field_index("push_other"),
+                     f_inv = bts::field_index("inv_mass"), f_scale = bts::field_index("damp_scale"),
+                     f_grav = bts::field_index("gravity"), f_dt = bts::field_index("psi_dt"),
+                     f_normal = bts::field_index("contact0.normal");
+    bts::Forces none;
+    for (auto& t : none.term)
+        for (double& v : t) v = kNaN;
+    forces_.assign(size_t(count), none);
+    bts::Forces hold = none;
+    int64_t last = -1;
+    const double g = bts::kGravity;
+    for (int64_t i = 0; i < count; ++i) {
+        if (std::isnan(raw(f_vel, 0, i))) {
+            last = -1, hold = none;
+        } else if (raw(f_psis, 0, i) > 0) {
+            hold = none;
+            const double dt = raw(f_dt, 0, i), span = last >= 0 ? raw(f_ivp, 0, i) - raw(f_ivp, 0, last) : kNaN;
+            if (last >= 0 && span > 0 && dt > 0) {
+                double v0[3], v1[3];
+                for (int c = 0; c < 3; ++c) v0[c] = raw(f_vel, c, last), v1[c] = raw(f_vel, c, i);
+                const double inv = raw(f_inv, 0, i), scale = raw(f_scale, 0, i);
+                for (int c = 0; c < 3; ++c) {
+                    hold.term[bts::kAccTotal][c] = (v1[c] - v0[c]) / span / g;
+                    hold.term[bts::kAccGravity][c] = raw(f_grav, c, i) / g;
+                    hold.term[bts::kAccKeys][c] = raw(f_keys, c, i) * inv / dt / g;
+                    hold.term[bts::kAccOther][c] = raw(f_other, c, i) * inv / dt / g;
+                }
+                if (raw(f_psis, 0, i) == 1 && std::abs(span - dt) < dt * 1e-3) {
+                    for (int c = 0; c < 3; ++c) {
+                        hold.term[bts::kAccDamping][c] = v0[c] * (scale - 1) / dt / g;
+                        hold.term[bts::kAccContact][c] = hold.term[bts::kAccTotal][c] - hold.term[bts::kAccGravity][c] -
+                                                         hold.term[bts::kAccKeys][c] - hold.term[bts::kAccOther][c] -
+                                                         hold.term[bts::kAccDamping][c];
+                    }
+                    if (raw(f_nc, 0, i) == 1) {
+                        double n[3], dot = 0;
+                        for (int c = 0; c < 3; ++c) n[c] = raw(f_normal, c, i), dot += n[c] * hold.term[bts::kAccContact][c];
+                        for (int c = 0; c < 3; ++c) {
+                            hold.term[bts::kAccNormal][c] = dot * n[c];
+                            hold.term[bts::kAccFriction][c] = hold.term[bts::kAccContact][c] - dot * n[c];
+                        }
+                    }
+                }
+            }
+            last = i;
+        }
+        forces_[size_t(i)] = hold;
+    }
+    forces_generation_ = generation;
+    return forces_;
 }
 
 bool bts_trace::jumped(int64_t i) const {
@@ -466,6 +554,13 @@ void bts_trace::compute(const std::string& name, std::vector<double>& out) const
             double sr = raw(f_sr, 0, i);
             if (sr >= 0) out[i] = sr - start;
         }
+    } else if (name.rfind("acc.", 0) == 0) {
+        const bts::ChannelDesc* d = bts::find_channel(name);
+        const std::string term = name.substr(4, name.size() - 6);
+        int t = 0;
+        while (t < int(bts::force_terms().size()) && term != bts::force_terms()[size_t(t)].id) ++t;
+        const auto& all = forces();
+        for (int64_t i = 0; i < n; ++i) out[i] = all[size_t(i)].term[t][d->component];
     } else if (name.rfind("key.", 0) == 0) {
         int bit = bts::find_channel(name)->component;
         for (int64_t i = 0; i < n; ++i) out[i] = static_cast<uint32_t>(raw(f_keys, 0, i)) >> bit & 1u;

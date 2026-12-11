@@ -42,6 +42,19 @@ constexpr double kGravity = 20.0;
 // sim/physics_world.cpp). Units.
 constexpr double kBallRadius = 2.0;
 
+// The terms of the ball's acceleration in its last PSI (docs/core.md "Forces"), in this order.
+enum ForceTermIndex { kAccTotal, kAccGravity, kAccKeys, kAccOther, kAccDamping, kAccContact, kAccNormal, kAccFriction,
+                      kAccTerms };
+struct ForceTerm {
+    const char* id;           // the channel acc.<id>.x/y/z
+    const char* description;
+};
+const std::vector<ForceTerm>& force_terms();
+// One frame's terms in g, world axes (NaN: not known at that frame), held from the last frame that ran a PSI.
+struct Forces {
+    double term[kAccTerms][3];
+};
+
 }  // namespace bts
 
 struct bts_trace {
@@ -90,6 +103,8 @@ struct bts_trace {
     // Whether the ball got to frame i without a path from frame i - 1: it has no physics object at i and moved more
     // than a unit (the game put it at a checkpoint). Distance, the map and the comparison break the route there.
     bool jumped(int64_t i) const;
+    // Per frame, the split of the ball's acceleration (bts::Forces).
+    const std::vector<bts::Forces>& forces() const;
 
     // The SR as a float32 timer would count it (bts_trace_sr_f32); -1 unless a run of this version finished the level.
     double sr_f32() const;
@@ -103,5 +118,7 @@ private:
     mutable uint64_t cache_generation_ = ~0ull;
     mutable std::vector<std::pair<const Event*, bool>> merged_;
     mutable uint64_t merged_generation_ = ~0ull;
+    mutable std::vector<bts::Forces> forces_;
+    mutable uint64_t forces_generation_ = ~0ull;
     void compute(const std::string& name, std::vector<double>& out) const;
 };

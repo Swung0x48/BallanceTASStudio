@@ -301,6 +301,23 @@ hundreds of frames before the RESPAWN event). The game's own moves of a ball wit
 the ball in, stay part of the route: they are under 0.1 unit per frame (level 2's trafo, measured). Distance, the map
 and the comparison all break the route at jumps (`bts_trace::jumped`).
 
+### Forces
+
+`acc.<term>.x/y/z` (g, world axes): the split of the ball's acceleration in its last PSI from the record's forces block
+(docs/engine.md 2.2), held on the frames between PSIs, NaN without a PSI before it or without physics.
+
+| Term | Value |
+|---|---|
+| `total` | the speed change since the last PSI frame over the physics time between them |
+| `gravity` | the record's `gravity` |
+| `keys`, `other` | `push_keys`, `push_other` x `inv_mass` / `psi_dt` |
+| `damping` | the speed before the PSI x (`damp_scale` - 1) / `psi_dt`; one PSI in the frame only |
+| `contact` | `total` - the four above: what the friction and collision solver did; one PSI in the frame only. A bounce that ends inside the PSI is here though the frame ends with no contact |
+| `normal`, `friction` | `contact` along and across the contact's normal; one contact only |
+
+With two or more PSIs in a frame (below 66 fps) each PSI damps a speed the trace does not hold, so damping and the
+contacts are NaN there. Without the forces block (the 2002 engine) everything but `total` is NaN.
+
 ## The SR clock
 
 `sr_ms` (trace records, `bts_trace_info`) is the SR timer as BML+ counts it: from the frame the level's Counter becomes

@@ -282,8 +282,24 @@ host looks the ball up in `CKIpionManager::m_PhysicsObjects`). Ball and contact 
 | `contacts[i].kind` | FLOOR / RAIL / STOPPER: member of `Phys_Floors` / `Phys_FloorRails` / `Phys_FloorStopper`; MODULE: name contains `Modul` (`P_Modul_*`, `Modul17_*`); BALL: `Ball_*`, `P_Ball_*`; WOOD: the wooden box `P_Box_*`; else UNKNOWN (for example the airship's `PE_Balloon_*` parts). Wooden floors are FLOOR. |
 | `contacts[i].normal`, `.point` | the contact point's caches `surf_normal_ws`, `last_contact_point_ws` (`IVP_BMMO_State`), the normal flipped where needed so that it points from the ball to the partner |
 | `contacts[i].pressure`, `.gap` | `now_friction_pressure`, `last_gap_len` |
+| `push_keys`, `push_other` (record version 2) | the summed `m_Force` (world) of every `SetPhysicsForce` block whose target is the ball and that holds a controller (`bmmo::physics::force_block_get`), split by the block's root script: `Gameplay_Ingame` (the keys) or any other (fans, ...). The blocks are listed once with the level blob. IVP pushes `m_Force` once per PSI (`async_push_core`): the speed change is `m_Force x inv_mass` |
+| `inv_mass` | the ball core's `get_inv_mass()` |
+| `damp_scale` | the factor `global_damp_core` multiplies the speed by in a PSI: `speed_damp_factor` (+ 0.1 while `movement_state >= IVP_MT_SLOW`) x the PSI time, `1 - t` below 0.25, else `exp(-t)`, computed in double (the engine's x87 rounding is not repeated) |
+| `gravity`, `psi_dt` | the environment's `get_gravity()` and `get_delta_PSI_time()` |
 
 Not filled: `reserved1`. The level blob's `WOOD` mesh class is never used (no group marks wooden floors apart).
+The forces block (`push_keys` to `psi_dt`) and its flag `FORCES` are filled with the source physics only; the 2002 DLL
+leaves them zero. In a PSI the gravity controller damps the speed, commits the pushes the force controllers queued
+(they run first, at a higher priority) and adds gravity; the friction and collision solver runs after it. So with one
+PSI in the frame the speed after it is `damp_scale x v0 + (push_keys + push_other) x inv_mass + gravity x psi_dt + the
+contacts' part`, which the core splits (docs/core.md, "Forces"). Checked on SR01 at 264 fps (one PSI every second
+frame): the keys' push of every airborne PSI is 0.43 / 1.9 per held arrow key along the camera's axes (a diagonal is
+two pushes), and the part left for the contacts in the air has a median of 2e-6 g.
+
+The level blob ends with the three player balls' meshes (`BALL` class, named `Ball_Wood`, `Ball_Stone`,
+`Ball_Paper`), vertices in the ball's own space: the wire frame the GUI turns by `ball_matrix`. The paper ball's
+Physicalize hull is its mesh `Ball_Paper_Mesh`, the one exported (the engine says so in its log); the wood and stone
+balls collide as spheres of radius 2.
 
 **TraceHash** (`done.trace_hash`): FNV-1a 64 over every record's `frame` (int64, 8 bytes) and `ball_matrix`
 (48 bytes, zeros without a ball). It is not Ballrain's HASH (that one hashes `n = i + 1` as u32 and skips the finish

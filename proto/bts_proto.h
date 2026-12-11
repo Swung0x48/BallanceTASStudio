@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define BTS_PROTO_VERSION 3u
+#define BTS_PROTO_VERSION 4u
 
 /* ------------------------------------------------------------------------------------------------------------ */
 /* Control stream                                                                                               */
@@ -222,7 +222,7 @@ typedef struct bts_shm_header {
 #define BTS_TRACE_CONTACTS 4
 /* The version of bts_trace_record's layout, which trace.bin's header names (docs/engine.md 2.2). It changes only with
  * the record, so trace files stay byte-equal across protocol versions that leave the record alone. */
-#define BTS_TRACE_RECORD_VERSION 1u
+#define BTS_TRACE_RECORD_VERSION 2u
 
 enum bts_trace_flags {
     BTS_TF_BALL = 1u << 0,           /* a player ball exists; ball fields are valid */
@@ -232,7 +232,8 @@ enum bts_trace_flags {
     BTS_TF_PAUSED = 1u << 4,
     BTS_TF_FINISHED = 1u << 5,       /* LevelFinish happened at or before this frame */
     BTS_TF_SR_RUNNING = 1u << 6,     /* the SR timer counted this frame */
-    BTS_TF_CAMERA = 1u << 7          /* camera fields are valid */
+    BTS_TF_CAMERA = 1u << 7,         /* camera fields are valid */
+    BTS_TF_FORCES = 1u << 8          /* the forces block is valid (source physics; the 2002 DLL leaves it zero) */
 };
 
 enum bts_ball_type { BTS_BALL_NONE = 0, BTS_BALL_WOOD = 1, BTS_BALL_STONE = 2, BTS_BALL_PAPER = 3, BTS_BALL_OTHER = 255 };
@@ -284,6 +285,17 @@ typedef struct bts_trace_record {
     float reserved1;
 
     bts_trace_contact contacts[BTS_TRACE_CONTACTS];
+
+    /* The terms of the ball's speed change in one PSI (record version 2; valid with BTS_TF_FORCES). IVP runs them in
+     * this order: the speed is damped (x damp_scale), the controllers' pushes are added (x inv_mass), then gravity
+     * (x psi_dt); the friction and collision solver comes after, so with one PSI in the frame the contact term is what
+     * is left of the speed change. Read at the end of the frame: the controllers that acted in its PSI. */
+    float push_keys[3];          /* summed world force of the SetPhysicsForce controllers of Gameplay_Ingame (the keys) */
+    float push_other[3];         /* the other SetPhysicsForce controllers on the ball (fans, ...) */
+    float inv_mass;              /* IVP core get_inv_mass() */
+    float damp_scale;            /* the speed factor of the PSI's damping (speed_damp_factor, + 0.1 when slow) */
+    float gravity[3];            /* the environment's gravity, u/s^2 */
+    float psi_dt;                /* physics seconds per PSI */
 } bts_trace_record;
 
 /* ------------------------------------------------------------------------------------------------------------ */
@@ -307,7 +319,7 @@ typedef struct bts_trace_record {
  * Counters are accessed with acquire / release atomics.
  */
 #define BTS_VIEW_MAGIC 0x57565442u /* "BTVW" */
-#define BTS_VIEW_VERSION 1u
+#define BTS_VIEW_VERSION 2u
 #define BTS_VIEW_SLOTS 2
 
 enum bts_view_mode { BTS_VIEW_MODE_PLAY = 0, BTS_VIEW_MODE_POSE = 1 };
@@ -439,7 +451,8 @@ typedef struct bts_level_object {
 
 enum bts_mesh_class {
     BTS_MESH_OTHER = 0, BTS_MESH_FLOOR = 1, BTS_MESH_RAIL = 2, BTS_MESH_STOPPER = 3, BTS_MESH_WOOD = 4,
-    BTS_MESH_DEATH_ZONE = 5
+    BTS_MESH_DEATH_ZONE = 5,
+    BTS_MESH_BALL = 6            /* a player ball's mesh (named as the ball), vertices in the ball's local space */
 };
 
 typedef struct bts_level_mesh {
@@ -466,9 +479,9 @@ static_assert(sizeof(bts_event) == 32, "bts_event");
 static_assert(sizeof(bts_level_header) == 32, "bts_level_header");
 static_assert(sizeof(bts_level_object) == 88, "bts_level_object");
 static_assert(sizeof(bts_level_mesh) == 24, "bts_level_mesh");
-static_assert(sizeof(bts_trace_record) == 392, "bts_trace_record");
+static_assert(sizeof(bts_trace_record) == 440, "bts_trace_record");
 static_assert(sizeof(bts_shm_header) == 448, "bts_shm_header");
-static_assert(sizeof(bts_view_slot) == 48 && sizeof(bts_view_header) == 840, "bts_view_header");
+static_assert(sizeof(bts_view_slot) == 48 && sizeof(bts_view_header) == 888, "bts_view_header");
 #endif
 
 #endif /* BTS_PROTO_H */

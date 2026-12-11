@@ -76,7 +76,8 @@ std::unique_ptr<bts_level> parse_level(const uint8_t* data, size_t size) {
         rd.take(mesh.triangles.data(), mesh.triangles.size() * 4);
         for (uint32_t t : mesh.triangles)
             if (t >= mesh.header.vertex_count) fail(BTS_E_FORMAT, "level blob: triangle index out of range");
-        for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+        // the player balls' meshes are in their own space: not part of the level's extent
+        for (size_t i = 0; mesh.header.mesh_class != BTS_MESH_BALL && i < mesh.vertices.size(); ++i) {
             lo[i % 3] = std::min(lo[i % 3], mesh.vertices[i]);
             hi[i % 3] = std::max(hi[i % 3], mesh.vertices[i]);
         }

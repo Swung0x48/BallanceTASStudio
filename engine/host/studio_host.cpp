@@ -32,6 +32,7 @@
 #include "ivp_environment.hxx"
 
 #include <physics/physics_state.hpp>
+#include <game/script_replay.hpp>
 #ifdef BTS_PHYS2002_HOST
 #include "phys2002.h"
 #endif
@@ -280,6 +281,8 @@ private:
     bool clock(double &now, double &last_psi);
     bool reset_clock(std::string &error);
     bool read_ivp(CK3dEntity *ball, bts_trace_record &r);
+    bool read_forces(CK3dEntity *ball, IVP_Core *core, bts_trace_record &r);
+    void force_census();
     void store_contact(bts_trace_contact &c, const VxVector &centre, CK3dEntity *partner, const float normal[3],
                        const float point[3], float pressure, float gap);
     CKObject *cached(CK_ID &id, const char *name, CK_CLASSID cid);
@@ -306,6 +309,9 @@ private:
     std::unique_ptr<headless_engine> engine_;
     CKContext *ctx_ = nullptr;
     CKIpionManager *phys_ = nullptr;   // the source physics' manager; null with the 2002 DLL
+    // Every SetPhysicsForce block of the scene, and whether its root script is Gameplay_Ingame (the keys' forces);
+    // taken with the level blob, the scripts are all loaded then.
+    std::vector<std::pair<CK_ID, bool>> force_blocks_;
     bool p2002_ = false;               // the 2002 DLL runs the physics
     int codes_[6] = {CKKEY_UP, CKKEY_DOWN, CKKEY_LEFT, CKKEY_RIGHT, CKKEY_LSHIFT, CKKEY_SPACE};
     double boot_seconds_ = 0;
@@ -918,6 +924,7 @@ void Host::fill(bts_trace_record &r, const bts_input_frame &in) {
         if (read_ivp(ball, r)) {
             flags |= BTS_TF_IVP;
             if (r.contact_total == 0) flags |= BTS_TF_AIRBORNE;
+            if (r.psi_dt > 0) flags |= BTS_TF_FORCES;
         }
     }
     if (auto *cam = CK3dEntity::Cast(cached(cam_id_, "InGameCam", CKCID_3DENTITY))) {
@@ -1022,6 +1029,51 @@ bool Host::read_ivp(CK3dEntity *ball, bts_trace_record &r) {
         s = next;
     }
     r.contact_total = static_cast<uint8_t>(std::min<uint32_t>(total, 255));
+    read_forces(ball, core, r);
+    return true;
+}
+
+// The SetPhysicsForce blocks of the scene, read once with the level blob: which blocks there are does not change in
+// play (a block makes and deletes its controller, not itself).
+void Host::force_census() {
+    force_blocks_.clear();
+    const int count = ctx_->GetObjectsCountByClassID(CKCID_BEHAVIOR);
+    CK_ID *ids = ctx_->GetObjectsListByClassID(CKCID_BEHAVIOR);
+    for (int i = 0; i < count; ++i) {
+        auto *b = CKBehavior::Cast(ctx_->GetObject(ids[i]));
+        if (!b || !bmmo::game::script_replay::is_force_block(b)) continue;
+        CKBehavior *root = b;
+        while (root->GetParent()) root = root->GetParent();
+        const bool keys = root->GetName() && !std::strcmp(root->GetName(), "Gameplay_Ingame");
+        force_blocks_.emplace_back(b->GetID(), keys);
+    }
+}
+
+// The terms of the ball's last PSI (bts_trace_record, record version 2): the controllers' forces on the ball split
+// into the keys' and the others', the core's inverse mass, the damping factor global_damp_core applies (the slow
+// add-on and the exponential above 0.25 included, in double: the engine's x87 rounding is not repeated), gravity and
+// the PSI length. Reads only. False (the block left zero) without the source physics.
+bool Host::read_forces(CK3dEntity *ball, IVP_Core *core, bts_trace_record &r) {
+    if (!phys_ || !core) return false;
+    IVP_Environment *env = core->get_environment();
+    if (!env) return false;
+    for (const auto &[id, keys] : force_blocks_) {
+        auto *b = CKBehavior::Cast(ctx_->GetObject(id));
+        if (!b || b->GetTarget() != ball) continue;
+        bmmo_physics_force_block f{};
+        std::string error;
+        if (!bmmo::physics::force_block_get(phys_, static_cast<uint32_t>(id), f, error) || !f.exists) continue;
+        float *sum = keys ? r.push_keys : r.push_other;
+        for (int k = 0; k < 3; ++k) sum[k] += static_cast<float>(f.force[k]);
+    }
+    const double dt = env->get_delta_PSI_time();
+    const double factor = core->speed_damp_factor + (core->movement_state >= IVP_MT_SLOW ? 0.1 : 0.0);
+    const double t = dt * factor;
+    r.damp_scale = static_cast<float>(t < 0.25 ? 1.0 - t : std::exp(-t));
+    r.inv_mass = core->get_inv_mass();
+    const IVP_U_Point *g = env->get_gravity();
+    for (int k = 0; k < 3; ++k) r.gravity[k] = static_cast<float>(g->k[k]);
+    r.psi_dt = static_cast<float>(dt);
     return true;
 }
 
@@ -1230,6 +1282,7 @@ void bbox_of(CK3dEntity *e, const VxMatrix &m, float lo[3], float hi[3]) {
 }
 
 void Host::export_level() {
+    force_census();
     level_writer w;
     // Only PH, Checkpoints and ResetPoints know sectors: what comes from groups (floors, rails, death zones,
     // player balls) has sector 0.
@@ -1250,7 +1303,8 @@ void Host::export_level() {
     auto add_entity = [&](CK3dEntity *e, uint32_t kind) {
         add_object(e->GetName(), kind, 0, e->GetWorldMatrix(), e);
     };
-    auto add_mesh = [&](CK3dEntity *e, uint32_t mesh_class) {
+    // local_space: the vertices in the entity's own space (the player balls), else in world space
+    auto add_mesh = [&](CK3dEntity *e, uint32_t mesh_class, bool local_space = false) {
         CKMesh *mesh = e->GetCurrentMesh();
         if (!mesh) return;
         bts_level_mesh h{};
@@ -1267,7 +1321,8 @@ void Host::export_level() {
         for (uint32_t v = 0; v < h.vertex_count; ++v) {
             VxVector local, world;
             mesh->GetVertexPosition(static_cast<int>(v), &local);
-            Vx3DMultiplyMatrixVector(&world, m, &local);
+            if (local_space) world = local;
+            else Vx3DMultiplyMatrixVector(&world, m, &local);
             std::memcpy(p, &world.x, 12);
             p += 12;
         }
@@ -1351,6 +1406,18 @@ void Host::export_level() {
         const char *n = e ? e->GetName() : nullptr;
         if (n && (!std::strcmp(n, "PE_Balloon_Platform") || starts_with(n, "PE_Balloon_Platte"))) add_mesh(e, BTS_MESH_FLOOR);
     }
+    // The player balls' meshes in their own space, last, so no earlier index moves: the wireframe of the ball's turn.
+    // The paper ball's collision shape is the convex hull of the mesh named <ball>_Mesh (its Physicalize's Convex);
+    // the log says whether that is the mesh drawn.
+    for (const char *ball : {"Ball_Wood", "Ball_Stone", "Ball_Paper"})
+        if (auto *e = CK3dEntity::Cast(ctx_->GetObjectByNameAndParentClass(const_cast<CKSTRING>(ball), CKCID_3DENTITY, nullptr))) {
+            add_mesh(e, BTS_MESH_BALL, true);
+            const std::string hull = std::string(ball) + "_Mesh";
+            CKMesh *current = e->GetCurrentMesh();
+            say("ball %s: mesh '%s' (%d vertices); %s %s", ball, current && current->GetName() ? current->GetName() : "-",
+                current ? current->GetVertexCount() : 0, hull.c_str(),
+                current && current->GetName() && hull == current->GetName() ? "is that mesh" : "is another mesh");
+        }
 
     bts_level_header h{};
     h.magic = BTS_LEVEL_MAGIC;
