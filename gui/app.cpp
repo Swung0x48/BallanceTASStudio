@@ -866,6 +866,7 @@ const App::CompareAxis& App::compare_axis() {
         if (tr) bts_trace_info_get(tr, &ti);
         i.frames = t.game ? ti.frames : info(t.record).frames;
         i.events = align::events_of(tr);
+        i.paused = align::pauses_of(tr, i.frames);
         // the game time of each frame: the record's deltas (the original game's trace: the deltas it ran)
         const bts_frame* rf = nullptr;
         int64_t rn = 0;

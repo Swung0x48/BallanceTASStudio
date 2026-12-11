@@ -152,3 +152,17 @@ TEST_CASE("align: the same time follows each record's own frame rate") {
     CHECK(L.gaps(0).empty());
     CHECK(L.gaps(1).empty());
 }
+
+TEST_CASE("align: a pause takes no time on the axis") {
+    // The other record pauses for frames [100, 200): it is at the same time as the reference 100 frames later.
+    align::Input ref = rec(400, {}), oth = rec(500, {});
+    oth.paused = {{100, 200}};
+    align::Layout L = align::build({ref, oth}, align::Options{});
+    CHECK(L.frame_at(0, 150.0) == 150);
+    CHECK(L.frame_at(1, 150.0) == 250);
+    CHECK(L.frame_at(1, 99.0) == 99);
+    CHECK(L.frame_at(1, 100.0) == 200);  // the paused frames are cut out
+    CHECK(L.width_of(1, 150) == 0.0);
+    CHECK(L.pos_of(1, 150) == doctest::Approx(100.0));
+    CHECK(L.length == doctest::Approx(400.0));  // 500 frames, 100 of them paused
+}

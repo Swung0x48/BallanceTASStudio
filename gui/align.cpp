@@ -37,6 +37,20 @@ std::vector<Event> events_of(const bts_trace* trace) {
     return out;
 }
 
+std::vector<std::pair<int64_t, int64_t>> pauses_of(const bts_trace* trace, int64_t frames) {
+    std::vector<std::pair<int64_t, int64_t>> out;
+    if (!trace) return out;
+    int64_t from = -1;
+    for (int64_t i = 0, n = bts_trace_event_count(trace); i < n; ++i) {
+        bts_event_info e{};
+        if (bts_trace_event(trace, i, &e) != BTS_OK || e.kind != BTS_EV_PAUSE) continue;
+        if (e.a && from < 0) from = e.frame;
+        else if (!e.a && from >= 0) out.push_back({from, e.frame}), from = -1;
+    }
+    if (from >= 0 && from < frames) out.push_back({from, frames});
+    return out;
+}
+
 namespace {
 
 std::vector<const Event*> of_kind(const Input& in, Kind k) {
@@ -146,12 +160,16 @@ Layout build(const std::vector<Input>& records, const Options& o) {
         L.anchors = std::move(found);
     }
 
-    // Where each frame starts in the record's own game time: the deltas before it.
+    // Where each frame starts in the record's own game time: the deltas before it, a paused frame's not counted.
     for (size_t r = 0; r < n; ++r) {
         std::vector<double> st(size_t(L.frames[r]) + 1, 0.0);
+        const auto& pauses = records[r].paused;
+        size_t p = 0;
         for (int64_t f = 0; f < L.frames[r]; ++f) {
+            while (p < pauses.size() && pauses[p].second <= f) ++p;
+            const bool paused = p < pauses.size() && f >= pauses[p].first;
             const std::vector<float>& d = records[r].delta_ms;
-            const double w = size_t(f) < d.size() && d[size_t(f)] > 0 ? double(d[size_t(f)]) : 1000.0 / 264;
+            const double w = paused ? 0.0 : size_t(f) < d.size() && d[size_t(f)] > 0 ? double(d[size_t(f)]) : 1000.0 / 264;
             st[size_t(f) + 1] = st[size_t(f)] + w;
         }
         L.starts.push_back(std::move(st));

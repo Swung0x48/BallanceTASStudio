@@ -2,7 +2,7 @@
 // a point of the axis.
 //
 // The axis is game time (milliseconds): each frame of a record lasts its own delta on it, so every record runs at the
-// same speed whatever its frame rate.
+// same speed whatever its frame rate. Frames while the game is paused take no time on it: a pause is cut out.
 // Same time: every record at the same game time since its start; a record that has ended stays at its last frame
 // (with equal frame deltas this is the same frame number).
 // Same place: anchors are moments every record passes (the SR start, a
@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace align {
@@ -43,7 +44,13 @@ struct Input {
     std::vector<Event> events;  // in frame order
     // The game time each frame takes (ms). Missing or short: 1000/264 for the rest.
     std::vector<float> delta_ms;
+    // The frames the game is paused in, [from, to): they take no time on the axis.
+    std::vector<std::pair<int64_t, int64_t>> paused;
 };
+
+// The paused stretches of a trace: from a pause to the resume (the frames in between neither run the physics nor the SR
+// timer), the last one to `frames` when the record ends paused.
+std::vector<std::pair<int64_t, int64_t>> pauses_of(const bts_trace* trace, int64_t frames);
 
 // The events of a trace that can be anchors (kStart, kSector, kBall, kPoint, kFinish).
 std::vector<Event> events_of(const bts_trace* trace);
