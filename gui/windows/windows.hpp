@@ -15,6 +15,8 @@ void timeline(App& app);
 void frame_inspector(App& app);
 void game_view(App& app);
 void map(App& app);
+// The ball at the playhead as a turned wire frame, front and top, with the terms of its acceleration as arrows.
+void ball(App& app);
 void dashboard(App& app);
 void compare(App& app);
 // The Compare workspace (docs/gui.md, "Compare workspace"): every window shows the reference and the compared records

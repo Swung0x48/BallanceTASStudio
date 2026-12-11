@@ -1,0 +1,261 @@
+// Ball (docs/gui.md, "Ball"): the current record's ball at the playhead, drawn as a wire frame turned as the ball is,
+// in a front view (along the camera, the player's view) and a top view (as the Map: x right, z up), with its contacts
+// and the terms of its acceleration in its last PSI as arrows from its centre.
+#include "windows/windows.hpp"
+
+#include "app.hpp"
+#include "reading.hpp"
+#include "ui.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+using ui::tr;
+
+namespace {
+
+// The terms as the core names them (acc.<id>.x/y/z), in g; contact is drawn split into normal and friction when the
+// core has the split (one contact), else whole.
+struct Term {
+    const char* id;
+    const char* en;
+    const char* zh;
+    uint32_t colour;
+    const char* tip_en;
+    const char* tip_zh;
+};
+const Term kTerms[] = {
+    {"total", "Total", "合力", 0xf0f2f5, "The ball's acceleration in its last PSI: the sum of the terms below.",
+     "球在最近一次物理步中的加速度：下面各项之和。"},
+    {"keys", "Keys", "按键推力", 0xe0a030, "The push of the keys held (the game's force on the ball, divided by its mass).",
+     "按住的方向键产生的推力（游戏施加在球上的力除以球的质量）。"},
+    {"other", "Other push", "其他推力", 0xb083ff, "Forces of the level on the ball, such as a fan's.",
+     "关卡施加在球上的其他力，比如风扇。"},
+    {"gravity", "Gravity", "重力", 0x8a93a3, "Gravity.", "重力。"},
+    {"damping", "Damping", "阻尼", 0xff6b6b,
+     "The speed damping: always against the motion and growing with the speed; it is what limits the top speed.",
+     "速度阻尼：总是和运动方向相反，速度越大越大；顶速就是它限制的。"},
+    {"normal", "Support", "支持力", 0x5ec962, "What the surface the ball touches pushes it out with.",
+     "接触面把球推开的力。"},
+    {"friction", "Friction", "摩擦", 0x4aa8ff, "What the surface the ball touches does along itself.",
+     "接触面沿着自身方向对球的作用。"},
+    {"contact", "Contacts", "接触", 0x5ec962,
+     "What the contacts did in all: with two or more contacts it is not split into support and friction, and a bounce "
+     "inside the PSI shows here though the ball has left the surface at the end of the frame.",
+     "所有接触的作用之和：有两个或更多接触时不再分成支持力和摩擦；在物理步中间弹开的碰撞也算在这里，"
+     "即使这一帧结束时球已经离开了接触面。"},
+};
+constexpr int kTermCount = int(std::size(kTerms));
+
+double magnitude(const double a[3]) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
+// Below this the contact term is the rounding of the split (median 2e-6 g in the air on the reference records).
+constexpr double kNothing = 0.01;
+
+struct Mesh {
+    std::string key;                              // level and ball name it was built for
+    std::vector<float> v;                         // local vertices, x y z
+    std::vector<std::pair<uint32_t, uint32_t>> edges;
+};
+
+struct State {
+    bool shown[kTermCount] = {true, true, true, true, true, true, true, true};
+    float scale = 2.0f;  // arrow length per g, in ball radii
+    Mesh mesh;
+} g;
+
+// The ball's mesh in the level blob (BTS_MESH_BALL, named as the ball), its edges once each.
+const Mesh* mesh_of(App& app, int32_t level, const std::string& ball) {
+    const std::string key = std::to_string(level) + "/" + ball;
+    if (g.mesh.key == key) return g.mesh.v.empty() ? nullptr : &g.mesh;
+    const bts_level* data = app.level_data(level);
+    if (!data) return nullptr;
+    g.mesh = Mesh{};
+    g.mesh.key = key;
+    bts_level_info info{};
+    bts_level_info_get(data, &info);
+    for (uint32_t m = 0; m < info.mesh_count; ++m) {
+        bts_mesh_view mv{};
+        if (bts_level_mesh_at(data, m, &mv) != BTS_OK || mv.mesh.mesh_class != BTS_MESH_BALL) continue;
+        const char* name = bts_level_name(data, mv.mesh.name);
+        if (!name || ball != name) continue;
+        g.mesh.v.assign(mv.vertices, mv.vertices + size_t(mv.mesh.vertex_count) * 3);
+        std::set<std::pair<uint32_t, uint32_t>> seen;
+        for (uint32_t t = 0; t < mv.mesh.triangle_count; ++t)
+            for (int k = 0; k < 3; ++k) {
+                uint32_t a = mv.triangles[size_t(t) * 3 + size_t(k)], b = mv.triangles[size_t(t) * 3 + size_t((k + 1) % 3)];
+                if (a > b) std::swap(a, b);
+                if (seen.insert({a, b}).second) g.mesh.edges.push_back({a, b});
+            }
+        break;
+    }
+    return g.mesh.v.empty() ? nullptr : &g.mesh;
+}
+
+struct V3 {
+    double x = 0, y = 0, z = 0;
+};
+
+// A view: a projection of world offsets from the ball's centre onto the canvas.
+struct View {
+    ImVec2 c;          // the centre on the screen
+    double s = 1;      // pixels per unit
+    V3 right, up;      // the world directions of the screen's x and y (up = the screen's up)
+    ImVec2 at(const V3& p) const {
+        return ImVec2(c.x + float((p.x * right.x + p.y * right.y + p.z * right.z) * s),
+                      c.y - float((p.x * up.x + p.y * up.y + p.z * up.z) * s));
+    }
+};
+
+void arrow(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float w) {
+    const float dx = b.x - a.x, dy = b.y - a.y, len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1.0f) return;
+    dl->AddLine(a, b, col, w);
+    const float h = std::min(len * 0.5f, 4.0f + w * 2.0f), ux = dx / len, uy = dy / len;
+    dl->AddTriangleFilled(b, ImVec2(b.x - ux * h - uy * h * 0.5f, b.y - uy * h + ux * h * 0.5f),
+                          ImVec2(b.x - ux * h + uy * h * 0.5f, b.y - uy * h - ux * h * 0.5f), col);
+}
+
+// One view: the contacts, the wire frame, the collision sphere of the wood and stone balls, the arrows.
+void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char* label, const char* axes,
+               const Reading& o, const Mesh* mesh, const double acc[kTermCount][3], const bool on[kTermCount],
+               double radii_per_g) {
+    const float fs = ImGui::GetFontSize();
+    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), ui::col::rgb(ui::col::well));
+    dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
+    const bts_trace_record& r = o.r;
+    const V3 centre{r.ball_matrix[9], r.ball_matrix[10], r.ball_matrix[11]};
+    // contacts: the point, and the surface there as a short line across the normal
+    for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) {
+        const bts_trace_contact& c = r.contacts[i];
+        const V3 p{c.point[0] - centre.x, c.point[1] - centre.y, c.point[2] - centre.z};
+        const ImVec2 sp = v.at(p);
+        // the surface's direction in this view: the screen's perpendicular of the projected normal
+        const ImVec2 n0 = v.at(V3{}), n1 = v.at(V3{c.normal[0], c.normal[1], c.normal[2]});
+        float nx = n1.x - n0.x, ny = n1.y - n0.y, nl = std::sqrt(nx * nx + ny * ny);
+        if (nl > 1e-3f) {
+            nx /= nl, ny /= nl;
+            const float half = float(v.s) * 2.5f;
+            dl->AddLine(ImVec2(sp.x - ny * half, sp.y + nx * half), ImVec2(sp.x + ny * half, sp.y - nx * half),
+                        ui::col::rgb(ui::col::faint), 1.5f);
+        }
+        dl->AddCircleFilled(sp, fs * 0.18f, ui::col::rgb(ui::col::soft));
+    }
+    // the collision sphere (wood, stone: a sphere of radius 2; the paper ball's is the hull of its mesh)
+    if (r.ball_type == BTS_BALL_WOOD || r.ball_type == BTS_BALL_STONE)
+        dl->AddCircle(v.at(V3{}), float(v.s * 2.0), ui::col::rgb(ui::col::faint), 64, 1.0f);
+    // the wire frame, turned by the ball's world matrix (row vectors: world = local x M)
+    if (mesh) {
+        const float* m = r.ball_matrix;
+        std::vector<ImVec2> pts(mesh->v.size() / 3);
+        for (size_t i = 0; i < pts.size(); ++i) {
+            const float* l = &mesh->v[i * 3];
+            V3 w{l[0] * m[0] + l[1] * m[3] + l[2] * m[6], l[0] * m[1] + l[1] * m[4] + l[2] * m[7],
+                 l[0] * m[2] + l[1] * m[5] + l[2] * m[8]};
+            pts[i] = v.at(w);
+        }
+        const ImU32 wire = ui::col::rgb(ui::col::text, 150);
+        for (const auto& [a, b] : mesh->edges) dl->AddLine(pts[a], pts[b], wire, 1.0f);
+    }
+    // the arrows: 1 g is radii_per_g ball radii (2 units each) long
+    const bool split = !std::isnan(acc[5][0]);  // support and friction known
+    for (int t = kTermCount - 1; t >= 0; --t) {
+        if (!on[t] || std::isnan(acc[t][0])) continue;
+        const std::string id = kTerms[t].id;
+        if ((id == "contact" && split) || ((id == "normal" || id == "friction") && !split)) continue;
+        if (id == "contact" && magnitude(acc[t]) < kNothing) continue;
+        const double k = 2.0 * radii_per_g;
+        const V3 a{acc[t][0] * k, acc[t][1] * k, acc[t][2] * k};
+        arrow(dl, v.at(V3{}), v.at(a), ui::col::rgb(kTerms[t].colour), id == "total" ? 2.5f : 1.8f);
+    }
+    dl->PopClipRect();
+    dl->AddText(ImVec2(p0.x + fs * 0.4f, p0.y + fs * 0.3f), ui::col::rgb(ui::col::dim), label);
+    dl->AddText(ImVec2(p0.x + fs * 0.4f, p0.y + size.y - fs * 1.4f), ui::col::rgb(ui::col::faint), axes);
+}
+
+}  // namespace
+
+void win::ball(App& app) {
+    const Reading& o = app.reading();
+    const float fs = ImGui::GetFontSize();
+    if (!o.have || !(o.r.flags & BTS_TF_BALL) || !(o.r.flags & BTS_TF_IVP)) {
+        ui::note(tr("No ball at this frame.", "这一帧没有球。"));
+        return;
+    }
+    // the terms at this frame, in g
+    double acc[kTermCount][3];
+    for (int t = 0; t < kTermCount; ++t)
+        for (int c = 0; c < 3; ++c) {
+            const std::string name = std::string("acc.") + kTerms[t].id + "." + "xyz"[c];
+            acc[t][c] = o.value(name.c_str());
+        }
+    const bool forces = (o.r.flags & BTS_TF_FORCES) != 0;
+
+    // The legend: each term with its size; a click shows or hides its arrow.
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(fs * 0.5f, fs * 0.2f));
+    const bool split = !std::isnan(acc[5][0]);
+    for (int t = 0; t < kTermCount; ++t) {
+        const std::string id = kTerms[t].id;
+        if ((id == "contact" && split) || ((id == "normal" || id == "friction") && !split)) continue;
+        const double* a = acc[t];
+        const bool none = std::isnan(a[0]) || (id == "contact" && magnitude(a) < kNothing);
+        char text[96];
+        if (none) std::snprintf(text, sizeof text, "%s –", tr(kTerms[t].en, kTerms[t].zh));
+        else std::snprintf(text, sizeof text, "%s %.2f g", tr(kTerms[t].en, kTerms[t].zh), magnitude(a));
+        ImGui::PushID(t);
+        ImGui::PushStyleColor(ImGuiCol_CheckMark, ui::col::vec(kTerms[t].colour));
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(none ? ui::col::faint : kTerms[t].colour));
+        ImGui::Checkbox(text, &g.shown[t]);
+        ImGui::PopStyleColor(2);
+        ui::tip(tr(kTerms[t].tip_en, kTerms[t].tip_zh));
+        ImGui::PopID();
+        ImGui::SameLine();
+        if (ImGui::GetContentRegionAvail().x < fs * 9) ImGui::NewLine();
+    }
+    ImGui::NewLine();
+    ImGui::PopStyleVar();
+    ImGui::SetNextItemWidth(fs * 13);
+    ImGui::SliderFloat("##arrow_scale", &g.scale, 0.1f, 4.0f, tr("Arrows: 1 g = %.2f radii", "箭头：1 g = %.2f 倍半径"),
+                       ImGuiSliderFlags_Logarithmic);
+    if (!forces)
+        ui::note(tr("This engine does not report the forces (the 2002 physics): only the total is shown.",
+                    "这个引擎不提供受力数据（2002 原版物理）：只显示合力。"));
+    else if (std::isnan(acc[4][0]) && !std::isnan(acc[0][0]))
+        ui::note(tr("This frame ran more than one PSI: damping and contacts cannot be told apart.",
+                    "这一帧执行了不止一个物理步：阻尼和接触无法分开。"));
+
+    // The ball's mesh and the two views, side by side when the window is wide, else one above the other.
+    std::string ball_name;
+    if (const bts_level* data = app.level_data(o.level); data && o.r.ball_name != 0xFFFFFFFFu)
+        if (const char* n = bts_level_name(data, o.r.ball_name)) ball_name = n;
+    const Mesh* mesh = ball_name.empty() ? nullptr : mesh_of(app, o.level, ball_name);
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    avail.y -= mesh ? 0 : ImGui::GetTextLineHeightWithSpacing();
+    const bool wide = avail.x >= avail.y;
+    const ImVec2 one = wide ? ImVec2((avail.x - fs * 0.5f) / 2, avail.y) : ImVec2(avail.x, (avail.y - fs * 0.5f) / 2);
+    if (one.x < fs * 4 || one.y < fs * 4) return;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1 = wide ? ImVec2(p0.x + one.x + fs * 0.5f, p0.y) : ImVec2(p0.x, p0.y + one.y + fs * 0.5f);
+    const double s = std::min(one.x, one.y) / 2.0 / 7.0;  // 7 units from the centre to the nearest edge
+    // front: along the camera's direction of view (the player's view), world up; the camera's right to the right
+    const double yaw = (o.r.flags & BTS_TF_CAMERA) ? o.r.camera_yaw : 0.0;
+    View front, top;
+    front.c = ImVec2(p0.x + one.x / 2, p0.y + one.y / 2), front.s = s;
+    front.right = V3{std::cos(yaw), 0, -std::sin(yaw)}, front.up = V3{0, 1, 0};
+    top.c = ImVec2(p1.x + one.x / 2, p1.y + one.y / 2), top.s = s;
+    top.right = V3{1, 0, 0}, top.up = V3{0, 0, 1};
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    draw_view(dl, p0, one, front, tr("Front (the camera's view)", "正视图（视角方向）"),
+              tr("→ the camera's right   ↑ up", "→ 视角右方   ↑ 上"), o, mesh, acc, g.shown, g.scale);
+    draw_view(dl, p1, one, top, tr("Top (as the Map)", "俯视图（同地图）"), tr("→ x   ↑ z", "→ x   ↑ z"), o, mesh, acc,
+              g.shown, g.scale);
+    ImGui::Dummy(ImVec2(wide ? one.x * 2 + fs * 0.5f : one.x, wide ? one.y : one.y * 2 + fs * 0.5f));
+    if (!mesh)
+        ImGui::TextColored(ui::col::vec(ui::col::faint), "%s",
+                           tr("No mesh of the ball from this engine: only the arrows are drawn.",
+                              "这个引擎没有提供球的模型：只画箭头。"));
+}

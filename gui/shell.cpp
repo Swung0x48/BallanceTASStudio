@@ -50,7 +50,7 @@ ImVec2 button_size() { return ImVec2(ImGui::GetFontSize() * 7, 0); }
 // Layout
 
 // The Main mockup: Game View, Map and Dashboard on top; Timeline and Frame Inspector below. The other windows are
-// tabs: Compare and Settings beside the Game View, Records and Log beside the Timeline.
+// tabs: Settings beside the Game View, Ball beside the Map, Records and Log beside the Timeline.
 void build_default_layout(ImGuiID dock, ImGuiViewport* vp) {
     ImGui::DockBuilderRemoveNode(dock);
     ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
@@ -65,6 +65,7 @@ void build_default_layout(ImGuiID dock, ImGuiViewport* vp) {
     ImGui::DockBuilderDockWindow("###settings", game);
     ImGui::DockBuilderDockWindow("###accuracy", game);
     ImGui::DockBuilderDockWindow("###map", map);
+    ImGui::DockBuilderDockWindow("###ball", map);
     ImGui::DockBuilderDockWindow("###dashboard", dash);
     ImGui::DockBuilderDockWindow("###timeline", timeline);
     ImGui::DockBuilderDockWindow("###frame_inspector", inspector);
@@ -813,6 +814,7 @@ std::vector<Window>& windows() {
     static std::vector<Window> list = {
         {"game_view", "Game View", "游戏画面", win::game_view, kPicture, true},
         {"map", "Map", "地图", win::map, kPicture, true},
+        {"ball", "Ball", "球体", win::ball, kPicture, true},
         {"dashboard", "Dashboard", "仪表盘", win::dashboard, 0, true},
         {"timeline", "Timeline", "时间轴", win::timeline, kPicture, true},
         {"frame_inspector", "Frame Inspector", "帧检查器", win::frame_inspector, 0, true},

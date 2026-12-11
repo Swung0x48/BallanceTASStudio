@@ -498,7 +498,8 @@ the same frame, and the Frame Inspector's header and editors show the frame its 
   focus after an edit, to the frame they were opened on: `bts_edit_set_frames` for the delta, `bts_edit_set_rate`
   (keep frames) for the rate, one undo step each. Each key cap is one `bts_edit_set_keys` on that frame.
 - The Frame Inspector lists every channel of `bts_channel_at`, with vector components folded into one row, in groups.
-  Contacts past `contact_count` are hidden. Its context menu and its Copy all button copy at full precision
+  Forces holds the `acc.*` split (docs/core.md, "Forces") and the record's terms it is made from. Contacts past
+  `contact_count` are hidden. Its context menu and its Copy all button copy at full precision
   (`%.17g`), tab-separated.
 - Three readings rest on **assumptions** (the first two are now core channels, `psi_phase` and `camera_quarter`, with
   the same rules; the Dashboard still computes the camera reading itself, with the offset in degrees):
@@ -631,6 +632,24 @@ splits out of each when its serial moves.
   gained, orange = lost); then SR and the headless HS with their deltas. Rows are the union of all comparisons'
   splits in the reference's order; sectors read "1-2", as in the game.
 - Beside the charts when the window is wide enough, else below them (the window then scrolls).
+
+### Ball
+
+The Ball window (`gui/windows/ball.cpp`, a tab beside the Map) shows the current record's ball at the playhead in two
+views of 7 units around its centre: front, along the camera's direction of view (`camera_yaw`: the camera's right to
+the right, world up; the player's view), and top, as the Map (x right, z up). Each draws:
+
+- the ball's mesh from the level blob (`BALL` class, by the ball's name) as a wire frame turned by `ball_matrix`
+  (row vectors: world = local x M); the paper ball collides as the hull of that mesh, the wood and stone balls as a
+  sphere of radius 2, drawn as a circle;
+- the stored contacts: the point, and the surface there as a short line across its normal;
+- the terms of the last PSI's acceleration (`acc.*`) as arrows from the centre: total, keys, other push, gravity,
+  damping, and support and friction where the core splits the contact term (one contact), else the contact term
+  whole. The contact term is drawn when it is at least 0.01 g, so a bounce that ended inside the PSI shows. The arrow
+  scale (1 g = 0.1 to 4 ball radii, default 2) is a slider.
+
+The legend above the views lists each term with its size in g; a click shows or hides its arrow. Notes say when the
+engine has no forces (the 2002 engine: the total only) or the frame ran two or more PSIs (no damping or contact).
 
 ### Map
 

@@ -18,7 +18,7 @@ namespace {
 
 // ---- The field table: the core's channels, vectors folded into one row, in groups -----------------------------------
 
-enum Group { time, ball, contacts, camera, score, derived, other, group_count };
+enum Group { time, ball, contacts, camera, score, forces, derived, other, group_count };
 
 const char* group_name(int g) {
     switch (g) {
@@ -27,6 +27,7 @@ const char* group_name(int g) {
         case contacts: return tr("Contacts", "接触");
         case camera: return tr("Camera", "视角");
         case score: return tr("Score", "分数");
+        case forces: return tr("Forces", "受力");
         case derived: return tr("Derived", "派生");
         default: return tr("Other", "其他");
     }
@@ -37,12 +38,18 @@ struct Row {
     std::string unit, description;
     std::vector<int32_t> channels;  // one per component (index as bts_channel_at)
     int group = other;
+    bool is_derived = false;
     int contact = -1;            // contact slot of a contactN.* row
 };
 
 bool starts(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
 
 int group_of(const std::string& base, bool is_derived) {
+    // the split of the last PSI's acceleration (acc.*) and the engine's terms it is made from
+    if (starts(base, "acc."))
+        return forces;
+    for (const char* n : {"push_keys", "push_other", "inv_mass", "damp_scale", "gravity", "psi_dt"})
+        if (base == n) return forces;
     if (is_derived) return derived;
     if (starts(base, "contact")) return contacts;
     if (starts(base, "camera")) return camera;
@@ -80,6 +87,7 @@ const std::vector<Row>& rows() {
             r.description = c.description ? c.description : "";
             r.channels.push_back(i);
             r.group = group_of(base, c.derived != 0);
+            r.is_derived = c.derived != 0;
             if (starts(base, "contact") && base.size() > 7 && std::isdigit(static_cast<unsigned char>(base[7])))
                 r.contact = base[7] - '0';
             out.push_back(std::move(r));
@@ -110,7 +118,7 @@ std::string number(double v, bool full) {
 
 // A row's values at the reading's frame; "…" for a derived row the reading has not copied for this frame yet.
 std::string values(const Reading& o, const Row& row, bool full) {
-    if (row.group == derived && !o.derived_ready()) return "…";
+    if (row.is_derived && !o.derived_ready()) return "…";
     std::string s;
     for (size_t i = 0; i < row.channels.size(); ++i)
         s += (i ? (full ? "\t" : "  ") : "") + number(o.value(row.channels[i]), full);
