@@ -1660,8 +1660,15 @@ void win::compare_timeline(App& app) {
                     "请先选择参考记录和对比记录（“对比曲线”窗口，或“记录”列表的右键菜单）。"));
         return;
     }
-    const align::Layout& L = axis.layout;
     const float em = ImGui::GetFontSize();
+    {
+        bool fold = app.compare_options().fold_pauses;
+        if (ImGui::Checkbox(tr("Fold pauses", "折叠暂停时间"), &fold)) app.set_compare_fold_pauses(fold);
+        ui::tip(tr("On: the time a record is paused takes no room on the shared axis and is not compared. Off: a pause "
+                   "runs on the axis like any other time.",
+                   "勾选：记录暂停的时间在共用时间轴上不占位置，不参与对比。不勾选：暂停的时间和其他时间一样正常显示。"));
+    }
+    const align::Layout& L = app.compare_axis().layout;  // the checkbox may have rebuilt it
     ImVec2 avail = ImGui::GetContentRegionAvail();
     const ImVec2 top = ImGui::GetCursorScreenPos();
 

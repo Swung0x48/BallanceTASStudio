@@ -2,7 +2,8 @@
 // a point of the axis.
 //
 // The axis is game time (milliseconds): each frame of a record lasts its own delta on it, so every record runs at the
-// same speed whatever its frame rate. Frames while the game is paused take no time on it: a pause is cut out.
+// same speed whatever its frame rate. With Options::fold_pauses the frames while the game is paused take no time on
+// it: a pause is cut out.
 // Same time: every record at the same game time since its start; a record that has ended stays at its last frame
 // (with equal frame deltas this is the same frame number).
 // Same place: anchors are moments every record passes (the SR start, a
@@ -44,7 +45,7 @@ struct Input {
     std::vector<Event> events;  // in frame order
     // The game time each frame takes (ms). Missing or short: 1000/264 for the rest.
     std::vector<float> delta_ms;
-    // The frames the game is paused in, [from, to): they take no time on the axis.
+    // The frames the game is paused in, [from, to): with Options::fold_pauses they take no time on the axis.
     std::vector<std::pair<int64_t, int64_t>> paused;
 };
 
@@ -57,6 +58,7 @@ std::vector<Event> events_of(const bts_trace* trace);
 
 struct Options {
     bool position = false;            // same place (anchors); false: same time
+    bool fold_pauses = false;         // the paused frames take no time on the axis
     uint32_t kinds = (1u << kStart) | (1u << kSector) | (1u << kBall) | (1u << kFinish) | (1u << kManual);
     std::set<std::string> off;        // anchors the user removed (their keys)
     // Pairs the user marked: per anchor one frame per record, in the records' order (-1: not marked yet; such an

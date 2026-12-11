@@ -160,10 +160,12 @@ Layout build(const std::vector<Input>& records, const Options& o) {
         L.anchors = std::move(found);
     }
 
-    // Where each frame starts in the record's own game time: the deltas before it, a paused frame's not counted.
+    // Where each frame starts in the record's own game time: the deltas before it, a paused frame's not counted when
+    // pauses are folded.
+    const std::vector<std::pair<int64_t, int64_t>> none;
     for (size_t r = 0; r < n; ++r) {
         std::vector<double> st(size_t(L.frames[r]) + 1, 0.0);
-        const auto& pauses = records[r].paused;
+        const auto& pauses = o.fold_pauses ? records[r].paused : none;
         size_t p = 0;
         for (int64_t f = 0; f < L.frames[r]; ++f) {
             while (p < pauses.size() && pauses[p].second <= f) ++p;

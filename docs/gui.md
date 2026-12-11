@@ -538,8 +538,10 @@ Log tabs. The Edit workspace's Game View keeps its render engine while hidden.
 **The shared axis** (`gui/align.*`, `App::compare_axis`). The reference and the compared records (`compare_list`,
 the original game's traces included) share one playhead, `App::compare_t`, a point of the axis. The axis is game
 time (ms): each frame of a record lasts its own delta on it, so every record runs at the same speed whatever its
-frame rate (SR01 at 240 and at 264 fps side by side). The frames while the game is paused (from a pause event to
-the resume, `align::pauses_of`) take no time on it in either mode: a pause is cut out and is never compared. Two ways to put the records on it, the toolbar's Align switch
+frame rate (SR01 at 240 and at 264 fps side by side). With the Timeline's *Fold pauses* checked (project setting
+`compare.fold_pauses`, off by default) the frames while the game is paused (from a pause event to the resume,
+`align::pauses_of`) take no time on it in either mode: a pause is cut out and is never compared; unchecked, a pause
+runs on the axis like any other time. Two ways to put the records on it, the toolbar's Align switch
 (project setting `compare.align`):
 
 - Same time: every record at the same game time since its start; a record that has ended stays at its last frame.

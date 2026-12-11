@@ -60,10 +60,11 @@ const SettingKey kSettingKeys[] = {{"backend", false},
                                    {"view.display_rate", true, true}};
 
 // The Compare settings: the pair (reference, the others) and the GUI's alignment of the Compare workspace ("position"
-// or nothing; the anchor kinds used, "none" for none; the anchors removed; the pairs of frames marked by hand, as
-// name=frame|name=frame..., pairs separated by commas, record names holding neither).
-const char* const kCompareKeys[] = {"compare.reference", "compare.others", "compare.align", "compare.anchors.kinds",
-                                    "compare.anchors.off", "compare.anchors.manual"};
+// or nothing; whether pauses are folded, "on" or nothing; the anchor kinds used, "none" for none; the anchors removed;
+// the pairs of frames marked by hand, as name=frame|name=frame..., pairs separated by commas, record names holding
+// neither).
+const char* const kCompareKeys[] = {"compare.reference",     "compare.others",      "compare.align", "compare.fold_pauses",
+                                    "compare.anchors.kinds", "compare.anchors.off", "compare.anchors.manual"};
 bool is_compare_key(const std::string& key) {
     return std::find(std::begin(kCompareKeys), std::end(kCompareKeys), key) != std::end(kCompareKeys);
 }
@@ -977,6 +978,7 @@ std::unique_ptr<Project> Project::open(const fs::path& file) {
         }
         p->settings["compare.others"] = others;
         if (std::string a = json_str(c, "align"); !a.empty()) p->settings["compare.align"] = a;
+        if (yyjson_get_bool(yyjson_obj_get(c, "fold_pauses"))) p->settings["compare.fold_pauses"] = "on";
         auto list = [&](const char* name, const char* key, const char* empty) {
             yyjson_val* arr = yyjson_obj_get(c, name);
             if (!yyjson_is_arr(arr)) return;
@@ -1116,6 +1118,8 @@ void Project::save(const fs::path* target) {
         for (const auto& name : split_commas(o->second)) yyjson_mut_arr_add_strcpy(doc, others, name.c_str());
     if (auto a = settings.find("compare.align"); a != settings.end() && !a->second.empty())
         yyjson_mut_obj_add_strcpy(doc, cmp, "align", a->second.c_str());
+    if (auto f = settings.find("compare.fold_pauses"); f != settings.end() && f->second == "on")
+        yyjson_mut_obj_add_bool(doc, cmp, "fold_pauses", true);
     if (auto k = settings.find("compare.anchors.kinds"); k != settings.end() && !k->second.empty()) {
         yyjson_mut_val* arr = yyjson_mut_obj_add_arr(doc, cmp, "anchor_kinds");
         if (k->second != "none")

@@ -386,7 +386,7 @@ never flipped).
   `, / \ : * ? " < > |` or control characters: imports and `bts_record_create` replace them with `_`, renames refuse
   them. Markers, map marks, `compare` (exposed as the settings `compare.reference` and `compare.others`, whose names
   follow renames and drop removed records, and the GUI's alignment of the Compare workspace: `compare.align`,
-  `compare.anchors.kinds`, `compare.anchors.off` and `compare.anchors.manual`, whose pairs follow renames and go with a
+  `compare.fold_pauses`, `compare.anchors.kinds`, `compare.anchors.off` and `compare.anchors.manual`, whose pairs follow renames and go with a
   removed record) and `colour_rules` round-trip. Each record has `quirks`, an object with
   every settable quirk by id (a switch as `true` / `false`, a count as an integer); a file without it, or without a
   quirk, gets the defaults (projects written before the quirks open unchanged), and an unknown or locked id, a wrong

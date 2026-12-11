@@ -153,11 +153,17 @@ TEST_CASE("align: the same time follows each record's own frame rate") {
     CHECK(L.gaps(1).empty());
 }
 
-TEST_CASE("align: a pause takes no time on the axis") {
-    // The other record pauses for frames [100, 200): it is at the same time as the reference 100 frames later.
+TEST_CASE("align: a folded pause takes no time on the axis") {
+    // The other record pauses for frames [100, 200): unfolded, the pause runs like any other time.
     align::Input ref = rec(400, {}), oth = rec(500, {});
     oth.paused = {{100, 200}};
-    align::Layout L = align::build({ref, oth}, align::Options{});
+    align::Layout plain = align::build({ref, oth}, align::Options{});
+    CHECK(plain.frame_at(1, 150.0) == 150);
+    CHECK(plain.length == doctest::Approx(500.0));
+    // folded, it is at the same time as the reference 100 frames later
+    align::Options o;
+    o.fold_pauses = true;
+    align::Layout L = align::build({ref, oth}, o);
     CHECK(L.frame_at(0, 150.0) == 150);
     CHECK(L.frame_at(1, 150.0) == 250);
     CHECK(L.frame_at(1, 99.0) == 99);

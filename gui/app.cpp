@@ -775,6 +775,7 @@ std::string join_list(const std::vector<std::string>& v, char sep) {
 align::Options App::compare_options() {
     align::Options o;
     o.position = project_setting("compare.align") == "position";
+    o.fold_pauses = project_setting("compare.fold_pauses") == "on";
     if (std::string kinds = project_setting("compare.anchors.kinds"); !kinds.empty()) {
         o.kinds = 1u << align::kManual;
         for (const std::string& k : split_list(kinds, ','))
@@ -800,6 +801,8 @@ align::Options App::compare_options() {
 }
 
 void App::set_compare_position(bool on) { set_project_setting("compare.align", on ? "position" : ""); }
+
+void App::set_compare_fold_pauses(bool on) { set_project_setting("compare.fold_pauses", on ? "on" : ""); }
 
 void App::set_compare_kind(align::Kind kind, bool on) {
     const align::Options o = compare_options();
@@ -848,7 +851,8 @@ const App::CompareAxis& App::compare_axis() {
     if (recs != axis_.records) compare_marking.clear();
     axis_.records = recs;
     // What it is built from: the traces, the records' lengths and the settings.
-    std::string key = project_setting("compare.align") + "#" + project_setting("compare.anchors.kinds") + "#" +
+    std::string key = project_setting("compare.align") + "#" + project_setting("compare.fold_pauses") + "#" +
+                      project_setting("compare.anchors.kinds") + "#" +
                       project_setting("compare.anchors.off") + "#" + project_setting("compare.anchors.manual");
     bool running = false;
     for (const TraceRef& t : recs) {

@@ -121,11 +121,13 @@ struct App {
     void sync_compare_frame();
     int64_t compare_frame(size_t k);  // the frame axis record k shows at the playhead
     bool compare_waits(size_t k);     // record k waits for the others at the playhead
-    // The alignment settings, kept in the project: compare.align ("position" for the same place), the anchor kinds
+    // The alignment settings, kept in the project: compare.align ("position" for the same place), compare.fold_pauses
+    // ("on": the paused frames take no time on the axis), the anchor kinds
     // used (compare.anchors.kinds), the anchors removed (compare.anchors.off) and the pairs marked by hand
     // (compare.anchors.manual: per pair name=frame|name=frame..., pairs separated by commas).
     align::Options compare_options();
     void set_compare_position(bool on);
+    void set_compare_fold_pauses(bool on);
     void set_compare_kind(align::Kind kind, bool on);
     void set_compare_anchor_off(const std::string& key, bool off);
     // A pair marked by hand, one record at a time: the frame of record k on the axis; once every record has one, the

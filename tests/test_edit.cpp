@@ -232,6 +232,7 @@ TEST_CASE("project file and user settings round trip") {
     REQUIRE_OK(bts_project_set_setting(p, "compare.reference", "main"));
     // the Compare workspace's alignment
     REQUIRE_OK(bts_project_set_setting(p, "compare.align", "position"));
+    REQUIRE_OK(bts_project_set_setting(p, "compare.fold_pauses", "on"));
     REQUIRE_OK(bts_project_set_setting(p, "compare.anchors.kinds", "start,sector"));
     REQUIRE_OK(bts_project_set_setting(p, "compare.anchors.off", "sector:3,ball:0"));
     REQUIRE_OK(bts_project_set_setting(p, "compare.anchors.manual", "main=12|other=15,main=30|other=31"));
@@ -280,6 +281,8 @@ TEST_CASE("project file and user settings round trip") {
     CHECK(std::string(v) == "main");
     REQUIRE_OK(bts_project_get_setting(p, "compare.align", &v));
     CHECK(std::string(v) == "position");
+    REQUIRE_OK(bts_project_get_setting(p, "compare.fold_pauses", &v));
+    CHECK(std::string(v) == "on");
     REQUIRE_OK(bts_project_get_setting(p, "compare.anchors.kinds", &v));
     CHECK(std::string(v) == "start,sector");
     REQUIRE_OK(bts_project_get_setting(p, "compare.anchors.off", &v));
