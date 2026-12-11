@@ -50,16 +50,16 @@ TEST_CASE("the acceleration splits into gravity, the keys' push, damping and the
     }
     bts_trace* t = nullptr;
     REQUIRE_OK(bts_trace_create(1, recs.data(), int64_t(recs.size()), nullptr, &t));
-    const double tol = 2e-4;  // the record's floats
+    const double tol = 4e-3;  // the record's floats, in u/s²
     CHECK(std::isnan(at(t, "acc.total.x", 0)));  // no PSI before the first
-    CHECK(at(t, "acc.keys.x", 1) == doctest::Approx(push * inv / dt / 20).epsilon(1e-6));
-    CHECK(at(t, "acc.gravity.y", 1) == doctest::Approx(-1));
-    CHECK(at(t, "acc.damping.x", 1) == doctest::Approx(10 * (scale - 1) / dt / 20).epsilon(1e-5));
+    CHECK(at(t, "acc.keys.x", 1) == doctest::Approx(push * inv / dt).epsilon(1e-6));
+    CHECK(at(t, "acc.gravity.y", 1) == doctest::Approx(-20));
+    CHECK(at(t, "acc.damping.x", 1) == doctest::Approx(10 * (scale - 1) / dt).epsilon(1e-5));
     CHECK(std::abs(at(t, "acc.contact.y", 1)) < tol);
     CHECK(std::abs(at(t, "acc.contact.x", 1)) < tol);
-    // on the floor: the contact is the support, +1 g up, and no friction
-    CHECK(at(t, "acc.contact.y", 2) == doctest::Approx(1).epsilon(1e-3));
-    CHECK(at(t, "acc.normal.y", 2) == doctest::Approx(1).epsilon(1e-3));
+    // on the floor: the contact is the support, +20 u/s² up (it cancels gravity), and no friction
+    CHECK(at(t, "acc.contact.y", 2) == doctest::Approx(20).epsilon(1e-3));
+    CHECK(at(t, "acc.normal.y", 2) == doctest::Approx(20).epsilon(1e-3));
     CHECK(std::abs(at(t, "acc.friction.x", 2)) < tol);
     // two PSIs in the frame: the total and the pushes, no damping or contact
     CHECK(!std::isnan(at(t, "acc.total.x", 3)));

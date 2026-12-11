@@ -294,7 +294,9 @@ leaves them zero. In a PSI the gravity controller damps the speed, commits the p
 PSI in the frame the speed after it is `damp_scale x v0 + (push_keys + push_other) x inv_mass + gravity x psi_dt + the
 contacts' part`, which the core splits (docs/core.md, "Forces"). Checked on SR01 at 264 fps (one PSI every second
 frame): the keys' push of every airborne PSI is 0.43 / 1.9 per held arrow key along the camera's axes (a diagonal is
-two pushes), and the part left for the contacts in the air has a median of 2e-6 g.
+two pushes), and the part left for the contacts in the air has a median of 3e-5 u/s². Gravity is (0, -20, 0) for
+every ball: `Set Physics Globals` declares (0, -9.81, 0) and the game's script gives it -20 (with a time factor of 2,
+so a physics second is half a game second); IVP adds it to the speed whatever the mass.
 
 The level blob ends with the three player balls' meshes (`BALL` class, named `Ball_Wood`, `Ball_Stone`,
 `Ball_Paper`), vertices in the ball's own space: the wire frame the GUI turns by `ball_matrix`. The paper ball's

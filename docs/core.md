@@ -303,7 +303,7 @@ and the comparison all break the route at jumps (`bts_trace::jumped`).
 
 ### Forces
 
-`acc.<term>.x/y/z` (g, world axes): the split of the ball's acceleration in its last PSI from the record's forces block
+`acc.<term>.x/y/z` (u/s², the speed's units per physics second, world axes): the split of the ball's acceleration in its last PSI from the record's forces block
 (docs/engine.md 2.2), held on the frames between PSIs, NaN without a PSI before it or without physics.
 
 | Term | Value |

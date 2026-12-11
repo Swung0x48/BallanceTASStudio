@@ -645,10 +645,11 @@ the right, world up; the player's view), and top, as the Map (x right, z up). Ea
 - the stored contacts: the point, and the surface there as a short line across its normal;
 - the terms of the last PSI's acceleration (`acc.*`) as arrows from the centre: total, keys, other push, gravity,
   damping, and support and friction where the core splits the contact term (one contact), else the contact term
-  whole. The contact term is drawn when it is at least 0.01 g, so a bounce that ended inside the PSI shows. The arrow
-  scale (1 g = 0.1 to 4 ball radii, default 2) is a slider.
+  whole. The contact term is drawn when it is at least 0.2 u/s², so a bounce that ended inside the PSI shows. The
+  arrows are drawn in the views' units: a slider sets how many units 1 u/s² is long (0.01 to 0.8, default 0.2, so
+  gravity's 20 u/s² is 4 u, two ball radii).
 
-The legend above the views lists each term with its size in g; a click shows or hides its arrow. Notes say when the
+The legend above the views lists each term with its size in u/s² (physics seconds, as the speed); a click shows or hides its arrow. Notes say when the
 engine has no forces (the 2002 engine: the total only) or the frame ran two or more PSIs (no damping or contact).
 
 ### Map

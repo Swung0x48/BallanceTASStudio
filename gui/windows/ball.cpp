@@ -19,7 +19,7 @@ using ui::tr;
 
 namespace {
 
-// The terms as the core names them (acc.<id>.x/y/z), in g; contact is drawn split into normal and friction when the
+// The terms as the core names them (acc.<id>.x/y/z), in u/s² (physics seconds, as the speed); contact is drawn split into normal and friction when the
 // core has the split (one contact), else whole.
 struct Term {
     const char* id;
@@ -32,11 +32,16 @@ struct Term {
 const Term kTerms[] = {
     {"total", "Total", "合力", 0xf0f2f5, "The ball's acceleration in its last PSI: the sum of the terms below.",
      "球在最近一次物理步中的加速度：下面各项之和。"},
-    {"keys", "Keys", "按键推力", 0xe0a030, "The push of the keys held (the game's force on the ball, divided by its mass).",
-     "按住的方向键产生的推力（游戏施加在球上的力除以球的质量）。"},
+    {"keys", "Keys", "按键推力", 0xe0a030,
+     "The push of the keys held: the game's force on the ball divided by its mass, so the same key speeds a paper ball up "
+     "most and a stone ball least.",
+     "按住的方向键产生的推力：游戏施加在球上的力除以球的质量，所以同样按键，纸球加速最快，石球最慢。"},
     {"other", "Other push", "其他推力", 0xb083ff, "Forces of the level on the ball, such as a fan's.",
      "关卡施加在球上的其他力，比如风扇。"},
-    {"gravity", "Gravity", "重力", 0x8a93a3, "Gravity.", "重力。"},
+    {"gravity", "Gravity", "重力", 0x8a93a3,
+     "Gravity: the level sets it to 20 u/s² (Set Physics Globals), the same acceleration for every ball whatever its "
+     "mass; the heavier ball weighs more, but falls as fast.",
+     "重力：关卡把它设为 20 u/s²（Set Physics Globals），每种球的重力加速度都一样，与质量无关；重的球更重，但下落一样快。"},
     {"damping", "Damping", "阻尼", 0xff6b6b,
      "The speed damping: always against the motion and growing with the speed; it is what limits the top speed.",
      "速度阻尼：总是和运动方向相反，速度越大越大；顶速就是它限制的。"},
@@ -53,8 +58,8 @@ const Term kTerms[] = {
 constexpr int kTermCount = int(std::size(kTerms));
 
 double magnitude(const double a[3]) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
-// Below this the contact term is the rounding of the split (median 2e-6 g in the air on the reference records).
-constexpr double kNothing = 0.01;
+// Below this the contact term is the rounding of the split (median 3e-5 u/s² in the air on the reference records).
+constexpr double kNothing = 0.2;
 
 struct Mesh {
     std::string key;                              // level and ball name it was built for
@@ -64,7 +69,7 @@ struct Mesh {
 
 struct State {
     bool shown[kTermCount] = {true, true, true, true, true, true, true, true};
-    float scale = 2.0f;  // arrow length per g, in ball radii
+    float scale = 0.2f;  // arrow length in units per u/s² of acceleration (the ball's radius is 2 units)
     Mesh mesh;
 } g;
 
@@ -123,7 +128,7 @@ void arrow(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float w) {
 // One view: the contacts, the wire frame, the collision sphere of the wood and stone balls, the arrows.
 void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char* label, const char* axes,
                const Reading& o, const Mesh* mesh, const double acc[kTermCount][3], const bool on[kTermCount],
-               double radii_per_g) {
+               double units_per_acc) {
     const float fs = ImGui::GetFontSize();
     dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), ui::col::rgb(ui::col::well));
     dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
@@ -161,14 +166,14 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
         const ImU32 wire = ui::col::rgb(ui::col::text, 150);
         for (const auto& [a, b] : mesh->edges) dl->AddLine(pts[a], pts[b], wire, 1.0f);
     }
-    // the arrows: 1 g is radii_per_g ball radii (2 units each) long
+    // the arrows: an acceleration of 1 u/s² is units_per_acc units long, drawn to the same scale as the ball
     const bool split = !std::isnan(acc[5][0]);  // support and friction known
     for (int t = kTermCount - 1; t >= 0; --t) {
         if (!on[t] || std::isnan(acc[t][0])) continue;
         const std::string id = kTerms[t].id;
         if ((id == "contact" && split) || ((id == "normal" || id == "friction") && !split)) continue;
         if (id == "contact" && magnitude(acc[t]) < kNothing) continue;
-        const double k = 2.0 * radii_per_g;
+        const double k = units_per_acc;
         const V3 a{acc[t][0] * k, acc[t][1] * k, acc[t][2] * k};
         arrow(dl, v.at(V3{}), v.at(a), ui::col::rgb(kTerms[t].colour), id == "total" ? 2.5f : 1.8f);
     }
@@ -186,7 +191,7 @@ void win::ball(App& app) {
         ui::note(tr("No ball at this frame.", "这一帧没有球。"));
         return;
     }
-    // the terms at this frame, in g
+    // the terms at this frame, in u/s²
     double acc[kTermCount][3];
     for (int t = 0; t < kTermCount; ++t)
         for (int c = 0; c < 3; ++c) {
@@ -205,7 +210,7 @@ void win::ball(App& app) {
         const bool none = std::isnan(a[0]) || (id == "contact" && magnitude(a) < kNothing);
         char text[96];
         if (none) std::snprintf(text, sizeof text, "%s –", tr(kTerms[t].en, kTerms[t].zh));
-        else std::snprintf(text, sizeof text, "%s %.2f g", tr(kTerms[t].en, kTerms[t].zh), magnitude(a));
+        else std::snprintf(text, sizeof text, "%s %.1f u/s²", tr(kTerms[t].en, kTerms[t].zh), magnitude(a));
         ImGui::PushID(t);
         ImGui::PushStyleColor(ImGuiCol_CheckMark, ui::col::vec(kTerms[t].colour));
         ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(none ? ui::col::faint : kTerms[t].colour));
@@ -219,8 +224,11 @@ void win::ball(App& app) {
     ImGui::NewLine();
     ImGui::PopStyleVar();
     ImGui::SetNextItemWidth(fs * 13);
-    ImGui::SliderFloat("##arrow_scale", &g.scale, 0.1f, 4.0f, tr("Arrows: 1 g = %.2f radii", "箭头：1 g = %.2f 倍半径"),
+    ImGui::SliderFloat("##arrow_scale", &g.scale, 0.01f, 0.8f, tr("Arrows: 1 u/s² is %.2f u long", "箭头：1 u/s² 画成 %.2f u 长"),
                        ImGuiSliderFlags_Logarithmic);
+    ui::tip(tr("How long the arrows are drawn, in the views' own units (the ball's radius is 2 u); the values do not "
+               "change.",
+               "箭头画多长，用和视图相同的长度单位（球的半径是 2 u）；不改变数值。"));
     if (!forces)
         ui::note(tr("This engine does not report the forces (the 2002 physics): only the total is shown.",
                     "这个引擎不提供受力数据（2002 原版物理）：只显示合力。"));

@@ -50,7 +50,7 @@ struct ForceTerm {
     const char* description;
 };
 const std::vector<ForceTerm>& force_terms();
-// One frame's terms in g, world axes (NaN: not known at that frame), held from the last frame that ran a PSI.
+// One frame's terms in units per physics second squared (the speed's units per physics second), world axes (NaN: not known at that frame), held from the last frame that ran a PSI.
 struct Forces {
     double term[kAccTerms][3];
 };

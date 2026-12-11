@@ -148,7 +148,7 @@ std::vector<ChannelDesc> make_channels() {
     // The split of the ball's acceleration in its last PSI (record version 2, docs/core.md "Forces"), world axes.
     for (const ForceTerm& t : force_terms())
         for (int c = 0; c < 3; ++c)
-            out.push_back({std::string("acc.") + t.id + "." + "xyz"[c], "g", t.description, true, -1, c});
+            out.push_back({std::string("acc.") + t.id + "." + "xyz"[c], "u/s²", t.description, true, -1, c});
     for (int k = 0; k < 9; ++k)
         out.push_back({std::string("key.") + kKeyNames[k], "", "1 while the key is held", true, -1, k});
     const auto& f = trace_fields();
@@ -322,7 +322,6 @@ const std::vector<bts::Forces>& bts_trace::forces() const {
     forces_.assign(size_t(count), none);
     bts::Forces hold = none;
     int64_t last = -1;
-    const double g = bts::kGravity;
     for (int64_t i = 0; i < count; ++i) {
         if (std::isnan(raw(f_vel, 0, i))) {
             last = -1, hold = none;
@@ -334,14 +333,14 @@ const std::vector<bts::Forces>& bts_trace::forces() const {
                 for (int c = 0; c < 3; ++c) v0[c] = raw(f_vel, c, last), v1[c] = raw(f_vel, c, i);
                 const double inv = raw(f_inv, 0, i), scale = raw(f_scale, 0, i);
                 for (int c = 0; c < 3; ++c) {
-                    hold.term[bts::kAccTotal][c] = (v1[c] - v0[c]) / span / g;
-                    hold.term[bts::kAccGravity][c] = raw(f_grav, c, i) / g;
-                    hold.term[bts::kAccKeys][c] = raw(f_keys, c, i) * inv / dt / g;
-                    hold.term[bts::kAccOther][c] = raw(f_other, c, i) * inv / dt / g;
+                    hold.term[bts::kAccTotal][c] = (v1[c] - v0[c]) / span;
+                    hold.term[bts::kAccGravity][c] = raw(f_grav, c, i);
+                    hold.term[bts::kAccKeys][c] = raw(f_keys, c, i) * inv / dt;
+                    hold.term[bts::kAccOther][c] = raw(f_other, c, i) * inv / dt;
                 }
                 if (raw(f_psis, 0, i) == 1 && std::abs(span - dt) < dt * 1e-3) {
                     for (int c = 0; c < 3; ++c) {
-                        hold.term[bts::kAccDamping][c] = v0[c] * (scale - 1) / dt / g;
+                        hold.term[bts::kAccDamping][c] = v0[c] * (scale - 1) / dt;
                         hold.term[bts::kAccContact][c] = hold.term[bts::kAccTotal][c] - hold.term[bts::kAccGravity][c] -
                                                          hold.term[bts::kAccKeys][c] - hold.term[bts::kAccOther][c] -
                                                          hold.term[bts::kAccDamping][c];
