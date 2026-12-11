@@ -35,9 +35,6 @@ struct ChannelDesc {
 const std::vector<ChannelDesc>& channels();
 const ChannelDesc* find_channel(const std::string& name);
 
-// The game's gravity, used as 1 g: Ballrain measured the wood ball's weight as mass 1.9 x gravity 20 (its
-// features.py, pressure_scale). Units per physics second squared.
-constexpr double kGravity = 20.0;
 // The ball's collision radius (every ball type), as the engine's physics world builds the ball (BallanceMMO
 // sim/physics_world.cpp). Units.
 constexpr double kBallRadius = 2.0;

@@ -235,7 +235,7 @@ TEST_CASE("edits ahead of the playhead reach a live run without a restart") {
     CHECK(h.count(BTS_NOTICE_RUN_FINISHED) == 0);  // it waits for more input
     auto live = h.channel(r, "pos.x");
     CHECK(live[1250] > live[1199]);  // the right key edited ahead was played
-    CHECK(h.channel(r, "accel_lat_g")[1210] > 0);  // pushed right while rolling along +z: to the player's right
+    CHECK(h.channel(r, "accel_lat")[1210] > 0);  // pushed right while rolling along +z: to the player's right
     CHECK(same_bits(live, reference_x(h.p, r)));
 
     REQUIRE_OK(bts_session_cancel(h.s, r));

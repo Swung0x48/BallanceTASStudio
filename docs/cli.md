@@ -182,7 +182,7 @@ REPL's `wait` also use:
 prints channels for frames A to B − 1 (default: all), every K-th frame.
 
 - A field is a channel name (`btstudio channels`: raw trace fields such as `ivp_pos.x`, `contact0.pressure`,
-  `ball_matrix.9`, and derived channels such as `speed`, `accel_lat_g`, `height`, `hs`, `key.up`), or a group prefix:
+  `ball_matrix.9`, and derived channels such as `speed`, `accel_lat`, `height`, `hs`, `key.up`), or a group prefix:
   `pos` = `pos.x,pos.y,pos.z`, `velocity` = `velocity.x,…`, `contact0` = every `contact0.*` channel.
 - `--from` above `--to`, a negative `--from` or `--every` below 1 is a usage error, found before anything runs; a
   range past the end of the trace fails with `BTS_E_RANGE`.

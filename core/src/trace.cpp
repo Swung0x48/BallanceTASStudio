@@ -130,9 +130,9 @@ std::vector<ChannelDesc> make_channels() {
     derived("speed", "u/s", "|velocity|, IVP units per physics second");
     derived("hspeed", "u/s", "horizontal speed (x-z)");
     derived("vspeed", "u/s", "vertical speed (+ = up)");
-    derived("accel_long_g", "g", "horizontal acceleration along the horizontal velocity (+ = gaining speed), between PSIs, in units of the game's gravity");
-    derived("accel_lat_g", "g", "horizontal acceleration across the horizontal velocity, + = to the right of the travel");
-    derived("accel_vert_g", "g", "vertical acceleration, + = up (about -1 in free fall)");
+    derived("accel_long", "u/s²", "horizontal acceleration along the horizontal velocity (+ = gaining speed), between PSIs, per physics second as the speed");
+    derived("accel_lat", "u/s²", "horizontal acceleration across the horizontal velocity, + = to the right of the travel");
+    derived("accel_vert", "u/s²", "vertical acceleration, + = up (-20 in free fall)");
     derived("heading", "deg", "direction of horizontal travel: 0 = +z, 90 = +x");
     derived("distance", "u", "distance travelled by the ball (respawn jumps excluded)");
     derived("height", "u", "touching: centre to the lowest contact under it; else the centre above the floor");
@@ -404,12 +404,12 @@ void bts_trace::compute(const std::string& name, std::vector<double>& out) const
         for (int64_t i = 0; i < n; ++i)
             if (std::hypot(vel(i, 0), vel(i, 2)) > 1e-3)
                 out[i] = std::fmod(std::atan2(vel(i, 0), vel(i, 2)) * 180 / std::numbers::pi + 360, 360);
-    } else if (name == "accel_long_g" || name == "accel_lat_g" || name == "accel_vert_g") {
+    } else if (name == "accel_long" || name == "accel_lat" || name == "accel_vert") {
         // The velocity changes only at a PSI (at 264 fps every second frame repeats it), so differentiate between
         // PSI frames over the physics clock and hold the value in between. Without physics there is nothing to hold.
         // Three axes: along and across the horizontal velocity (the vertical speed is in neither, so a falling ball
         // does not read as speeding up), and the vertical axis.
-        const bool lat = name == "accel_lat_g", vert = name == "accel_vert_g";
+        const bool lat = name == "accel_lat", vert = name == "accel_vert";
         int64_t last = -1;
         double hold = kNaN;
         for (int64_t i = 0; i < n; ++i) {
@@ -423,11 +423,11 @@ void bts_trace::compute(const std::string& name, std::vector<double>& out) const
                         for (int c = 0; c < 3; ++c) v[c] = vel(i, c), a[c] = (v[c] - vel(last, c)) / dt;
                         double h = std::hypot(v[0], v[2]);
                         if (vert)
-                            hold = a[1] / bts::kGravity;
+                            hold = a[1];
                         else if (lat)
-                            hold = h > 1e-3 ? (a[0] * v[2] - a[2] * v[0]) / h / bts::kGravity : kNaN;
+                            hold = h > 1e-3 ? (a[0] * v[2] - a[2] * v[0]) / h : kNaN;
                         else
-                            hold = h > 1e-3 ? (a[0] * v[0] + a[2] * v[2]) / h / bts::kGravity : kNaN;
+                            hold = h > 1e-3 ? (a[0] * v[0] + a[2] * v[2]) / h : kNaN;
                     }
                 }
                 last = i;

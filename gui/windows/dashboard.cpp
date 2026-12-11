@@ -18,10 +18,12 @@ using ui::tr;
 namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-constexpr int kTrail = 24;  // dots of the g-circle's trail
+constexpr int kTrail = 24;  // dots of the acceleration circle's trail
+// The circle's outer ring, u/s²: gravity's size (the inner ring is half of it).
+constexpr double kRing = 20.0;
 // The accel channels are one PSI's velocity change over one PSI's time. A bounce or a contact impulse changes the
-// velocity at once, so in the channel it is a spike of several g that lasts one PSI (SR01 around frame 9000:
-// 0.2 g, then -3.6 g, then 0.2 g again), and a rolling ball has such impulses all the time. The gauge therefore
+// velocity at once, so in the channel it is a spike of tens of u/s² that lasts one PSI (SR01 around frame 9000:
+// 4, then -72, then 4 u/s² again), and a rolling ball has such impulses all the time. The gauge therefore
 // shows the mean over this much game time, which is the velocity change over that time; the channels stay raw.
 constexpr double kGaugeSmoothS = 0.1;
 
@@ -41,7 +43,7 @@ struct Gauges {
            hs_glow = 0;        // the game's score box glow, 0..1
     double sector_ms = kNaN;   // SR time since the sector started
     double psi_n = kNaN, psi_k = kNaN;  // PSI phase n / k (psi_phase in reading.hpp)
-    std::vector<ImVec2> trail;         // (lateral, longitudinal) g before, smoothed like lat and lon
+    std::vector<ImVec2> trail;         // (lateral, longitudinal) u/s² before, smoothed like lat and lon
     std::string contact;               // name of the first contact's object
     double vs_ref_ms = kNaN;           // the Compare reference's time delta at this frame
     double split_ms = kNaN;            // ... at the last split passed
@@ -62,8 +64,8 @@ Gauges gauges(App& app, const Reading& rd, bts_trace* t) {
     o.speed = rd.value("speed");
     o.vspeed = rd.value("vspeed");
     // lat, lon and vert: the channels' mean over the last kGaugeSmoothS of game time (see the constant).
-    static const int32_t lat = channel_index("accel_lat_g"), lon = channel_index("accel_long_g"),
-                         vert = channel_index("accel_vert_g");
+    static const int32_t lat = channel_index("accel_lat"), lon = channel_index("accel_long"),
+                         vert = channel_index("accel_vert");
     const double dt = rd.r.delta_ms > 0 ? rd.r.delta_ms : 1000.0 / 264;
     const int64_t win = std::clamp<int64_t>(std::llround(kGaugeSmoothS * 1000.0 / dt), 1, 256);
     const int64_t step = std::max<int64_t>(1, win / 6);  // the trail reaches about four windows back
@@ -211,9 +213,9 @@ void speed_row(const Gauges& o) {
     ImGui::Dummy(ImVec2(w, fs * big));
 }
 
-// The g-circle, in the horizontal plane only: lateral g to the right, longitudinal g up (braking down); the outer
-// ring is 1 g, the inner 0.5 g. The vertical axis is a number beside it.
-// The values are means over kGaugeSmoothS of game time; a value beyond 1 g is drawn on the ring.
+// The acceleration circle, in the horizontal plane only: lateral to the right, longitudinal up (braking down); the
+// outer ring is kRing (20 u/s², gravity's size), the inner half of it. The vertical axis is a number beside it.
+// The values are means over kGaugeSmoothS of game time; a value beyond the outer ring is drawn on it.
 void g_circle(const Gauges& o) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float fs = ImGui::GetFontSize(), d = fs * 7.0f, rad = d * 0.5f - 2;
@@ -223,7 +225,7 @@ void g_circle(const Gauges& o) {
     dl->AddLine(ImVec2(c.x - rad, c.y), ImVec2(c.x + rad, c.y), colour(0x2a2f38));
     dl->AddLine(ImVec2(c.x, c.y - rad), ImVec2(c.x, c.y + rad), colour(0x2a2f38));
     auto at = [&](ImVec2 gv) {
-        ImVec2 v(gv.x, -gv.y);
+        ImVec2 v(gv.x / float(kRing), -gv.y / float(kRing));
         float len = std::sqrt(v.x * v.x + v.y * v.y);
         if (len > 1.0f) v = ImVec2(v.x / len, v.y / len);
         return ImVec2(c.x + v.x * rad, c.y + v.y * rad);
@@ -234,23 +236,24 @@ void g_circle(const Gauges& o) {
     if (std::isfinite(o.lat) && std::isfinite(o.lon))
         dl->AddCircleFilled(at(ImVec2(float(o.lat), float(o.lon))), fs * 0.38f, colour(ui::col::accent));
     ImGui::Dummy(ImVec2(d, d));
-    ui::tip(tr("Acceleration in the horizontal plane, in g (the game's gravity): right = to the right of the "
-               "travel, up = gaining horizontal speed, down = losing it. Falling and jumping do not move the dot: "
-               "the vertical axis is the number beside it (about -1 g in free fall). Averaged over 0.1 s of game "
-               "time; rings at 0.5 g and 1 g. The raw per-PSI values are the channels accel_lat_g, accel_long_g "
-               "and accel_vert_g.",
-               "水平面内的加速度，单位 g（游戏重力）：向右 = 往前进方向的右侧，向上 = 水平速度在增加，"
-               "向下 = 在减少。下落和起跳不会移动这个点，垂直方向见旁边的数字（自由下落约 -1 g）。"
-               "取 0.1 秒游戏时间内的平均值；内圈 0.5 g，外圈 1 g。逐 PSI 的原始值见通道 accel_lat_g、"
-               "accel_long_g 和 accel_vert_g。"));
+    ui::tip(tr("Acceleration in the horizontal plane, in u/s² (per physics second, as the speed): right = to the "
+               "right of the travel, up = gaining horizontal speed, down = losing it. Falling and jumping do not move "
+               "the dot: the vertical axis is the number beside it (-20 u/s² in free fall). Averaged over 0.1 s of "
+               "game time; rings at 10 and 20 u/s². The raw per-PSI values are the channels accel_lat, accel_long "
+               "and accel_vert.",
+               "水平面内的加速度，单位 u/s²（按物理秒计，和速度一致）：向右 = 往前进方向的右侧，向上 = 水平速度在增加，"
+               "向下 = 在减少。下落和起跳不会移动这个点，垂直方向见旁边的数字（自由下落为 -20 u/s²）。"
+               "取 0.1 秒游戏时间内的平均值；内圈 10 u/s²，外圈 20 u/s²。逐 PSI 的原始值见通道 accel_lat、"
+               "accel_long 和 accel_vert。"));
     ImGui::SameLine(0, fs * 0.8f);
 
     // The three acceleration axes, then heading and vertical speed, beside it in two columns.
     ImGui::BeginGroup();
     struct Item { const char* label; std::string value; } items[] = {
-        {tr("Lateral", "横向"), dfmt("%+.2f g", o.lat)},
-        {tr("Longitudinal", "纵向"), dfmt("%+.2f g", o.lon)},
-        {tr("Vertical", "垂直"), dfmt("%+.2f g", o.vert)},
+        // the unit goes with the label: the values share a narrow column
+        {tr("Across u/s²", "横向 u/s²"), dfmt("%+.1f", o.lat)},
+        {tr("Along u/s²", "纵向 u/s²"), dfmt("%+.1f", o.lon)},
+        {tr("Vertical u/s²", "垂直 u/s²"), dfmt("%+.1f", o.vert)},
         {tr("Heading", "朝向"), dfmt("%.0f°", o.heading)},
         {tr("Climb", "升降速度"), dfmt("%+.1f u/s", o.vspeed)},
     };
