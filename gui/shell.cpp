@@ -414,6 +414,13 @@ void toolbar(App& app) {
     // The Compare workspace: how the records share the axis, and its anchors.
     if (comparing) {
         begin(em);
+        if (ImGui::Button(tr("Compared records…", "对比记录…"))) ImGui::OpenPopup("##compare_records");
+        ui::tip(tr("Choose the reference and the records compared with it.", "选择参考记录和与它对比的记录。"));
+        if (ImGui::BeginPopup("##compare_records")) {
+            win::compare_records_popup(app);
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine(0, em);
         label(tr("Align", "对齐"));
         const align::Options o = app.compare_options();
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.15f, 0));

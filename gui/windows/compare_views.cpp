@@ -134,8 +134,9 @@ void win::compare_views(App& app) {
     const App::CompareAxis& axis = app.compare_axis();
     if (axis.records.empty()) {
         for (Panel& p : g_panels) p.close();
-        ui::note(tr("Choose a reference and the records to compare (Curves, or the Records list's menu).",
-                    "请先选择参考记录和对比记录（“对比曲线”窗口，或“记录”列表的右键菜单）。"));
+        ui::note(tr("Choose a reference and the records to compare (the toolbar's Compared records…, or the Records "
+                    "list's menu).",
+                    "请先选择参考记录和对比记录（工具栏的“对比记录…”，或“记录”列表的右键菜单）。"));
         return;
     }
     const size_t n = std::min<size_t>(2, axis.records.size());

@@ -393,38 +393,24 @@ void game_tip(App& app, TraceRef id, const char* first = nullptr) {
     wrapped_tip(t);
 }
 
+// What the charts compare, read only (chosen with the toolbar's Compared records…): the reference, and the compared
+// records; a click on one shows it in the tiles, the split deltas and the Map.
 void pickers(App& app, std::vector<TraceRef>& ids) {
     float em = ImGui::GetFontSize();
     const TraceRef ref = app.compare_reference_ref();
-    const bts_record_info ref_info = app.info(ref.record);
-    const std::vector<TraceRef> all = choices(app);
-
     swatch(kRefColour);
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Reference", "参考"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(em * 12);
-    if (ImGui::BeginCombo("##reference", ref_info.id ? label(app, ref).c_str() : tr("choose…", "选择…"))) {
-        for (TraceRef r : all) {
-            ImGui::PushID(int(r.record) * 2 + int(r.game));
-            if (ImGui::Selectable(label(app, r).c_str(), r == ref)) {
-                app.compare_reference = r.record, app.compare_reference_game = r.game;
-                ids.erase(std::remove(ids.begin(), ids.end(), r), ids.end());
-                app.set_compare_list(ids);
-            }
-            game_tip(app, r);
-            ImGui::PopID();
-        }
-        ImGui::EndCombo();
-    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(app.info(ref.record).id ? label(app, ref).c_str() : "-");
     game_tip(app, ref);
-
     flow(em * 10);
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Compared", "被比较"));
     for (size_t k = 0; k < ids.size(); ++k) {
         std::string name = label(app, ids[k]);
-        flow(ImGui::CalcTextSize(name.c_str()).x + em * 3);
+        flow(ImGui::CalcTextSize(name.c_str()).x + em * 2);
         ImGui::PushID(int(ids[k].record) * 2 + int(ids[k].game));
         swatch(colour_of(k));
         if (ImGui::Button(name.c_str()) && k > 0) {
@@ -435,37 +421,74 @@ void pickers(App& app, std::vector<TraceRef>& ids) {
                  k == 0 ? tr("The tiles, the split deltas and the Map show this record.", "汇总、分段差和地图显示这条记录。")
                         : tr("Click to show this record in the tiles, the split deltas and the Map.",
                              "点击让汇总、分段差和地图显示这条记录。"));
-        ImGui::SameLine(0, em * 0.15f);
-        if (ImGui::Button("×")) {
-            ids.erase(ids.begin() + std::ptrdiff_t(k));
-            app.set_compare_list(ids);
-            ImGui::PopID();
-            break;
-        }
-        ui::tip(tr("Remove from the comparison", "移出对比"));
         ImGui::PopID();
     }
-    flow(em * 6);
-    ImGui::SetNextItemWidth(em * 6);
-    if (ImGui::BeginCombo("##add", tr("Add…", "添加…"))) {
-        for (TraceRef r : all) {
-            if (r == ref || std::find(ids.begin(), ids.end(), r) != ids.end()) continue;
-            bts_record_info ri = app.info(r.record);
-            bool other_level = ref_info.id && ref_info.level && ri.level && ri.level != ref_info.level;
+}
+
+}  // namespace
+
+// The Compare workspace's choice of records (the toolbar's Compared records…): one row per record, and per record
+// that ran in the original game one for that run; the reference (one) and the compared (any of the reference's level).
+void win::compare_records_popup(App& app) {
+    const float em = ImGui::GetFontSize();
+    const std::vector<TraceRef> all = choices(app);
+    if (all.empty()) {
+        ui::note(tr("No record open.", "没有打开的记录。"));
+        return;
+    }
+    const TraceRef ref = app.compare_reference_ref();
+    const bts_record_info ref_info = app.info(ref.record);
+    std::vector<TraceRef> ids = app.compare_list();
+    if (ImGui::BeginTable("##compare_records", 4, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
+                          ImVec2(0, std::min(em * 22, ImGui::GetFrameHeightWithSpacing() * float(all.size() + 1) + em)))) {
+        ImGui::TableSetupColumn(tr("Record", "记录"));
+        ImGui::TableSetupColumn(tr("Level", "关卡"));
+        ImGui::TableSetupColumn(tr("Reference", "参考"));
+        ImGui::TableSetupColumn(tr("Compared", "对比"));
+        ImGui::TableHeadersRow();
+        for (const TraceRef& r : all) {
+            const bts_record_info ri = app.info(r.record);
+            const auto at = std::find(ids.begin(), ids.end(), r);
+            const bool is_ref = r == ref, listed = at != ids.end();
             ImGui::PushID(int(r.record) * 2 + int(r.game));
-            ImGui::BeginDisabled(other_level);
-            if (ImGui::Selectable(label(app, r).c_str())) {
-                ids.push_back(r);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (is_ref) swatch(kRefColour);
+            else if (listed) swatch(colour_of(size_t(at - ids.begin())));
+            else ImGui::Dummy(ImVec2(em * 0.75f + ImGui::GetStyle().ItemInnerSpacing.x, ImGui::GetFrameHeight())), ImGui::SameLine(0, 0);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(label(app, r).c_str());
+            game_tip(app, r);
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%d", ri.level);
+            ImGui::TableNextColumn();
+            if (ImGui::RadioButton("##ref", is_ref) && !is_ref) {
+                app.compare_reference = r.record, app.compare_reference_game = r.game;
+                // the compared stay those of the new reference's level
+                std::vector<TraceRef> kept;
+                for (const TraceRef& t : ids)
+                    if (!(t == r) && app.info(t.record).level == ri.level) kept.push_back(t);
+                app.set_compare_list(kept);
+            }
+            ImGui::TableNextColumn();
+            const bool other_level = ref_info.id && ref_info.level && ri.level && ri.level != ref_info.level;
+            bool on = listed;
+            ImGui::BeginDisabled(is_ref || other_level);
+            if (ImGui::Checkbox("##cmp", &on)) {
+                if (on) ids.push_back(r);
+                else ids.erase(std::find(ids.begin(), ids.end(), r));
                 app.set_compare_list(ids);
             }
             ImGui::EndDisabled();
-            if (other_level) ui::tip(tr("Another level", "其他关卡"));
-            else game_tip(app, r);
+            if (other_level) ui::tip(tr("Another level than the reference's", "与参考记录不是同一关"));
             ImGui::PopID();
         }
-        ImGui::EndCombo();
+        ImGui::EndTable();
     }
 }
+
+namespace {
 
 // What keeps the charts empty: records not simulated (with a button to simulate them), runs still going, errors.
 bool waiting(App& app, const std::vector<TraceRef>& ids) {
@@ -874,9 +897,9 @@ void win::compare(App& app) {
     }
     g.lines = std::move(lines);
     if (!app.compare_reference || ids.empty()) {
-        ui::note(tr("Choose a reference and at least one record to compare with it (here, or in the Records window's "
-                    "context menu).",
-                    "选择一条参考记录和至少一条被比较的记录（在这里，或在记录窗口的右键菜单中）。"));
+        ui::note(tr("Choose a reference and at least one record to compare with it (the toolbar's Compared records…, or "
+                    "the Records window's context menu).",
+                    "选择一条参考记录和至少一条被比较的记录（工具栏的“对比记录…”，或“记录”窗口的右键菜单）。"));
         return;
     }
 

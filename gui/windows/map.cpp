@@ -533,7 +533,7 @@ void draw_route(ImDrawList* dl, const View& v, const Route& r, ImRect clip, ImU3
 }
 
 // The frame of the route point nearest to p within `radius` pixels, or -1.
-int64_t nearest_frame(const View& v, const Route& r, ImVec2 p, float radius) {
+int64_t nearest_frame(const View& v, const Route& r, ImVec2 p, float radius, float* dist2 = nullptr) {
     int64_t best = -1;
     float best_d = radius * radius;
     for (size_t i = 0; i < r.x.size(); ++i) {
@@ -542,6 +542,7 @@ int64_t nearest_frame(const View& v, const Route& r, ImVec2 p, float radius) {
         float dd = d.x * d.x + d.y * d.y;
         if (dd < best_d) best_d = dd, best = int64_t(i);
     }
+    if (dist2) *dist2 = best_d;
     return best;
 }
 
@@ -705,8 +706,9 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
             ImGuiSelectableFlags flags = dt && !have_pair ? ImGuiSelectableFlags_Disabled : 0;
             if (ImGui::Selectable(tr(c.en, c.zh), S().colouring == i, flags)) S().colouring = i;
             if (dt && !have_pair)
-                ui::tip(tr("Choose a reference and a compared record in Compare first.",
-                           "请先在“对比”窗口选择参考记录和对比记录。"));
+                ui::tip(tr("Choose a reference and a compared record first (the Records list's menu, or Compared "
+                           "records… in the Compare workspace).",
+                           "请先选择参考记录和对比记录（“记录”列表的右键菜单，或“对比”工作区的“对比记录…”）。"));
         }
         ImGui::EndCombo();
     }
@@ -959,8 +961,20 @@ static void draw_map(App& app) {
         S().moved = true;
     }
     float fs = ImGui::GetFontSize(), pick = fs * 1.2f;
+    // The hovered frame: of the current record's route; in the Compare workspace of the nearest route of any record.
+    const Route* near_route = current;
     int64_t near = hovered && current ? nearest_frame(v, *current, io.MousePos, pick) : -1;
-    if (near >= 0) app.hover(near);
+    if (g_axis && hovered) {
+        float best = INFINITY;
+        near = -1, near_route = nullptr;
+        for (const Route& r : S().routes) {
+            float d = 0;
+            const int64_t f = nearest_frame(v, r, io.MousePos, pick, &d);
+            if (f >= 0 && d < best) best = d, near = f, near_route = &r;
+        }
+    }
+    if (near >= 0 && near_route == current) app.hover(near);
+    const bts_record_id near_id = near >= 0 && near_route ? near_route->id : 0;
     const bts_marker* markers = nullptr;
     int32_t marker_count = 0;
     if (cur.id) bts_marker_list(app.project, app.record, &markers, &marker_count);
@@ -975,7 +989,10 @@ static void draw_map(App& app) {
     };
     if (ImGui::IsItemDeactivated() && S().pressed) {
         S().pressed = false;
-        if (!S().panned && S().button == ImGuiMouseButton_Left && near >= 0) app.seek(near);
+        if (!S().panned && S().button == ImGuiMouseButton_Left && near >= 0) {
+            if (near_id != app.record) app.select_record(near_id);  // another record's route (Compare)
+            app.seek(near);
+        }
         if (!S().panned && S().button == ImGuiMouseButton_Right) {
             Menu& m = S().menu;
             m = Menu{};
@@ -1044,9 +1061,10 @@ static void draw_map(App& app) {
         }
     }
     // The frame under the mouse here or in another window.
+    const Route* hr_route = near >= 0 ? near_route : current;
     int64_t hf = near >= 0 ? near : app.hover_frame;
-    if (current && hf >= 0 && hf < int64_t(current->x.size()) && !std::isnan(current->x[hf]))
-        dl->AddCircle(v.screen(current->x[hf], current->z[hf]), fs * 0.55f, ui::col::rgb(ui::col::accent), 0, 2.0f);
+    if (hr_route && hf >= 0 && hf < int64_t(hr_route->x.size()) && !std::isnan(hr_route->x[hf]))
+        dl->AddCircle(v.screen(hr_route->x[hf], hr_route->z[hf]), fs * 0.55f, ui::col::rgb(ui::col::accent), 0, 2.0f);
     if (g_axis) {
         // Every record's ball at the frame it shows; one waiting for the others at an anchor as a ring.
         for (size_t k = g_axis->records.size(); k-- > 0;) {
@@ -1115,11 +1133,17 @@ static void draw_map(App& app) {
     // Tooltips: the hovered frame, else the hovered object.
     if (hovered && !ImGui::IsItemActive() && near >= 0) {
         bts_trace_record hr{};
-        if (t && bts_trace_frame(t, near, &hr) == BTS_OK) {
+        bts_trace* ht = near_id ? app.trace(near_id) : nullptr;
+        if (ht && bts_trace_frame(ht, near, &hr) == BTS_OK) {
             ImGui::BeginTooltip();
+            if (g_axis) {
+                const int k = g_axis->index_of(near_id);
+                ImGui::TextColored(ui::col::vec(compare_colour(size_t(std::max(k, 0)))), "%s",
+                                   app.trace_name(TraceRef{near_id, false}).c_str());
+            }
             ui::push_mono();
             ImGui::Text("%s %s · %s", tr("frame", "帧"), ui::frames(near).c_str(), ui::seconds(hr.game_time_ms).c_str());
-            if (current && !current->value.empty() && !std::isnan(current->value[near])) {
+            if (near_route == current && current && !current->value.empty() && !std::isnan(current->value[near])) {
                 const Colouring& c = kColourings[S().colouring];
                 if (const auto* cats = categories(c.channel)) {
                     for (const Category& k : *cats)
@@ -1158,8 +1182,9 @@ void win::compare_map(App& app) {
     g_state = &g_compare_state;
     g_axis = &app.compare_axis();
     if (g_axis->records.empty()) {
-        ui::note(tr("Choose a reference and the records to compare (Curves, or the Records list's menu).",
-                    "请先选择参考记录和对比记录（“对比曲线”窗口，或“记录”列表的右键菜单）。"));
+        ui::note(tr("Choose a reference and the records to compare (the toolbar's Compared records…, or the Records "
+                    "list's menu).",
+                    "请先选择参考记录和对比记录（工具栏的“对比记录…”，或“记录”列表的右键菜单）。"));
         g_axis = nullptr;
         return;
     }

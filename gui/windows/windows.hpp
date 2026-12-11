@@ -24,6 +24,7 @@ void compare_timeline(App& app);
 void compare_dashboard(App& app);
 void compare_views(App& app);
 void compare_views_close();  // its render engines, when the window is not drawn
+void compare_records_popup(App& app);  // the toolbar's Compared records…: the reference and the compared
 void records(App& app);
 void settings(App& app);
 void accuracy(App& app);

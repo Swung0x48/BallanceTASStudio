@@ -63,8 +63,9 @@ double dt_at(App& app, TraceRef ref, TraceRef t, int64_t f) {
 void win::compare_dashboard(App& app) {
     const App::CompareAxis& axis = app.compare_axis();
     if (axis.records.empty()) {
-        ui::note(tr("Choose a reference and the records to compare (Curves, or the Records list's menu).",
-                    "请先选择参考记录和对比记录（“对比曲线”窗口，或“记录”列表的右键菜单）。"));
+        ui::note(tr("Choose a reference and the records to compare (the toolbar's Compared records…, or the Records "
+                    "list's menu).",
+                    "请先选择参考记录和对比记录（工具栏的“对比记录…”，或“记录”列表的右键菜单）。"));
         return;
     }
     const align::Layout& L = axis.layout;

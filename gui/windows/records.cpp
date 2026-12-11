@@ -62,9 +62,13 @@ void context_menu(App& app, const bts_record_info& r) {
     {
         std::vector<TraceRef> list = app.compare_list();
         const bool listed = std::find(list.begin(), list.end(), TraceRef{r.id, false}) != list.end();
-        if (ImGui::MenuItem(tr("Compare: add to the compared", "对比：加入被比较"), nullptr, listed,
-                            !listed && app.compare_reference != r.id)) {
+        if (!listed && ImGui::MenuItem(tr("Compare: add to the compared", "对比：加入被比较"), nullptr, false,
+                                       app.compare_reference != r.id)) {
             list.push_back({r.id, false});
+            app.set_compare_list(list);
+        }
+        if (listed && ImGui::MenuItem(tr("Compare: remove from the compared", "对比：移出被比较"))) {
+            list.erase(std::find(list.begin(), list.end(), TraceRef{r.id, false}));
             app.set_compare_list(list);
         }
     }

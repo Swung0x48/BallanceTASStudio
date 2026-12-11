@@ -461,7 +461,8 @@ only the first). Every verify tooltip ends with what is known to differ without 
 fields the game does not fill (the ball's object name, the contacts' normal, point and partner), and the points on
 single frames. Each new verify is logged once.
 
-**Compare** takes either trace as either side (`TraceRef`: a record and whether it is the game's). The pickers list
+**Compare** takes either trace as either side (`TraceRef`: a record and whether it is the game's). The choice
+(the Compare workspace's toolbar button Compared records…) lists
 each record's headless trace and, for a record with one, "<record> · original game" (" (stale)" when stale); its
 tooltip says what it is and lists the known differences. The usual check is two clicks: the record's context menu in
 Records → "Compare: headless against the original game" (reference: the headless trace; compared: the game's;
@@ -567,12 +568,15 @@ frame). The current record's playhead follows the axis.
   drawn by a render view of its own at the frame it shows, with its name, frame and SR in its colour, and how long it
   waits while it waits (in seconds). The views close (their render engines go) when the window is not drawn.
 - **Map**: one map with the route of every record of the axis on the level, each in its colour (the reference
-  grey), and each ball at its frame; a waiting ball is a ring. No colouring by channel and no route list here.
+  grey), and each ball at its frame; a waiting ball is a ring. No colouring by channel and no route list here. The
+  hover finds the nearest frame of any record's route (its name in the tooltip); a click makes that record the
+  current one and moves the axis to where it shows that frame.
 - **Dashboard**: a column per record: frame, SR, Δt against the reference at the same place (the Curves' Δt), speed,
   sector, points, lives, HS, ball, height, keys, game time; a waiting record says so in its head.
-- **Timeline**: the shared ruler (seconds of game time; the mode at its left, the anchors' tags; a press scrubs the
-  axis), then a block per record: its name in its colour, events and key lanes, each frame as wide as its delta. Where
-  a record waits, its lanes are hatched with how long. The anchors are lines across the blocks, the playhead too. The
+- **Timeline**: the Fold pauses check box above it, the shared ruler (seconds of game time; the mode at its left, the
+  anchors' tags; a press scrubs the axis), then a block per record: its name in its colour, events and key lanes, each
+  frame as wide as its delta. Where a record waits, its lanes are hatched with how long. The anchors are lines across
+  the blocks, the playhead too. The
   current record's block is edited as in the Edit workspace (clips, edges, painting, selection, the menu, the keys); a
   press in another block makes its record the current one. Rows share the window's height down to 0.9 em; below that
   the blocks scroll (the wheel over the names) under the ruler, which stays at the top. `timeline.cpp` keeps one state
@@ -600,8 +604,11 @@ further ones follow it in the project setting `compare.others` (comma-separated 
 `compare_other` changes). The comparisons are the App's (`app.comparison(id)`); the window copies the curves and
 splits out of each when its serial moves.
 
-- Pickers: the reference, the compared records (click one to make it the first; × removes it) and Add (records of
-  another level are disabled). Lines have colours by role: the reference grey, the first compared record blue, the
+- The records are chosen with the toolbar's Compared records… (Compare workspace): a row per trace with the
+  reference (a radio button) and compared (a check box; records of another level than the reference's are disabled),
+  or with the Records list's context menu (set as reference, add to / remove from the compared). The Curves window
+  shows the choice read only: the reference, and the compared records (click one to make it the first, the one the
+  tiles show). Lines have colours by role: the reference grey, the first compared record blue, the
   others green, purple, ... (records all start with the same colour).
 - Tiles, for the first compared record: final SR, Δt at the finish (the finish split takes the runs' SR, so it equals
   the SR delta when both finished), the largest loss in one split, the largest lateral offset, the number of stretches
