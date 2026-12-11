@@ -5,6 +5,7 @@ add_library(btstudio SHARED
         src/engine.cpp
         src/hash.cpp
         src/level.cpp
+        src/pieces.cpp
         src/map.cpp
         src/project.cpp
         src/quirks.cpp

@@ -330,6 +330,9 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
                 o.has_level = true;
             });
             break;
+        case BTS_MSG_PIECE:
+            push([&](EngineOutput& o) { o.pieces.push_back(std::move(payload)); });
+            break;
         case BTS_MSG_LOG: {
             bts_msg_log lg{};
             if (payload.size() < sizeof lg) break;

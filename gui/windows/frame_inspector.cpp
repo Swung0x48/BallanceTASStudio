@@ -51,7 +51,7 @@ int group_of(const std::string& base, bool is_derived) {
     for (const char* n : {"push_keys", "push_other", "inv_mass", "damp_scale", "gravity", "psi_dt"})
         if (base == n) return forces;
     if (is_derived) return derived;
-    if (starts(base, "contact")) return contacts;
+    if (starts(base, "contact") || starts(base, "piece")) return contacts;
     if (starts(base, "camera")) return camera;
     for (const char* n : {"sector", "points", "lives", "life_bonus", "followers"})
         if (base == n) return score;
@@ -90,6 +90,8 @@ const std::vector<Row>& rows() {
             r.is_derived = c.derived != 0;
             if (starts(base, "contact") && base.size() > 7 && std::isdigit(static_cast<unsigned char>(base[7])))
                 r.contact = base[7] - '0';
+            if (starts(base, "piece") && base.size() > 5 && std::isdigit(static_cast<unsigned char>(base[5])))
+                r.contact = base[5] - '0';
             out.push_back(std::move(r));
         }
         return out;

@@ -30,6 +30,8 @@
 #include "CKIpionManager.h"
 #include "InterfaceManager.h"
 #include "ivp_environment.hxx"
+#include "ivp_compact_ledge.hxx"
+#include "ivp_mindist.hxx"
 
 #include <physics/physics_state.hpp>
 #include <game/script_replay.hpp>
@@ -261,6 +263,8 @@ public:
     bool configure_snapshots(double interval_ms, bool verify, const std::string &store, const std::string &tag);
     // Called after every state taken (IPC: the SAVED message).
     void set_saved_sink(std::function<void()> sink) { saved_sink_ = std::move(sink); }
+    // IPC: BTS_MSG_PIECE payloads, each piece once per process (the core keeps them by id).
+    void set_piece_sink(std::function<void(const std::vector<uint8_t> &)> sink) { piece_sink_ = std::move(sink); }
     void set_cold_first() { ss_cold_ = true; }
     bool ss_cold_ = false, ss_cold_taken_ = false;
     bool snapshot_point(std::string &error);
@@ -282,6 +286,7 @@ private:
     bool reset_clock(std::string &error);
     bool read_ivp(CK3dEntity *ball, bts_trace_record &r);
     bool read_forces(CK3dEntity *ball, IVP_Core *core, bts_trace_record &r);
+    void read_piece(IVP_Synapse_Friction *partner, bts_trace_piece &out);
     void force_census();
     void store_contact(bts_trace_contact &c, const VxVector &centre, CK3dEntity *partner, const float normal[3],
                        const float point[3], float pressure, float gap);
@@ -374,6 +379,8 @@ private:
     int64_t ss_extra_frame_ = -1;   // a test's extra state, taken whatever the first-state rule says
     bool ss_store_ = false;         // keep the store even with no interval (IPC)
     std::function<void()> saved_sink_;
+    std::function<void(const std::vector<uint8_t> &)> piece_sink_;
+    std::unordered_set<uint64_t> pieces_sent_;
 #ifndef BTS_PHYS2002_HOST
     std::unique_ptr<bts_ss::engine_states> ss_;
 #endif
@@ -1021,6 +1028,7 @@ bool Host::read_ivp(CK3dEntity *ball, bts_trace_record &r) {
             }
             store_contact(r.contacts[total], centre, partner, normal, point, IVP_BMMO_State::cp_pressure(*cp),
                           IVP_BMMO_State::cp_gap(*cp));
+            if (other) read_piece(other, r.pieces[total]);
             r.contact_count = static_cast<uint8_t>(total + 1);
         }
         ++total;
@@ -1031,6 +1039,92 @@ bool Host::read_ivp(CK3dEntity *ball, bts_trace_record &r) {
     r.contact_total = static_cast<uint8_t>(std::min<uint32_t>(total, 255));
     read_forces(ball, core, r);
     return true;
+}
+
+// The object's core-to-object rotation is protected in IVP_Real_Object_Fast_Static: a member pointer taken through a
+// class that may name it reads it without an engine patch.
+struct CoreFObjectPeek : IVP_Real_Object_Fast_Static {
+    static IVP_U_Quat *IVP_Real_Object_Fast_Static::*member() { return &CoreFObjectPeek::q_core_f_object; }
+};
+IVP_U_Quat *IVP_Real_Object_Fast_Static::*core_f_object_rotation() { return CoreFObjectPeek::member(); }
+
+// The collision piece a contact's partner synapse is on (bts_trace_piece, record version 3): the IVP compact ledge of
+// its edge, its points renumbered in the order the ledge's triangles first name them, so the piece and its id are
+// the same in every process; the touched feature by the synapse's status; the partner object's world matrix at the
+// PSI (its core's m_world_f_core_last_psi times core_f_object, worked out here in double from the quaternion and the
+// shift: no IVP code runs). A new piece is sent once (BTS_MSG_PIECE). Reads only. A ball partner (its dummy edge) has
+// none.
+void Host::read_piece(IVP_Synapse_Friction *partner, bts_trace_piece &out) {
+    const IVP_Compact_Edge *edge = partner->edge;
+    IVP_Real_Object *obj = partner->get_object();
+    const int status = partner->get_status();
+    if (!edge || !obj || !obj->get_core() || status == IVP_ST_BALL || status > IVP_ST_TRIANGLE) return;
+    const IVP_Compact_Ledge *ledge = edge->get_compact_ledge();
+    if (!ledge) return;
+    const IVP_Compact_Poly_Point *points = ledge->get_point_array();
+    std::unordered_map<int, uint16_t> index;   // ledge point index -> piece point
+    std::vector<float> pts;
+    std::vector<uint16_t> tris;
+    auto number = [&](int p) {
+        auto [it, fresh] = index.emplace(p, static_cast<uint16_t>(index.size()));
+        if (fresh)
+            for (int k = 0; k < 3; ++k) pts.push_back(points[p].k[k]);
+        return it->second;
+    };
+    const IVP_Compact_Triangle *tri = ledge->get_first_triangle();
+    const int n = ledge->get_n_triangles();
+    if (n <= 0 || n > 4096) return;
+    for (int t = 0; t < n; ++t, tri = tri->get_next_tri())
+        for (int e = 0; e < 3; ++e) tris.push_back(number(tri->get_edge(e)->get_start_point_index()));
+    // the message's bytes after the id, and the id over them
+    std::vector<uint8_t> msg(sizeof(bts_msg_piece) + pts.size() * 4 + tris.size() * 2);
+    bts_msg_piece h{0, static_cast<uint32_t>(pts.size() / 3), static_cast<uint32_t>(tris.size() / 3)};
+    std::memcpy(msg.data() + sizeof h, pts.data(), pts.size() * 4);
+    std::memcpy(msg.data() + sizeof h + pts.size() * 4, tris.data(), tris.size() * 2);
+    std::memcpy(msg.data(), &h, sizeof h);
+    uint64_t id = 1469598103934665603ull;
+    for (size_t i = offsetof(bts_msg_piece, point_count); i < msg.size(); ++i) id = (id ^ msg[i]) * 1099511628211ull;
+    if (id == 0) id = 1;
+    std::memcpy(msg.data(), &id, sizeof id);
+    out.id = id;
+    // the feature
+    const int start = edge->get_start_point_index();
+    if (status == IVP_ST_TRIANGLE) {
+        const IVP_Compact_Triangle *ft = edge->get_triangle();
+        out.feature = BTS_PIECE_TRIANGLE;
+        for (int e = 0; e < 3; ++e) out.index[e] = index[ft->get_edge(e)->get_start_point_index()];
+    } else if (status == IVP_ST_EDGE) {
+        out.feature = BTS_PIECE_EDGE;
+        out.index[0] = index[start];
+        out.index[1] = index[edge->get_next()->get_start_point_index()];
+    } else {
+        out.feature = BTS_PIECE_POINT;
+        out.index[0] = index[start];
+    }
+    // world_f_object = world_f_core x core_f_object
+    const IVP_U_Matrix &wc = obj->get_core()->m_world_f_core_last_psi;
+    double rco[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    if (const IVP_U_Quat *q = obj->*core_f_object_rotation()) {
+        const double x = q->x, y = q->y, z = q->z, w = q->w;
+        const double r[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (w * y + x * z)},
+                                {2 * (w * z + x * y), 1 - 2 * (z * z + x * x), 2 * (y * z - w * x)},
+                                {2 * (x * z - w * y), 2 * (w * x + y * z), 1 - 2 * (y * y + x * x)}};
+        std::memcpy(rco, r, sizeof r);
+    }
+    const IVP_U_Float_Point *shift = obj->get_shift_core_f_object();
+    double rw[3][3], tw[3];
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            rw[i][j] = 0;
+            for (int k = 0; k < 3; ++k) rw[i][j] += wc.get_elem(i, k) * rco[k][j];
+        }
+        tw[i] = wc.get_position()->k[i];
+        for (int k = 0; k < 3; ++k) tw[i] += wc.get_elem(i, k) * shift->k[k];
+    }
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) out.matrix[r * 3 + c] = static_cast<float>(rw[c][r]);
+    for (int c = 0; c < 3; ++c) out.matrix[9 + c] = static_cast<float>(tw[c]);
+    if (piece_sink_ && pieces_sent_.insert(id).second) piece_sink_(msg);
 }
 
 // The SetPhysicsForce blocks of the scene, read once with the level blob: which blocks there are does not change in
@@ -2632,6 +2726,9 @@ int run_ipc(const studio_host_args &a) {
                 export_level = (l.load_flags & BTS_LOAD_EXPORT_LEVEL) != 0;
                 host = std::make_unique<Host>(a);
                 host->set_sink(send_log);
+                host->set_piece_sink([](const std::vector<uint8_t> &m) {
+                    studio_ipc::send(BTS_MSG_PIECE, m.data(), static_cast<uint32_t>(m.size()));
+                });
                 if (ss.capable) {   // the store listens from the load on and keeps nothing until a CONFIG asks
                     host->enable_snapshot_store();
                     host->set_saved_sink(send_saved);

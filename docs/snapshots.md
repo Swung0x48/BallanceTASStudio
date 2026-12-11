@@ -169,8 +169,8 @@ records open at once and some fifty of HS12's length closed. Over the size, what
   several were last used together (one record's), the one goes whose loss leaves the smallest gap between its
   neighbours, never the first or the last of them: what stays is spread over the record. The trace records of a
   snapshot that goes are joined to those of the snapshots whose trace started at it, so the trace up to a later
-  snapshot stays whole, as long as the joined trace is smaller than that snapshot's file; a folder too small for a
-  record's trace keeps snapshots and lets trace go. A snapshot being restored is not removed.
+  snapshot stays whole, as long as the two trace files together (as stored, deflated) are smaller than that
+  snapshot's file; a folder too small for a record's trace keeps snapshots and lets trace go. A snapshot being restored is not removed.
 
 Nothing in the folder that is not the store's is touched: the scan reads the packs and the worlds' folders and
 removes only half-written packs and, inside a world's folder, files no snapshot belongs to.

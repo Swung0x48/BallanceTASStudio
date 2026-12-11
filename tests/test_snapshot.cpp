@@ -3,6 +3,8 @@
 // the four checks catch an engine that is wrong after a restore, and with snapshots off nothing changes.
 #include "common.hpp"
 
+#include <fstream>
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -1055,4 +1057,45 @@ TEST_CASE("snapshots: the frames list reports its full count to a buffer too sma
     CHECK(bts_session_snapshot_frames(h.s, r, nullptr, 2, &n) == BTS_E_ARG);
     CHECK(bts_session_snapshot_frames(h.s, r, buf, 2, nullptr) == BTS_E_ARG);
     CHECK(bts_session_snapshot_frames(nullptr, r, buf, 2, &n) == BTS_E_ARG);
+}
+
+TEST_CASE("collision pieces: kept by id, in the store folder for the next session, a torn tail ignored") {
+    const std::string store = u8(test_dir() / "snapshots-pieces");
+    fs::remove_all(fs::u8path(store));
+    uint64_t id = 0;
+    {
+        Harness::Options o{kFar};
+        o.args.push_back("--piece");
+        o.store = store;
+        Harness h(o);
+        bts_record_id r = h.record(400, 132, BTS_KEY_UP);
+        REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+        h.settle(r);
+        bts_trace_record rec{};
+        REQUIRE_OK(bts_trace_frame(h.trace(r), 10, &rec));
+        id = rec.pieces[0].id;
+        REQUIRE(id != 0);
+        CHECK(rec.pieces[0].feature == BTS_PIECE_TRIANGLE);
+        bts_piece_view v{};
+        REQUIRE_OK(bts_piece_get(h.s, id, &v));
+        CHECK(v.point_count == 3);
+        CHECK(v.triangle_count == 1);
+        CHECK(v.points[3] == 3.0f);
+        CHECK(bts_piece_get(h.s, id + 1, &v) == BTS_E_NOT_FOUND);
+        CHECK(bts_piece_get(h.s, 0, &v) == BTS_E_NOT_FOUND);
+    }
+    // a torn entry after the whole one (another process cut off while appending)
+    {
+        std::ofstream f(fs::u8path(store) / "pieces.bin", std::ios::binary | std::ios::app);
+        const uint32_t head[2] = {0x43505442u, 100};
+        f.write(reinterpret_cast<const char*>(head), sizeof head);
+        f.write("torn", 4);
+    }
+    // the next session knows the piece before any run
+    Harness::Options o{kFar};
+    o.store = store;
+    Harness h(o);
+    bts_piece_view v{};
+    REQUIRE_OK(bts_piece_get(h.s, id, &v));
+    CHECK(v.point_count == 3);
 }

@@ -1144,6 +1144,17 @@ BTS_API bts_status bts_level_info_get(const bts_level* level, bts_level_info* ou
 BTS_API const char* bts_level_name(const bts_level* level, uint32_t index);  /* NULL if out of range */
 BTS_API bts_status bts_level_object_at(const bts_level* level, uint32_t index, bts_level_object* out);
 BTS_API bts_status bts_level_mesh_at(const bts_level* level, uint32_t index, bts_mesh_view* out);
+/* A collision piece a contact touched (bts_trace_record.pieces[i].id): a convex IVP ledge in its object's own space;
+ * the record's matrix of that contact puts it in the world. Owned by the session. BTS_E_NOT_FOUND until the engine has
+ * sent it (it may come after the record that names it) and for id 0. Kept between sessions in the snapshot folder. */
+typedef struct bts_piece_view {
+    uint32_t point_count;
+    uint32_t triangle_count;
+    const float* points;         /* point_count x 3 */
+    const uint16_t* triangles;   /* triangle_count x 3 */
+} bts_piece_view;
+BTS_API bts_status bts_piece_get(bts_session* session, uint64_t id, bts_piece_view* out);
+
 /* Height of the highest floor, wood or rail surface at (x, z) at or below y + 0.5. BTS_E_NOT_FOUND if none. */
 BTS_API bts_status bts_level_floor_y(const bts_level* level, double x, double y, double z, double* out);
 

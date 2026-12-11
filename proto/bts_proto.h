@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define BTS_PROTO_VERSION 4u
+#define BTS_PROTO_VERSION 5u
 
 /* ------------------------------------------------------------------------------------------------------------ */
 /* Control stream                                                                                               */
@@ -45,6 +45,8 @@ enum bts_msg_type {
                                    that frame's trace record is published; never before LOADED */
     BTS_MSG_DONE = 0x0004,      /* bts_msg_done: a run ended (finished, stopped, cancelled or failed) */
     BTS_MSG_LOG = 0x0005,       /* bts_msg_log: one log line (the engine's and the host's lines, warnings included) */
+    BTS_MSG_PIECE = 0x0006,     /* bts_msg_piece: a collision piece a stored contact touched, the first time this engine
+                                   process meets it (a record may name a piece before its message arrives) */
 
     /* core -> engine */
     BTS_MSG_LOAD = 0x0101,      /* bts_msg_load: boot the engine and load a level */
@@ -149,6 +151,15 @@ typedef struct bts_msg_done {
     char error[256];
 } bts_msg_done;
 
+/* BTS_MSG_PIECE: a convex collision piece (an IVP ledge) in its object's own space: point_count points (3 floats
+ * each), then triangle_count triangles (3 uint16 point indices each), the points numbered in the order the piece's
+ * triangles first name them. id is FNV-1a 64 over everything after the id, so a piece has one id in every process. */
+typedef struct bts_msg_piece {
+    uint64_t id;
+    uint32_t point_count;
+    uint32_t triangle_count;
+} bts_msg_piece;                 /* 16 bytes + 12 x point_count + 6 x triangle_count */
+
 typedef struct bts_msg_log {
     int32_t level;               /* 0 debug, 1 info, 2 warn, 3 error */
     uint32_t length;             /* text bytes that follow (no NUL) */
@@ -222,7 +233,7 @@ typedef struct bts_shm_header {
 #define BTS_TRACE_CONTACTS 4
 /* The version of bts_trace_record's layout, which trace.bin's header names (docs/engine.md 2.2). It changes only with
  * the record, so trace files stay byte-equal across protocol versions that leave the record alone. */
-#define BTS_TRACE_RECORD_VERSION 2u
+#define BTS_TRACE_RECORD_VERSION 3u
 
 enum bts_trace_flags {
     BTS_TF_BALL = 1u << 0,           /* a player ball exists; ball fields are valid */
@@ -251,6 +262,16 @@ typedef struct bts_trace_contact {
     float pressure;              /* friction pressure (now_friction_pressure); 0 is a real reading, see design 8.1 */
     float gap;
 } bts_trace_contact;             /* 40 bytes */
+
+/* The feature of a collision piece a contact touches (IVP's synapse status). */
+enum bts_piece_feature { BTS_PIECE_NONE = 0, BTS_PIECE_POINT = 1, BTS_PIECE_EDGE = 2, BTS_PIECE_TRIANGLE = 3 };
+
+typedef struct bts_trace_piece {
+    uint64_t id;                 /* the piece (bts_msg_piece.id); 0: none (a ball partner, the 2002 DLL, the mod) */
+    uint16_t feature;            /* bts_piece_feature */
+    uint16_t index[3];           /* the touched feature's points in the piece: 1, 2 or 3 of them */
+    float matrix[12];            /* the partner object's world matrix, rows 0..3, columns 0..2 (world = point x M) */
+} bts_trace_piece;               /* 64 bytes */
 
 typedef struct bts_trace_record {
     int64_t frame;               /* input frame index i (event number = i + 1) */
@@ -296,6 +317,10 @@ typedef struct bts_trace_record {
     float damp_scale;            /* the speed factor of the PSI's damping (speed_damp_factor, + 0.1 when slow) */
     float gravity[3];            /* the environment's gravity, u/s^2 */
     float psi_dt;                /* physics seconds per PSI */
+
+    /* Per stored contact (record version 3): the collision piece of the partner it touches (BTS_MSG_PIECE), the
+     * feature of the piece the ball touches, and the partner object's world matrix at the PSI. */
+    bts_trace_piece pieces[BTS_TRACE_CONTACTS];
 } bts_trace_record;
 
 /* ------------------------------------------------------------------------------------------------------------ */
@@ -319,7 +344,7 @@ typedef struct bts_trace_record {
  * Counters are accessed with acquire / release atomics.
  */
 #define BTS_VIEW_MAGIC 0x57565442u /* "BTVW" */
-#define BTS_VIEW_VERSION 2u
+#define BTS_VIEW_VERSION 3u
 #define BTS_VIEW_SLOTS 2
 
 enum bts_view_mode { BTS_VIEW_MODE_PLAY = 0, BTS_VIEW_MODE_POSE = 1 };
@@ -479,9 +504,11 @@ static_assert(sizeof(bts_event) == 32, "bts_event");
 static_assert(sizeof(bts_level_header) == 32, "bts_level_header");
 static_assert(sizeof(bts_level_object) == 88, "bts_level_object");
 static_assert(sizeof(bts_level_mesh) == 24, "bts_level_mesh");
-static_assert(sizeof(bts_trace_record) == 440, "bts_trace_record");
+static_assert(sizeof(bts_trace_piece) == 64, "bts_trace_piece");
+static_assert(sizeof(bts_trace_record) == 696, "bts_trace_record");
+static_assert(sizeof(bts_msg_piece) == 16, "bts_msg_piece");
 static_assert(sizeof(bts_shm_header) == 448, "bts_shm_header");
-static_assert(sizeof(bts_view_slot) == 48 && sizeof(bts_view_header) == 888, "bts_view_header");
+static_assert(sizeof(bts_view_slot) == 48 && sizeof(bts_view_header) == 1144, "bts_view_header");
 #endif
 
 #endif /* BTS_PROTO_H */

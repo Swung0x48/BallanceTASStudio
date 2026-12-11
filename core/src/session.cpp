@@ -95,6 +95,7 @@ bts_session::bts_session(bts::Project* project, const bts::EngineSpec& spec, int
         world_base_ = bts::hash_mix(world_base_, &spec_.backend_flag, sizeof spec_.backend_flag);
         for (const std::string& a : spec_.extra_args) world_base_ = bts::hash_text(world_base_, a);
     }
+    if (!ss_.dir.empty()) pieces_.open(ss_.dir / "pieces.bin");
     project_->listeners.push_back(this);
 }
 
@@ -533,6 +534,8 @@ void bts_session::record_removed(int32_t record) {
 void bts_session::take_level(EngineOutput& out) {
     for (auto& [lvl, text] : out.logs) notify(BTS_NOTICE_LOG, 0, 0, 0, lvl, std::move(text));
     out.logs.clear();
+    for (const auto& p : out.pieces) pieces_.add(p);
+    out.pieces.clear();
     if (!out.has_level) return;
     try {
         auto lv = bts::parse_level(out.level_blob.data(), out.level_blob.size());

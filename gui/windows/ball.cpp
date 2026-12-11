@@ -144,7 +144,9 @@ void arrow(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float w) {
 }
 
 // One view: the contacts, the wire frame, the collision sphere of the wood and stone balls, the arrows.
+// pieces: per stored contact, its collision piece (null where there is none)
 void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char* label, const char* axes,
+               const bts_piece_view* const pieces[BTS_TRACE_CONTACTS],
                const Reading& o, const Mesh* mesh, const double acc[kTermCount][3], const bool on[kTermCount],
                double units_per_acc) {
     const float fs = ImGui::GetFontSize();
@@ -152,10 +154,39 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
     dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
     const bts_trace_record& r = o.r;
     const V3 centre{r.ball_matrix[9], r.ball_matrix[10], r.ball_matrix[11]};
-    // contact surfaces: a square of the plane through each contact point, across its normal, 6 units wide (seen
-    // edge on it is a line); drawn first, so the ball is in front of a floor seen from above
+    // contact surfaces, drawn first so the ball is in front of a floor seen from above: the collision piece the
+    // contact touches (the engine's convex block of the partner, placed by the contact's matrix) with the touched
+    // face or edge brighter; without one (the 2002 engine, a piece not sent yet), a square of the plane through the
+    // contact point across its normal, 6 units wide (seen edge on, a line)
     for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) {
         const bts_trace_contact& c = r.contacts[i];
+        if (const bts_piece_view* pv = pieces[i]) {
+            const bts_trace_piece& tp = r.pieces[i];
+            const float* m = tp.matrix;
+            std::vector<ImVec2> pts(pv->point_count);
+            for (uint32_t k = 0; k < pv->point_count; ++k) {
+                const float* l = pv->points + size_t(k) * 3;
+                pts[k] = v.at(V3{l[0] * m[0] + l[1] * m[3] + l[2] * m[6] + m[9] - centre.x,
+                                 l[0] * m[1] + l[1] * m[4] + l[2] * m[7] + m[10] - centre.y,
+                                 l[0] * m[2] + l[1] * m[5] + l[2] * m[8] + m[11] - centre.z});
+            }
+            for (uint32_t t = 0; t < pv->triangle_count; ++t) {
+                const uint16_t* x = pv->triangles + size_t(t) * 3;
+                dl->AddTriangleFilled(pts[x[0]], pts[x[1]], pts[x[2]], ui::col::rgb(kSurface, 40));
+            }
+            for (uint32_t t = 0; t < pv->triangle_count; ++t) {
+                const uint16_t* x = pv->triangles + size_t(t) * 3;
+                dl->AddTriangle(pts[x[0]], pts[x[1]], pts[x[2]], ui::col::rgb(kSurface, 190), 1.2f);
+            }
+            if (tp.feature == BTS_PIECE_TRIANGLE) {
+                const ImVec2 &a = pts[tp.index[0]], &b = pts[tp.index[1]], &d = pts[tp.index[2]];
+                dl->AddTriangleFilled(a, b, d, ui::col::rgb(kPoint, 60));
+                dl->AddTriangle(a, b, d, ui::col::rgb(kPoint, 230), 2.0f);
+            } else if (tp.feature == BTS_PIECE_EDGE) {
+                dl->AddLine(pts[tp.index[0]], pts[tp.index[1]], ui::col::rgb(kPoint, 230), 3.0f);
+            }
+            continue;
+        }
         const V3 p{c.point[0] - centre.x, c.point[1] - centre.y, c.point[2] - centre.z};
         V3 a, b;
         if (!plane_axes(c.normal, a, b)) continue;
@@ -202,8 +233,8 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
         dl->AddCircle(sp, fs * 0.42f, ui::col::rgb(kPoint), 24, 2.0f);
         dl->AddCircleFilled(sp, fs * 0.14f, ui::col::rgb(kPoint));
         const char* what = ui::contact_name(int(c.kind));
-        const ImVec2 at(sp.x + fs * 0.6f, sp.y - fs * 0.5f), size = ImGui::CalcTextSize(what);
-        dl->AddRectFilled(ImVec2(at.x - fs * 0.15f, at.y), ImVec2(at.x + size.x + fs * 0.15f, at.y + size.y),
+        const ImVec2 at(sp.x + fs * 0.6f, sp.y - fs * 0.5f), ts = ImGui::CalcTextSize(what);
+        dl->AddRectFilled(ImVec2(at.x - fs * 0.15f, at.y), ImVec2(at.x + ts.x + fs * 0.15f, at.y + ts.y),
                           ui::col::rgb(ui::col::well, 220), fs * 0.2f);
         dl->AddText(at, ui::col::rgb(kPoint), what);
     }
@@ -287,10 +318,16 @@ void win::ball(App& app) {
     top.c = ImVec2(p1.x + one.x / 2, p1.y + one.y / 2), top.s = s;
     top.right = V3{1, 0, 0}, top.up = V3{0, 0, 1};
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    // the contacts' collision pieces, from the session (a piece may come after the record that names it)
+    bts_piece_view piece_store[BTS_TRACE_CONTACTS];
+    const bts_piece_view* pieces[BTS_TRACE_CONTACTS] = {};
+    for (int i = 0; i < o.r.contact_count && i < BTS_TRACE_CONTACTS; ++i)
+        if (o.r.pieces[i].id && app.session && bts_piece_get(app.session, o.r.pieces[i].id, &piece_store[i]) == BTS_OK)
+            pieces[i] = &piece_store[i];
     draw_view(dl, p0, one, front, tr("Front (the camera's view)", "正视图（视角方向）"),
-              tr("→ the camera's right   ↑ up", "→ 视角右方   ↑ 上"), o, mesh, acc, g.shown, g.scale);
-    draw_view(dl, p1, one, top, tr("Top (as the Map)", "俯视图（同地图）"), tr("→ x   ↑ z", "→ x   ↑ z"), o, mesh, acc,
-              g.shown, g.scale);
+              tr("→ the camera's right   ↑ up", "→ 视角右方   ↑ 上"), pieces, o, mesh, acc, g.shown, g.scale);
+    draw_view(dl, p1, one, top, tr("Top (as the Map)", "俯视图（同地图）"), tr("→ x   ↑ z", "→ x   ↑ z"), pieces, o,
+              mesh, acc, g.shown, g.scale);
     ImGui::Dummy(ImVec2(wide ? one.x * 2 + fs * 0.5f : one.x, wide ? one.y : one.y * 2 + fs * 0.5f));
     if (!mesh)
         ImGui::TextColored(ui::col::vec(ui::col::faint), "%s",

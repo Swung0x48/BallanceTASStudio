@@ -65,6 +65,16 @@ std::vector<Field> make_fields() {
     add("damp_scale", OFF(damp_scale), T::F32, 1, BTS_TF_FORCES);
     add("gravity", OFF(gravity), T::F32, 3, BTS_TF_FORCES);
     add("psi_dt", OFF(psi_dt), T::F32, 1, BTS_TF_FORCES);
+    // the contacts' collision pieces (record version 3); the 64-bit id as two halves, so a channel holds it exactly
+    for (int c = 0; c < BTS_TRACE_CONTACTS; ++c) {
+        std::string p = "piece" + std::to_string(c) + ".";
+        size_t base = OFF(pieces) + c * sizeof(bts_trace_piece);
+        add(p + "id_lo", base + offsetof(bts_trace_piece, id), T::U32, 1, 0, c);
+        add(p + "id_hi", base + offsetof(bts_trace_piece, id) + 4, T::U32, 1, 0, c);
+        add(p + "feature", base + offsetof(bts_trace_piece, feature), T::U16, 1, 0, c);
+        add(p + "index", base + offsetof(bts_trace_piece, index), T::U16, 3, 0, c);
+        add(p + "matrix", base + offsetof(bts_trace_piece, matrix), T::F32, 12, 0, c);
+    }
 #undef OFF
     return f;
 }

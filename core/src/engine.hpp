@@ -93,6 +93,7 @@ struct EngineOutput {
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> extra;  // retail-only messages (bts_retail.h), in order
     std::vector<uint8_t> level_blob;
     bool has_level = false;
+    std::vector<std::vector<uint8_t>> pieces;  // BTS_MSG_PIECE payloads, in order
     bool caught_up = false;  // a live run has played all its input (set on each transition)
     bool done = false;
     bts_msg_done done_msg{};

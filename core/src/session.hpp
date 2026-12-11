@@ -4,6 +4,7 @@
 
 #include "engine.hpp"
 #include "level.hpp"
+#include "pieces.hpp"
 #include "project.hpp"
 #include "snapstore.hpp"
 #include "trace.hpp"
@@ -32,6 +33,7 @@ struct bts_session final : bts::ProjectListener {
     void cancel(int32_t record);
     bts_trace* trace(int32_t record);
     const bts_level* level(int32_t level) const;
+    const bts::Piece* piece(uint64_t id) const { return pieces_.find(id); }
     void poll(bts_notice* out, int32_t max, int32_t* count);
     bts_status wait(int32_t timeout_ms);
     bool busy() const;
@@ -163,6 +165,7 @@ private:
     std::unique_ptr<bts::Engine> spare_;
     std::vector<std::unique_ptr<bts::Engine>> graveyard_;
     std::map<int32_t, std::unique_ptr<bts_level>> levels_;
+    bts::PieceTable pieces_;
     std::deque<Notice> notices_;
     std::vector<Notice> delivered_;  // keeps the texts of the last poll alive
     int32_t last_edited_ = 0;

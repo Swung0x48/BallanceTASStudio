@@ -286,6 +286,7 @@ host looks the ball up in `CKIpionManager::m_PhysicsObjects`). Ball and contact 
 | `inv_mass` | the ball core's `get_inv_mass()` |
 | `damp_scale` | the factor `global_damp_core` multiplies the speed by in a PSI: `speed_damp_factor` (+ 0.1 while `movement_state >= IVP_MT_SLOW`) x the PSI time, `1 - t` below 0.25, else `exp(-t)`, computed in double (the engine's x87 rounding is not repeated) |
 | `gravity`, `psi_dt` | the environment's `get_gravity()` and `get_delta_PSI_time()` |
+| `pieces[i]` (record version 3) | the contact's partner synapse (`IVP_Synapse_Friction`): its edge's compact ledge (the convex collision piece the contact is on), the id of that piece (`BTS_MSG_PIECE`), the touched feature by the synapse's status (point, edge, triangle) with its point indices, and the partner object's world matrix at the PSI: its core's `m_world_f_core_last_psi` times core-from-object (`q_core_f_object`, `shift_core_f_object`), computed in double by the host, no IVP code run. None for a ball partner (all balls share one dummy edge) |
 
 Not filled: `reserved1`. The level blob's `WOOD` mesh class is never used (no group marks wooden floors apart).
 The forces block (`push_keys` to `psi_dt`) and its flag `FORCES` are filled with the source physics only; the 2002 DLL
@@ -297,6 +298,14 @@ frame): the keys' push of every airborne PSI is 0.43 / 1.9 per held arrow key al
 two pushes), and the part left for the contacts in the air has a median of 3e-5 u/s². Gravity is (0, -20, 0) for
 every ball: `Set Physics Globals` declares (0, -9.81, 0) and the game's script gives it -20 (with a time factor of 2,
 so a physics second is half a game second); IVP adds it to the speed whatever the mass.
+
+Collision pieces (`BTS_MSG_PIECE`): a concave mesh is physicalized one ledge per face (`AddConcaveSurface`), so a
+floor's or a rail's piece is the one triangle the ball touches; a convex one (modules, props, the paper ball) is one
+ledge, its hull. The host numbers a ledge's points in the order its triangles first name them and hashes the points and
+indices, so a piece has the same id in every process and after a restore; each engine process sends a piece the first
+time it meets it. Measured on SR01, SR09, HS04 and HS08: floors and rails 3 points, modules 6 to 16, wooden boxes 8,
+the prop balls 157; every contact point lies on its touched feature within 6e-5 u of its gap on floors and rails (a
+face's normal along the contact's), within 0.12 u on moving modules.
 
 The level blob ends with the three player balls' meshes (`BALL` class, named `Ball_Wood`, `Ball_Stone`,
 `Ball_Paper`), vertices in the ball's own space: the wire frame the GUI turns by `ball_matrix`. The paper ball's

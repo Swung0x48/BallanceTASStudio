@@ -79,6 +79,7 @@ struct Options {
     int frame_sleep_us = 0, boot_ms = 0;
     double finish_z = 150;
     bool fail_load = false, no_hello = false, phys2002 = false;
+    bool piece = false;  // --piece: the floor contact names a collision piece (a triangle), sent once per process
     int exit_early = -1, tail_frames = 0;
     bool tail_event = false;  // the fake player's tail_event knob: an event in the last SR tail tick, as the mod's can be
     double ivp0 = 0;
@@ -523,6 +524,28 @@ bts_msg_done run_sim(const bts_msg_run& r, int32_t level, Sim& sim, bool fresh, 
             rec.contacts[0].normal[1] = -1;
             rec.contacts[0].point[0] = float(x), rec.contacts[0].point[2] = float(z);
             rec.contacts[0].pressure = 38;
+            if (opt.piece) {
+                // a triangle under the ball, in its own space, placed at the ball by the matrix
+                static uint64_t id = 0;
+                if (!id) {
+                    const float pts[9] = {-3, 0, -3, 3, 0, -3, 0, 0, 3};
+                    const uint16_t tri[3] = {0, 1, 2};
+                    std::vector<uint8_t> m(sizeof(bts_msg_piece) + sizeof pts + sizeof tri);
+                    const bts_msg_piece h{0, 3, 1};
+                    std::memcpy(m.data(), &h, sizeof h);
+                    std::memcpy(m.data() + sizeof h, pts, sizeof pts);
+                    std::memcpy(m.data() + sizeof h + sizeof pts, tri, sizeof tri);
+                    id = 1469598103934665603ull;
+                    for (size_t b = offsetof(bts_msg_piece, point_count); b < m.size(); ++b) id = (id ^ m[b]) * 1099511628211ull;
+                    std::memcpy(m.data(), &id, sizeof id);
+                    send_msg(BTS_MSG_PIECE, m.data(), uint32_t(m.size()));
+                }
+                rec.pieces[0].id = id;
+                rec.pieces[0].feature = BTS_PIECE_TRIANGLE;
+                rec.pieces[0].index[0] = 0, rec.pieces[0].index[1] = 1, rec.pieces[0].index[2] = 2;
+                rec.pieces[0].matrix[0] = rec.pieces[0].matrix[4] = rec.pieces[0].matrix[8] = 1;
+                rec.pieces[0].matrix[9] = float(x), rec.pieces[0].matrix[11] = float(z);
+            }
             if (!g_level_pending.empty()) {
                 send_msg(BTS_MSG_LEVEL, g_level_pending.data(), uint32_t(g_level_pending.size()));
                 g_level_pending.clear();
@@ -946,6 +969,7 @@ int main(int argc, char** argv) {
         else if (a == "--exit-early") opt.exit_early = std::atoi(v), ++i;
         else if (a == "--no-hello") opt.no_hello = true;
         else if (a == "--phys2002") opt.phys2002 = true;
+        else if (a == "--piece") opt.piece = true;
         else if (a == "--ivp0") opt.ivp0 = std::atof(v), ++i;
         else if (a == "--tail-frames") opt.tail_frames = std::atoi(v), ++i;
         else if (a == "--view-shm") opt.view_shm = v, ++i;

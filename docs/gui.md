@@ -642,8 +642,11 @@ the right, world up; the player's view), and top, as the Map (x right, z up). Ea
 - the ball's mesh from the level blob (`BALL` class, by the ball's name) as a wire frame turned by `ball_matrix`
   (row vectors: world = local x M); the paper ball collides as the hull of that mesh, the wood and stone balls as a
   sphere of radius 2, drawn as a circle;
-- the stored contacts: the surface, as a 6-unit square of the plane through the contact point across its normal (a
-  line when seen edge on), behind the ball; and on top of everything the point, as a ring with a dot, named by what
+- the stored contacts: the surface, behind the ball: the collision piece the contact touches (the engine's convex
+  block of the partner, `bts_piece_get`, placed by the contact's matrix; a floor's or a rail's is the one triangle
+  touched, a module's its whole block), its faces filled and outlined, the touched face or edge brighter; without one
+  (the 2002 engine, a piece whose message has not come yet) a 6-unit square of the plane through the contact point
+  across its normal (a line when seen edge on); and on top of everything the point, as a ring with a dot, named by what
   the ball touches (floor, rail, ...);
 - the terms of the last PSI's acceleration (`acc.*`) as arrows from the centre: total, keys, other push, gravity,
   damping, and support and friction where the core splits the contact term (one contact), else the contact term

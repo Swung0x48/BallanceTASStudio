@@ -318,6 +318,15 @@ and the comparison all break the route at jumps (`bts_trace::jumped`).
 With two or more PSIs in a frame (below 66 fps) each PSI damps a speed the trace does not hold, so damping and the
 contacts are NaN there. Without the forces block (the 2002 engine) everything but `total` is NaN.
 
+### Collision pieces
+
+The engines send each collision piece once per process (`BTS_MSG_PIECE`); the session keeps them by id
+(`bts_piece_get`) and appends each new one to `pieces.bin` in the snapshot folder ("BTPC", the payload's length, the
+payload), which the next session reads back, so a trace read from the store finds its pieces. An entry whose id is not
+its hash, or a torn tail (two processes may append), ends the reading. A record may name a piece before its message
+arrives. The record's pieces are trace fields: `pieceN.id_lo` and `id_hi` (the 64-bit id in two halves, exact as
+channels), `feature`, `index`, `matrix`.
+
 ## The SR clock
 
 `sr_ms` (trace records, `bts_trace_info`) is the SR timer as BML+ counts it: from the frame the level's Counter becomes

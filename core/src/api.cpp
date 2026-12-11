@@ -1227,6 +1227,14 @@ BTS_API bts_status bts_level_get(bts_session* s, int32_t level, const bts_level*
         if (!*out) fail(BTS_E_NOT_READY, "level " + std::to_string(level) + " has not been exported yet");
     });
 }
+BTS_API bts_status bts_piece_get(bts_session* s, uint64_t id, bts_piece_view* out) {
+    return guard([&] {
+        need(s, "session"), need(out, "out");
+        const Piece* p = s->piece(id);
+        if (!p) fail(BTS_E_NOT_FOUND, "no collision piece " + std::to_string(id));
+        *out = {uint32_t(p->points.size() / 3), uint32_t(p->triangles.size() / 3), p->points.data(), p->triangles.data()};
+    });
+}
 BTS_API bts_status bts_level_parse(const void* data, size_t size, bts_level** out) {
     return guard([&] {
         need(data, "data"), need(out, "out");

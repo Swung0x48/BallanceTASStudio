@@ -684,10 +684,12 @@ void SnapStore::erase(const std::string& name) {
                 Held& next = entries_[n];
                 if (next.e.trace_from != gone.key.frame || next.e.trace_input != gone.key.input) continue;
                 std::vector<bts_trace_record> rest;
-                // ...as long as the joined trace stays smaller than the snapshot it lies beside: a folder too small
-                // for a record's trace keeps the snapshots (an edit needs them) and lets the trace go.
+                // ...as long as the joined trace stays smaller than the snapshot it lies beside, both as stored (the
+                // records deflated): a folder too small for a record's trace keeps the snapshots (an edit needs them)
+                // and lets the trace go.
                 const uint64_t snap = file_bytes(path_of(next.e));
-                if (have && trace(next.e, rest) && (own.size() + rest.size()) * sizeof(bts_trace_record) <= snap) {
+                const uint64_t joined = file_bytes(trace_path(path_of(gone))) + file_bytes(trace_path(path_of(next.e)));
+                if (have && trace(next.e, rest) && joined <= snap) {
                     std::vector<bts_trace_record> all = own;
                     all.insert(all.end(), rest.begin(), rest.end());
                     write_trace(next, gone.trace_from, gone.trace_input, all.data());
