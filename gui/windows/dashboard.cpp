@@ -250,11 +250,11 @@ void g_circle(const Gauges& o) {
     // The three acceleration axes, then heading and vertical speed, beside it in two columns.
     ImGui::BeginGroup();
     struct Item { const char* label; std::string value; } items[] = {
-        // every unit goes with its label: the values share a narrow column
+        // the units go with the labels (the values share a narrow column), but for the degree sign
         {tr("Across u/s²", "横向 u/s²"), dfmt("%+.1f", o.lat)},
         {tr("Along u/s²", "纵向 u/s²"), dfmt("%+.1f", o.lon)},
         {tr("Vertical u/s²", "垂直 u/s²"), dfmt("%+.1f", o.vert)},
-        {tr("Heading °", "朝向 °"), dfmt("%.0f", o.heading)},
+        {tr("Heading", "朝向"), dfmt("%.0f°", o.heading)},  // the degree sign reads best on the number
         {tr("Climb u/s", "升降速度 u/s"), dfmt("%+.1f", o.vspeed)},
     };
     const int count = int(sizeof items / sizeof items[0]);
