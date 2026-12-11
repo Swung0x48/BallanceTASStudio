@@ -146,9 +146,23 @@ Layout build(const std::vector<Input>& records, const Options& o) {
         L.anchors = std::move(found);
     }
 
+    // Where each frame starts in the record's own time: its frame number, or the game time before it.
+    for (size_t r = 0; r < n; ++r) {
+        std::vector<double> st(size_t(L.frames[r]) + 1, 0.0);
+        for (int64_t f = 0; f < L.frames[r]; ++f) {
+            double w = 1;
+            if (o.position) {
+                const std::vector<float>& d = records[r].delta_ms;
+                w = size_t(f) < d.size() && d[size_t(f)] > 0 ? double(d[size_t(f)]) : 1000.0 / 264;
+            }
+            st[size_t(f) + 1] = st[size_t(f)] + w;
+        }
+        L.starts.push_back(std::move(st));
+    }
+
     // The segments: from frame 0 to the first anchor, between anchors, and from the last anchor to each record's end.
     const size_t used = cuts.size() / n;
-    int64_t start = 0;
+    double start = 0;
     for (size_t k = 0; k <= used; ++k) {
         Layout::Segment s;
         s.start = start;
@@ -157,7 +171,8 @@ Layout build(const std::vector<Input>& records, const Options& o) {
             const int64_t to = k == used ? L.frames[r] : cuts[k * n + r];
             s.first.push_back(from);
             s.count.push_back(std::max<int64_t>(to - from, 0));
-            s.length = std::max(s.length, s.count.back());
+            const std::vector<double>& st = L.starts[r];
+            s.length = std::max(s.length, st[size_t(from + s.count.back())] - st[size_t(from)]);
         }
         start += s.length;
         L.segments.push_back(std::move(s));
@@ -166,36 +181,59 @@ Layout build(const std::vector<Input>& records, const Options& o) {
     return L;
 }
 
-int64_t Layout::frame_at(size_t r, int64_t t) const {
+namespace {
+constexpr double kEps = 1e-9;
+}
+
+int64_t Layout::frame_at(size_t r, double t) const {
     if (segments.empty() || r >= frames.size() || frames[r] <= 0) return 0;
-    t = std::clamp<int64_t>(t, 0, std::max<int64_t>(length - 1, 0));
+    t = std::clamp(t, 0.0, std::max(length, 0.0));
     // the last segment that starts at or before t (segments of length 0 share a start with the next)
-    size_t k = size_t(std::upper_bound(segments.begin(), segments.end(), t,
-                                       [](int64_t v, const Segment& s) { return v < s.start; }) -
+    size_t k = size_t(std::upper_bound(segments.begin(), segments.end(), t + kEps,
+                                       [](double v, const Segment& s) { return v < s.start; }) -
                       segments.begin());
     k = k ? k - 1 : 0;
     const Segment& s = segments[k];
-    const int64_t u = t - s.start;
+    const std::vector<double>& st = starts[r];
+    const int64_t first = s.first[r], end = first + s.count[r];
+    const double base = st[size_t(first)], at = base + (t - s.start);
     int64_t f;
-    if (u < s.count[r]) f = s.first[r] + u;
-    else if (k + 1 < segments.size()) f = s.first[r] + s.count[r];  // waiting at the next anchor
-    else f = s.first[r] + s.count[r] - 1;                            // waiting at the end
+    if (at < st[size_t(end)] - kEps) {
+        // the frame whose span holds `at`
+        f = int64_t(std::upper_bound(st.begin() + first, st.begin() + end + 1, at + kEps) - st.begin()) - 1;
+    } else {
+        f = k + 1 < segments.size() ? end : end - 1;  // waiting at the next anchor, or at the end
+    }
     return std::clamp<int64_t>(f, 0, frames[r] - 1);
 }
 
-int64_t Layout::step_of(size_t r, int64_t f) const {
+double Layout::pos_of(size_t r, int64_t f) const {
     if (segments.empty() || r >= frames.size() || frames[r] <= 0) return 0;
     f = std::clamp<int64_t>(f, 0, frames[r] - 1);
+    const std::vector<double>& st = starts[r];
     for (const Segment& s : segments)
-        if (f >= s.first[r] && f < s.first[r] + s.count[r]) return s.start + (f - s.first[r]);
-    return std::max<int64_t>(length - 1, 0);
+        if (f >= s.first[r] && f < s.first[r] + s.count[r]) return s.start + (st[size_t(f)] - st[size_t(s.first[r])]);
+    return length;
+}
+
+double Layout::width_of(size_t r, int64_t f) const {
+    if (r >= frames.size() || f < 0 || f >= frames[r]) return position ? 1000.0 / 264 : 1.0;
+    return starts[r][size_t(f) + 1] - starts[r][size_t(f)];
+}
+
+bool Layout::waits(size_t r, double t) const {
+    for (const Gap& g : gaps(r))
+        if (t >= g.from - kEps && t < g.to - kEps) return true;
+    return false;
 }
 
 std::vector<Layout::Gap> Layout::gaps(size_t r) const {
     std::vector<Gap> out;
     if (r >= frames.size()) return out;
-    for (const Segment& s : segments)
-        if (s.count[r] < s.length) out.push_back({s.start + s.count[r], s.start + s.length});
+    for (const Segment& s : segments) {
+        const double own = starts[r][size_t(s.first[r] + s.count[r])] - starts[r][size_t(s.first[r])];
+        if (own < s.length - kEps) out.push_back({s.start + own, s.start + s.length});
+    }
     return out;
 }
 

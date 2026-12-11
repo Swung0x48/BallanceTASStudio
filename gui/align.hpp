@@ -1,13 +1,15 @@
-// The Compare workspace's shared time axis (docs/gui.md, "Compare workspace"): where every compared record stands at
+// The Compare workspace's shared axis (docs/gui.md, "Compare workspace"): where every compared record stands at
 // a point of the axis.
 //
-// Same frame: the axis is the frame number; a record that has ended stays at its last frame.
-// Same place: anchors are moments every record passes (the SR start, a checkpoint lit, a ball change, a score ball
-// taken, the level finish, or a pair of frames the user marked), matched against the reference. Between two anchors
-// each record plays at its own pace, one axis step a frame; a record that reaches the next anchor sooner waits there
-// (a gap of its own on the axis) until the slowest has reached it, and from the anchor all go on together. Nothing
-// is stretched or interpolated: every record runs one frame per axis step wherever it is not waiting, so a gap is
-// exactly the frames it was ahead.
+// Same frame: the axis counts frames; a point t is frame floor(t) of every record, and a record that has ended stays
+// at its last frame.
+// Same place: the axis is game time (milliseconds). Anchors are moments every record passes (the SR start, a
+// checkpoint lit, a ball change, a score ball taken, the level finish, or a pair of frames the user marked), matched
+// against the reference. Between two anchors each record plays its own frames at their own deltas; a record that
+// reaches the next anchor sooner waits there (a gap of its own on the axis) until the slowest has reached it, and from
+// the anchor all go on together. Nothing is stretched or interpolated: wherever a record does not wait, the axis runs
+// at the speed of its game time, the same for every record whatever its frame rate, so a gap is exactly the game time
+// it was ahead.
 //
 // Pure C++ on the core's C API types: the GUI computes it, the tests check it.
 #pragma once
@@ -37,13 +39,15 @@ struct Event {
 struct Input {
     int64_t frames = 0;         // the record's length
     std::vector<Event> events;  // in frame order
+    // The game time each frame takes (ms; the same-place axis). Missing or short: 1000/264 for the rest.
+    std::vector<float> delta_ms;
 };
 
 // The events of a trace that can be anchors (kStart, kSector, kBall, kPoint, kFinish).
 std::vector<Event> events_of(const bts_trace* trace);
 
 struct Options {
-    bool position = false;            // same place (anchors); false: same frame
+    bool position = false;            // same place (anchors, game time); false: same frame
     uint32_t kinds = (1u << kStart) | (1u << kSector) | (1u << kBall) | (1u << kFinish) | (1u << kManual);
     std::set<std::string> off;        // anchors the user removed (their keys)
     // Pairs the user marked: per anchor one frame per record, in the records' order (-1: not marked yet; such an
@@ -60,25 +64,31 @@ struct Anchor {
 };
 
 struct Layout {
-    bool position = false;
-    int64_t length = 0;               // axis steps
+    bool position = false;            // the axis is game time (ms); false: frames
+    double length = 0;                // the axis' length
     std::vector<int64_t> frames;      // per record, its length
     std::vector<Anchor> anchors;      // every anchor found in all records, in the reference's order, with its state
-    // The segments between the used anchors: their start on the axis, and per record the first frame and the frames
-    // it plays in the segment; the segment lasts as long as its longest record.
+    // Per record, where each frame starts in the record's own time (frames: f; game time: the deltas before it), its
+    // length + 1 entries.
+    std::vector<std::vector<double>> starts;
+    // The segments between the used anchors: their start on the axis and length (the longest record's), and per
+    // record the first frame and the frames it plays in the segment.
     struct Segment {
-        int64_t start = 0, length = 0;
+        double start = 0, length = 0;
         std::vector<int64_t> first, count;
     };
     std::vector<Segment> segments;
 
-    // The frame record r shows at axis step t (clamped to the axis; a waiting record shows the anchor's frame).
-    int64_t frame_at(size_t r, int64_t t) const;
-    // The axis step where record r plays frame f (the first one, if it waits there).
-    int64_t step_of(size_t r, int64_t f) const;
+    // The frame record r shows at axis point t (clamped to the axis; a waiting record shows the anchor's frame).
+    int64_t frame_at(size_t r, double t) const;
+    // Where frame f of record r starts on the axis (the first point, if it waits there), and how long it lasts there.
+    double pos_of(size_t r, int64_t f) const;
+    double width_of(size_t r, int64_t f) const;
+    // Whether record r waits at axis point t.
+    bool waits(size_t r, double t) const;
     // Record r waits during [from, to) of each of these.
     struct Gap {
-        int64_t from, to;
+        double from, to;
     };
     std::vector<Gap> gaps(size_t r) const;
 };

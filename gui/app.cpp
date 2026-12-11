@@ -473,25 +473,30 @@ void App::handle(const bts_notice& n) {
 
 void App::advance(double dt) {
     if (!playing) return;
-    // The Compare workspace: the axis at the reference's pace (its frame's delta; one axis step is one frame).
+    // The Compare workspace. The game-time axis runs at the playback speed itself; the frame axis at the reference's
+    // pace (its frame's delta per step).
     if (workspace == Workspace::compare && !compare_axis().records.empty()) {
         const CompareAxis& a = compare_axis();
-        const bts_frame* rf = nullptr;
-        int64_t rn = 0;
-        bts_record_frames(project, a.records[0].record, &rf, &rn);
-        const double speed = playback_speed();
-        auto step_ms = [&](int64_t t) {
-            const int64_t f = a.layout.frame_at(0, t);
-            return rf && f >= 0 && f < rn && rf[f].delta_ms > 0 ? double(rf[f].delta_ms) : 1000.0 / 132;
-        };
+        const double speed = playback_speed(), end = compare_end();
         if (speed >= kUnlimitedSpeed) {
-            compare_step = a.layout.length - 1;
+            compare_t = end;
+        } else if (a.layout.position) {
+            compare_t = std::min(compare_t + dt * 1000.0 * speed, end);
         } else {
+            const bts_frame* rf = nullptr;
+            int64_t rn = 0;
+            bts_record_frames(project, a.records[0].record, &rf, &rn);
+            auto step_ms = [&](double t) {
+                const int64_t f = a.layout.frame_at(0, t);
+                return rf && f >= 0 && f < rn && rf[f].delta_ms > 0 ? double(rf[f].delta_ms) : 1000.0 / 132;
+            };
             compare_play_ms_ += dt * 1000.0 * speed;
-            while (compare_step + 1 < a.layout.length && compare_play_ms_ >= step_ms(compare_step + 1))
-                compare_play_ms_ -= step_ms(++compare_step);
+            while (compare_t + 1 <= end && compare_play_ms_ >= step_ms(compare_t + 1)) {
+                compare_t += 1;
+                compare_play_ms_ -= step_ms(compare_t);
+            }
         }
-        if (compare_step + 1 >= a.layout.length) playing = false;
+        if (compare_t >= end) playing = false;
         sync_compare_frame();
         return;
     }
@@ -827,10 +832,10 @@ void App::set_compare_anchor_off(const std::string& key, bool off) {
     set_project_setting("compare.anchors.off", join_list(keys, ','));
 }
 
-void App::mark_compare_frame(size_t k, int64_t frame) {
+void App::mark_compare_frame(size_t k, int64_t marked) {
     if (compare_marking.size() != axis_.records.size()) compare_marking.assign(axis_.records.size(), -1);
     if (k >= compare_marking.size()) return;
-    compare_marking[k] = frame;
+    compare_marking[k] = marked;
     if (std::any_of(compare_marking.begin(), compare_marking.end(), [](int64_t f) { return f < 0; })) return;
     std::vector<std::string> items;
     for (size_t i = 0; i < axis_.records.size(); ++i)
@@ -876,32 +881,59 @@ const App::CompareAxis& App::compare_axis() {
         if (tr) bts_trace_info_get(tr, &ti);
         i.frames = t.game ? ti.frames : info(t.record).frames;
         i.events = align::events_of(tr);
+        // the game time of each frame: the record's deltas (the original game's trace: the deltas it ran)
+        const bts_frame* rf = nullptr;
+        int64_t rn = 0;
+        if (!t.game && bts_record_frames(project, t.record, &rf, &rn) == BTS_OK) {
+            i.delta_ms.resize(size_t(rn));
+            for (int64_t f = 0; f < rn; ++f) i.delta_ms[size_t(f)] = rf[f].delta_ms;
+        } else if (tr) {
+            i.delta_ms.resize(size_t(ti.frames));
+            for (int64_t f = 0; f < ti.frames; ++f) {
+                bts_trace_record r{};
+                if (bts_trace_frame(tr, f, &r) == BTS_OK) i.delta_ms[size_t(f)] = r.delta_ms;
+            }
+        }
         in.push_back(std::move(i));
     }
     axis_.layout = align::build(in, compare_options());
     ++axis_.serial;
     axis_key_ = key;
     axis_built_s_ = now;
-    compare_step = std::clamp<int64_t>(compare_step, 0, std::max<int64_t>(axis_.layout.length - 1, 0));
+    compare_t = std::clamp(compare_t, 0.0, compare_end());
     return axis_;
 }
 
-void App::compare_seek(int64_t step) {
+double App::compare_end() {
+    const align::Layout& L = compare_axis().layout;
+    // frames: the last frame; game time: the end of the longest record
+    return L.position ? std::max(L.length, 0.0) : std::max(L.length - 1, 0.0);
+}
+
+std::string App::compare_span_text(double units) {
+    if (compare_axis().layout.position) return ui::seconds(units);
+    return ui::frames(int64_t(std::llround(units))) + tr(" frames", " 帧");
+}
+
+bool App::compare_waits(size_t k) { return compare_axis().layout.waits(k, compare_t); }
+
+void App::compare_seek(double t) {
     const CompareAxis& a = compare_axis();
-    compare_step = std::clamp<int64_t>(step, 0, std::max<int64_t>(a.layout.length - 1, 0));
+    (void)a;
+    compare_t = std::clamp(t, 0.0, compare_end());
     playing = false;
     compare_play_ms_ = 0;
     sync_compare_frame();
 }
 
-int64_t App::compare_frame(size_t k) { return compare_axis().layout.frame_at(k, compare_step); }
+int64_t App::compare_frame(size_t k) { return compare_axis().layout.frame_at(k, compare_t); }
 
 // The current record follows the Compare playhead while it is on the axis.
 void App::sync_compare_frame() {
     if (workspace != Workspace::compare) return;
     const CompareAxis& a = compare_axis();
     const int k = a.index_of(record);
-    if (k >= 0) frame = a.layout.frame_at(size_t(k), compare_step);
+    if (k >= 0) frame = a.layout.frame_at(size_t(k), compare_t);
 }
 
 void App::select_record(bts_record_id id) {
@@ -929,7 +961,7 @@ void App::seek(int64_t f) {
     // In the Compare workspace a frame of the current record is a point of the shared axis.
     if (workspace == Workspace::compare) {
         const CompareAxis& a = compare_axis();
-        if (const int k = a.index_of(record); k >= 0) return compare_seek(a.layout.step_of(size_t(k), f));
+        if (const int k = a.index_of(record); k >= 0) return compare_seek(a.layout.pos_of(size_t(k), f));
     }
     int64_t n = current().frames;
     frame = std::clamp<int64_t>(f, 0, std::max<int64_t>(n - 1, 0));
@@ -938,15 +970,23 @@ void App::seek(int64_t f) {
 }
 
 void App::step(int64_t delta) {
-    if (workspace == Workspace::compare && !compare_axis().records.empty()) return compare_seek(compare_step + delta);
+    if (workspace == Workspace::compare && !compare_axis().records.empty()) {
+        // a frame of the current record (else of the reference); on the frame axis that is one step
+        const CompareAxis& a = compare_axis();
+        if (!a.layout.position) return compare_seek(compare_t + double(delta));
+        const size_t k = size_t(std::max(a.index_of(record), 0));
+        const int64_t f = a.layout.frame_at(k, compare_t);
+        // waiting at an anchor shows the anchor's frame, which it has not played yet: one forward plays it
+        const int64_t to = a.layout.waits(k, compare_t) && delta > 0 ? f + delta - 1 : f + delta;
+        return compare_seek(a.layout.pos_of(k, to));
+    }
     seek(frame + delta);
 }
 
 void App::toggle_play() {
     if (workspace == Workspace::compare && !compare_axis().records.empty()) {
-        const int64_t n = compare_axis().layout.length;
-        const bool go = !playing && n > 0;
-        if (go && compare_step + 1 >= n) compare_seek(0);
+        const bool go = !playing && compare_axis().layout.length > 0;
+        if (go && compare_t >= compare_end()) compare_seek(0);
         playing = go;
         compare_play_ms_ = 0;
         return;

@@ -5,6 +5,15 @@
 
 namespace {
 
+// n frames of 1 ms each: the same-place axis then counts as many milliseconds as frames
+align::Input rec(int64_t n, std::vector<align::Event> events) {
+    align::Input in;
+    in.frames = n;
+    in.events = std::move(events);
+    in.delta_ms.assign(size_t(n), 1.0f);
+    return in;
+}
+
 align::Event ev(align::Kind k, int64_t f, int32_t a = 0, float x = 0) {
     align::Event e;
     e.kind = k, e.frame = f, e.a = a;
@@ -15,13 +24,13 @@ align::Event ev(align::Kind k, int64_t f, int32_t a = 0, float x = 0) {
 }  // namespace
 
 TEST_CASE("align: the same frame puts every record at the axis step's frame, an ended one at its last") {
-    align::Input a{100, {}}, b{60, {}};
+    align::Input a = rec(100, {}), b = rec(60, {});
     align::Layout L = align::build({a, b}, align::Options{});
     CHECK(L.length == 100);
     CHECK(L.frame_at(0, 30) == 30);
     CHECK(L.frame_at(1, 30) == 30);
     CHECK(L.frame_at(1, 80) == 59);
-    CHECK(L.step_of(1, 59) == 59);
+    CHECK(L.pos_of(1, 59) == 59);
     REQUIRE(L.gaps(1).size() == 1);
     CHECK(L.gaps(1)[0].from == 60);
     CHECK(L.gaps(1)[0].to == 100);
@@ -31,8 +40,8 @@ TEST_CASE("align: the same frame puts every record at the axis step's frame, an 
 TEST_CASE("align: the same place waits at each anchor for the slowest, without stretching anything") {
     // Reference: sector 2 at 100, sector 3 at 300, finish at 500. The other is 20 frames faster to sector 2 and
     // 30 slower from there to sector 3.
-    align::Input ref{520, {ev(align::kSector, 100, 2), ev(align::kSector, 300, 3), ev(align::kFinish, 500)}};
-    align::Input oth{540, {ev(align::kSector, 80, 2), ev(align::kSector, 310, 3), ev(align::kFinish, 515)}};
+    align::Input ref = rec(520, {ev(align::kSector, 100, 2), ev(align::kSector, 300, 3), ev(align::kFinish, 500)});
+    align::Input oth = rec(540, {ev(align::kSector, 80, 2), ev(align::kSector, 310, 3), ev(align::kFinish, 515)});
     align::Options o;
     o.position = true;
     align::Layout L = align::build({ref, oth}, o);
@@ -64,13 +73,13 @@ TEST_CASE("align: the same place waits at each anchor for the slowest, without s
     REQUIRE(g0.size() >= 1);
     CHECK(g0[0].from == 300);
     CHECK(g0[0].to == 330);
-    CHECK(L.step_of(1, 80) == 100);
-    CHECK(L.step_of(0, 300) == 330);
+    CHECK(L.pos_of(1, 80) == 100);
+    CHECK(L.pos_of(0, 300) == 330);
 }
 
 TEST_CASE("align: anchors the user removed, or of a kind switched off, or out of order, are not used") {
-    align::Input ref{400, {ev(align::kSector, 100, 2), ev(align::kBall, 150, 1, 10.f), ev(align::kSector, 200, 3)}};
-    align::Input oth{400, {ev(align::kSector, 120, 2), ev(align::kBall, 90, 1, 10.f), ev(align::kSector, 210, 3)}};
+    align::Input ref = rec(400, {ev(align::kSector, 100, 2), ev(align::kBall, 150, 1, 10.f), ev(align::kSector, 200, 3)});
+    align::Input oth = rec(400, {ev(align::kSector, 120, 2), ev(align::kBall, 90, 1, 10.f), ev(align::kSector, 210, 3)});
     align::Options o;
     o.position = true;
     align::Layout L = align::build({ref, oth}, o);
@@ -91,9 +100,9 @@ TEST_CASE("align: anchors the user removed, or of a kind switched off, or out of
 }
 
 TEST_CASE("align: a ball change matches only the same new ball near the reference's place, and manual pairs count") {
-    align::Input ref{300, {ev(align::kBall, 100, 2, 0.f)}};
-    align::Input far{300, {ev(align::kBall, 110, 2, 50.f)}};
-    align::Input other_ball{300, {ev(align::kBall, 110, 3, 0.f)}};
+    align::Input ref = rec(300, {ev(align::kBall, 100, 2, 0.f)});
+    align::Input far = rec(300, {ev(align::kBall, 110, 2, 50.f)});
+    align::Input other_ball = rec(300, {ev(align::kBall, 110, 3, 0.f)});
     align::Options o;
     o.position = true;
     CHECK(align::build({ref, far}, o).anchors.empty());
@@ -104,4 +113,30 @@ TEST_CASE("align: a ball change matches only the same new ball near the referenc
     CHECK(L.anchors[0].key == "manual:0");
     CHECK(L.frame_at(1, 149) == 140);
     CHECK(L.frame_at(1, 150) == 140);
+}
+
+TEST_CASE("align: the same place runs in game time, whatever each record's frame rate") {
+    // The reference at 264 fps reaches sector 2 after 1000 frames (3787.9 ms); the other at 240 fps after 900 frames
+    // (3750 ms): it is 37.9 ms ahead and waits that long, about nine of its frames.
+    align::Input ref, oth;
+    ref.frames = 2000, oth.frames = 1800;
+    ref.delta_ms.assign(2000, 1000.0f / 264), oth.delta_ms.assign(1800, 1000.0f / 240);
+    ref.events = {ev(align::kSector, 1000, 2)};
+    oth.events = {ev(align::kSector, 900, 2)};
+    align::Options o;
+    o.position = true;
+    align::Layout L = align::build({ref, oth}, o);
+    REQUIRE(L.segments.size() == 2);
+    CHECK(L.segments[1].start == doctest::Approx(1000 * 1000.0 / 264).epsilon(1e-6));
+    auto g = L.gaps(1);
+    REQUIRE(!g.empty());
+    CHECK(g[0].to - g[0].from == doctest::Approx(1000 * 1000.0 / 264 - 900 * 1000.0 / 240).epsilon(1e-4));
+    // each record's frame follows its own game time where it plays
+    CHECK(L.frame_at(0, 1000.0) == 264);
+    CHECK(L.frame_at(1, 1000.0) == 240);
+    CHECK(L.frame_at(1, 3760.0) == 900);  // waiting at its anchor
+    CHECK(L.waits(1, 3760.0));
+    CHECK(!L.waits(0, 3760.0));
+    CHECK(L.pos_of(1, 900) == doctest::Approx(L.segments[1].start));
+    CHECK(L.width_of(1, 10) == doctest::Approx(1000.0 / 240));
 }

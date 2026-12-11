@@ -79,7 +79,7 @@ void update(App& app, Panel& p, bts_record_id record, int64_t frame) {
 void draw(App& app, Panel& p, size_t k, ImVec2 size) {
     const App::CompareAxis& axis = app.compare_axis();
     const TraceRef id = axis.records[k];
-    const int64_t frame = axis.layout.frame_at(k, app.compare_step);
+    const int64_t frame = axis.layout.frame_at(k, app.compare_t);
     update(app, p, id.record, frame);
     ImVec2 at = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -117,9 +117,9 @@ void draw(App& app, Panel& p, size_t k, ImVec2 size) {
                       ui::col::rgb(ui::col::app_bg, 200), 3.0f);
     dl->AddText(hp, ui::col::rgb(compare_colour(k)), head);
     for (const align::Layout::Gap& g : axis.layout.gaps(k))
-        if (app.compare_step >= g.from && app.compare_step < g.to) {
+        if (app.compare_t >= g.from && app.compare_t < g.to) {
             char w[96];
-            std::snprintf(w, sizeof w, tr("waits %s frames for the others", "等待其他记录 %s 帧"), ui::frames(g.to - app.compare_step).c_str());
+            std::snprintf(w, sizeof w, tr("waits %s for the others", "等待其他记录 %s"), app.compare_span_text(g.to - app.compare_t).c_str());
             dl->AddText(ImVec2(hp.x, hp.y + hs.y + fs * 0.4f), ui::col::rgb(ui::col::warn), w);
         }
     if (id.game)

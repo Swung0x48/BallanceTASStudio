@@ -187,39 +187,39 @@ struct Geo {
     float states_y0 = 0, states_y1 = 0;      // the snapshot bar (empty when it is not shown)
     float ruler_y0 = 0, ruler_y1 = 0, bar_y0 = 0, bar_y1 = 0;
     double first = 0, zoom = 1;
-    int64_t span = 0;                        // the view's whole length: the record's frames, or the axis' steps
+    double span = 0;                         // the view's whole length: the record's frames, or the axis'
+    double max_zoom = kMaxZoom;              // pixels per view unit at most
     const align::Layout* L = nullptr;
     size_t rec = 0;
-    // the axis position of frame position f
+    // the axis position of frame position f (a part of a frame: that part of its span)
     double pos(double f) const {
         if (!L || rec >= L->frames.size() || L->frames[rec] <= 0) return f;
         const int64_t n = L->frames[rec];
         const double fl = std::floor(f);
         if (fl < 0) return f;
-        if (fl >= double(n)) return double(L->step_of(rec, n - 1)) + 1 + (f - double(n));
-        return double(L->step_of(rec, int64_t(fl))) + (f - fl);
+        if (fl >= double(n))
+            return L->pos_of(rec, n - 1) + L->width_of(rec, n - 1) * (1 + (f - double(n)));
+        return L->pos_of(rec, int64_t(fl)) + L->width_of(rec, int64_t(fl)) * (f - fl);
     }
     float x(double f) const { return x0 + float((pos(f) - first) * zoom); }
     double at(float px) const {
         const double d = first + double(px - x0) / zoom;
         if (!L || rec >= L->frames.size()) return d;
-        const double fl = std::floor(d);
-        const int64_t f = L->frame_at(rec, int64_t(fl));
-        return double(f) + (L->step_of(rec, f) == int64_t(fl) ? d - fl : 0.0);
+        const int64_t f = L->frame_at(rec, d);
+        if (L->waits(rec, d)) return double(f);
+        return double(f) + std::clamp((d - L->pos_of(rec, f)) / std::max(L->width_of(rec, f), 1e-9), 0.0, 0.999);
     }
     int64_t frame(float px) const { return int64_t(std::floor(at(px))); }
     double visible() const { return double(x1 - x0) / zoom; }
     // The frames in view (for culling): [f0, f1).
-    double f0() const { return L ? double(L->frame_at(rec, int64_t(std::floor(first)))) : first; }
-    double f1() const {
-        return L ? double(L->frame_at(rec, int64_t(std::ceil(first + visible())))) + 1 : first + visible();
-    }
+    double f0() const { return L ? double(L->frame_at(rec, first)) : first; }
+    double f1() const { return L ? double(L->frame_at(rec, first + visible())) + 1 : first + visible(); }
 };
 
-double min_zoom(const Geo& G) { return double(G.x1 - G.x0) / double(std::max<int64_t>(G.span, 1)); }
+double min_zoom(const Geo& G) { return double(G.x1 - G.x0) / std::max(G.span, 1.0); }
 
 void clamp_view(Geo& G) {
-    G.zoom = std::clamp(G.zoom, min_zoom(G), std::max(kMaxZoom, min_zoom(G)));
+    G.zoom = std::clamp(G.zoom, min_zoom(G), std::max(G.max_zoom, min_zoom(G)));
     G.first = std::clamp(G.first, 0.0, std::max(0.0, double(G.span) - G.visible()));
 }
 
@@ -608,7 +608,7 @@ void mouse(App& app, Geo& G, const std::vector<Row>& rows, Data& d, bool hovered
         if (wy != 0) {
             double at = G.first + double(std::clamp(m.x, G.x0, G.x1) - G.x0) / G.zoom;  // in view units
             G.zoom *= std::pow(1.25, double(wy));
-            G.zoom = std::clamp(G.zoom, min_zoom(G), std::max(kMaxZoom, min_zoom(G)));
+            G.zoom = std::clamp(G.zoom, min_zoom(G), std::max(G.max_zoom, min_zoom(G)));
             G.first = at - double(std::clamp(m.x, G.x0, G.x1) - G.x0) / G.zoom;
         }
         clamp_view(G);
@@ -1423,7 +1423,7 @@ void win::timeline(App& app) {
     G.x0 = origin.x + em * 8.5f;
     G.x1 = origin.x + std::max(avail.x, em * 12);
     G.first = S().first;
-    G.span = d.n;
+    G.span = double(d.n);
     G.zoom = S().zoom > 0 ? S().zoom : min_zoom(G);
     clamp_view(G);
 
@@ -1605,8 +1605,35 @@ struct Block {
 
 struct CompareUi {
     bool scrubbing = false;
+    double last_t = -1;  // the playhead last drawn
     std::string anchor_menu;  // the anchor key the ruler's menu is for
 } g_cui;
+
+// The game-time axis' ruler: ticks every 1, 2 or 5 x 10^k ms, labels in seconds.
+void draw_time_ruler(ImDrawList* dl, const Geo& G) {
+    dl->AddLine(ImVec2(G.x0, G.ruler_y1 - 0.5f), ImVec2(G.x1, G.ruler_y1 - 0.5f), ui::col::rgb(ui::col::field_hover));
+    const float size = ImGui::GetFontSize() * 0.85f;
+    const double raw = ImGui::GetFontSize() * 5.0 / G.zoom;
+    double step = 1;
+    while (step < raw) {
+        if (step * 2 >= raw) { step *= 2; break; }
+        if (step * 5 >= raw) { step *= 5; break; }
+        step *= 10;
+    }
+    const double minor = step / (std::fmod(step, 5.0) == 0 ? 5 : 2);
+    const double last = std::min(G.first + G.visible(), G.span);
+    for (double t = std::floor(G.first / minor) * minor; t <= last; t += minor) {
+        const float x = G.x0 + float((t - G.first) * G.zoom);
+        if (x < G.x0) continue;
+        const bool major = std::fmod(t, step) < 1e-6;
+        dl->AddLine(ImVec2(x, G.ruler_y1 - (major ? size * 0.55f : size * 0.3f)), ImVec2(x, G.ruler_y1),
+                    ui::col::rgb(major ? ui::col::dim : ui::col::faint));
+        if (!major) continue;
+        char b[32];
+        std::snprintf(b, sizeof b, step >= 1000 ? "%.0f s" : step >= 100 ? "%.1f s" : step >= 10 ? "%.2f s" : "%.3f s", t / 1000.0);
+        dl->AddText(ui::font_mono(), size, ImVec2(x + size * 0.22f, G.ruler_y0 + 1), ui::col::rgb(ui::col::dim), b);
+    }
+}
 
 const char* anchor_label(const align::Anchor& a) {
     switch (a.kind) {
@@ -1643,7 +1670,9 @@ void win::compare_timeline(App& app) {
     base.left = top.x;
     base.x0 = top.x + em * 8.5f;
     base.x1 = top.x + std::max(avail.x, em * 12);
-    base.span = std::max<int64_t>(L.length, 1);
+    base.span = std::max(L.length, 1.0);
+    // on the game-time axis a frame is about 1000/264 units: the same closest zoom in pixels per frame
+    if (L.position) base.max_zoom = kMaxZoom * 264.0 / 1000.0;
     base.first = S().first;
     base.zoom = S().zoom > 0 ? S().zoom : min_zoom(base);
     clamp_view(base);
@@ -1698,7 +1727,12 @@ void win::compare_timeline(App& app) {
         ImGui::SetScrollY(ImGui::GetScrollY() - ImGui::GetIO().MouseWheel * em * 4);
         hovered = false;  // the wheel scrolled the blocks, it does not zoom
     }
-    auto step_at = [&](float px) { return int64_t(std::floor(base.first + double(px - base.x0) / base.zoom)); };
+    // the axis point under px (on the frame axis: the frame's start)
+    auto step_at = [&](float px) {
+        const double t = base.first + double(px - base.x0) / base.zoom;
+        return L.position ? t : std::floor(t);
+    };
+    const double centre = L.position ? 0.0 : 0.5;  // where the playhead is drawn in its unit
     auto x_of_step = [&](double t) { return base.x0 + float((t - base.first) * base.zoom); };
 
     // The shared ruler: a press scrubs the axis; right click on an anchor removes it.
@@ -1709,7 +1743,7 @@ void win::compare_timeline(App& app) {
         else app.compare_seek(step_at(std::clamp(m.x, base.x0, base.x1 - 1)));
     }
     // the used anchors and where they are on the axis: the start of the segment after each
-    std::vector<std::pair<const align::Anchor*, int64_t>> used;
+    std::vector<std::pair<const align::Anchor*, double>> used;
     {
         size_t seg = 1;
         for (const align::Anchor& a : L.anchors)
@@ -1778,8 +1812,8 @@ void win::compare_timeline(App& app) {
         for (Block& b : blocks) b.G.first = base.first, b.G.zoom = base.zoom;
     }
     // Keep the playhead in view when it moves by itself (playback, stepping).
-    if (app.compare_step != S().last_playhead && !g_cui.scrubbing && S().drag.kind == Gesture::none) {
-        const double t = double(app.compare_step);
+    if (app.compare_t != g_cui.last_t && !g_cui.scrubbing && S().drag.kind == Gesture::none) {
+        const double t = app.compare_t;
         if (t < base.first || t + 1 > base.first + base.visible()) {
             base.first = app.playing && t > base.first ? t - base.visible() * 0.05 : t - base.visible() * 0.5;
             clamp_view(base);
@@ -1829,7 +1863,7 @@ void win::compare_timeline(App& app) {
             if (c <= a) continue;
             dl->AddRectFilled(ImVec2(a, b.rows.front().y0), ImVec2(c, b.rows.back().y1), ui::col::rgb(ui::col::panel, 235));
             hatch(dl, ImVec2(a, b.rows.front().y0), ImVec2(c, b.rows.back().y1), ui::col::rgb(colour, 40), 10);
-            std::string w = std::string(tr("waits ", "等待 ")) + ui::frames(gp.to - gp.from);
+            std::string w = std::string(tr("waits ", "等待 ")) + app.compare_span_text(gp.to - gp.from);
             if (c - a > text_w(em * 0.85f, w.c_str()) + em)
                 dl->AddText(ui::font_ui(), em * 0.85f, ImVec2(a + em * 0.4f, b.rows.front().y0 + 2), ui::col::rgb(colour), w.c_str());
         }
@@ -1840,10 +1874,12 @@ void win::compare_timeline(App& app) {
     // (from the window's top: the padding above the ruler shows no scrolled block either)
     dl->AddRectFilled(ImVec2(base.left, base.ruler_y0 > top.y ? ImGui::GetWindowPos().y : base.ruler_y0), ImVec2(right, base.ruler_y1),
                       ui::col::rgb(ui::col::panel));
-    {
+    if (L.position) {
+        draw_time_ruler(dl, base);
+    } else {
         Data axis_data;
-        axis_data.n = base.span;
-        Geo plain = base;  // the ruler counts axis steps
+        axis_data.n = int64_t(base.span);
+        Geo plain = base;  // the ruler counts frames
         draw_ruler(dl, plain, axis_data);
     }
     dl->PushClipRect(ImVec2(base.x0, base.ruler_y0), ImVec2(right, y), true);
@@ -1860,7 +1896,7 @@ void win::compare_timeline(App& app) {
         }
     dl->PopClipRect();
     // The playhead across everything.
-    const float px = x_of_step(double(app.compare_step) + 0.5);
+    const float px = x_of_step(app.compare_t + centre);
     if (px >= base.x0 && px <= right) {
         dl->AddLine(ImVec2(px, base.ruler_y0 + ruler_h * 0.35f), ImVec2(px, y), IM_COL32_WHITE, 2.0f);
         const float sz = em * 0.35f;
@@ -1874,7 +1910,7 @@ void win::compare_timeline(App& app) {
         const float a = base.x0 + w * float(base.first / double(base.span)),
                     c = base.x0 + w * float(std::min(1.0, (base.first + base.visible()) / double(base.span)));
         dl->AddRectFilled(ImVec2(a, base.bar_y0), ImVec2(std::max(c, a + 6), base.bar_y1), ui::col::rgb(ui::col::field_border), bar_h * 0.5f);
-        const float p = base.x0 + w * float((double(app.compare_step) + 0.5) / double(base.span));
+        const float p = base.x0 + w * float((app.compare_t + centre) / base.span);
         dl->AddLine(ImVec2(p, base.bar_y0), ImVec2(p, base.bar_y1), IM_COL32_WHITE);
     }
     // The ruler's left: the mode, and what a step is.
@@ -1892,5 +1928,5 @@ void win::compare_timeline(App& app) {
     }
     S().first = base.first;
     S().zoom = base.zoom;
-    S().last_playhead = app.compare_step;
+    g_cui.last_t = app.compare_t;
 }

@@ -112,10 +112,16 @@ struct App {
         int index_of(bts_record_id id) const;  // of the headless trace; -1 if not on the axis
     };
     const CompareAxis& compare_axis();
-    int64_t compare_step = 0;  // the Compare workspace's playhead, an axis step
-    void compare_seek(int64_t step);
+    // The Compare workspace's playhead, a point of the axis: a frame number (same frame) or game time in ms (same
+    // place).
+    double compare_t = 0;
+    void compare_seek(double t);
+    double compare_end();  // the last point the playhead goes to
+    // A stretch of the axis in the user's words: "412 frames", or "1.563 s" on the game-time axis.
+    std::string compare_span_text(double units);
     void sync_compare_frame();
     int64_t compare_frame(size_t k);  // the frame axis record k shows at the playhead
+    bool compare_waits(size_t k);     // record k waits for the others at the playhead
     // The alignment settings, kept in the project: compare.align ("position" for the same place), the anchor kinds
     // used (compare.anchors.kinds), the anchors removed (compare.anchors.off) and the pairs marked by hand
     // (compare.anchors.manual: per pair name=frame|name=frame..., pairs separated by commas).

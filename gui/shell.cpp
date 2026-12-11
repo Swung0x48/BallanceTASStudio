@@ -422,10 +422,10 @@ void toolbar(App& app) {
         ImGui::SameLine();
         if (ui::toggle_button(tr("Same place", "同一位置"), o.position, ui::Toggle::segment)) app.set_compare_position(true);
         ui::tip(tr("The records meet at anchors (checkpoints, ball changes, the finish, ...): one that is there sooner waits "
-                   "for the others, so its wait is the time it was ahead. Each record plays one frame per step; nothing is "
-                   "stretched.",
+                   "for the others, so its wait is the time it was ahead. The axis is game time: every record runs at the "
+                   "same speed whatever its frame rate; nothing is stretched.",
                    "各条记录在锚点处会合（盘点、变球、通关……）：先到的记录在锚点等待其他记录，等待的长度就是它领先的时间。"
-                   "每条记录每一步播放一帧，不做任何拉伸。"));
+                   "时间轴按游戏时间计：无论帧率多少，所有记录走得一样快，不做任何拉伸。"));
         ImGui::PopStyleVar();
         ImGui::SameLine();
         ImGui::BeginDisabled(!o.position);
@@ -847,7 +847,7 @@ void show_workspace(App& app, App::Workspace ws) {
     // The Compare playhead starts where the current record is.
     if (ws == App::Workspace::compare) {
         const App::CompareAxis& a = app.compare_axis();
-        if (const int k = a.index_of(app.record); k >= 0) app.compare_seek(a.layout.step_of(size_t(k), app.frame));
+        if (const int k = a.index_of(app.record); k >= 0) app.compare_seek(a.layout.pos_of(size_t(k), app.frame));
     }
 }
 

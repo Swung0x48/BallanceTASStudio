@@ -88,14 +88,14 @@ void win::compare_dashboard(App& app) {
         bool have = false;
         bts_trace_record r{};
         uint32_t keys = 0;
-        int64_t waiting = 0;  // steps left until the others reach the anchor (0: playing)
+        double waiting = 0;  // left until the others reach the anchor (0: playing)
     };
     std::vector<Col> c(static_cast<size_t>(cols));
     for (int k = 0; k < cols; ++k) {
         Col& x = c[size_t(k)];
         const TraceRef id = axis.records[size_t(k)];
         x.t = app.trace_of(id);
-        x.f = L.frame_at(size_t(k), app.compare_step);
+        x.f = L.frame_at(size_t(k), app.compare_t);
         bts_trace_info ti{};
         x.have = x.t && bts_trace_info_get(x.t, &ti) == BTS_OK && x.f < ti.frames &&
                  bts_trace_frame(x.t, x.f, &x.r) == BTS_OK;
@@ -104,7 +104,7 @@ void win::compare_dashboard(App& app) {
         if (!id.game && bts_record_frames(app.project, id.record, &frames, &n) == BTS_OK && x.f < n) x.keys = frames[x.f].keys;
         else if (x.have) x.keys = x.r.keys;
         for (const align::Layout::Gap& g : L.gaps(size_t(k)))
-            if (app.compare_step >= g.from && app.compare_step < g.to) x.waiting = g.to - app.compare_step;
+            if (app.compare_t >= g.from && app.compare_t < g.to) x.waiting = g.to - app.compare_t;
     }
 
     // Head: each record's colour and name, and whether it waits.
@@ -116,7 +116,7 @@ void win::compare_dashboard(App& app) {
         ImGui::TextColored(ui::col::vec(compare_colour(size_t(k))), "%s%s", k == 0 ? "◆ " : "● ",
                            app.trace_name(axis.records[size_t(k)]).c_str());
         if (c[size_t(k)].waiting > 0)
-            ImGui::TextColored(ui::col::vec(ui::col::warn), tr("waits %s", "等待 %s"), ui::frames(c[size_t(k)].waiting).c_str());
+            ImGui::TextColored(ui::col::vec(ui::col::warn), tr("waits %s", "等待 %s"), app.compare_span_text(c[size_t(k)].waiting).c_str());
     }
     auto row = [&](const char* label, auto value) {
         ImGui::TableNextRow();

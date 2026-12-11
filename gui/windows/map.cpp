@@ -1055,13 +1055,11 @@ static void draw_map(App& app) {
             bts_trace* tk = app.trace(id.record);
             bts_trace_info tik{};
             bts_trace_record rk{};
-            const int64_t fk = g_axis->layout.frame_at(k, app.compare_step);
+            const int64_t fk = g_axis->layout.frame_at(k, app.compare_t);
             if (!tk || bts_trace_info_get(tk, &tik) != BTS_OK || fk >= tik.frames || bts_trace_frame(tk, fk, &rk) != BTS_OK ||
                 !(rk.flags & BTS_TF_BALL))
                 continue;
-            bool waits = false;
-            for (const align::Layout::Gap& gp : g_axis->layout.gaps(k))
-                waits = waits || (app.compare_step >= gp.from && app.compare_step < gp.to);
+            const bool waits = g_axis->layout.waits(k, app.compare_t);
             const ImVec2 b = v.screen(rk.ball_matrix[9], rk.ball_matrix[11]);
             const ImU32 c = ui::col::rgb(compare_colour(k));
             dl->AddCircleFilled(b, fs * 0.5f, ui::col::rgb(ui::col::app_bg));
