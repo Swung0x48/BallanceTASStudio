@@ -433,7 +433,7 @@ void win::compare_records_popup(App& app) {
     const float em = ImGui::GetFontSize();
     const std::vector<TraceRef> all = choices(app);
     if (all.empty()) {
-        ui::note(tr("No record open.", "没有打开的记录。"));
+        ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("No record open.", "没有打开的记录。"));
         return;
     }
     const TraceRef ref = app.compare_reference_ref();

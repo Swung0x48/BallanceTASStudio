@@ -314,7 +314,7 @@ void anchors_popup(App& app) {
     ImGui::Separator();
     const align::Layout& L = axis.layout;
     if (L.anchors.empty()) {
-        ui::note(tr("No event is in every record yet.", "还没有每条记录都有的事件。"));
+        ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("No event is in every record yet.", "还没有每条记录都有的事件。"));
     } else if (ImGui::BeginTable("##anchor_list", int(axis.records.size()) + 2,
                                  ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
                                  ImVec2(0, ImGui::GetFontSize() * 18))) {
