@@ -642,7 +642,9 @@ the right, world up; the player's view), and top, as the Map (x right, z up). Ea
 - the ball's mesh from the level blob (`BALL` class, by the ball's name) as a wire frame turned by `ball_matrix`
   (row vectors: world = local x M); the paper ball collides as the hull of that mesh, the wood and stone balls as a
   sphere of radius 2, drawn as a circle;
-- the stored contacts: the point, and the surface there as a short line across its normal;
+- the stored contacts: the surface, as a 6-unit square of the plane through the contact point across its normal (a
+  line when seen edge on), behind the ball; and on top of everything the point, as a ring with a dot, named by what
+  the ball touches (floor, rail, ...);
 - the terms of the last PSI's acceleration (`acc.*`) as arrows from the centre: total, keys, other push, gravity,
   damping, and support and friction where the core splits the contact term (one contact), else the contact term
   whole. The contact term is drawn when it is at least 0.2 u/s², so a bounce that ended inside the PSI shows. The

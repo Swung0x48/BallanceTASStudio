@@ -61,6 +61,10 @@ double magnitude(const double a[3]) { return std::sqrt(a[0] * a[0] + a[1] * a[1]
 // Below this the contact term is the rounding of the split (median 3e-5 u/s² in the air on the reference records).
 constexpr double kNothing = 0.2;
 
+// The contact surface and points: a stone grey plane, the point in the accent colour.
+constexpr uint32_t kSurface = 0x8a93a3, kPoint = 0xffd166;
+
+
 struct Mesh {
     std::string key;                              // level and ball name it was built for
     std::vector<float> v;                         // local vertices, x y z
@@ -116,6 +120,20 @@ struct View {
     }
 };
 
+// Two unit directions in the plane across n (false if n has no length).
+bool plane_axes(const float n[3], V3& a, V3& b) {
+    const double nl = std::sqrt(double(n[0]) * n[0] + double(n[1]) * n[1] + double(n[2]) * n[2]);
+    if (!(nl > 1e-6)) return false;
+    const V3 u{n[0] / nl, n[1] / nl, n[2] / nl};
+    // a helper axis not along the normal: world up, or x for a floor-like normal
+    const V3 w = std::abs(u.y) < 0.9 ? V3{0, 1, 0} : V3{1, 0, 0};
+    a = V3{u.y * w.z - u.z * w.y, u.z * w.x - u.x * w.z, u.x * w.y - u.y * w.x};
+    const double al = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+    a = V3{a.x / al, a.y / al, a.z / al};
+    b = V3{u.y * a.z - u.z * a.y, u.z * a.x - u.x * a.z, u.x * a.y - u.y * a.x};
+    return true;
+}
+
 void arrow(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float w) {
     const float dx = b.x - a.x, dy = b.y - a.y, len = std::sqrt(dx * dx + dy * dy);
     if (len < 1.0f) return;
@@ -134,21 +152,20 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
     dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
     const bts_trace_record& r = o.r;
     const V3 centre{r.ball_matrix[9], r.ball_matrix[10], r.ball_matrix[11]};
-    // contacts: the point, and the surface there as a short line across the normal
+    // contact surfaces: a square of the plane through each contact point, across its normal, 6 units wide (seen
+    // edge on it is a line); drawn first, so the ball is in front of a floor seen from above
     for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) {
         const bts_trace_contact& c = r.contacts[i];
         const V3 p{c.point[0] - centre.x, c.point[1] - centre.y, c.point[2] - centre.z};
-        const ImVec2 sp = v.at(p);
-        // the surface's direction in this view: the screen's perpendicular of the projected normal
-        const ImVec2 n0 = v.at(V3{}), n1 = v.at(V3{c.normal[0], c.normal[1], c.normal[2]});
-        float nx = n1.x - n0.x, ny = n1.y - n0.y, nl = std::sqrt(nx * nx + ny * ny);
-        if (nl > 1e-3f) {
-            nx /= nl, ny /= nl;
-            const float half = float(v.s) * 2.5f;
-            dl->AddLine(ImVec2(sp.x - ny * half, sp.y + nx * half), ImVec2(sp.x + ny * half, sp.y - nx * half),
-                        ui::col::rgb(ui::col::faint), 1.5f);
-        }
-        dl->AddCircleFilled(sp, fs * 0.18f, ui::col::rgb(ui::col::soft));
+        V3 a, b;
+        if (!plane_axes(c.normal, a, b)) continue;
+        const double h = 3.0;
+        auto corner = [&](double sa, double sb) {
+            return v.at(V3{p.x + (a.x * sa + b.x * sb) * h, p.y + (a.y * sa + b.y * sb) * h, p.z + (a.z * sa + b.z * sb) * h});
+        };
+        const ImVec2 q[4] = {corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)};
+        dl->AddQuadFilled(q[0], q[1], q[2], q[3], ui::col::rgb(kSurface, 70));
+        dl->AddQuad(q[0], q[1], q[2], q[3], ui::col::rgb(kSurface, 200), 1.5f);
     }
     // the collision sphere (wood, stone: a sphere of radius 2; the paper ball's is the hull of its mesh)
     if (r.ball_type == BTS_BALL_WOOD || r.ball_type == BTS_BALL_STONE)
@@ -176,6 +193,19 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
         const double k = units_per_acc;
         const V3 a{acc[t][0] * k, acc[t][1] * k, acc[t][2] * k};
         arrow(dl, v.at(V3{}), v.at(a), ui::col::rgb(kTerms[t].colour), id == "total" ? 2.5f : 1.8f);
+    }
+    // contact points on top of everything: a ring with a dot, and what the ball touches
+    for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) {
+        const bts_trace_contact& c = r.contacts[i];
+        const ImVec2 sp = v.at(V3{c.point[0] - centre.x, c.point[1] - centre.y, c.point[2] - centre.z});
+        dl->AddCircle(sp, fs * 0.42f, ui::col::rgb(ui::col::app_bg), 24, 4.0f);
+        dl->AddCircle(sp, fs * 0.42f, ui::col::rgb(kPoint), 24, 2.0f);
+        dl->AddCircleFilled(sp, fs * 0.14f, ui::col::rgb(kPoint));
+        const char* what = ui::contact_name(int(c.kind));
+        const ImVec2 at(sp.x + fs * 0.6f, sp.y - fs * 0.5f), size = ImGui::CalcTextSize(what);
+        dl->AddRectFilled(ImVec2(at.x - fs * 0.15f, at.y), ImVec2(at.x + size.x + fs * 0.15f, at.y + size.y),
+                          ui::col::rgb(ui::col::well, 220), fs * 0.2f);
+        dl->AddText(at, ui::col::rgb(kPoint), what);
     }
     dl->PopClipRect();
     dl->AddText(ImVec2(p0.x + fs * 0.4f, p0.y + fs * 0.3f), ui::col::rgb(ui::col::dim), label);
