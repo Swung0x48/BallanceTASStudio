@@ -110,7 +110,7 @@ void win::compare_dashboard(App& app) {
     // Head: each record's colour and name, and whether it waits.
     ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
     ImGui::TableNextColumn();
-    ui::note(L.position ? tr("same place", "同一位置") : tr("same frame", "同一帧"));
+    ui::note(L.position ? tr("same place", "同一位置") : tr("same time", "同一时间"));
     for (int k = 0; k < cols; ++k) {
         ImGui::TableNextColumn();
         ImGui::TextColored(ui::col::vec(compare_colour(size_t(k))), "%s%s", k == 0 ? "◆ " : "● ",

@@ -23,7 +23,7 @@ align::Event ev(align::Kind k, int64_t f, int32_t a = 0, float x = 0) {
 
 }  // namespace
 
-TEST_CASE("align: the same frame puts every record at the axis step's frame, an ended one at its last") {
+TEST_CASE("align: the same time puts every record at its frame of that game time, an ended one at its last") {
     align::Input a = rec(100, {}), b = rec(60, {});
     align::Layout L = align::build({a, b}, align::Options{});
     CHECK(L.length == 100);
@@ -139,4 +139,16 @@ TEST_CASE("align: the same place runs in game time, whatever each record's frame
     CHECK(!L.waits(0, 3760.0));
     CHECK(L.pos_of(1, 900) == doctest::Approx(L.segments[1].start));
     CHECK(L.width_of(1, 10) == doctest::Approx(1000.0 / 240));
+}
+
+TEST_CASE("align: the same time follows each record's own frame rate") {
+    align::Input a, b;
+    a.frames = 264, b.frames = 240;
+    a.delta_ms.assign(264, 1000.0f / 264), b.delta_ms.assign(240, 1000.0f / 240);
+    align::Layout L = align::build({a, b}, align::Options{});
+    CHECK(L.length == doctest::Approx(1000.0).epsilon(1e-6));
+    CHECK(L.frame_at(0, 500.0) == 132);
+    CHECK(L.frame_at(1, 500.0) == 120);
+    CHECK(L.gaps(0).empty());
+    CHECK(L.gaps(1).empty());
 }

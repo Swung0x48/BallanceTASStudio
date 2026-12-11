@@ -1,9 +1,11 @@
 // The Compare workspace's shared axis (docs/gui.md, "Compare workspace"): where every compared record stands at
 // a point of the axis.
 //
-// Same frame: the axis counts frames; a point t is frame floor(t) of every record, and a record that has ended stays
-// at its last frame.
-// Same place: the axis is game time (milliseconds). Anchors are moments every record passes (the SR start, a
+// The axis is game time (milliseconds): each frame of a record lasts its own delta on it, so every record runs at the
+// same speed whatever its frame rate.
+// Same time: every record at the same game time since its start; a record that has ended stays at its last frame
+// (with equal frame deltas this is the same frame number).
+// Same place: anchors are moments every record passes (the SR start, a
 // checkpoint lit, a ball change, a score ball taken, the level finish, or a pair of frames the user marked), matched
 // against the reference. Between two anchors each record plays its own frames at their own deltas; a record that
 // reaches the next anchor sooner waits there (a gap of its own on the axis) until the slowest has reached it, and from
@@ -39,7 +41,7 @@ struct Event {
 struct Input {
     int64_t frames = 0;         // the record's length
     std::vector<Event> events;  // in frame order
-    // The game time each frame takes (ms; the same-place axis). Missing or short: 1000/264 for the rest.
+    // The game time each frame takes (ms). Missing or short: 1000/264 for the rest.
     std::vector<float> delta_ms;
 };
 
@@ -47,7 +49,7 @@ struct Input {
 std::vector<Event> events_of(const bts_trace* trace);
 
 struct Options {
-    bool position = false;            // same place (anchors, game time); false: same frame
+    bool position = false;            // same place (anchors); false: same time
     uint32_t kinds = (1u << kStart) | (1u << kSector) | (1u << kBall) | (1u << kFinish) | (1u << kManual);
     std::set<std::string> off;        // anchors the user removed (their keys)
     // Pairs the user marked: per anchor one frame per record, in the records' order (-1: not marked yet; such an
@@ -64,12 +66,12 @@ struct Anchor {
 };
 
 struct Layout {
-    bool position = false;            // the axis is game time (ms); false: frames
+    bool position = false;            // same place (anchors); false: same time
     double length = 0;                // the axis' length
     std::vector<int64_t> frames;      // per record, its length
     std::vector<Anchor> anchors;      // every anchor found in all records, in the reference's order, with its state
-    // Per record, where each frame starts in the record's own time (frames: f; game time: the deltas before it), its
-    // length + 1 entries.
+    // Per record, where each frame starts in the record's own game time (the deltas before it), its length + 1
+    // entries.
     std::vector<std::vector<double>> starts;
     // The segments between the used anchors: their start on the axis and length (the longest record's), and per
     // record the first frame and the frames it plays in the segment.

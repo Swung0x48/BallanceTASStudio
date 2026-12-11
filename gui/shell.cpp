@@ -417,8 +417,9 @@ void toolbar(App& app) {
         label(tr("Align", "对齐"));
         const align::Options o = app.compare_options();
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.15f, 0));
-        if (ui::toggle_button(tr("Same frame", "同一帧"), !o.position, ui::Toggle::segment)) app.set_compare_position(false);
-        ui::tip(tr("Every record at the same frame number.", "所有记录都在同一帧号。"));
+        if (ui::toggle_button(tr("Same time", "同一时间"), !o.position, ui::Toggle::segment)) app.set_compare_position(false);
+        ui::tip(tr("Every record at the same game time since its start (with equal frame rates: the same frame number).",
+                   "所有记录都处在从开始算起的同一游戏时间（帧率相同时就是同一帧号）。"));
         ImGui::SameLine();
         if (ui::toggle_button(tr("Same place", "同一位置"), o.position, ui::Toggle::segment)) app.set_compare_position(true);
         ui::tip(tr("The records meet at anchors (checkpoints, ball changes, the finish, ...): one that is there sooner waits "

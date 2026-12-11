@@ -102,7 +102,7 @@ struct App {
     Workspace workspace = Workspace::edit;
 
     // ---- The Compare workspace's shared axis (gui/align.hpp) ------------------------------------------------------
-    // The reference and the compared traces on one axis: the same frame, or the same place (anchors, the faster
+    // The reference and the compared traces on one game-time axis: the same time, or the same place (anchors, the faster
     // waiting). Rebuilt when a trace, a record or the alignment settings change (at most four times a second while a
     // trace runs). records[0] is the reference; empty without a reference.
     struct CompareAxis {
@@ -112,12 +112,11 @@ struct App {
         int index_of(bts_record_id id) const;  // of the headless trace; -1 if not on the axis
     };
     const CompareAxis& compare_axis();
-    // The Compare workspace's playhead, a point of the axis: a frame number (same frame) or game time in ms (same
-    // place).
+    // The Compare workspace's playhead, a point of the axis (game time, ms).
     double compare_t = 0;
     void compare_seek(double t);
     double compare_end();  // the last point the playhead goes to
-    // A stretch of the axis in the user's words: "412 frames", or "1.563 s" on the game-time axis.
+    // A stretch of the axis in the user's words ("1.563 s").
     std::string compare_span_text(double units);
     void sync_compare_frame();
     int64_t compare_frame(size_t k);  // the frame axis record k shows at the playhead

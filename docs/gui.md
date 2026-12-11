@@ -536,46 +536,44 @@ Curves (`compare`, the window below), Dashboard (`cmp_dashboard`), Timeline (`cm
 Log tabs. The Edit workspace's Game View keeps its render engine while hidden.
 
 **The shared axis** (`gui/align.*`, `App::compare_axis`). The reference and the compared records (`compare_list`,
-the original game's traces included) share one playhead, `App::compare_t`, a point of the axis. Two ways to put
-the records on it, the toolbar's Align switch (project setting `compare.align`):
+the original game's traces included) share one playhead, `App::compare_t`, a point of the axis. The axis is game
+time (ms): each frame of a record lasts its own delta on it, so every record runs at the same speed whatever its
+frame rate (SR01 at 240 and at 264 fps side by side). Two ways to put the records on it, the toolbar's Align switch
+(project setting `compare.align`):
 
-- Same frame: the axis counts frames; point t is frame t of every record, and a record that has ended stays at its
-  last frame.
+- Same time: every record at the same game time since its start; a record that has ended stays at its last frame.
+  With equal frame deltas this is the same frame number (it was "Same frame", counting frames, until 2026-12-10).
 - Same place: anchors are moments every record has, matched against the reference: the SR start, a checkpoint lit (by
   its sector), a ball change (the same new ball within 4 units of the reference's place, in order), a score ball taken
-  (within 4 units, in order), the level finish, and pairs of frames the user marked. The axis is game time (ms): each
-  frame of a record lasts its own delta on it, so every record runs at the same speed whatever its frame rate (SR01 at
-  240 and at 264 fps side by side). Between two anchors each record plays at its own pace; the one that reaches the
-  next anchor sooner waits there until the slowest has reached it, and from the anchor all go on together. Its wait is
-  the game time it was ahead. Nothing is stretched or interpolated: wherever a record does not wait, the axis runs at
-  its game time. An anchor that would send a record back (out of order) is not used. The kinds used
-  (`compare.anchors.kinds`, default: SR start, checkpoints, ball changes, finish), the anchors removed
-  (`compare.anchors.off`) and the pairs marked (`compare.anchors.manual`) are kept in the project (docs/core.md).
+  (within 4 units, in order), the level finish, and pairs of frames the user marked. Between two anchors each record
+  plays at its own pace; the one that reaches the next anchor sooner waits there until the slowest has reached it, and
+  from the anchor all go on together. Its wait is the game time it was ahead. Nothing is stretched or interpolated:
+  wherever a record does not wait, the axis runs at its game time. An anchor that would send a record back (out of
+  order) is not used. The kinds used (`compare.anchors.kinds`, default: SR start, checkpoints, ball changes, finish),
+  the anchors removed (`compare.anchors.off`) and the pairs marked (`compare.anchors.manual`) are kept in the project
+  (docs/core.md).
 
-The toolbar's Anchors… lists every anchor found in all records with its frames, a switch each, and the kinds;
-anchors marked by hand can be removed there. In the Timeline, right click an anchor's tag in the ruler to remove it,
-and right click a frame of each record ("Mark frame … for an anchor") to make the frames a new anchor once every
-record has one. Playback moves the game-time axis at the playback speed, and the frame axis at the reference's pace
-(its frame's delta per frame); Step moves the current record (else the reference) by a frame, Home and End and every
-seek move the axis (a seek to a frame of the current record goes to the point where it shows that frame). The
-current record's playhead follows the axis.
+The toolbar's Anchors… lists every anchor found in all records with its frames, a switch each, and the kinds; anchors
+marked by hand can be removed there. In the Timeline, right click an anchor's tag in the ruler to remove it, and right
+click a frame of each record ("Mark frame … for an anchor") to make the frames a new anchor once every record has one.
+Playback moves the axis at the playback speed; Step moves the current record (else the reference) by a frame, Home and
+End and every seek move the axis (a seek to a frame of the current record goes to the point where it shows that
+frame). The current record's playhead follows the axis.
 
 - **Game View**: the reference and the first compared record side by side (one above the other in a tall window), each
   drawn by a render view of its own at the frame it shows, with its name, frame and SR in its colour, and how long it
-  waits while it waits (frames on the frame axis, seconds on the game-time axis). The views close (their render
-  engines go) when the window is not drawn.
+  waits while it waits (in seconds). The views close (their render engines go) when the window is not drawn.
 - **Map**: one map with the route of every record of the axis on the level, each in its colour (the reference
   grey), and each ball at its frame; a waiting ball is a ring. No colouring by channel and no route list here.
 - **Dashboard**: a column per record: frame, SR, Δt against the reference at the same place (the Curves' Δt), speed,
   sector, points, lives, HS, ball, height, keys, game time; a waiting record says so in its head.
-- **Timeline**: the shared ruler (frames, or seconds of game time; the mode at its left, the anchors' tags; a press
-  scrubs the axis), then a block per record: its name in its colour, events and key lanes, each frame as wide as it
-  lasts on the axis (one unit on the frame axis, its delta on the game-time axis). Where a record waits, its lanes are
-  hatched with how long. The anchors are lines across the blocks, the playhead too. The current record's block is
-  edited as in the Edit workspace (clips, edges, painting, selection, the menu, the keys); a press in another block
-  makes its record the current one. Rows share the window's height down to 0.9 em; below that the blocks scroll (the
-  wheel over the names) under the ruler, which stays at the top. `timeline.cpp` keeps one state per workspace and a
-  geometry (`Geo`) that maps a record's frames onto the axis.
+- **Timeline**: the shared ruler (seconds of game time; the mode at its left, the anchors' tags; a press scrubs the
+  axis), then a block per record: its name in its colour, events and key lanes, each frame as wide as its delta. Where
+  a record waits, its lanes are hatched with how long. The anchors are lines across the blocks, the playhead too. The
+  current record's block is edited as in the Edit workspace (clips, edges, painting, selection, the menu, the keys); a
+  press in another block makes its record the current one. Rows share the window's height down to 0.9 em; below that
+  the blocks scroll (the wheel over the names) under the ruler, which stays at the top. `timeline.cpp` keeps one state
+  per workspace and a geometry (`Geo`) that maps a record's frames onto the axis.
 - **Several files at once**: a drop of several files, or several chosen in File → Import, are imported together
   (`App::request_imports`): one dialog lists every file whose level the name does not tell (or all of them when the
   options ask), each with its level. In the Compare workspace the imported records join the comparison (the first
@@ -583,12 +581,13 @@ current record's playhead follows the axis.
   they go into it.
 
 Checked with the hidden GUI on three, then five, records of level 1 (SR01 at 264 and 240 fps, HS01): the same-place
-axis waits at the SR start, checkpoints 2 to 4 and the ball change, with the waits hatched; the same frame; the two
+axis waits at the SR start, checkpoints 2 to 4 and the ball change, with the waits hatched; the same time; the two
 pictures; the map with five routes and balls; a drop of two files added both to the comparison; the blocks scroll
 under the ruler; a key paint in the reference's block re-simulated it from a snapshot and the axis followed (the
 edited run died before checkpoint 2, so only the anchors before it remain). Since the same-place axis is game time
-(2026-12-10): SR01 at 264 fps beside two at 240 fps on a ruler in seconds; three steps of the reference (frames 9 000
-to 9 003, 11.4 ms) move a 240 fps record by the frames that take that long (8 344 to 8 347).
+(2026-12-10), and so is the same-time mode's: SR01 at 264 fps beside two at 240 fps on a ruler in seconds, the same
+time at frames 9 000 and 8 181; three steps of the reference (frames 9 000 to 9 003, 11.4 ms) move a 240 fps record by
+the frames that take that long (8 344 to 8 347).
 
 ### Compare
 

@@ -1671,8 +1671,8 @@ void win::compare_timeline(App& app) {
     base.x0 = top.x + em * 8.5f;
     base.x1 = top.x + std::max(avail.x, em * 12);
     base.span = std::max(L.length, 1.0);
-    // on the game-time axis a frame is about 1000/264 units: the same closest zoom in pixels per frame
-    if (L.position) base.max_zoom = kMaxZoom * 264.0 / 1000.0;
+    // a frame is about 1000/264 units of the game-time axis: the same closest zoom in pixels per frame
+    base.max_zoom = kMaxZoom * 264.0 / 1000.0;
     base.first = S().first;
     base.zoom = S().zoom > 0 ? S().zoom : min_zoom(base);
     clamp_view(base);
@@ -1727,12 +1727,9 @@ void win::compare_timeline(App& app) {
         ImGui::SetScrollY(ImGui::GetScrollY() - ImGui::GetIO().MouseWheel * em * 4);
         hovered = false;  // the wheel scrolled the blocks, it does not zoom
     }
-    // the axis point under px (on the frame axis: the frame's start)
-    auto step_at = [&](float px) {
-        const double t = base.first + double(px - base.x0) / base.zoom;
-        return L.position ? t : std::floor(t);
-    };
-    const double centre = L.position ? 0.0 : 0.5;  // where the playhead is drawn in its unit
+    // the axis point under px
+    auto step_at = [&](float px) { return base.first + double(px - base.x0) / base.zoom; };
+    const double centre = 0.0;  // the playhead is drawn at its point
     auto x_of_step = [&](double t) { return base.x0 + float((t - base.first) * base.zoom); };
 
     // The shared ruler: a press scrubs the axis; right click on an anchor removes it.
@@ -1874,14 +1871,7 @@ void win::compare_timeline(App& app) {
     // (from the window's top: the padding above the ruler shows no scrolled block either)
     dl->AddRectFilled(ImVec2(base.left, base.ruler_y0 > top.y ? ImGui::GetWindowPos().y : base.ruler_y0), ImVec2(right, base.ruler_y1),
                       ui::col::rgb(ui::col::panel));
-    if (L.position) {
-        draw_time_ruler(dl, base);
-    } else {
-        Data axis_data;
-        axis_data.n = int64_t(base.span);
-        Geo plain = base;  // the ruler counts frames
-        draw_ruler(dl, plain, axis_data);
-    }
+    draw_time_ruler(dl, base);
     dl->PushClipRect(ImVec2(base.x0, base.ruler_y0), ImVec2(right, y), true);
     for (const auto& [a, t] : used) {
         const float x = x_of_step(double(t));
@@ -1915,7 +1905,7 @@ void win::compare_timeline(App& app) {
     }
     // The ruler's left: the mode, and what a step is.
     dl->AddText(ImVec2(base.left + em * 0.4f, base.ruler_y0 + (ruler_h - em) * 0.5f), ui::col::rgb(ui::col::dim),
-                L.position ? tr("same place", "同一位置") : tr("same frame", "同一帧"));
+                L.position ? tr("same place", "同一位置") : tr("same time", "同一时间"));
     if (hovered && on_ruler && !g_cui.scrubbing)
         ImGui::SetTooltip("%s", tr("Click or drag to move the shared playhead. Right click on an anchor to remove it.",
                                    "单击或拖动移动共用播放头。右键单击锚点可以移除它。"));

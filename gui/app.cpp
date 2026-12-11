@@ -473,28 +473,13 @@ void App::handle(const bts_notice& n) {
 
 void App::advance(double dt) {
     if (!playing) return;
-    // The Compare workspace. The game-time axis runs at the playback speed itself; the frame axis at the reference's
-    // pace (its frame's delta per step).
+    // The Compare workspace: the game-time axis runs at the playback speed.
     if (workspace == Workspace::compare && !compare_axis().records.empty()) {
-        const CompareAxis& a = compare_axis();
         const double speed = playback_speed(), end = compare_end();
         if (speed >= kUnlimitedSpeed) {
             compare_t = end;
-        } else if (a.layout.position) {
-            compare_t = std::min(compare_t + dt * 1000.0 * speed, end);
         } else {
-            const bts_frame* rf = nullptr;
-            int64_t rn = 0;
-            bts_record_frames(project, a.records[0].record, &rf, &rn);
-            auto step_ms = [&](double t) {
-                const int64_t f = a.layout.frame_at(0, t);
-                return rf && f >= 0 && f < rn && rf[f].delta_ms > 0 ? double(rf[f].delta_ms) : 1000.0 / 132;
-            };
-            compare_play_ms_ += dt * 1000.0 * speed;
-            while (compare_t + 1 <= end && compare_play_ms_ >= step_ms(compare_t + 1)) {
-                compare_t += 1;
-                compare_play_ms_ -= step_ms(compare_t);
-            }
+            compare_t = std::min(compare_t + dt * 1000.0 * speed, end);
         }
         if (compare_t >= end) playing = false;
         sync_compare_frame();
@@ -906,13 +891,11 @@ const App::CompareAxis& App::compare_axis() {
 
 double App::compare_end() {
     const align::Layout& L = compare_axis().layout;
-    // frames: the last frame; game time: the end of the longest record
-    return L.position ? std::max(L.length, 0.0) : std::max(L.length - 1, 0.0);
+    return std::max(L.length, 0.0);  // the end of the longest record
 }
 
 std::string App::compare_span_text(double units) {
-    if (compare_axis().layout.position) return ui::seconds(units);
-    return ui::frames(int64_t(std::llround(units))) + tr(" frames", " 帧");
+    return ui::seconds(units);
 }
 
 bool App::compare_waits(size_t k) { return compare_axis().layout.waits(k, compare_t); }
@@ -971,9 +954,8 @@ void App::seek(int64_t f) {
 
 void App::step(int64_t delta) {
     if (workspace == Workspace::compare && !compare_axis().records.empty()) {
-        // a frame of the current record (else of the reference); on the frame axis that is one step
+        // a frame of the current record (else of the reference)
         const CompareAxis& a = compare_axis();
-        if (!a.layout.position) return compare_seek(compare_t + double(delta));
         const size_t k = size_t(std::max(a.index_of(record), 0));
         const int64_t f = a.layout.frame_at(k, compare_t);
         // waiting at an anchor shows the anchor's frame, which it has not played yet: one forward plays it

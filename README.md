@@ -43,7 +43,7 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
   the mod; a record played to the end in the game keeps the game's trace, and Records, Compare and the Timeline
   show whether it equals the headless one ([docs/gui.md](docs/gui.md)).
 - **Compare workspace**: the reference and the records compared with it on one playhead: every route on one map,
-  the pictures, dashboards and timelines side by side, and the curves. The records share the frame number, or meet at
+  the pictures, dashboards and timelines side by side, and the curves. The records share the game time, or meet at
   anchors (checkpoints, ball changes, the finish, frames you mark) where the faster one waits, so its wait shows what
   it gained. Several `.tas` files can be dropped or imported at once.
 - **Snapshots** (on by default, a state every 2 s of game time; Settings or `--snapshots`): after an edit the

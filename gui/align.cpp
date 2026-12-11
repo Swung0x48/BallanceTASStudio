@@ -146,15 +146,12 @@ Layout build(const std::vector<Input>& records, const Options& o) {
         L.anchors = std::move(found);
     }
 
-    // Where each frame starts in the record's own time: its frame number, or the game time before it.
+    // Where each frame starts in the record's own game time: the deltas before it.
     for (size_t r = 0; r < n; ++r) {
         std::vector<double> st(size_t(L.frames[r]) + 1, 0.0);
         for (int64_t f = 0; f < L.frames[r]; ++f) {
-            double w = 1;
-            if (o.position) {
-                const std::vector<float>& d = records[r].delta_ms;
-                w = size_t(f) < d.size() && d[size_t(f)] > 0 ? double(d[size_t(f)]) : 1000.0 / 264;
-            }
+            const std::vector<float>& d = records[r].delta_ms;
+            const double w = size_t(f) < d.size() && d[size_t(f)] > 0 ? double(d[size_t(f)]) : 1000.0 / 264;
             st[size_t(f) + 1] = st[size_t(f)] + w;
         }
         L.starts.push_back(std::move(st));
@@ -217,7 +214,7 @@ double Layout::pos_of(size_t r, int64_t f) const {
 }
 
 double Layout::width_of(size_t r, int64_t f) const {
-    if (r >= frames.size() || f < 0 || f >= frames[r]) return position ? 1000.0 / 264 : 1.0;
+    if (r >= frames.size() || f < 0 || f >= frames[r]) return 1000.0 / 264;
     return starts[r][size_t(f) + 1] - starts[r][size_t(f)];
 }
 
@@ -232,7 +229,8 @@ std::vector<Layout::Gap> Layout::gaps(size_t r) const {
     if (r >= frames.size()) return out;
     for (const Segment& s : segments) {
         const double own = starts[r][size_t(s.first[r] + s.count[r])] - starts[r][size_t(s.first[r])];
-        if (own < s.length - kEps) out.push_back({s.start + own, s.start + s.length});
+        // (a wait below a microsecond is the float sums of different frame rates, not a wait)
+        if (own < s.length - 1e-3) out.push_back({s.start + own, s.start + s.length});
     }
     return out;
 }
