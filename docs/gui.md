@@ -82,7 +82,9 @@ its last line. Coordinates are window pixels (the capture's pixels). Lines:
 | `source original\|headless` | the Game View's source, as the Original game menu does |
 | `edit F N KEY on\|off` | set or release KEY (`up`, `down`, `left`, `right`, `shift`, `space`) on frames F to F + N - 1 of the current record, one edit as a window makes it (an edit ahead of or behind the original game) |
 | `timeout S` | from here, a `picture` line and the capture wait at most S seconds (0: take the state as it is, e.g. while the game is still starting) |
-| `seek K` | move the playhead to frame K |
+| `seek K` | move the playhead to frame K (in the Compare workspace: to where the current record shows frame K) |
+| `drop PATH\|PATH...` | files dropped on the window together (`.tas` files are imported, a project opens) |
+| `workspace edit\|compare` | show a workspace, as the toolbar's Edit and Compare |
 | `sleep MS` | keep drawing frames for MS milliseconds of wall time (`wait N` counts frames, which in a screenshot run are not a time) |
 | `probe` | wait until no game folder check (the wizard's, Settings') and no engine probe of the wizard is running |
 | `wizard` | open the setup wizard (as Help → Setup wizard…; `--focus wizard` does the same at start) |
@@ -524,12 +526,71 @@ the same frame, and the Frame Inspector's header and editors show the frame its 
   counted as the headless HS is, not the headless run's HS; the game's own HS is in Records). The log line of a finished
   run ends with "HS total (collected + pending in flight)", or "HS total" when nothing is in flight.
 
+### Compare workspace (2026-12-10)
+
+Edit and Compare are workspaces (the toolbar's Edit and Compare; `App::workspace`, kept in the layout ini as
+`Workspace=`). Each has its own windows in its own dock space, so each keeps its layout while the other is shown; the
+View menu lists the shown workspace's windows and Reset layout resets that one. Original game is the Edit workspace
+with the Game View on the original game. The Compare workspace's windows: Game View (`cmp_views`), Map (`cmp_map`),
+Curves (`compare`, the window below), Dashboard (`cmp_dashboard`), Timeline (`cmp_timeline`), and its own Records and
+Log tabs. The Edit workspace's Game View keeps its render engine while hidden.
+
+**The shared axis** (`gui/align.*`, `App::compare_axis`). The reference and the compared records (`compare_list`,
+the original game's traces included) share one playhead, `App::compare_step`, a step of the axis. Two ways to put
+the records on it, the toolbar's Align switch (project setting `compare.align`):
+
+- Same frame: step t is frame t of every record; a record that has ended stays at its last frame.
+- Same place: anchors are moments every record has, matched against the reference: the SR start, a checkpoint lit
+  (by its sector), a ball change (the same new ball within 4 units of the reference's place, in order), a score ball
+  taken (within 4 units, in order), the level finish, and pairs of frames the user marked. Between two anchors each
+  record plays at its own pace, one frame per step; the one that reaches the next anchor sooner waits there until
+  the slowest has reached it, and from the anchor all go on together. Its wait is the frames it was ahead. Nothing
+  is stretched or interpolated: wherever a record does not wait, the axis moves one of its frames per step. An anchor
+  that would send a record back (out of order) is not used. The kinds used (`compare.anchors.kinds`, default: SR
+  start, checkpoints, ball changes, finish), the anchors removed (`compare.anchors.off`) and the pairs marked
+  (`compare.anchors.manual`) are kept in the project (docs/core.md).
+
+The toolbar's Anchors… lists every anchor found in all records with its frames, a switch each, and the kinds;
+anchors marked by hand can be removed there. In the Timeline, right click an anchor's tag in the ruler to remove it,
+and right click a frame of each record ("Mark frame … for an anchor") to make the frames a new anchor once every
+record has one. Playback moves the axis at the reference's pace (its frame's delta per step); Step, Home and End and
+every seek move the axis (a seek to a frame of the current record goes to the step where it shows that frame). The
+current record's playhead follows the axis.
+
+- **Game View**: the reference and the first compared record side by side (one above the other in a tall window),
+  each drawn by a render view of its own at the frame it shows, with its name, frame and SR in its colour, and
+  "waits N frames" while it waits. The views close (their render engines go) when the window is not drawn.
+- **Map**: one map with the route of every record of the axis on the level, each in its colour (the reference
+  grey), and each ball at its frame; a waiting ball is a ring. No colouring by channel and no route list here.
+- **Dashboard**: a column per record: frame, SR, Δt against the reference at the same place (the Curves' Δt), speed,
+  sector, points, lives, HS, ball, height, keys, game time; a waiting record says so in its head.
+- **Timeline**: the shared ruler (axis steps, the mode at its left, the anchors' tags; a press scrubs the axis),
+  then a block per record: its name in its colour, events and key lanes, each record one frame per step. Where a
+  record waits, its lanes are hatched with how long. The anchors are lines across the blocks, the playhead too. The
+  current record's block is edited as in the Edit workspace (clips, edges, painting, selection, the menu, the keys);
+  a press in another block makes its record the current one. Rows share the window's height down to 0.9 em; below
+  that the blocks scroll (the wheel over the names) under the ruler, which stays at the top. `timeline.cpp` keeps one
+  state per workspace and a geometry (`Geo`) that maps a record's frames onto the axis.
+- **Several files at once**: a drop of several files, or several chosen in File → Import, are imported together
+  (`App::request_imports`): one dialog lists every file whose level the name does not tell (or all of them when the
+  options ask), each with its level. In the Compare workspace the imported records join the comparison (the first
+  is the reference when there is none); the last one is the current record. A project dropped with them opens and
+  they go into it.
+
+Checked with the hidden GUI on three, then five, records of level 1 (SR01 at 264 and 240 fps, HS01): the same-place
+axis waits at the SR start, checkpoints 2 to 4 and the ball change, with the waits hatched; the same frame; the two
+pictures; the map with five routes and balls; a drop of two files added both to the comparison; the blocks scroll
+under the ruler; a key paint in the reference's block re-simulated it from a snapshot and the axis followed (the
+edited run died before checkpoint 2, so only the anchors before it remain). Known limit: the axis counts frames, so
+records at different frame rates (SR01 at 240 and 264 fps) wait in frames of their own, not in time.
+
 ### Compare
 
-The Compare window (design 12.3, the Compare mockup) compares one or more records with a reference. The first compared
-record is `compare_other`, the pair the Map and the Dashboard show; further ones follow it in the project setting
-`compare.others` (comma-separated names, which the App keeps when `compare_other` changes). The comparisons are the
-App's (`app.comparison(id)`); the window copies the curves and splits out of each when its serial moves.
+The Compare window (design 12.3, the Compare mockup; in the Compare workspace, titled Curves) compares one or more
+records with a reference. The first compared record is `compare_other`, the pair the Map and the Dashboard show;
+further ones follow it in the project setting `compare.others` (comma-separated names, which the App keeps when
+`compare_other` changes). The comparisons are the App's (`app.comparison(id)`); the window copies the curves and
+splits out of each when its serial moves.
 
 - Pickers: the reference, the compared records (click one to make it the first; × removes it) and Add (records of
   another level are disabled). Lines have colours by role: the reference grey, the first compared record blue, the
@@ -998,13 +1059,14 @@ its tests ran), the 1280 × 800 size. Checks: "Checks of the original game's set
 
 ## Default layout and toolbar
 
-The Main mockup: Game View (with Compare, Settings and Accuracy as tabs), Map and Dashboard on top; Timeline (with Records,
+The Main mockup: Game View (with Settings and Accuracy as tabs), Map and Dashboard on top; Timeline (with Records,
 Log and Engines as tabs) and Frame Inspector below. View → Reset layout restores it. Settings, Accuracy and Engines
-are closed until they are asked for.
+are closed until they are asked for. The Compare workspace's layout: the pictures, the map (Curves as a tab) and the
+dashboard on top, the timelines below (Records and Log as tabs).
 
-- The toolbar's Edit and Compare buttons bring those windows to the front; Compare is lit while the Compare window
-  is in view. Original game makes the original game the Game View's source and brings the Game View to the front; it
-  is lit while the Game View is in view with that source (Edit is lit otherwise).
+- The toolbar's Edit and Compare show those workspaces ("Compare workspace" above); in the Compare workspace the
+  toolbar has the Align switch and Anchors…. Original game makes the original game the Game View's source and shows
+  the Edit workspace with the Game View in front; it is lit while the Game View is in view with that source.
 - The toolbar wraps: a group (the workspaces, Record, Backend, New frames, the transport, Speed, the frame readout)
   that does not fit the window's width starts a new row, and the bar grows by a row (a large interface scale, a
   narrow window). At 100 % and 1600 px it is one row, in English and in Chinese.

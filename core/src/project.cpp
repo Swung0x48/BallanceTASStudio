@@ -48,7 +48,7 @@ void check_grow(int64_t n, int64_t add) {
         fail(BTS_E_RANGE, "the record would be longer than " + std::to_string(kMaxFrames) + " frames, the most a .tas holds");
 }
 
-// Settings with a value of their own; compare.reference and compare.others are kept in the file's "compare" object.
+// Settings with a value of their own; the compare.* keys (kCompareKeys) are kept in the file's "compare" object.
 struct SettingKey {
     const char* key;
     bool number;     // a positive number, written to the file as a number
@@ -58,6 +58,15 @@ const SettingKey kSettingKeys[] = {{"backend", false},
                                    {"default_rate", true},
                                    {"playback_speed", true, true},
                                    {"view.display_rate", true, true}};
+
+// The Compare settings: the pair (reference, the others) and the GUI's alignment of the Compare workspace ("position"
+// or nothing; the anchor kinds used, "none" for none; the anchors removed; the pairs of frames marked by hand, as
+// name=frame|name=frame..., pairs separated by commas, record names holding neither).
+const char* const kCompareKeys[] = {"compare.reference", "compare.others", "compare.align", "compare.anchors.kinds",
+                                    "compare.anchors.off", "compare.anchors.manual"};
+bool is_compare_key(const std::string& key) {
+    return std::find(std::begin(kCompareKeys), std::end(kCompareKeys), key) != std::end(kCompareKeys);
+}
 
 bool parse_number(const std::string& s, double* out) {
     char* end = nullptr;
@@ -250,11 +259,32 @@ void Project::rename_in_compare(const std::string& from, const std::string* to) 
         }
         it->second = list;
     }
+    // the pairs marked by hand name their records; a pair without the record removed is no pair any more
+    if (auto it = settings.find("compare.anchors.manual"); it != settings.end()) {
+        std::string pairs;
+        for (const auto& pair : split_commas(it->second)) {
+            std::string items;
+            bool gone = false;
+            for (size_t a = 0; a <= pair.size();) {
+                size_t b = std::min(pair.find('|', a), pair.size());
+                std::string item = pair.substr(a, b - a);
+                const size_t eq = item.rfind('=');
+                if (eq != std::string::npos && item.substr(0, eq) == from) {
+                    if (!to) gone = true;
+                    else item = *to + item.substr(eq);
+                }
+                if (!item.empty()) items += (items.empty() ? "" : "|") + item;
+                a = b + 1;
+            }
+            if (!gone) pairs += (pairs.empty() ? "" : ",") + items;
+        }
+        it->second = pairs;
+    }
 }
 
 void Project::set_setting(const std::string& key, const char* value) {
     auto def = std::find_if(std::begin(kSettingKeys), std::end(kSettingKeys), [&](const auto& k) { return key == k.key; });
-    if (def == std::end(kSettingKeys) && key != "compare.reference" && key != "compare.others")
+    if (def == std::end(kSettingKeys) && !is_compare_key(key))
         fail(BTS_E_ARG, "unknown project setting " + key);
     if (!value) {
         settings.erase(key);
@@ -946,6 +976,36 @@ std::unique_ptr<Project> Project::open(const fs::path& file) {
             others += yyjson_get_str(v) ? yyjson_get_str(v) : "";
         }
         p->settings["compare.others"] = others;
+        if (std::string a = json_str(c, "align"); !a.empty()) p->settings["compare.align"] = a;
+        auto list = [&](const char* name, const char* key, const char* empty) {
+            yyjson_val* arr = yyjson_obj_get(c, name);
+            if (!yyjson_is_arr(arr)) return;
+            std::string s;
+            size_t j, jmax;
+            yyjson_val* w;
+            yyjson_arr_foreach(arr, j, jmax, w) {
+                if (yyjson_is_str(w)) s += (s.empty() ? "" : ",") + std::string(yyjson_get_str(w));
+            }
+            p->settings[key] = s.empty() ? empty : s;
+        };
+        list("anchor_kinds", "compare.anchors.kinds", "none");
+        list("anchors_off", "compare.anchors.off", "");
+        if (yyjson_val* arr = yyjson_obj_get(c, "anchors_manual"); yyjson_is_arr(arr)) {
+            std::string pairs;
+            size_t j, jmax;
+            yyjson_val* pair;
+            yyjson_arr_foreach(arr, j, jmax, pair) {
+                std::string items;
+                size_t q, qmax;
+                yyjson_val *k, *f;
+                yyjson_obj_foreach(pair, q, qmax, k, f) {
+                    items += (items.empty() ? "" : "|") + std::string(yyjson_get_str(k)) + "=" +
+                             std::to_string(yyjson_get_int(f));
+                }
+                if (!items.empty()) pairs += (pairs.empty() ? "" : ",") + items;
+            }
+            p->settings["compare.anchors.manual"] = pairs;
+        }
     }
     yyjson_arr_foreach(yyjson_obj_get(root, "colour_rules"), i, max, v) {
         ColourRule cr;
@@ -1054,6 +1114,32 @@ void Project::save(const fs::path* target) {
     yyjson_mut_val* others = yyjson_mut_obj_add_arr(doc, cmp, "others");
     if (auto o = settings.find("compare.others"); o != settings.end())
         for (const auto& name : split_commas(o->second)) yyjson_mut_arr_add_strcpy(doc, others, name.c_str());
+    if (auto a = settings.find("compare.align"); a != settings.end() && !a->second.empty())
+        yyjson_mut_obj_add_strcpy(doc, cmp, "align", a->second.c_str());
+    if (auto k = settings.find("compare.anchors.kinds"); k != settings.end() && !k->second.empty()) {
+        yyjson_mut_val* arr = yyjson_mut_obj_add_arr(doc, cmp, "anchor_kinds");
+        if (k->second != "none")
+            for (const auto& n : split_commas(k->second)) yyjson_mut_arr_add_strcpy(doc, arr, n.c_str());
+    }
+    if (auto o = settings.find("compare.anchors.off"); o != settings.end() && !o->second.empty()) {
+        yyjson_mut_val* arr = yyjson_mut_obj_add_arr(doc, cmp, "anchors_off");
+        for (const auto& n : split_commas(o->second)) yyjson_mut_arr_add_strcpy(doc, arr, n.c_str());
+    }
+    if (auto m = settings.find("compare.anchors.manual"); m != settings.end() && !m->second.empty()) {
+        yyjson_mut_val* arr = yyjson_mut_obj_add_arr(doc, cmp, "anchors_manual");
+        for (const auto& pair : split_commas(m->second)) {
+            yyjson_mut_val* o = yyjson_mut_arr_add_obj(doc, arr);
+            for (size_t a = 0; a < pair.size();) {
+                size_t b = std::min(pair.find('|', a), pair.size());
+                const std::string item = pair.substr(a, b - a);
+                const size_t eq = item.rfind('=');
+                if (eq != std::string::npos)
+                    yyjson_mut_obj_add(o, yyjson_mut_strcpy(doc, item.substr(0, eq).c_str()),
+                                       yyjson_mut_int(doc, std::atoll(item.c_str() + eq + 1)));
+                a = b + 1;
+            }
+        }
+    }
     yyjson_mut_val* rules = yyjson_mut_obj_add_arr(doc, root, "colour_rules");
     for (const auto& cr : colour_rules) {
         yyjson_mut_val* o = yyjson_mut_arr_add_obj(doc, rules);

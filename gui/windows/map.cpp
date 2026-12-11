@@ -449,23 +449,29 @@ struct State {
     bool pressed = false, panned = false;
     int button = 0;
     Menu menu;
-} g;
+};
+// One state per window that draws this (the Edit workspace's and the Compare workspace's); S() is the one being drawn.
+State g_edit_state, g_compare_state;
+State* g_state = &g_edit_state;
+State& S() { return *g_state; }
+// Drawing the Compare workspace's map: the records of the shared axis, solid colours, every ball at its frame.
+const App::CompareAxis* g_axis = nullptr;
 
 // ---- Drawing -------------------------------------------------------------------------------------------------------
 
 void draw_level(ImDrawList* dl, const View& v, ImVec2 wlo, ImVec2 whi) {
-    const Level& L = g.level;
+    const Level& L = S().level;
     auto visible = [&](ImVec2 lo, ImVec2 hi) {
         return hi.x >= wlo.x && lo.x <= whi.x && hi.y >= wlo.y && lo.y <= whi.y;
     };
-    if (g.layers.death_zones)
+    if (S().layers.death_zones)
         for (const Object& o : L.objects) {
             if (o.kind != BTS_OBJ_DEATH_ZONE || !visible(o.lo, o.hi)) continue;
             ImVec2 a = v.screen(o.lo.x, o.hi.y), b = v.screen(o.hi.x, o.lo.y);
             dl->AddRectFilled(a, b, ui::col::rgb(ui::col::error, 10));
             dl->AddRect(a, b, ui::col::rgb(ui::col::error, 55));
         }
-    if (g.layers.floors) {
+    if (S().layers.floors) {
         // No anti-aliasing: neighbouring triangles meet without seams.
         const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
         for (const Tri& t : L.tris) {
@@ -479,10 +485,10 @@ void draw_level(ImDrawList* dl, const View& v, ImVec2 wlo, ImVec2 whi) {
             for (const auto& [a, b] : L.rail_lines)
                 if (visible(ImMin(a, b), ImMax(a, b))) dl->AddLine(v.screen(a), v.screen(b), rail, 1.2f);
     }
-    if (g.layers.objects) {
+    if (S().layers.objects) {
         float r = ImGui::GetFontSize() * 0.3f;
         for (const Object& o : L.objects) {
-            if (o.kind == BTS_OBJ_DEATH_ZONE || (is_mechanism(o.kind) && !g.layers.mechanisms)) continue;
+            if (o.kind == BTS_OBJ_DEATH_ZONE || (is_mechanism(o.kind) && !S().layers.mechanisms)) continue;
             ObjectLook look = object_look(o.kind);
             if (look.sym == Sym::line || !visible(o.pos, o.pos)) continue;
             float size = o.kind == BTS_OBJ_PROP_BALL ? r * 0.6f : r;
@@ -493,7 +499,7 @@ void draw_level(ImDrawList* dl, const View& v, ImVec2 wlo, ImVec2 whi) {
 
 // The route as one polyline per run, merged to about 2 px steps. Stale frames are dashed and dimmed (design 8.3).
 void draw_route(ImDrawList* dl, const View& v, const Route& r, ImRect clip, ImU32 solid, float width, bool dashed) {
-    const std::vector<Category>* cats = categories(kColourings[g.colouring].channel);
+    const std::vector<Category>* cats = categories(kColourings[S().colouring].channel);
     ImVec2 prev;
     bool have = false;
     float dash = 0;
@@ -557,7 +563,7 @@ void legend(ImDrawList* dl, ImRect area, const Route* coloured, const Named& sol
         float w = 0;
     };
     std::vector<Item> items;
-    const Colouring& c = kColourings[g.colouring];
+    const Colouring& c = kColourings[S().colouring];
     float fs = ImGui::GetFontSize(), bar = fs * 6;
     if (coloured && !coloured->value.empty()) {
         if (const auto* cats = categories(c.channel)) {
@@ -570,14 +576,14 @@ void legend(ImDrawList* dl, ImRect area, const Route* coloured, const Named& sol
         }
     }
     for (const auto& [name, col] : solids) items.push_back({Sym::line, col, name});
-    if (g.layers.objects) {
+    if (S().layers.objects) {
         items.push_back({Sym::dot, ui::col::rgb(ui::col::score_ball), tr("score ball", "分数球")});
         items.push_back({Sym::dot, ui::col::rgb(ui::col::extra_life), tr("extra life", "生命球")});
         items.push_back({Sym::triangle, ui::col::rgb(ui::col::checkpoint), tr("checkpoint", "盘点")});
         items.push_back({Sym::square, ui::col::rgb(ui::col::trafo), tr("trafo", "变球器")});
-        if (g.layers.mechanisms) items.push_back({Sym::ring, ui::col::rgb(kMechanism), tr("mechanism", "机关")});
+        if (S().layers.mechanisms) items.push_back({Sym::ring, ui::col::rgb(kMechanism), tr("mechanism", "机关")});
     }
-    if (g.layers.marks) {
+    if (S().layers.marks) {
         items.push_back({Sym::diamond, ui::col::rgb(ui::col::blue), tr("marker", "标记")});
         items.push_back({Sym::diamond_hollow, ui::col::rgb(kMark), tr("map mark", "地图标注")});
     }
@@ -670,6 +676,9 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
     float w = ImGui::CalcTextSize(colour_label).x + st.ItemInnerSpacing.x + combo_w + button_w(routes_label) +
               button_w(layers_label) + ImGui::GetFrameHeight() + st.ItemInnerSpacing.x +
               ImGui::CalcTextSize(follow_label).x + button_w(fit_label) + st.ItemSpacing.x * 4;
+    if (g_axis)  // the routes are the axis' records, each in its colour
+        w = button_w(layers_label) + ImGui::GetFrameHeight() + st.ItemInnerSpacing.x + ImGui::CalcTextSize(follow_label).x +
+            button_w(fit_label) + st.ItemSpacing.x * 2;
     float avail = ImGui::GetContentRegionAvail().x;
     ImGui::AlignTextToFramePadding();
     if (avail >= ImGui::CalcTextSize(sub).x + st.ItemSpacing.x + w) {
@@ -684,28 +693,31 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
     if (one_row && avail < w) combo_w -= w - avail;
     if (one_row) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - w));
 
+    if (!g_axis) {
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", colour_label);
     ImGui::SameLine(0, st.ItemInnerSpacing.x);
     ImGui::SetNextItemWidth(one_row ? combo_w : std::clamp(ImGui::GetContentRegionAvail().x, fs * 4.0f, combo_w));
-    const Colouring& now = kColourings[g.colouring];
+    const Colouring& now = kColourings[S().colouring];
     if (ImGui::BeginCombo("##map_colour", tr(now.en, now.zh))) {
         for (int i = 0; i < int(std::size(kColourings)); ++i) {
             const Colouring& c = kColourings[i];
             bool dt = std::strcmp(c.channel, "dt") == 0;
             ImGuiSelectableFlags flags = dt && !have_pair ? ImGuiSelectableFlags_Disabled : 0;
-            if (ImGui::Selectable(tr(c.en, c.zh), g.colouring == i, flags)) g.colouring = i;
+            if (ImGui::Selectable(tr(c.en, c.zh), S().colouring == i, flags)) S().colouring = i;
             if (dt && !have_pair)
                 ui::tip(tr("Choose a reference and a compared record in Compare first.",
                            "请先在“对比”窗口选择参考记录和对比记录。"));
         }
         ImGui::EndCombo();
     }
+    }  // !g_axis
 
     // The next control: on this row when the whole header fits, else on this row only while it fits the panel.
     auto next = [&](float width) {
         ImGui::SameLine();
         if (!one_row && width > ImGui::GetContentRegionAvail().x) ImGui::NewLine();
     };
+    if (!g_axis) {
     if (one_row) ImGui::SameLine();
     if (ImGui::Button(routes_label)) ImGui::OpenPopup("##map_routes");
     ui::tip(tr("Records whose routes the map shows (the current record always)", "地图显示哪些记录的路线（当前记录总是显示）"));
@@ -719,15 +731,15 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
             ImVec4 col = ui::col::vec(r.colour);
             ImGui::ColorButton("##c", col, ImGuiColorEditFlags_NoTooltip, ImVec2(fs * 0.8f, fs * 0.8f));
             ImGui::SameLine();
-            bool on = r.id == app.record || g.shown.count(r.id);
+            bool on = r.id == app.record || S().shown.count(r.id);
             ImGui::BeginDisabled(r.id == app.record);
             if (ImGui::Checkbox(r.name, &on)) {
                 if (on) {
-                    g.shown.insert(r.id);
+                    S().shown.insert(r.id);
                     bts_trace* t = app.trace(r.id);
                     if (!t || bts_trace_frames_ready(t) == 0) app.simulate(r.id);
                 } else {
-                    g.shown.erase(r.id);
+                    S().shown.erase(r.id);
                 }
             }
             ImGui::EndDisabled();
@@ -736,23 +748,28 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
         if (!listed) ImGui::TextDisabled("%s", tr("No records of this level", "没有这一关的记录"));
         ImGui::EndPopup();
     }
+    }  // !g_axis
 
-    next(button_w(layers_label));
+    if (g_axis) {
+        if (one_row) ImGui::SameLine();
+    } else {
+        next(button_w(layers_label));
+    }
     if (ImGui::Button(layers_label)) ImGui::OpenPopup("##map_layers");
     if (ImGui::BeginPopup("##map_layers")) {
-        ImGui::Checkbox(tr("Floors and rails", "地面和钢轨"), &g.layers.floors);
-        ImGui::Checkbox(tr("Objects", "物体"), &g.layers.objects);
-        ImGui::Checkbox(tr("Mechanisms", "机关"), &g.layers.mechanisms);
-        ImGui::Checkbox(tr("Death zones", "死亡区"), &g.layers.death_zones);
-        ImGui::Checkbox(tr("Markers and map marks", "标记和地图标注"), &g.layers.marks);
-        ImGui::Checkbox(tr("Camera direction", "视角方向"), &g.layers.camera);
+        ImGui::Checkbox(tr("Floors and rails", "地面和钢轨"), &S().layers.floors);
+        ImGui::Checkbox(tr("Objects", "物体"), &S().layers.objects);
+        ImGui::Checkbox(tr("Mechanisms", "机关"), &S().layers.mechanisms);
+        ImGui::Checkbox(tr("Death zones", "死亡区"), &S().layers.death_zones);
+        ImGui::Checkbox(tr("Markers and map marks", "标记和地图标注"), &S().layers.marks);
+        ImGui::Checkbox(tr("Camera direction", "视角方向"), &S().layers.camera);
         ImGui::EndPopup();
     }
     next(ImGui::GetFrameHeight() + st.ItemInnerSpacing.x + ImGui::CalcTextSize(follow_label).x);
-    ImGui::Checkbox(follow_label, &g.follow);
+    ImGui::Checkbox(follow_label, &S().follow);
     ui::tip(tr("Keep the ball in the middle", "让球保持在中间"));
     next(button_w(fit_label));
-    if (ImGui::Button(fit_label)) g.moved = false, g.follow = false;
+    if (ImGui::Button(fit_label)) S().moved = false, S().follow = false;
     ui::tip(tr("Show the whole level", "显示整关"));
 }
 
@@ -760,7 +777,7 @@ void header(App& app, const bts_record_info& cur, bool have_pair) {
 
 void context_menu(App& app, const bts_record_info& cur) {
     if (!ImGui::BeginPopup("##map_menu")) return;
-    Menu& m = g.menu;
+    Menu& m = S().menu;
     ui::push_mono();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "x %.2f   z %.2f", m.x, m.z);
     ui::pop_font();
@@ -769,7 +786,7 @@ void context_menu(App& app, const bts_record_info& cur) {
     std::string name = m.name;
     if (ImGui::MenuItem(tr("Add map mark here", "在此添加地图标注"))) {
         double y = 0;
-        if (g.level.data) bts_level_floor_y(g.level.data, m.x, 1e6, m.z, &y);
+        if (S().level.data) bts_level_floor_y(S().level.data, m.x, 1e6, m.z, &y);
         float pos[3] = {float(m.x), float(y), float(m.z)};
         app.edited(bts_map_mark_add(app.project, cur.level, pos, name.empty() ? tr("mark", "标注") : name.c_str(),
                                     "keypoint", nullptr),
@@ -799,8 +816,10 @@ void fit_view(View& v, ImVec2 lo, ImVec2 hi, ImVec2 size) {
 
 }  // namespace
 
-void win::map(App& app) {
+static void draw_map(App& app) {
+    // In the Compare workspace the map is the current record's level when it is on the axis, else the reference's.
     bts_record_info cur = app.current();
+    if (g_axis && !g_axis->records.empty() && g_axis->index_of(app.record) < 0) cur = app.info(g_axis->records[0].record);
     uint64_t cmp_serial = 0;
     const bts_comparison* cmp = app.comparison(app.compare_other, &cmp_serial);
     bts_compare_curve curve{};
@@ -810,24 +829,32 @@ void win::map(App& app) {
     bool pair = ref.id && other.id && ref.id != other.id && ref.level == cur.level && other.level == cur.level;
     if (cmp && (!pair || bts_comparison_curve(cmp, &curve) != BTS_OK)) cmp = nullptr;
     header(app, cur, pair);
-    std::string channel = kColourings[g.colouring].channel;
-    if (channel == "dt" && !pair) channel.clear();
+    std::string channel = kColourings[S().colouring].channel;
+    if ((channel == "dt" && !pair) || g_axis) channel.clear();
     const bool dt = channel == "dt";
 
     // The level's static layer, rebuilt when the session's level data changes.
     const bts_level* data = cur.level > 0 ? app.level_data(cur.level) : nullptr;
-    if (data != g.level.data || cur.level != g.level.number) {
-        if (cur.level != g.level.number) g.moved = false;  // a new level is shown whole
-        if (data) build_level(g.level, data, cur.level);
-        else g.level = Level{};
-        g.level.number = cur.level;
+    if (data != S().level.data || cur.level != S().level.number) {
+        if (cur.level != S().level.number) S().moved = false;  // a new level is shown whole
+        if (data) build_level(S().level, data, cur.level);
+        else S().level = Level{};
+        S().level.number = cur.level;
     }
 
     // The routes to draw: the shown records of this level, the Compare pair in Δt mode, and the current record last.
+    // In the Compare workspace: the axis' records of this level (their headless traces), the current one last.
     std::vector<bts_record_id> ids;
-    for (auto it = g.shown.begin(); it != g.shown.end();) {
+    if (g_axis) {
+        for (const TraceRef& t : g_axis->records)
+            if (!t.game && t.record != app.record && app.info(t.record).level == cur.level &&
+                std::find(ids.begin(), ids.end(), t.record) == ids.end())
+                ids.push_back(t.record);
+        if (g_axis->index_of(app.record) >= 0) ids.push_back(app.record);
+    } else {
+    for (auto it = S().shown.begin(); it != S().shown.end();) {
         bts_record_info r = app.info(*it);
-        if (!r.id) it = g.shown.erase(it);
+        if (!r.id) it = S().shown.erase(it);
         else {
             if (r.level == cur.level && r.id != app.record) ids.push_back(r.id);
             ++it;
@@ -837,11 +864,12 @@ void win::map(App& app) {
         for (bts_record_id id : {app.compare_reference, app.compare_other})
             if (id != app.record && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
     if (cur.id) ids.push_back(app.record);
+    }
     std::vector<Route> routes;
     double now = ImGui::GetTime();
     for (bts_record_id id : ids) {
-        auto old = std::find_if(g.routes.begin(), g.routes.end(), [&](const Route& r) { return r.id == id; });
-        Route r = old != g.routes.end() ? std::move(*old) : Route{};
+        auto old = std::find_if(S().routes.begin(), S().routes.end(), [&](const Route& r) { return r.id == id; });
+        Route r = old != S().routes.end() ? std::move(*old) : Route{};
         r.id = id;
         bts_trace* t = app.trace(id);
         bts_trace_info ti{};
@@ -865,8 +893,9 @@ void win::map(App& app) {
         }
         routes.push_back(std::move(r));
     }
-    g.routes = std::move(routes);
-    const Route* current = cur.id && !g.routes.empty() ? &g.routes.back() : nullptr;
+    S().routes = std::move(routes);
+    const Route* current = cur.id && !S().routes.empty() ? &S().routes.back() : nullptr;
+    if (g_axis && !S().routes.empty() && S().routes.back().id != cur.id) current = nullptr;
 
     // Canvas.
     ImVec2 p0 = ImGui::GetCursorScreenPos(), size = ImGui::GetContentRegionAvail();
@@ -877,13 +906,13 @@ void win::map(App& app) {
     const bool hovered = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(area.Min, area.Max, ui::col::rgb(kBackground));
-    View& v = g.view;
+    View& v = S().view;
     v.origin = area.GetCenter();
 
     // What the view fits: the walkable level, else the current route.
     ImVec2 lo(INFINITY, INFINITY), hi(-INFINITY, -INFINITY);
-    if (!g.level.tris.empty()) {
-        lo = g.level.lo, hi = g.level.hi;
+    if (!S().level.tris.empty()) {
+        lo = S().level.lo, hi = S().level.hi;
     } else if (current) {
         for (size_t i = 0; i < current->x.size(); ++i) {
             ImVec2 p(current->x[i], current->z[i]);
@@ -894,10 +923,10 @@ void win::map(App& app) {
     // resizes), until the user pans or zooms; a new level or the Fit button fits again.
     const bool have_bounds = lo.x <= hi.x;
     ImVec4 fit(hi.x - lo.x, hi.y - lo.y, size.x, size.y);
-    bool same = fit.x == g.fitted.x && fit.y == g.fitted.y && fit.z == g.fitted.z && fit.w == g.fitted.w;
-    if (have_bounds && !g.moved && !same) {
+    bool same = fit.x == S().fitted.x && fit.y == S().fitted.y && fit.z == S().fitted.z && fit.w == S().fitted.w;
+    if (have_bounds && !S().moved && !same) {
         fit_view(v, lo, hi, size);
-        g.fitted = fit;
+        S().fitted = fit;
     }
 
     // The ball at the playhead.
@@ -906,28 +935,28 @@ void win::map(App& app) {
     bts_trace_record rec{};
     bool ball = t && bts_trace_info_get(t, &ti) == BTS_OK && app.frame < ti.frames &&
                 bts_trace_frame(t, app.frame, &rec) == BTS_OK && (rec.flags & BTS_TF_BALL);
-    if (ball && g.follow) v.cx = rec.ball_matrix[9], v.cz = rec.ball_matrix[11];
+    if (ball && S().follow) v.cx = rec.ball_matrix[9], v.cz = rec.ball_matrix[11];
 
     // Mouse: pan with a drag, zoom with the wheel, hover a frame, click to seek, right click for the menu.
     ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsItemActivated()) {
-        g.pressed = true, g.panned = false;
-        g.button = ImGui::IsMouseClicked(ImGuiMouseButton_Right)    ? ImGuiMouseButton_Right
+        S().pressed = true, S().panned = false;
+        S().button = ImGui::IsMouseClicked(ImGuiMouseButton_Right)    ? ImGuiMouseButton_Right
                    : ImGui::IsMouseClicked(ImGuiMouseButton_Middle) ? ImGuiMouseButton_Middle
                                                                     : ImGuiMouseButton_Left;
     }
-    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(g.button, io.MouseDragThreshold)) g.panned = true;
-    if (ImGui::IsItemActive() && g.panned) {
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(S().button, io.MouseDragThreshold)) S().panned = true;
+    if (ImGui::IsItemActive() && S().panned) {
         v.cx -= io.MouseDelta.x / v.s, v.cz += io.MouseDelta.y / v.s;
-        g.follow = false, g.moved = true;
+        S().follow = false, S().moved = true;
     }
     if (hovered && io.MouseWheel != 0 && have_bounds) {
         double wx, wz;
         v.world(io.MousePos, wx, wz);
         double whole = std::min(size.x / std::max(hi.x - lo.x, 1.0f), size.y / std::max(hi.y - lo.y, 1.0f));
         v.s = std::clamp(v.s * std::pow(1.2, double(io.MouseWheel)), whole * 0.25, 400.0);
-        if (!g.follow) v.cx = wx - (io.MousePos.x - v.origin.x) / v.s, v.cz = wz + (io.MousePos.y - v.origin.y) / v.s;
-        g.moved = true;
+        if (!S().follow) v.cx = wx - (io.MousePos.x - v.origin.x) / v.s, v.cz = wz + (io.MousePos.y - v.origin.y) / v.s;
+        S().moved = true;
     }
     float fs = ImGui::GetFontSize(), pick = fs * 1.2f;
     int64_t near = hovered && current ? nearest_frame(v, *current, io.MousePos, pick) : -1;
@@ -944,11 +973,11 @@ void win::map(App& app) {
         out = v.screen(current->x[mk.frame], current->z[mk.frame]);
         return true;
     };
-    if (ImGui::IsItemDeactivated() && g.pressed) {
-        g.pressed = false;
-        if (!g.panned && g.button == ImGuiMouseButton_Left && near >= 0) app.seek(near);
-        if (!g.panned && g.button == ImGuiMouseButton_Right) {
-            Menu& m = g.menu;
+    if (ImGui::IsItemDeactivated() && S().pressed) {
+        S().pressed = false;
+        if (!S().panned && S().button == ImGuiMouseButton_Left && near >= 0) app.seek(near);
+        if (!S().panned && S().button == ImGuiMouseButton_Right) {
+            Menu& m = S().menu;
             m = Menu{};
             v.world(io.MousePos, m.x, m.z);
             m.frame = near;
@@ -977,10 +1006,10 @@ void win::map(App& app) {
     // Route colours: the record's own, unless a route drawn later has it already (new records share one colour);
     // then the next free one of a few. The current record is drawn last and keeps its own.
     static const uint32_t kSpare[] = {0x4aa8ff, 0x5ec962, 0xb083ff, 0xff9a3c, 0x7cc0ff, 0xe05050};
-    std::vector<uint32_t> colours(g.routes.size());
-    for (size_t k = g.routes.size(); k-- > 0;) {
+    std::vector<uint32_t> colours(S().routes.size());
+    for (size_t k = S().routes.size(); k-- > 0;) {
         auto taken = [&](uint32_t c) { return std::find(colours.begin() + k + 1, colours.end(), c) != colours.end(); };
-        uint32_t c = app.info(g.routes[k].id).colour;
+        uint32_t c = app.info(S().routes[k].id).colour;
         for (uint32_t spare : kSpare) {
             if (c && !taken(c)) break;
             c = spare;
@@ -989,17 +1018,18 @@ void win::map(App& app) {
     }
     Named solids;
     bool stale = false;
-    for (size_t k = 0; k < g.routes.size(); ++k) {
-        const Route& r = g.routes[k];
+    for (size_t k = 0; k < S().routes.size(); ++k) {
+        const Route& r = S().routes[k];
         bts_record_info ri = app.info(r.id);
         bool is_current = r.id == app.record, reference = dt && r.id == app.compare_reference;
         ImU32 col = ui::col::rgb(reference ? kReference : colours[k]);
+        if (g_axis) col = ui::col::rgb(compare_colour(size_t(std::max(g_axis->index_of(r.id), 0))));
         float width = (is_current || (dt && r.id == app.compare_other) ? 0.2f : 0.14f) * fs;
         draw_route(dl, v, r, area, col, std::max(width, 1.5f), reference);
         stale = stale || r.valid < r.frames;
         if (r.value.empty() && ri.id && !r.x.empty()) solids.push_back({ri.name, col});
     }
-    if (g.layers.marks) {
+    if (S().layers.marks) {
         for (int32_t i = 0; i < mark_count; ++i) {
             ImVec2 sp = v.screen(marks[i].pos[0], marks[i].pos[2]);
             symbol(dl, Sym::diamond_hollow, sp, fs * 0.3f, ui::col::rgb(kMark));
@@ -1017,13 +1047,36 @@ void win::map(App& app) {
     int64_t hf = near >= 0 ? near : app.hover_frame;
     if (current && hf >= 0 && hf < int64_t(current->x.size()) && !std::isnan(current->x[hf]))
         dl->AddCircle(v.screen(current->x[hf], current->z[hf]), fs * 0.55f, ui::col::rgb(ui::col::accent), 0, 2.0f);
+    if (g_axis) {
+        // Every record's ball at the frame it shows; one waiting for the others at an anchor as a ring.
+        for (size_t k = g_axis->records.size(); k-- > 0;) {
+            const TraceRef id = g_axis->records[k];
+            if (id.game || app.info(id.record).level != cur.level) continue;
+            bts_trace* tk = app.trace(id.record);
+            bts_trace_info tik{};
+            bts_trace_record rk{};
+            const int64_t fk = g_axis->layout.frame_at(k, app.compare_step);
+            if (!tk || bts_trace_info_get(tk, &tik) != BTS_OK || fk >= tik.frames || bts_trace_frame(tk, fk, &rk) != BTS_OK ||
+                !(rk.flags & BTS_TF_BALL))
+                continue;
+            bool waits = false;
+            for (const align::Layout::Gap& gp : g_axis->layout.gaps(k))
+                waits = waits || (app.compare_step >= gp.from && app.compare_step < gp.to);
+            const ImVec2 b = v.screen(rk.ball_matrix[9], rk.ball_matrix[11]);
+            const ImU32 c = ui::col::rgb(compare_colour(k));
+            dl->AddCircleFilled(b, fs * 0.5f, ui::col::rgb(ui::col::app_bg));
+            if (waits) dl->AddCircle(b, fs * 0.4f, c, 0, 2.5f);
+            else dl->AddCircleFilled(b, fs * 0.38f, c);
+        }
+        ball = false;  // drawn
+    }
     if (ball) {
         ImVec2 b = v.screen(rec.ball_matrix[9], rec.ball_matrix[11]);
         // The camera looks at the ball from behind, so its direction from above is camera -> ball. (The trace's
         // camera_dir, since protocol 3 the direction from the camera to its target, is not used here.)
         float dx = rec.ball_matrix[9] - rec.camera_pos[0], dz = rec.ball_matrix[11] - rec.camera_pos[2];
         float dlen = std::hypot(dx, dz);
-        if (g.layers.camera && (rec.flags & BTS_TF_CAMERA) && dlen > 1e-4f) {
+        if (S().layers.camera && (rec.flags & BTS_TF_CAMERA) && dlen > 1e-4f) {
             ImVec2 tip(b.x + dx / dlen * fs * 2.2f, b.y - dz / dlen * fs * 2.2f);
             dl->AddLine(b, tip, ui::col::rgb(ui::col::bright), 2.0f);
         }
@@ -1047,9 +1100,15 @@ void win::map(App& app) {
         if (!app.session_error.empty()) text += "\n" + app.session_error;
         centred_note(dl, area, text);
     }
+    if (have_bounds && g_axis) {
+        solids.clear();
+        for (size_t k = 0; k < g_axis->records.size(); ++k)
+            if (!g_axis->records[k].game)
+                solids.push_back({app.trace_name(g_axis->records[k]), ui::col::rgb(compare_colour(k))});
+    }
     if (have_bounds) {
         const Route* coloured = nullptr;
-        for (const Route& r : g.routes)
+        for (const Route& r : S().routes)
             if (!r.value.empty()) coloured = &r;
         legend(dl, area, coloured, solids, stale);
     }
@@ -1063,7 +1122,7 @@ void win::map(App& app) {
             ui::push_mono();
             ImGui::Text("%s %s · %s", tr("frame", "帧"), ui::frames(near).c_str(), ui::seconds(hr.game_time_ms).c_str());
             if (current && !current->value.empty() && !std::isnan(current->value[near])) {
-                const Colouring& c = kColourings[g.colouring];
+                const Colouring& c = kColourings[S().colouring];
                 if (const auto* cats = categories(c.channel)) {
                     for (const Category& k : *cats)
                         if (int(current->value[near]) == k.value)
@@ -1076,9 +1135,9 @@ void win::map(App& app) {
             ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Click to go to this frame", "单击跳到这一帧"));
             ImGui::EndTooltip();
         }
-    } else if (hovered && !ImGui::IsItemActive() && g.layers.objects) {
-        for (const Object& o : g.level.objects) {
-            if (o.kind == BTS_OBJ_DEATH_ZONE || (is_mechanism(o.kind) && !g.layers.mechanisms)) continue;
+    } else if (hovered && !ImGui::IsItemActive() && S().layers.objects) {
+        for (const Object& o : S().level.objects) {
+            if (o.kind == BTS_OBJ_DEATH_ZONE || (is_mechanism(o.kind) && !S().layers.mechanisms)) continue;
             ImVec2 d = v.screen(o.pos) - io.MousePos;
             if (d.x * d.x + d.y * d.y > fs * fs * 0.36f) continue;
             ObjectLook look = object_look(o.kind);
@@ -1089,4 +1148,24 @@ void win::map(App& app) {
             break;
         }
     }
+}
+
+void win::map(App& app) {
+    g_state = &g_edit_state;
+    g_axis = nullptr;
+    draw_map(app);
+}
+
+void win::compare_map(App& app) {
+    g_state = &g_compare_state;
+    g_axis = &app.compare_axis();
+    if (g_axis->records.empty()) {
+        ui::note(tr("Choose a reference and the records to compare (Curves, or the Records list's menu).",
+                    "请先选择参考记录和对比记录（“对比曲线”窗口，或“记录”列表的右键菜单）。"));
+        g_axis = nullptr;
+        return;
+    }
+    draw_map(app);
+    g_axis = nullptr;
+    g_state = &g_edit_state;
 }

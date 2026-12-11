@@ -44,11 +44,13 @@ std::string extension(const std::string& path) {
 
 // File dialog results, handed from SDL's callback (possibly another thread) to the UI thread.
 std::mutex g_dialog_mutex;
-std::vector<std::pair<int, std::string>> g_dialog_results;
+std::vector<std::pair<int, std::vector<std::string>>> g_dialog_results;
 
 void SDLCALL dialog_done(void* userdata, const char* const* files, int) {
+    std::vector<std::string> chosen;
+    for (int i = 0; files && files[i]; ++i) chosen.emplace_back(files[i]);
     std::lock_guard lock(g_dialog_mutex);
-    g_dialog_results.emplace_back(int(intptr_t(userdata)), files && files[0] ? files[0] : "");
+    g_dialog_results.emplace_back(int(intptr_t(userdata)), std::move(chosen));
 }
 
 const SDL_DialogFileFilter kTas[] = {{"TAS records (*.tas)", "tas"}, {"All files", "*"}};
@@ -222,22 +224,23 @@ App::~App() {
 // Frame loop
 
 void App::poll() {
-    std::vector<std::pair<int, std::string>> results;
+    std::vector<std::pair<int, std::vector<std::string>>> results;
     {
         std::lock_guard lock(g_dialog_mutex);
         results.swap(g_dialog_results);
     }
-    for (auto& [id, path] : results) {
+    for (auto& [id, paths] : results) {
         auto it = dialogs_.find(id);
         if (it == dialogs_.end()) continue;
-        PathFn fn = std::move(it->second);
+        PathsFn fn = std::move(it->second);
         dialogs_.erase(it);
-        if (!path.empty()) fn(path);
+        if (!paths.empty()) fn(paths);
     }
 
     hover_frame = hover_next_;
     hover_next_ = -1;
     clamp_playhead();
+    sync_compare_frame();
 
     // The records a window points at may have gone (removed, another project).
     if (record && !info(record).id) select_record(bts_project_record_count(project) ? bts_project_record_at(project, 0) : 0);
@@ -470,6 +473,28 @@ void App::handle(const bts_notice& n) {
 
 void App::advance(double dt) {
     if (!playing) return;
+    // The Compare workspace: the axis at the reference's pace (its frame's delta; one axis step is one frame).
+    if (workspace == Workspace::compare && !compare_axis().records.empty()) {
+        const CompareAxis& a = compare_axis();
+        const bts_frame* rf = nullptr;
+        int64_t rn = 0;
+        bts_record_frames(project, a.records[0].record, &rf, &rn);
+        const double speed = playback_speed();
+        auto step_ms = [&](int64_t t) {
+            const int64_t f = a.layout.frame_at(0, t);
+            return rf && f >= 0 && f < rn && rf[f].delta_ms > 0 ? double(rf[f].delta_ms) : 1000.0 / 132;
+        };
+        if (speed >= kUnlimitedSpeed) {
+            compare_step = a.layout.length - 1;
+        } else {
+            compare_play_ms_ += dt * 1000.0 * speed;
+            while (compare_step + 1 < a.layout.length && compare_play_ms_ >= step_ms(compare_step + 1))
+                compare_play_ms_ -= step_ms(++compare_step);
+        }
+        if (compare_step + 1 >= a.layout.length) playing = false;
+        sync_compare_frame();
+        return;
+    }
     const bts_frame* frames = nullptr;
     int64_t n = 0;
     if (!record || bts_record_frames(project, record, &frames, &n) != BTS_OK || n == 0) {
@@ -676,6 +701,209 @@ void App::clamp_playhead() {
     else if (selection.first + selection.count > n) selection.count = n - selection.first;
 }
 
+// The compared traces: compare_other first, then the rest of compare.others, then the game traces of compare_games
+// (never the reference, no repeats).
+std::vector<TraceRef> App::compare_list() {
+    std::vector<TraceRef> ids;
+    auto add = [&](TraceRef id) {
+        if (id.record && id != compare_reference_ref() && std::find(ids.begin(), ids.end(), id) == ids.end())
+            ids.push_back(id);
+    };
+    add(compare_other_ref());
+    std::string list = project_setting("compare.others");
+    for (size_t a = 0; a < list.size();) {
+        size_t b = std::min(list.find(',', a), list.size());
+        bts_record_id id = 0;
+        if (bts_record_find(project, list.substr(a, b - a).c_str(), &id) == BTS_OK) add({id, false});
+        a = b + 1;
+    }
+    for (bts_record_id id : compare_games) add({id, true});
+    return ids;
+}
+
+void App::set_compare_list(const std::vector<TraceRef>& ids) {
+    std::string list;
+    compare_games.clear();
+    for (TraceRef id : ids) {
+        if (id.game) compare_games.push_back(id.record);
+        else list += (list.empty() ? "" : ",") + name(id.record);
+    }
+    set_project_setting("compare.others", list);
+    compare_other = ids.empty() ? 0 : ids[0].record;
+    compare_other_game = !ids.empty() && ids[0].game;
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The Compare workspace's shared axis
+
+uint32_t compare_colour(size_t k) {
+    static const uint32_t colours[] = {ui::col::blue, 0x5ec962, 0xb083ff, 0xe8c34a, 0xff6b9a, 0x40d0c0};
+    return k == 0 ? ui::col::dim : colours[(k - 1) % (sizeof colours / sizeof colours[0])];
+}
+
+std::string compare_anchor_name(const align::Anchor& a) {
+    const size_t colon = a.key.find(':');
+    const int n = colon == std::string::npos ? 0 : std::atoi(a.key.c_str() + colon + 1);
+    char b[96];
+    switch (a.kind) {
+        case align::kStart: return tr("SR start", "开始计时");
+        case align::kFinish: return tr("Finish", "通关");
+        case align::kSector: std::snprintf(b, sizeof b, tr("Checkpoint, sector %d", "盘点 · 第 %d 小节"), n); return b;
+        case align::kBall: std::snprintf(b, sizeof b, tr("Ball change %d", "变球 %d"), n + 1); return b;
+        case align::kPoint: std::snprintf(b, sizeof b, tr("Score ball %d", "分球 %d"), n + 1); return b;
+        default: std::snprintf(b, sizeof b, tr("Marked %d", "手动 %d"), n + 1); return b;
+    }
+}
+
+int App::CompareAxis::index_of(bts_record_id id) const {
+    for (size_t k = 0; k < records.size(); ++k)
+        if (records[k].record == id && !records[k].game) return int(k);
+    return -1;
+}
+
+namespace {
+
+std::vector<std::string> split_list(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    for (size_t a = 0; a < s.size();) {
+        size_t b = std::min(s.find(sep, a), s.size());
+        if (b > a) out.push_back(s.substr(a, b - a));
+        a = b + 1;
+    }
+    return out;
+}
+
+std::string join_list(const std::vector<std::string>& v, char sep) {
+    std::string out;
+    for (const std::string& s : v) out += (out.empty() ? "" : std::string(1, sep)) + s;
+    return out;
+}
+
+}  // namespace
+
+align::Options App::compare_options() {
+    align::Options o;
+    o.position = project_setting("compare.align") == "position";
+    if (std::string kinds = project_setting("compare.anchors.kinds"); !kinds.empty()) {
+        o.kinds = 1u << align::kManual;
+        for (const std::string& k : split_list(kinds, ','))
+            for (int i = 0; i < align::kKinds; ++i)
+                if (k == align::kind_id(align::Kind(i))) o.kinds |= 1u << i;
+    }
+    for (const std::string& k : split_list(project_setting("compare.anchors.off"), ',')) o.off.insert(k);
+    // manual pairs by record name; a pair without one of the axis' records is left out of the axis
+    for (const std::string& pair : split_list(project_setting("compare.anchors.manual"), ',')) {
+        std::map<std::string, int64_t> by_name;
+        for (const std::string& item : split_list(pair, '|')) {
+            const size_t eq = item.rfind('=');
+            if (eq != std::string::npos) by_name[item.substr(0, eq)] = std::atoll(item.c_str() + eq + 1);
+        }
+        std::vector<int64_t> frames;
+        for (const TraceRef& t : axis_.records) {
+            auto it = by_name.find(name(t.record));
+            frames.push_back(it == by_name.end() || t.game ? -1 : it->second);
+        }
+        o.manual.push_back(frames);
+    }
+    return o;
+}
+
+void App::set_compare_position(bool on) { set_project_setting("compare.align", on ? "position" : ""); }
+
+void App::set_compare_kind(align::Kind kind, bool on) {
+    const align::Options o = compare_options();
+    uint32_t kinds = on ? o.kinds | (1u << kind) : o.kinds & ~(1u << kind);
+    std::vector<std::string> ids;
+    for (int i = 0; i < align::kKinds; ++i)
+        if (i != align::kManual && (kinds & (1u << i))) ids.push_back(align::kind_id(align::Kind(i)));
+    set_project_setting("compare.anchors.kinds", ids.empty() ? "none" : join_list(ids, ','));
+}
+
+void App::set_compare_anchor_off(const std::string& key, bool off) {
+    std::vector<std::string> keys = split_list(project_setting("compare.anchors.off"), ',');
+    std::erase(keys, key);
+    if (off) keys.push_back(key);
+    set_project_setting("compare.anchors.off", join_list(keys, ','));
+}
+
+void App::mark_compare_frame(size_t k, int64_t frame) {
+    if (compare_marking.size() != axis_.records.size()) compare_marking.assign(axis_.records.size(), -1);
+    if (k >= compare_marking.size()) return;
+    compare_marking[k] = frame;
+    if (std::any_of(compare_marking.begin(), compare_marking.end(), [](int64_t f) { return f < 0; })) return;
+    std::vector<std::string> items;
+    for (size_t i = 0; i < axis_.records.size(); ++i)
+        items.push_back(name(axis_.records[i].record) + "=" + std::to_string(compare_marking[i]));
+    std::vector<std::string> pairs = split_list(project_setting("compare.anchors.manual"), ',');
+    pairs.push_back(join_list(items, '|'));
+    set_project_setting("compare.anchors.manual", join_list(pairs, ','));
+    compare_marking.clear();
+    log_line(1, tr("Compare: a pair of frames marked by hand is now an anchor", "对比：手动标记的一组帧已成为锚点"));
+}
+
+void App::remove_compare_manual(size_t index) {
+    std::vector<std::string> pairs = split_list(project_setting("compare.anchors.manual"), ',');
+    if (index >= pairs.size()) return;
+    pairs.erase(pairs.begin() + std::ptrdiff_t(index));
+    set_project_setting("compare.anchors.manual", join_list(pairs, ','));
+}
+
+const App::CompareAxis& App::compare_axis() {
+    std::vector<TraceRef> recs;
+    if (compare_reference) {
+        recs.push_back(compare_reference_ref());
+        for (const TraceRef& t : compare_list()) recs.push_back(t);
+    }
+    if (recs != axis_.records) compare_marking.clear();
+    axis_.records = recs;
+    // What it is built from: the traces, the records' lengths and the settings.
+    std::string key = project_setting("compare.align") + "#" + project_setting("compare.anchors.kinds") + "#" +
+                      project_setting("compare.anchors.off") + "#" + project_setting("compare.anchors.manual");
+    bool running = false;
+    for (const TraceRef& t : recs) {
+        bts_trace_info ti{};
+        key += "#" + trace_key(t, ti) + ":" + std::to_string(t.game ? ti.frames : info(t.record).frames);
+        running = running || ti.state == BTS_TRACE_RUNNING;
+    }
+    const double now = double(SDL_GetTicksNS()) * 1e-9;
+    if (key == axis_key_ || (running && !axis_key_.empty() && now - axis_built_s_ < 0.25)) return axis_;
+    std::vector<align::Input> in;
+    for (const TraceRef& t : recs) {
+        align::Input i;
+        const bts_trace* tr = trace_of(t);
+        bts_trace_info ti{};
+        if (tr) bts_trace_info_get(tr, &ti);
+        i.frames = t.game ? ti.frames : info(t.record).frames;
+        i.events = align::events_of(tr);
+        in.push_back(std::move(i));
+    }
+    axis_.layout = align::build(in, compare_options());
+    ++axis_.serial;
+    axis_key_ = key;
+    axis_built_s_ = now;
+    compare_step = std::clamp<int64_t>(compare_step, 0, std::max<int64_t>(axis_.layout.length - 1, 0));
+    return axis_;
+}
+
+void App::compare_seek(int64_t step) {
+    const CompareAxis& a = compare_axis();
+    compare_step = std::clamp<int64_t>(step, 0, std::max<int64_t>(a.layout.length - 1, 0));
+    playing = false;
+    compare_play_ms_ = 0;
+    sync_compare_frame();
+}
+
+int64_t App::compare_frame(size_t k) { return compare_axis().layout.frame_at(k, compare_step); }
+
+// The current record follows the Compare playhead while it is on the axis.
+void App::sync_compare_frame() {
+    if (workspace != Workspace::compare) return;
+    const CompareAxis& a = compare_axis();
+    const int k = a.index_of(record);
+    if (k >= 0) frame = a.layout.frame_at(size_t(k), compare_step);
+}
+
 void App::select_record(bts_record_id id) {
     if (id == record) return;
     close_retail();
@@ -698,15 +926,31 @@ void App::remove_record(bts_record_id id) {
 }
 
 void App::seek(int64_t f) {
+    // In the Compare workspace a frame of the current record is a point of the shared axis.
+    if (workspace == Workspace::compare) {
+        const CompareAxis& a = compare_axis();
+        if (const int k = a.index_of(record); k >= 0) return compare_seek(a.layout.step_of(size_t(k), f));
+    }
     int64_t n = current().frames;
     frame = std::clamp<int64_t>(f, 0, std::max<int64_t>(n - 1, 0));
     playing = false;
     play_ms_ = 0;
 }
 
-void App::step(int64_t delta) { seek(frame + delta); }
+void App::step(int64_t delta) {
+    if (workspace == Workspace::compare && !compare_axis().records.empty()) return compare_seek(compare_step + delta);
+    seek(frame + delta);
+}
 
 void App::toggle_play() {
+    if (workspace == Workspace::compare && !compare_axis().records.empty()) {
+        const int64_t n = compare_axis().layout.length;
+        const bool go = !playing && n > 0;
+        if (go && compare_step + 1 >= n) compare_seek(0);
+        playing = go;
+        compare_play_ms_ = 0;
+        return;
+    }
     bool start = !playing && current().frames > 0;
     if (start && frame + 1 >= current().frames) seek(0);
     playing = start;
@@ -1105,16 +1349,36 @@ bool App::import_tas(const std::string& path, int32_t level) {
     return true;
 }
 
-void App::request_import(const std::string& path) {
-    // A .tas does not hold its level. The name is only a guess, so the dialog always asks and the guess presets it.
-    int32_t level = guess_level(path);
-    if (level > 0 && !opt_.ask_level) {
-        import_tas(path, level);
-        return;
+void App::request_imports(const std::vector<std::string>& paths) {
+    // A .tas does not hold its level. The name is only a guess, so the dialog asks (unless the options say the
+    // guesses are enough) and the guesses preset it.
+    std::vector<Import> list;
+    bool all_guessed = true;
+    for (const std::string& p : paths) {
+        const int32_t level = guess_level(p);
+        list.push_back({p, level > 0 ? level : 1, level > 0});
+        all_guessed = all_guessed && level > 0;
     }
-    import_path = path;
-    import_level = level > 0 ? level : 1;
-    import_guessed = level > 0;
+    if (list.empty()) return;
+    if (all_guessed && !opt_.ask_level) return import_all(list);
+    // files dropped while the dialog is open join it
+    for (Import& i : list)
+        if (std::none_of(imports.begin(), imports.end(), [&](const Import& j) { return j.path == i.path; }))
+            imports.push_back(std::move(i));
+}
+
+void App::import_all(const std::vector<Import>& list) {
+    std::vector<bts_record_id> made;
+    for (const Import& i : list)
+        if (import_tas(i.path, i.level)) made.push_back(record);
+    if (workspace == Workspace::compare && !made.empty()) {
+        std::vector<TraceRef> list2 = compare_list();
+        for (bts_record_id id : made) {
+            if (!compare_reference) compare_reference = id;
+            else if (id != compare_reference) list2.push_back({id, false});
+        }
+        set_compare_list(list2);
+    }
 }
 
 void App::add_recent(const std::string& path) {
@@ -1123,16 +1387,28 @@ void App::add_recent(const std::string& path) {
     if (recent.size() > 10) recent.resize(10);
 }
 
+// One path to fn: the first chosen.
+App::PathsFn first_of(App::PathFn fn) {
+    return [fn = std::move(fn)](const std::vector<std::string>& p) { fn(p.front()); };
+}
+
 void App::dialog_open(Files files, PathFn fn) {
     int id = next_dialog_++;
-    dialogs_[id] = std::move(fn);
+    dialogs_[id] = first_of(std::move(fn));
     auto [f, n] = filters(files);
     SDL_ShowOpenFileDialog(dialog_done, reinterpret_cast<void*>(intptr_t(id)), opt_.window, f, n, nullptr, false);
 }
 
-void App::dialog_save(Files files, const std::string& suggested, PathFn fn) {
+void App::dialog_open_many(Files files, PathsFn fn) {
     int id = next_dialog_++;
     dialogs_[id] = std::move(fn);
+    auto [f, n] = filters(files);
+    SDL_ShowOpenFileDialog(dialog_done, reinterpret_cast<void*>(intptr_t(id)), opt_.window, f, n, nullptr, true);
+}
+
+void App::dialog_save(Files files, const std::string& suggested, PathFn fn) {
+    int id = next_dialog_++;
+    dialogs_[id] = first_of(std::move(fn));
     auto [f, n] = filters(files);
     SDL_ShowSaveFileDialog(dialog_done, reinterpret_cast<void*>(intptr_t(id)), opt_.window, f, n,
                            suggested.empty() ? nullptr : suggested.c_str());
@@ -1140,7 +1416,7 @@ void App::dialog_save(Files files, const std::string& suggested, PathFn fn) {
 
 void App::dialog_folder(PathFn fn) {
     int id = next_dialog_++;
-    dialogs_[id] = std::move(fn);
+    dialogs_[id] = first_of(std::move(fn));
     SDL_ShowOpenFolderDialog(dialog_done, reinterpret_cast<void*>(intptr_t(id)), opt_.window, nullptr, false);
 }
 

@@ -2,6 +2,7 @@
 // the log, and the actions the menus and windows call. One App lives for the whole run (docs/gui.md, "Window contract").
 #pragma once
 
+#include "align.hpp"
 #include "copy_gate.hpp"
 #include "reading.hpp"
 #include "setup.hpp"
@@ -56,6 +57,12 @@ constexpr double kUnlimitedSpeed = 1000.0;
 // The playback speeds offered (the toolbar, Settings).
 constexpr double kSpeeds[] = {0.25, 0.5, 1, 2, 4, 8, 16, kUnlimitedSpeed};
 
+// The Compare colours: k = 0 the reference (grey), then the compared records in order (the Compare window's lines, the
+// Compare workspace's routes, timelines, pictures and dashboard columns).
+uint32_t compare_colour(size_t k);
+// An anchor of the Compare workspace's axis in the user's words: "Checkpoint, sector 3", "Ball change 2", "Marked 1".
+std::string compare_anchor_name(const align::Anchor& a);
+
 struct App {
     explicit App(AppOptions options);
     ~App();
@@ -85,6 +92,42 @@ struct App {
     std::vector<bts_record_id> compare_games;
     TraceRef compare_reference_ref() const { return {compare_reference, compare_reference_game}; }
     TraceRef compare_other_ref() const { return {compare_other, compare_other_game}; }
+    // The compared traces: compare_other first, then the rest of the project setting compare.others, then the game
+    // traces of compare_games (never the reference, no repeats). set_compare_list keeps a new list (compare_other is
+    // its first).
+    std::vector<TraceRef> compare_list();
+    void set_compare_list(const std::vector<TraceRef>& ids);
+    // The workspaces (the toolbar's Edit / Compare): each has its own windows and layout.
+    enum class Workspace { edit, compare };
+    Workspace workspace = Workspace::edit;
+
+    // ---- The Compare workspace's shared axis (gui/align.hpp) ------------------------------------------------------
+    // The reference and the compared traces on one axis: the same frame, or the same place (anchors, the faster
+    // waiting). Rebuilt when a trace, a record or the alignment settings change (at most four times a second while a
+    // trace runs). records[0] is the reference; empty without a reference.
+    struct CompareAxis {
+        std::vector<TraceRef> records;
+        align::Layout layout;
+        uint64_t serial = 0;  // moves with every rebuild
+        int index_of(bts_record_id id) const;  // of the headless trace; -1 if not on the axis
+    };
+    const CompareAxis& compare_axis();
+    int64_t compare_step = 0;  // the Compare workspace's playhead, an axis step
+    void compare_seek(int64_t step);
+    void sync_compare_frame();
+    int64_t compare_frame(size_t k);  // the frame axis record k shows at the playhead
+    // The alignment settings, kept in the project: compare.align ("position" for the same place), the anchor kinds
+    // used (compare.anchors.kinds), the anchors removed (compare.anchors.off) and the pairs marked by hand
+    // (compare.anchors.manual: per pair name=frame|name=frame..., pairs separated by commas).
+    align::Options compare_options();
+    void set_compare_position(bool on);
+    void set_compare_kind(align::Kind kind, bool on);
+    void set_compare_anchor_off(const std::string& key, bool off);
+    // A pair marked by hand, one record at a time: the frame of record k on the axis; once every record has one, the
+    // pair is kept. Cleared when the axis' records change.
+    std::vector<int64_t> compare_marking;
+    void mark_compare_frame(size_t k, int64_t frame);
+    void remove_compare_manual(size_t index);
 
     // ---- Results ----------------------------------------------------------------------------------------------------
     // Raised by every poll that brought notices and by every edit, undo and redo made through App. Windows that cache
@@ -216,11 +259,19 @@ struct App {
     bool open(const std::string& path, int32_t level = 0);  // .btsproj, or a .tas into a new project
     bool save(const std::string& path = "");                 // "" = the project's own path (asks if none)
     bool import_tas(const std::string& path, int32_t level); // into the current project, then simulate
-    // Asks for a level in the shell's import dialog unless the file name tells it (SR01..., HS05..., Level_3 ...).
-    void request_import(const std::string& path);
-    std::string import_path;         // the shell's import dialog is open for this file
-    int32_t import_level = 1;
-    bool import_guessed = false;     // import_level was guessed from the name (the dialog says so)
+    // Imports .tas files into the current project. Each needs its level: one the file name tells (SR01..., HS05...,
+    // Level_3 ...) is taken as it is when the options allow it; otherwise the shell's import dialog asks for all of
+    // them at once, the guesses preset. In the Compare workspace the imported records join the comparison (the first
+    // is the reference when there is none); the last one imported is the current record.
+    void request_import(const std::string& path) { request_imports({path}); }
+    void request_imports(const std::vector<std::string>& paths);
+    struct Import {
+        std::string path;
+        int32_t level = 1;
+        bool guessed = false;  // the level was guessed from the name (the dialog says so)
+    };
+    std::vector<Import> imports;     // the shell's import dialog is open for these
+    void import_all(const std::vector<Import>& list);  // the dialog's Import
     bool paint_takes_keys = false;   // set by the Timeline each frame while key paint has the arrow keys, Shift and
                                      // Space; the shell's shortcuts on those keys then stand back
     bool capturing_key = false;      // set by Settings each frame while a key binding waits for its key: no shortcut
@@ -228,8 +279,10 @@ struct App {
 
     // Native file dialogs (SDL). The callback runs on the UI thread in a later poll(), only if a path was chosen.
     using PathFn = std::function<void(const std::string&)>;
+    using PathsFn = std::function<void(const std::vector<std::string>&)>;
     enum class Files { tas, project, project_or_tas, any };
     void dialog_open(Files files, PathFn fn);
+    void dialog_open_many(Files files, PathsFn fn);  // several may be chosen (at least one when fn runs)
     void dialog_save(Files files, const std::string& suggested, PathFn fn);
     void dialog_folder(PathFn fn);
 
@@ -436,7 +489,11 @@ private:
     uint64_t comparison_serial_ = 0;
     Reading reading_;
     bts_record_id synced_reference_ = 0, synced_other_ = 0;
-    std::map<int, PathFn> dialogs_;
+    std::map<int, PathsFn> dialogs_;
+    CompareAxis axis_;
+    std::string axis_key_;
+    double axis_built_s_ = -1;
+    double compare_play_ms_ = 0;
     int next_dialog_ = 1;
     bool original_ = false;
     bts_retail* retail_handle_ = nullptr;

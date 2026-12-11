@@ -23,7 +23,10 @@ add_executable(btstudio_tests
         test_retail.cpp
         test_retail_verify.cpp
         test_game_trace.cpp
+        test_align.cpp
+        ${CMAKE_SOURCE_DIR}/gui/align.cpp
         c_header.c)
+target_include_directories(btstudio_tests PRIVATE ${CMAKE_SOURCE_DIR}/gui)
 target_link_libraries(btstudio_tests PRIVATE btstudio bts_doctest bts_miniz bts_yyjson)
 target_compile_definitions(btstudio_tests PRIVATE BTS_FAKE_ENGINE="$<TARGET_FILE:bts_fake_engine>"
         BTS_CLI="$<TARGET_FILE:btstudio_cli>")

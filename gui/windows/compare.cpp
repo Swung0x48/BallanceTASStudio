@@ -32,11 +32,10 @@ namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
-// Line colours by role, since every record starts with the same colour: the reference grey, the first compared record
-// blue (the mockup), further ones from the rest of the list.
-constexpr uint32_t kRefColour = ui::col::dim;
-constexpr uint32_t kColours[] = {ui::col::blue, 0x5ec962, 0xb083ff, 0xe8c34a, 0xff6b9a, 0x40d0c0};
-uint32_t colour_of(size_t k) { return kColours[k % (sizeof kColours / sizeof kColours[0])]; }
+// Line colours by role (compare_colour, shared with the Compare workspace's other windows): the reference grey, the
+// compared records in order.
+const uint32_t kRefColour = compare_colour(0);
+uint32_t colour_of(size_t k) { return compare_colour(k + 1); }
 
 struct Split {
     int32_t kind = 0, sector = 0;
@@ -86,38 +85,6 @@ struct State {
 } g;
 
 // ---- Data ------------------------------------------------------------------------------------------------------------
-
-// The compared traces: compare_other first, then the rest of compare.others, then the game traces of compare_games
-// (never the reference, no repeats).
-std::vector<TraceRef> compared(App& app) {
-    std::vector<TraceRef> ids;
-    auto add = [&](TraceRef id) {
-        if (id.record && id != app.compare_reference_ref() && std::find(ids.begin(), ids.end(), id) == ids.end())
-            ids.push_back(id);
-    };
-    add(app.compare_other_ref());
-    std::string list = app.project_setting("compare.others");
-    for (size_t a = 0; a < list.size();) {
-        size_t b = std::min(list.find(',', a), list.size());
-        bts_record_id id = 0;
-        if (bts_record_find(app.project, list.substr(a, b - a).c_str(), &id) == BTS_OK) add({id, false});
-        a = b + 1;
-    }
-    for (bts_record_id id : app.compare_games) add({id, true});
-    return ids;
-}
-
-void set_compared(App& app, const std::vector<TraceRef>& ids) {
-    std::string list;
-    app.compare_games.clear();
-    for (TraceRef id : ids) {
-        if (id.game) app.compare_games.push_back(id.record);
-        else list += (list.empty() ? "" : ",") + app.name(id.record);
-    }
-    app.set_project_setting("compare.others", list);
-    app.compare_other = ids.empty() ? 0 : ids[0].record;
-    app.compare_other_game = !ids.empty() && ids[0].game;
-}
 
 // A trace's identity for the caches, and its info. "" when there is no such trace.
 std::string trace_key(App& app, TraceRef id, bts_trace_info& ti) { return app.trace_key(id, ti); }
@@ -443,7 +410,7 @@ void pickers(App& app, std::vector<TraceRef>& ids) {
             if (ImGui::Selectable(label(app, r).c_str(), r == ref)) {
                 app.compare_reference = r.record, app.compare_reference_game = r.game;
                 ids.erase(std::remove(ids.begin(), ids.end(), r), ids.end());
-                set_compared(app, ids);
+                app.set_compare_list(ids);
             }
             game_tip(app, r);
             ImGui::PopID();
@@ -462,7 +429,7 @@ void pickers(App& app, std::vector<TraceRef>& ids) {
         swatch(colour_of(k));
         if (ImGui::Button(name.c_str()) && k > 0) {
             std::rotate(ids.begin(), ids.begin() + std::ptrdiff_t(k), ids.begin() + std::ptrdiff_t(k) + 1);
-            set_compared(app, ids);
+            app.set_compare_list(ids);
         }
         game_tip(app, ids[k],
                  k == 0 ? tr("The tiles, the split deltas and the Map show this record.", "汇总、分段差和地图显示这条记录。")
@@ -471,7 +438,7 @@ void pickers(App& app, std::vector<TraceRef>& ids) {
         ImGui::SameLine(0, em * 0.15f);
         if (ImGui::Button("×")) {
             ids.erase(ids.begin() + std::ptrdiff_t(k));
-            set_compared(app, ids);
+            app.set_compare_list(ids);
             ImGui::PopID();
             break;
         }
@@ -489,7 +456,7 @@ void pickers(App& app, std::vector<TraceRef>& ids) {
             ImGui::BeginDisabled(other_level);
             if (ImGui::Selectable(label(app, r).c_str())) {
                 ids.push_back(r);
-                set_compared(app, ids);
+                app.set_compare_list(ids);
             }
             ImGui::EndDisabled();
             if (other_level) ui::tip(tr("Another level", "其他关卡"));
@@ -895,7 +862,7 @@ void win::compare(App& app) {
                     "打开同一关卡的两条或更多记录来对比（文件菜单，或把 .tas 文件拖到窗口上）。"));
         return;
     }
-    std::vector<TraceRef> ids = compared(app);
+    std::vector<TraceRef> ids = app.compare_list();
     if (!app.compare_other && !ids.empty()) app.compare_other = ids[0].record, app.compare_other_game = ids[0].game;
     pickers(app, ids);
 

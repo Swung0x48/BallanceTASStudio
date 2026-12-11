@@ -143,6 +143,8 @@ bool load_script(const std::string& path, Script& s) {
 
 // Runs the next step; false once the script has ended. Keys and buttons go through ImGui's input queue, which spreads
 // a press and a release given in one step over two frames.
+void take_drop(App& app, const std::vector<std::string>& paths);
+
 bool script_step(Script& s, App& app) {
     ImGuiIO& io = ImGui::GetIO();
     if (s.wait > 0) return --s.wait, true;
@@ -225,6 +227,17 @@ bool script_step(Script& s, App& app) {
         app.wizard.open(app);
     } else if (w == "sleep") {
         s.until_ns = SDL_GetTicksNS() + uint64_t(std::max(0, std::atoi(arg))) * 1000000ull;
+    } else if (w == "drop") {
+        // files dropped on the window together, separated by '|' (the rest of the line: paths may hold spaces)
+        std::vector<std::string> paths;
+        for (const char* p = line.c_str() + std::min<size_t>(line.size(), 5); *p;) {
+            const char* bar = std::strchr(p, '|');
+            paths.emplace_back(p, bar ? size_t(bar - p) : std::strlen(p));
+            p = bar ? bar + 1 : p + std::strlen(p);
+        }
+        take_drop(app, paths);
+    } else if (w == "workspace") {
+        shell::show_workspace(app, std::strcmp(arg, "compare") == 0 ? App::Workspace::compare : App::Workspace::edit);
     } else if (w == "seek") {
         app.seek(std::atoll(arg));
     } else {
@@ -235,6 +248,22 @@ bool script_step(Script& s, App& app) {
 
 // The system's UI language for a first start: Chinese when the first preferred language is "zh" (SDL_GetPreferredLocales:
 // GetUserPreferredUILanguages on Windows, LANG then LANGUAGE elsewhere).
+// Dropped files: .tas files are imported together (App::request_imports); a project opens (the first one, after
+// "save changes?"), and the .tas files dropped with it go into it.
+void take_drop(App& app, const std::vector<std::string>& paths) {
+    std::vector<std::string> tas;
+    std::string project;
+    for (const std::string& p : paths) {
+        const bool is_tas = p.size() > 4 && (p.substr(p.size() - 4) == ".tas" || p.substr(p.size() - 4) == ".TAS");
+        if (is_tas) tas.push_back(p);
+        else if (project.empty()) project = p;
+    }
+    if (project.empty()) return app.request_imports(tas);
+    app.after_saving([&app, project, tas] {
+        if (app.open(project) && !tas.empty()) app.request_imports(tas);
+    });
+}
+
 bool system_chinese() {
     int count = 0;
     SDL_Locale** locales = SDL_GetPreferredLocales(&count);
@@ -390,6 +419,8 @@ int main(int argc, char** argv) {
     std::string title;
     int rc = 0;
     std::vector<double> frame_ms;  // screenshot: the cost of the UI frames after the runs (CPU and GL submission)
+    bool dropping = false;         // between a drop's BEGIN and COMPLETE
+    std::vector<std::string> dropped;
     while (!app->quit) {
         if (!shot && !app->playing && !app->busy() && !win::game_view_waiting(*app) && !app->setup_busy())
             SDL_WaitEventTimeout(nullptr, 100);
@@ -406,11 +437,14 @@ int main(int argc, char** argv) {
             if (e.type == SDL_EVENT_QUIT ||
                 (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window)))
                 app->after_saving([&] { app->quit = true; });
-            if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
-                std::string path = e.drop.data;
-                if (path.size() > 4 && path.substr(path.size() - 4) == ".tas") app->request_import(path);
-                else app->after_saving([&app, path] { app->open(path); });
+            // A drop of several files comes as BEGIN, one FILE each, COMPLETE: they are taken together.
+            if (e.type == SDL_EVENT_DROP_BEGIN) dropping = true, dropped.clear();
+            if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) dropped.emplace_back(e.drop.data);
+            if ((e.type == SDL_EVENT_DROP_COMPLETE || (e.type == SDL_EVENT_DROP_FILE && !dropping)) && !dropped.empty()) {
+                take_drop(*app, dropped);
+                dropped.clear();
             }
+            if (e.type == SDL_EVENT_DROP_COMPLETE) dropping = false;
         }
         if (!shot && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) {
             SDL_Delay(20);
@@ -512,6 +546,7 @@ int main(int argc, char** argv) {
     // the Game View's, a setup probe's). The window goes at once, so closing the program does not look stalled.
     SDL_HideWindow(window);
     win::game_view_close();  // its render engines, and its texture while the GL context lives
+    win::compare_views_close();
     app->set_original_game(false);  // the original game (~App closes it too): here, so a slow exit has no window
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();

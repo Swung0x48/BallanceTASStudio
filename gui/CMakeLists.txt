@@ -26,6 +26,7 @@ target_link_libraries(bts_imgui PUBLIC SDL3::SDL3-static)
 
 add_executable(btstudio-gui
         main.cpp
+        align.cpp
         app.cpp
         setup.cpp
         shell.cpp
@@ -38,6 +39,8 @@ add_executable(btstudio-gui
         windows/map.cpp
         windows/dashboard.cpp
         windows/compare.cpp
+        windows/compare_dashboard.cpp
+        windows/compare_views.cpp
         windows/records.cpp
         windows/settings.cpp
         windows/accuracy.cpp

@@ -230,6 +230,11 @@ TEST_CASE("project file and user settings round trip") {
     REQUIRE_OK(bts_colour_rule_set(p, "speed", "viridis", 0, 40));
     REQUIRE_OK(bts_project_set_setting(p, "default_rate", "132"));
     REQUIRE_OK(bts_project_set_setting(p, "compare.reference", "main"));
+    // the Compare workspace's alignment
+    REQUIRE_OK(bts_project_set_setting(p, "compare.align", "position"));
+    REQUIRE_OK(bts_project_set_setting(p, "compare.anchors.kinds", "start,sector"));
+    REQUIRE_OK(bts_project_set_setting(p, "compare.anchors.off", "sector:3,ball:0"));
+    REQUIRE_OK(bts_project_set_setting(p, "compare.anchors.manual", "main=12|other=15,main=30|other=31"));
     CHECK(bts_project_set_setting(p, "no.such", "1") == BTS_E_ARG);
     REQUIRE_OK(bts_record_set(p, r, "colour", "#e0a030"));
     // Levels are checked as on open, so a saved project always opens again.
@@ -273,6 +278,14 @@ TEST_CASE("project file and user settings round trip") {
     CHECK(std::string(v) == "132");
     REQUIRE_OK(bts_project_get_setting(p, "compare.reference", &v));
     CHECK(std::string(v) == "main");
+    REQUIRE_OK(bts_project_get_setting(p, "compare.align", &v));
+    CHECK(std::string(v) == "position");
+    REQUIRE_OK(bts_project_get_setting(p, "compare.anchors.kinds", &v));
+    CHECK(std::string(v) == "start,sector");
+    REQUIRE_OK(bts_project_get_setting(p, "compare.anchors.off", &v));
+    CHECK(std::string(v) == "sector:3,ball:0");
+    REQUIRE_OK(bts_project_get_setting(p, "compare.anchors.manual", &v));
+    CHECK(std::string(v) == "main=12|other=15,main=30|other=31");
     CHECK(!bts_project_dirty(p));
     CHECK(bts_project_set_setting(p, "backend", "bogus") == BTS_E_ARG);
     std::string text;
@@ -287,6 +300,8 @@ TEST_CASE("project file and user settings round trip") {
     REQUIRE_OK(bts_project_save(p, nullptr));
     REQUIRE_OK(bts_project_get_setting(p, "compare.reference", &v));
     CHECK(std::string(v) == "old");
+    REQUIRE_OK(bts_project_get_setting(p, "compare.anchors.manual", &v));
+    CHECK(std::string(v) == "old=12|other=15,old=30|other=31");
     bts_project_close(p);
     REQUIRE_OK(bts_project_open(file.c_str(), &p));
     REQUIRE_OK(bts_record_find(p, "old", &r));

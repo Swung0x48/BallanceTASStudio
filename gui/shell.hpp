@@ -2,6 +2,8 @@
 // list. It owns no data; everything is in App.
 #pragma once
 
+#include "app.hpp"
+
 #include <imgui.h>
 
 #include <string>
@@ -18,10 +20,14 @@ struct Window {
     void (*draw)(App&);
     ImGuiWindowFlags flags;
     bool open;
-    bool visible = false;  // drawn last UI frame (open, and its tab in front)
+    bool compare = false;  // a window of the Compare workspace (else of the Edit workspace)
+    bool visible = false;  // drawn last UI frame (open, its workspace shown, and its tab in front)
 };
 std::vector<Window>& windows();
-void open_window(App& app, const char* id);  // opens it and brings it to the front ("wizard": the setup wizard)
+// Opens it and brings it to the front, its workspace shown ("wizard": the setup wizard).
+void open_window(App& app, const char* id);
+// Shows a workspace: its windows and its layout.
+void show_workspace(App& app, App::Workspace ws);
 // Opens Settings on its User tab, scrolled to a row and lit for a moment (a setting key, e.g. "game_root.x87soft").
 void open_settings(App& app, const std::string& row = "");
 // "Setup wizard…" and "Settings…" buttons on one line, for a message about a missing engine or game folder.

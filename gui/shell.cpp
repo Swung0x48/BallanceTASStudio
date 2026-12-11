@@ -20,7 +20,7 @@ namespace {
 // The Game View's source becomes the original game, and the Game View comes to the front.
 void play_original(App& app) {
     app.set_original_game(true);
-    open_window(app, "game_view");
+    open_window(app, "game_view");  // in the Edit workspace
 }
 
 void undo(App& app) {
@@ -62,7 +62,6 @@ void build_default_layout(ImGuiID dock, ImGuiViewport* vp) {
     ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.42f, &dash, &map);
     ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Right, 0.23f, &inspector, &timeline);
     ImGui::DockBuilderDockWindow("###game_view", game);
-    ImGui::DockBuilderDockWindow("###compare", game);
     ImGui::DockBuilderDockWindow("###settings", game);
     ImGui::DockBuilderDockWindow("###accuracy", game);
     ImGui::DockBuilderDockWindow("###map", map);
@@ -75,17 +74,42 @@ void build_default_layout(ImGuiID dock, ImGuiViewport* vp) {
     ImGui::DockBuilderFinish(dock);
 }
 
+// The Compare workspace: the two pictures, the map with the curves beside it and the dashboard on top; the timelines
+// below, with the records and the log as tabs.
+void build_compare_layout(ImGuiID dock, ImGuiViewport* vp) {
+    ImGui::DockBuilderRemoveNode(dock);
+    ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
+    ImGui::DockBuilderSetNodePos(dock, vp->WorkPos);
+    ImGui::DockBuilderSetNodeSize(dock, vp->WorkSize);
+    ImGuiID top, bottom, views, rest, map, dash;
+    ImGui::DockBuilderSplitNode(dock, ImGuiDir_Down, 0.42f, &bottom, &top);
+    ImGui::DockBuilderSplitNode(top, ImGuiDir_Left, 0.46f, &views, &rest);
+    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.40f, &dash, &map);
+    ImGui::DockBuilderDockWindow("###cmp_views", views);
+    ImGui::DockBuilderDockWindow("###cmp_map", map);
+    ImGui::DockBuilderDockWindow("###compare", map);
+    ImGui::DockBuilderDockWindow("###cmp_dashboard", dash);
+    ImGui::DockBuilderDockWindow("###cmp_timeline", bottom);
+    ImGui::DockBuilderDockWindow("###cmp_records", bottom);
+    ImGui::DockBuilderDockWindow("###cmp_log", bottom);
+    ImGui::DockBuilderFinish(dock);
+}
+
+// Each workspace has a dock space of its own: its layout stays as the user left it while the other is shown.
 void dock_space(App& app) {
     ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGuiID dock = ImGui::GetID("btstudio-dock");
+    const bool compare = app.workspace == App::Workspace::compare;
+    ImGuiID dock = ImGui::GetID(compare ? "btstudio-dock-compare" : "btstudio-dock");
     if (g_reset_layout || !ImGui::DockBuilderGetNode(dock)) {
-        build_default_layout(dock, vp);
+        compare ? build_compare_layout(dock, vp) : build_default_layout(dock, vp);
         if (g_reset_layout)
             for (Window& w : windows())
-                w.open = std::strcmp(w.id, "settings") != 0 && std::strcmp(w.id, "accuracy") != 0 &&
-                         std::strcmp(w.id, "engines") != 0;
+                if (w.compare == compare)
+                    w.open = std::strcmp(w.id, "settings") != 0 && std::strcmp(w.id, "accuracy") != 0 &&
+                             std::strcmp(w.id, "engines") != 0;
         // The tabs in front once the windows exist (the next frame); requests made before (--focus) come after.
-        app.focus.insert(app.focus.begin(), {"game_view", "timeline"});
+        if (compare) app.focus.insert(app.focus.begin(), {"cmp_map", "cmp_timeline"});
+        else app.focus.insert(app.focus.begin(), {"game_view", "timeline"});
         g_reset_layout = false;
     }
     ImGui::DockSpaceOverViewport(dock, vp, ImGuiDockNodeFlags_None);
@@ -105,6 +129,8 @@ void ini_line(ImGuiContext*, ImGuiSettingsHandler* h, void*, const char* line) {
     std::string key(line, eq), value(eq + 1);
     if (key == "Recent" && !value.empty()) {
         app.recent.push_back(value);
+    } else if (key == "Workspace") {
+        app.workspace = value == "compare" ? App::Workspace::compare : App::Workspace::edit;
     } else if (key == "Open") {
         for (Window& w : windows()) w.open = (("," + value + ",").find(std::string(",") + w.id + ",") != std::string::npos);
     }
@@ -117,6 +143,7 @@ void ini_write(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
     for (const Window& w : windows())
         if (w.open) open += std::string(open.empty() ? "" : ",") + w.id;
     out->appendf("Open=%s\n", open.c_str());
+    out->appendf("Workspace=%s\n", app.workspace == App::Workspace::compare ? "compare" : "edit");
     for (const std::string& r : app.recent) out->appendf("Recent=%s\n", r.c_str());
     out->append("\n");
 }
@@ -178,7 +205,7 @@ void menu_bar(App& app) {
             app.dialog_save(App::Files::project, "project.btsproj", [&app](const std::string& p) { app.save(p); });
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Import .tas…", "导入 .tas…")))
-            app.dialog_open(App::Files::tas, [&app](const std::string& p) { app.request_import(p); });
+            app.dialog_open_many(App::Files::tas, [&app](const std::vector<std::string>& p) { app.request_imports(p); });
         bts_record_info cur = app.current();
         if (ImGui::MenuItem(tr("Export .tas…", "导出 .tas…"), nullptr, false, cur.id != 0)) {
             bts_record_id id = cur.id;
@@ -205,7 +232,8 @@ void menu_bar(App& app) {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("View", "视图"))) {
-        for (Window& w : windows()) ImGui::MenuItem(tr(w.en, w.zh), nullptr, &w.open);
+        for (Window& w : windows())
+            if (w.compare == (app.workspace == App::Workspace::compare)) ImGui::MenuItem(tr(w.en, w.zh), nullptr, &w.open);
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Reset layout", "重置布局"))) reset_layout();
         if (ImGui::BeginMenu(tr("Language", "语言"))) {
@@ -264,6 +292,68 @@ void menu_bar(App& app) {
     ImGui::EndMainMenuBar();
 }
 
+void label(const char* text);
+
+// The anchors of the Compare workspace's axis: the kinds used, and each anchor found in every record with its frames,
+// on or off. Anchors marked by hand can be removed.
+void anchors_popup(App& app) {
+    const App::CompareAxis& axis = app.compare_axis();
+    const align::Options o = app.compare_options();
+    static const struct {
+        align::Kind kind;
+        const char* en;
+        const char* zh;
+    } kinds[] = {{align::kStart, "SR start", "开始计时"},  {align::kSector, "Checkpoints", "盘点"},
+                 {align::kBall, "Ball changes", "变球"},   {align::kPoint, "Score balls", "分球"},
+                 {align::kFinish, "Finish", "通关"}};
+    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Use as anchors", "作为锚点的事件"));
+    for (const auto& k : kinds) {
+        bool on = (o.kinds & (1u << k.kind)) != 0;
+        if (ImGui::Checkbox(tr(k.en, k.zh), &on)) app.set_compare_kind(k.kind, on);
+    }
+    ImGui::Separator();
+    const align::Layout& L = axis.layout;
+    if (L.anchors.empty()) {
+        ui::note(tr("No event is in every record yet.", "还没有每条记录都有的事件。"));
+    } else if (ImGui::BeginTable("##anchor_list", int(axis.records.size()) + 2,
+                                 ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
+                                 ImVec2(0, ImGui::GetFontSize() * 18))) {
+        ImGui::TableSetupColumn(tr("Use", "使用"));
+        ImGui::TableSetupColumn(tr("Anchor", "锚点"));
+        for (const TraceRef& t : axis.records) ImGui::TableSetupColumn(app.trace_name(t).c_str());
+        ImGui::TableHeadersRow();
+        for (const align::Anchor& a : L.anchors) {
+            ImGui::PushID(a.key.c_str());
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            const bool kind_on = (o.kinds & (1u << a.kind)) != 0;
+            if (a.kind == align::kManual) {
+                if (ImGui::SmallButton(tr("Remove", "移除"))) app.remove_compare_manual(size_t(std::atoi(a.key.c_str() + 7)));
+            } else {
+                bool on = !o.off.count(a.key);
+                ImGui::BeginDisabled(!kind_on);
+                if (ImGui::Checkbox("##on", &on)) app.set_compare_anchor_off(a.key, !on);
+                ImGui::EndDisabled();
+            }
+            ImGui::TableNextColumn();
+            std::string what = compare_anchor_name(a);
+            if (a.state == align::Anchor::out_of_order) what += tr("  (out of order: not used)", "（顺序不一致：未使用）");
+            ImGui::TextColored(ui::col::vec(a.state == align::Anchor::used ? ui::col::text : ui::col::dim), "%s", what.c_str());
+            for (int64_t f : a.frame) {
+                ImGui::TableNextColumn();
+                ui::push_mono();
+                ImGui::TextUnformatted(ui::frames(f).c_str());
+                ui::pop_font();
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ui::note(tr("To add an anchor: in the timelines, right click the frame of each record where it is at the same "
+                "place and choose “Mark frame … for an anchor”.",
+                "添加锚点：在时间轴上分别右键单击每条记录到达同一位置的那一帧，选择“标记第 … 帧作为锚点”。"));
+}
+
 void label(const char* text) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", text);
@@ -275,7 +365,7 @@ void toolbar(App& app) {
     ImVec2 pad(em * 0.7f, em * 0.43f);
     // The bar wraps: a group that does not fit the window's width starts a new row (a large interface scale, a
     // narrow window). A group's width and the number of rows are last frame's.
-    static float widths[8];
+    static float widths[12];
     static int rows = 1;
     float h = ImGui::GetFrameHeight() * float(rows) + ImGui::GetStyle().ItemSpacing.y * float(rows - 1) + pad.y * 2;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, pad);
@@ -299,20 +389,20 @@ void toolbar(App& app) {
         widths[group++] = ImGui::GetItemRectSize().x;
     };
 
-    // Workspaces (the mockups' Edit / Compare / Retail switch): they bring their windows to the front. Compare is lit
-    // while the Compare window is in view, however it got there; Original game while the Game View is in view with the
-    // original game as its source.
-    bool comparing = false, original = false;
-    for (const Window& w : windows()) {
-        comparing |= std::strcmp(w.id, "compare") == 0 && w.visible;
-        original |= std::strcmp(w.id, "game_view") == 0 && w.visible && app.original_game();
-    }
+    // Workspaces: Edit and Compare each show their own windows in their own layout. Original game is the Edit
+    // workspace with the Game View showing the original game; it is lit while that is in view.
+    const bool comparing = app.workspace == App::Workspace::compare;
+    bool original = false;
+    for (const Window& w : windows()) original |= std::strcmp(w.id, "game_view") == 0 && w.visible && app.original_game();
     begin(0);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.15f, 0));
     if (ui::toggle_button(tr("Edit", "编辑"), !comparing && !original, ui::Toggle::segment))
-        app.focus = {"game_view", "timeline", "frame_inspector"};
+        show_workspace(app, App::Workspace::edit);
     ImGui::SameLine();
-    if (ui::toggle_button(tr("Compare", "对比"), comparing, ui::Toggle::segment)) open_window(app, "compare");
+    if (ui::toggle_button(tr("Compare", "对比"), comparing, ui::Toggle::segment)) show_workspace(app, App::Workspace::compare);
+    ui::tip(tr("Compare the reference with the compared records: one map with every route, the pictures, dashboards "
+               "and timelines side by side, on one playhead.",
+               "对比参考记录和对比记录：同一张地图上的所有路线，并排的画面、仪表盘和时间轴，共用一个播放头。"));
     ImGui::SameLine();
     if (ui::toggle_button(tr("Original game", "原版游戏"), original, ui::Toggle::segment)) play_original(app);
     ui::tip(tr("Play the record in the original game: the Game View shows your game copy's own pictures at the "
@@ -320,6 +410,33 @@ void toolbar(App& app) {
                "在原版游戏中播放记录：游戏画面显示你的原版游戏目录在播放头处的画面（游戏隐藏并静音运行）。"));
     ImGui::PopStyleVar();
     end();
+
+    // The Compare workspace: how the records share the axis, and its anchors.
+    if (comparing) {
+        begin(em);
+        label(tr("Align", "对齐"));
+        const align::Options o = app.compare_options();
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.15f, 0));
+        if (ui::toggle_button(tr("Same frame", "同一帧"), !o.position, ui::Toggle::segment)) app.set_compare_position(false);
+        ui::tip(tr("Every record at the same frame number.", "所有记录都在同一帧号。"));
+        ImGui::SameLine();
+        if (ui::toggle_button(tr("Same place", "同一位置"), o.position, ui::Toggle::segment)) app.set_compare_position(true);
+        ui::tip(tr("The records meet at anchors (checkpoints, ball changes, the finish, ...): one that is there sooner waits "
+                   "for the others, so its wait is the time it was ahead. Each record plays one frame per step; nothing is "
+                   "stretched.",
+                   "各条记录在锚点处会合（盘点、变球、通关……）：先到的记录在锚点等待其他记录，等待的长度就是它领先的时间。"
+                   "每条记录每一步播放一帧，不做任何拉伸。"));
+        ImGui::PopStyleVar();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!o.position);
+        if (ImGui::Button(tr("Anchors…", "锚点…"))) ImGui::OpenPopup("##anchors");
+        ImGui::EndDisabled();
+        if (ImGui::BeginPopup("##anchors")) {
+            anchors_popup(app);
+            ImGui::EndPopup();
+        }
+        end();
+    }
 
     // Record
     begin(em);
@@ -595,27 +712,46 @@ void shortcuts(App& app) {
 
 void dialogs(App& app) {
     ImVec2 centre = ImGui::GetMainViewport()->GetCenter();
-    if (!app.import_path.empty() && !ImGui::IsPopupOpen("###import")) ImGui::OpenPopup("###import");
+    if (!app.imports.empty() && !ImGui::IsPopupOpen("###import")) ImGui::OpenPopup("###import");
     ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    std::string title = std::string(tr("Import record", "导入记录")) + "###import";
+    const bool many = app.imports.size() > 1;
+    std::string title = std::string(many ? tr("Import records", "导入记录") : tr("Import record", "导入记录")) + "###import";
     if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(app.import_path.c_str());
-        ui::note(tr("Which level is this record for?", "这个记录是哪一关的？"));
-        if (app.import_guessed)
-            ui::note(tr("Preset from the file or folder name; change it if it is wrong.",
-                        "已按文件名或文件夹名预选，不对请改。"));
-        else
-            ui::note(tr("The name does not say the level.", "从名字看不出是哪一关。"));
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.5f);
-        ImGui::SliderInt(tr("Level", "关卡"), &app.import_level, 1, 13);
-        if (ImGui::Button(tr("Import", "导入"), button_size())) {
-            app.import_tas(app.import_path, app.import_level);
-            app.import_path.clear();
+        ui::note(many ? tr("Which level is each record for?", "每个记录分别是哪一关的？")
+                      : tr("Which level is this record for?", "这个记录是哪一关的？"));
+        const float em = ImGui::GetFontSize();
+        if (ImGui::BeginTable("##imports", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
+            for (size_t i = 0; i < app.imports.size(); ++i) {
+                App::Import& im = app.imports[i];
+                ImGui::PushID(int(i));
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                {
+                    const size_t cut = im.path.find_last_of("/\\");
+                    ImGui::TextUnformatted(im.path.c_str() + (cut == std::string::npos ? 0 : cut + 1));
+                }
+                ui::tip(im.path.c_str());
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(em * 8.5f);
+                ImGui::SliderInt("##level", &im.level, 1, 13, tr("Level %d", "第 %d 关"));
+                ImGui::TableNextColumn();
+                ui::note(im.guessed ? tr("from the name", "按名字预选") : tr("name says no level", "名字里没有关卡"));
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        if (std::any_of(app.imports.begin(), app.imports.end(), [](const App::Import& i) { return i.guessed; }))
+            ui::note(tr("A level preset from the file or folder name may be wrong: check it.",
+                        "按文件名或文件夹名预选的关卡可能不对，请确认。"));
+        if (ImGui::Button(many ? tr("Import all", "全部导入") : tr("Import", "导入"), button_size())) {
+            const std::vector<App::Import> list = std::move(app.imports);
+            app.imports.clear();
+            app.import_all(list);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ImGui::Button(tr("Cancel", "取消"), button_size())) {
-            app.import_path.clear();
+            app.imports.clear();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -676,12 +812,19 @@ std::vector<Window>& windows() {
         {"dashboard", "Dashboard", "仪表盘", win::dashboard, 0, true},
         {"timeline", "Timeline", "时间轴", win::timeline, kPicture, true},
         {"frame_inspector", "Frame Inspector", "帧检查器", win::frame_inspector, 0, true},
-        {"compare", "Compare", "对比", win::compare, 0, true},
         {"records", "Records", "记录", win::records, 0, true},
         {"log", "Log", "日志", win::log, 0, true},
         {"engines", "Engines", "引擎", win::engines, 0, false},
         {"settings", "Settings", "设置", win::settings, 0, false},
         {"accuracy", "Accuracy", "精确度", win::accuracy, 0, false},
+        // the Compare workspace
+        {"cmp_views", "Game View", "游戏画面", win::compare_views, kPicture, true, true},
+        {"cmp_map", "Map", "地图", win::compare_map, kPicture, true, true},
+        {"compare", "Curves", "对比曲线", win::compare, 0, true, true},
+        {"cmp_dashboard", "Dashboard", "仪表盘", win::compare_dashboard, 0, true, true},
+        {"cmp_timeline", "Timeline", "时间轴", win::compare_timeline, ImGuiWindowFlags_NoScrollWithMouse, true, true},
+        {"cmp_records", "Records", "记录", win::records, 0, true, true},
+        {"cmp_log", "Log", "日志", win::log, 0, true, true},
     };
     return list;
 }
@@ -689,8 +832,23 @@ std::vector<Window>& windows() {
 void open_window(App& app, const char* id) {
     if (std::strcmp(id, "wizard") == 0) return app.wizard.open(app);
     for (Window& w : windows())
-        if (std::strcmp(w.id, id) == 0) w.open = true;
+        if (std::strcmp(w.id, id) == 0) {
+            w.open = true;
+            app.workspace = w.compare ? App::Workspace::compare : App::Workspace::edit;
+        }
     app.focus.push_back(id);
+}
+
+void show_workspace(App& app, App::Workspace ws) {
+    if (app.workspace == ws) return;
+    win::timeline_end_paint(app);
+    app.playing = false;
+    app.workspace = ws;
+    // The Compare playhead starts where the current record is.
+    if (ws == App::Workspace::compare) {
+        const App::CompareAxis& a = app.compare_axis();
+        if (const int k = a.index_of(app.record); k >= 0) app.compare_seek(a.layout.step_of(size_t(k), app.frame));
+    }
 }
 
 void open_settings(App& app, const std::string& row) {
@@ -796,16 +954,19 @@ void draw(App& app) {
     setup_banner(app);
     snapshot_banner(app);
     dock_space(app);
+    const bool compare = app.workspace == App::Workspace::compare;
     for (Window& w : windows()) {
         w.visible = false;
-        if (!w.open) continue;
+        if (!w.open || w.compare != compare) continue;
         std::string title = std::string(tr(w.en, w.zh)) + "###" + w.id;
         w.visible = ImGui::Begin(title.c_str(), &w.open, w.flags);
         if (w.visible) w.draw(app);
         ImGui::End();
     }
     for (const Window& w : windows())
-        if (w.draw == win::timeline && !w.visible) win::timeline_end_paint(app);
+        if ((w.draw == win::timeline || w.draw == win::compare_timeline) && !w.visible) win::timeline_end_paint(app);
+    for (const Window& w : windows())
+        if (w.draw == win::compare_views && !w.visible) win::compare_views_close();
     for (const Window& w : windows())
         if (w.draw == win::game_view) {
             app.game_view_open = w.open;  // a closed Game View has no game (App::poll closes it)

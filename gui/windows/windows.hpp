@@ -17,6 +17,13 @@ void game_view(App& app);
 void map(App& app);
 void dashboard(App& app);
 void compare(App& app);
+// The Compare workspace (docs/gui.md, "Compare workspace"): every window shows the reference and the compared records
+// at the shared axis' playhead (App::compare_axis).
+void compare_map(App& app);
+void compare_timeline(App& app);
+void compare_dashboard(App& app);
+void compare_views(App& app);
+void compare_views_close();  // its render engines, when the window is not drawn
 void records(App& app);
 void settings(App& app);
 void accuracy(App& app);

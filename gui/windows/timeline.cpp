@@ -7,6 +7,7 @@
 // record from its start (red). The mouse and keys are listed in docs/gui.md ("Timeline").
 #include "windows/windows.hpp"
 
+#include "align.hpp"
 #include "app.hpp"
 #include "shell.hpp"
 #include "ui.hpp"
@@ -118,7 +119,13 @@ struct State {
         int64_t oldest = -1, newest = -1;
         std::vector<int64_t> frames;
     } held;
-} g;
+};
+// One state per window that draws this (the Edit workspace's and the Compare workspace's); S() is the one being drawn.
+State g_edit_state, g_compare_state;
+State* g_state = &g_edit_state;
+State& S() { return *g_state; }
+// The Compare workspace's axis while its timeline is drawn (else null).
+const App::CompareAxis* g_axis = nullptr;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The record and trace this frame. Views into the core: fetch again after every edit.
@@ -136,17 +143,19 @@ struct Data {
     bts_trace_info ti{};
 };
 
-Data load(App& app) {
+Data load(App& app, bts_record_id record) {
     Data d;
-    if (!app.record || bts_record_frames(app.project, app.record, &d.frames, &d.n) != BTS_OK) return Data{};
+    if (!record || bts_record_frames(app.project, record, &d.frames, &d.n) != BTS_OK) return Data{};
     for (int k = 0; k < kKeys; ++k)
-        if (bts_record_clips(app.project, app.record, k, &d.clips[k], &d.clip_n[k]) != BTS_OK) d.clip_n[k] = 0;
-    if (bts_record_rate_runs(app.project, app.record, &d.runs, &d.run_n) != BTS_OK) d.run_n = 0;
-    if (bts_marker_list(app.project, app.record, &d.markers, &d.marker_n) != BTS_OK) d.marker_n = 0;
-    d.trace = app.trace(app.record);
+        if (bts_record_clips(app.project, record, k, &d.clips[k], &d.clip_n[k]) != BTS_OK) d.clip_n[k] = 0;
+    if (bts_record_rate_runs(app.project, record, &d.runs, &d.run_n) != BTS_OK) d.run_n = 0;
+    if (bts_marker_list(app.project, record, &d.markers, &d.marker_n) != BTS_OK) d.marker_n = 0;
+    d.trace = app.trace(record);
     if (d.trace && bts_trace_info_get(d.trace, &d.ti) != BTS_OK) d.trace = nullptr;
     return d;
 }
+
+Data load(App& app) { return load(app, app.record); }
 
 // The first item (clip or rate run) that ends after frame f.
 template <class T>
@@ -170,28 +179,56 @@ double fps_of(float delta_ms) { return delta_ms > 0 ? 1000.0 / double(delta_ms) 
 // ---------------------------------------------------------------------------------------------------------------------
 // Geometry
 
+// The track area's mapping. Without an axis a frame is an x unit (first and zoom in frames). On the Compare workspace's
+// shared axis (L, the record's index rec) first and zoom are in axis steps, and a frame sits at its step: x(f) and
+// at(px) convert, and a point of the axis where the record waits for the others gives the frame it waits at.
 struct Geo {
     float left = 0, x0 = 0, x1 = 0;          // window left, track area
     float states_y0 = 0, states_y1 = 0;      // the snapshot bar (empty when it is not shown)
     float ruler_y0 = 0, ruler_y1 = 0, bar_y0 = 0, bar_y1 = 0;
     double first = 0, zoom = 1;
-    float x(double f) const { return x0 + float((f - first) * zoom); }
-    double at(float px) const { return first + double(px - x0) / zoom; }
+    int64_t span = 0;                        // the view's whole length: the record's frames, or the axis' steps
+    const align::Layout* L = nullptr;
+    size_t rec = 0;
+    // the axis position of frame position f
+    double pos(double f) const {
+        if (!L || rec >= L->frames.size() || L->frames[rec] <= 0) return f;
+        const int64_t n = L->frames[rec];
+        const double fl = std::floor(f);
+        if (fl < 0) return f;
+        if (fl >= double(n)) return double(L->step_of(rec, n - 1)) + 1 + (f - double(n));
+        return double(L->step_of(rec, int64_t(fl))) + (f - fl);
+    }
+    float x(double f) const { return x0 + float((pos(f) - first) * zoom); }
+    double at(float px) const {
+        const double d = first + double(px - x0) / zoom;
+        if (!L || rec >= L->frames.size()) return d;
+        const double fl = std::floor(d);
+        const int64_t f = L->frame_at(rec, int64_t(fl));
+        return double(f) + (L->step_of(rec, f) == int64_t(fl) ? d - fl : 0.0);
+    }
     int64_t frame(float px) const { return int64_t(std::floor(at(px))); }
     double visible() const { return double(x1 - x0) / zoom; }
+    // The frames in view (for culling): [f0, f1).
+    double f0() const { return L ? double(L->frame_at(rec, int64_t(std::floor(first)))) : first; }
+    double f1() const {
+        return L ? double(L->frame_at(rec, int64_t(std::ceil(first + visible())))) + 1 : first + visible();
+    }
 };
 
-double min_zoom(const Geo& G, int64_t n) { return double(G.x1 - G.x0) / double(std::max<int64_t>(n, 1)); }
+double min_zoom(const Geo& G) { return double(G.x1 - G.x0) / double(std::max<int64_t>(G.span, 1)); }
 
-void clamp_view(Geo& G, int64_t n) {
-    G.zoom = std::clamp(G.zoom, min_zoom(G, n), std::max(kMaxZoom, min_zoom(G, n)));
-    G.first = std::clamp(G.first, 0.0, std::max(0.0, double(n) - G.visible()));
+void clamp_view(Geo& G) {
+    G.zoom = std::clamp(G.zoom, min_zoom(G), std::max(kMaxZoom, min_zoom(G)));
+    G.first = std::clamp(G.first, 0.0, std::max(0.0, double(G.span) - G.visible()));
 }
 
-void zoom_to(Geo& G, int64_t n, int64_t first, int64_t count) {
-    G.zoom = double(G.x1 - G.x0) / double(std::max<int64_t>(count, 1)) * 0.92;
-    G.first = double(first) - double(count) * 0.04;
-    clamp_view(G, n);
+// Frames [first, first + count) of the record fill the view.
+void zoom_to(Geo& G, int64_t first, int64_t count) {
+    const double a = G.pos(double(first)), b = G.pos(double(first + count));
+    G.zoom = double(G.x1 - G.x0) / std::max(b - a, 1.0) * 0.92;
+    G.first = a - (b - a) * 0.04;
+    clamp_view(G);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -236,8 +273,8 @@ void dashed_vline(ImDrawList* dl, float x, float y0, float y1, ImU32 colour) {
 template <class Fn>
 void visible_clips(const bts_clip* clips, int64_t n, const Geo& G, Fn fn) {
     const bts_clip* end = clips + n;
-    const bts_clip* it = ending_after(clips, n, G.first);
-    double last = G.first + G.visible();
+    const bts_clip* it = ending_after(clips, n, G.f0());
+    double last = G.f1();
     float sa = 0, sb = 0;
     const bts_clip* one = nullptr;
     int64_t items = 0;
@@ -294,7 +331,7 @@ std::vector<int64_t> snap_targets(App& app, const Data& d, const Geo& G, int ski
         for (int64_t i = 0; k != skip_key && i < d.clip_n[k]; ++i)
             t.push_back(d.clips[k][i].first), t.push_back(d.clips[k][i].first + d.clips[k][i].count);
     if (d.trace && G.zoom >= 1)  // PSI frames: only zoomed in, where they are pixels apart
-        for (int64_t f = std::max<int64_t>(int64_t(G.first), 0); double(f) < G.first + G.visible() && f < d.ti.valid_frames; ++f) {
+        for (int64_t f = std::max<int64_t>(int64_t(G.f0()), 0); double(f) < G.f1() && f < d.ti.valid_frames; ++f) {
             bts_trace_record r{};
             if (bts_trace_frame(d.trace, f, &r) == BTS_OK && r.psis_this_frame > 0) t.push_back(f);
         }
@@ -304,7 +341,7 @@ std::vector<int64_t> snap_targets(App& app, const Data& d, const Geo& G, int ski
 
 // The target nearest to frame f within 7 px, else f.
 int64_t snap(const std::vector<int64_t>& targets, const Geo& G, int64_t f) {
-    if (!g.snap || ImGui::GetIO().KeyAlt) return f;
+    if (!S().snap || ImGui::GetIO().KeyAlt) return f;
     int64_t reach = int64_t(std::ceil(7.0 / G.zoom)), best = f, best_d = reach + 1;
     auto it = std::lower_bound(targets.begin(), targets.end(), f);
     if (it != targets.end() && *it - f < best_d) best = *it, best_d = *it - f;
@@ -328,7 +365,7 @@ void copy(App& app, bool cut) {
 void paste(App& app, int64_t at, int mode) {
     bts_status s = bts_edit_paste(app.project, app.record, at, mode, BTS_RATE_ASK, nullptr);
     if (s == BTS_E_RATE_MISMATCH) {
-        g.paste_ask = true, g.paste_at = at, g.paste_mode = mode;
+        S().paste_ask = true, S().paste_at = at, S().paste_mode = mode;
         return;
     }
     app.edited(s, "paste");
@@ -377,9 +414,9 @@ void toggle_marker(App& app, const Data& d, int64_t f) {
 }
 
 void start_rename(const bts_marker& m) {
-    g.rename = m.id;
-    g.rename_open = true;
-    std::snprintf(g.rename_buf, sizeof g.rename_buf, "%s", m.name);
+    S().rename = m.id;
+    S().rename_open = true;
+    std::snprintf(S().rename_buf, sizeof S().rename_buf, "%s", m.name);
 }
 
 void toggle_cell(App& app, const Data& d, int key, int64_t f) {
@@ -463,12 +500,12 @@ void header(App& app, const Geo& G, const Data& d) {
                "拖动插入或删除帧：所有按键和之后的帧一起移动。"));
     ImGui::PopStyleVar();
     ImGui::SameLine(0, em * 0.85f);
-    ImGui::Checkbox(tr("Snap", "吸附"), &g.snap);
+    ImGui::Checkbox(tr("Snap", "吸附"), &S().snap);
     ui::tip(tr("Overwrite drags snap to the playhead, markers, events, other keys' clip edges and, zoomed in, the "
                "frames that run a PSI. Hold Alt to drag freely.",
                "覆盖拖动吸附到播放头、标记、事件、其他按键的片段边沿，放大时还吸附到执行 PSI 的帧。按住 Alt 自由拖动。"));
     ImGui::SameLine(0, em * 0.85f);
-    if (ui::toggle_button(tr("Key paint", "键盘绘制"), g.paint_armed)) g.paint_armed = !g.paint_armed;
+    if (ui::toggle_button(tr("Key paint", "键盘绘制"), S().paint_armed)) S().paint_armed = !S().paint_armed;
     ui::tip(tr("While on and the Timeline has focus, the arrow keys, Shift and Space you hold are written into every "
                "frame the playhead moves onto (play, or step with the frame keys). One undo step per playback.",
                "开启后，当时间轴有焦点时，按住的方向键、Shift 和空格会写入播放头经过的每一帧（播放或逐帧）。"
@@ -560,7 +597,7 @@ uint32_t rows_tracks(const std::vector<Row>& rows, int a, int b) {
 void mouse(App& app, Geo& G, const std::vector<Row>& rows, Data& d, bool hovered) {
     ImGuiIO& io = ImGui::GetIO();
     ImVec2 m = io.MousePos;
-    Drag& dr = g.drag;
+    Drag& dr = S().drag;
     Hit h = hit_test(G, rows, d, m);
 
     // Wheel: zoom at the cursor; Shift+wheel or a horizontal wheel scrolls.
@@ -569,12 +606,12 @@ void mouse(App& app, Geo& G, const std::vector<Row>& rows, Data& d, bool hovered
         if (io.KeyShift) wx += wy, wy = 0;
         if (wx != 0) G.first -= double(wx) * G.visible() * 0.08;
         if (wy != 0) {
-            double at = G.at(std::clamp(m.x, G.x0, G.x1));
+            double at = G.first + double(std::clamp(m.x, G.x0, G.x1) - G.x0) / G.zoom;  // in view units
             G.zoom *= std::pow(1.25, double(wy));
-            G.zoom = std::clamp(G.zoom, min_zoom(G, d.n), std::max(kMaxZoom, min_zoom(G, d.n)));
+            G.zoom = std::clamp(G.zoom, min_zoom(G), std::max(kMaxZoom, min_zoom(G)));
             G.first = at - double(std::clamp(m.x, G.x0, G.x1) - G.x0) / G.zoom;
         }
-        clamp_view(G, d.n);
+        clamp_view(G);
     }
     if (hovered && (h.zone == Hit::ruler || h.zone == Hit::lane)) app.hover(h.frame);
 
@@ -605,8 +642,8 @@ void mouse(App& app, Geo& G, const std::vector<Row>& rows, Data& d, bool hovered
             dr.row = -1;
         } else if (h.zone == Hit::bar) {
             dr.kind = Gesture::bar;
-            double frac = double(m.x - G.x0) / double(G.x1 - G.x0) * double(d.n);
-            if (frac < G.first || frac > G.first + G.visible()) G.first = frac - G.visible() * 0.5, clamp_view(G, d.n);
+            double frac = double(m.x - G.x0) / double(G.x1 - G.x0) * double(G.span);
+            if (frac < G.first || frac > G.first + G.visible()) G.first = frac - G.visible() * 0.5, clamp_view(G);
             dr.press_first = G.first;
         } else if (h.zone == Hit::label) {
             dr.kind = Gesture::label;
@@ -653,15 +690,15 @@ void mouse(App& app, Geo& G, const std::vector<Row>& rows, Data& d, bool hovered
             // Scrubbing past the edge scrolls the view.
             if (m.x > G.x1) G.first += G.visible() * 0.02;
             if (m.x < G.x0) G.first -= G.visible() * 0.02;
-            clamp_view(G, d.n);
+            clamp_view(G);
             break;
         case Gesture::pan:
             G.first = dr.press_first - double(dx) / G.zoom;
-            clamp_view(G, d.n);
+            clamp_view(G);
             break;
         case Gesture::bar:
-            G.first = dr.press_first + double(dx) / double(G.x1 - G.x0) * double(d.n);
-            clamp_view(G, d.n);
+            G.first = dr.press_first + double(dx) / double(G.x1 - G.x0) * double(G.span);
+            clamp_view(G);
             break;
         case Gesture::select:
             if (dr.moved) {
@@ -681,7 +718,7 @@ void mouse(App& app, Geo& G, const std::vector<Row>& rows, Data& d, bool hovered
         case Gesture::clip:
         case Gesture::edge:
             if (dr.moved) {
-                int64_t delta = std::llround(double(dx) / G.zoom);
+                int64_t delta = std::llround(G.at(m.x) - G.at(dr.press.x));
                 if (app.drag_mode == BTS_MOVE_OVERWRITE) {
                     if (dr.kind == Gesture::clip) {
                         int64_t s0 = dr.clip.first + delta, s1 = s0 + dr.clip.count;
@@ -700,7 +737,7 @@ void mouse(App& app, Geo& G, const std::vector<Row>& rows, Data& d, bool hovered
             d = load(app);
             break;
         case Gesture::marker:
-            if (dr.moved) dr.applied = std::clamp<int64_t>(dr.marker_frame + std::llround(double(dx) / G.zoom), 0, d.n - 1);
+            if (dr.moved) dr.applied = std::clamp<int64_t>(dr.marker_frame + std::llround(G.at(m.x) - G.at(dr.press.x)), 0, d.n - 1);
             break;
         default: break;
     }
@@ -743,7 +780,7 @@ void mouse(App& app, Geo& G, const std::vector<Row>& rows, Data& d, bool hovered
         case Gesture::label:
             if (!dr.moved && dr.row >= 0) {
                 const Row& r = rows[size_t(dr.row)];
-                if (r.lane == Lane::more || (r.lane == Lane::key && r.key == 6)) g.more_keys = !g.more_keys;
+                if (r.lane == Lane::more || (r.lane == Lane::key && r.key == 6)) S().more_keys = !S().more_keys;
                 else if (r.bits) app.selection = {0, d.n, r.bits};
             }
             break;
@@ -758,22 +795,41 @@ void mouse(App& app, Geo& G, const std::vector<Row>& rows, Data& d, bool hovered
 
 void context_menu(App& app, const Data& d, Geo& G) {
     if (!ImGui::BeginPopup("##timeline_menu")) return;
+    // The Compare workspace: this frame as one end of a pair of frames that are to be at the same place.
+    if (g_axis) {
+        const int k = g_axis->index_of(app.record);
+        if (k >= 0) {
+            size_t marked = 0;
+            for (int64_t f : app.compare_marking) marked += f >= 0;
+            char buf[200];
+            std::snprintf(buf, sizeof buf, tr("Mark frame %s for an anchor (%zu of %zu records marked)",
+                                              "标记第 %s 帧作为锚点（已标记 %zu / %zu 条记录）"),
+                          ui::frames(S().menu_frame).c_str(), marked, g_axis->records.size());
+            if (ImGui::MenuItem(buf)) app.mark_compare_frame(size_t(k), S().menu_frame);
+            ui::tip(tr("Mark in each record the frame where it is at the same place; once every record has one, the "
+                       "frames are an anchor of the shared axis.",
+                       "在每条记录里分别标记它到达同一位置的那一帧；所有记录都标记后，这组帧就成为共用时间轴的锚点。"));
+            if (!app.compare_marking.empty() && ImGui::MenuItem(tr("Clear the marks of the anchor", "清除这个锚点已做的标记")))
+                app.compare_marking.clear();
+            ImGui::Separator();
+        }
+    }
     const Selection sel = app.selection;
-    int64_t at = g.menu_frame;
+    int64_t at = S().menu_frame;
     int64_t clip_frames = 0;
     uint32_t clip_tracks = 0;
     float clip_delta = 0;
     bts_clipboard_info(app.project, &clip_frames, &clip_tracks, &clip_delta);
     std::string where = tr(" at frame ", "，帧 ") + ui::frames(at);
 
-    if (g.menu_key >= 0) {
+    if (S().menu_key >= 0) {
         char buf[160];
-        std::snprintf(buf, sizeof buf, tr("%s clip %s – %s", "%s 片段 %s – %s"), tr(kKeyDefs[g.menu_key].en, kKeyDefs[g.menu_key].zh),
-                      ui::frames(g.menu_clip.first).c_str(), ui::frames(g.menu_clip.first + g.menu_clip.count - 1).c_str());
+        std::snprintf(buf, sizeof buf, tr("%s clip %s – %s", "%s 片段 %s – %s"), tr(kKeyDefs[S().menu_key].en, kKeyDefs[S().menu_key].zh),
+                      ui::frames(S().menu_clip.first).c_str(), ui::frames(S().menu_clip.first + S().menu_clip.count - 1).c_str());
         ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", buf);
-        if (ImGui::MenuItem(tr("Select clip", "选择片段"))) app.selection = {g.menu_clip.first, g.menu_clip.count, 1u << g.menu_key};
+        if (ImGui::MenuItem(tr("Select clip", "选择片段"))) app.selection = {S().menu_clip.first, S().menu_clip.count, 1u << S().menu_key};
         if (ImGui::MenuItem(tr("Release clip", "松开片段")))
-            app.edited(bts_edit_set_keys(app.project, app.record, g.menu_clip.first, g.menu_clip.count, 1u << g.menu_key, 0),
+            app.edited(bts_edit_set_keys(app.project, app.record, S().menu_clip.first, S().menu_clip.count, 1u << S().menu_key, 0),
                        "release clip");
         ImGui::Separator();
     }
@@ -789,11 +845,11 @@ void context_menu(App& app, const Data& d, Geo& G) {
     if (ImGui::MenuItem(tr("Delete frames", "删除帧"), "Shift+Delete", false, has)) erase(app, true);
     if (ImGui::BeginMenu(tr("Insert frames", "插入帧"))) {
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
-        ImGui::InputInt("##count", &g.insert_count);
-        g.insert_count = std::clamp(g.insert_count, 1, 1 << 20);
+        ImGui::InputInt("##count", &S().insert_count);
+        S().insert_count = std::clamp(S().insert_count, 1, 1 << 20);
         std::string label = tr("Insert before frame ", "插入到帧之前 ") + ui::frames(at);
         if (ImGui::MenuItem(label.c_str()))
-            app.edited(bts_edit_insert_frames(app.project, app.record, at, g.insert_count, nullptr), "insert frames");
+            app.edited(bts_edit_insert_frames(app.project, app.record, at, S().insert_count, nullptr), "insert frames");
         ImGui::EndMenu();
     }
     // The rate of the selection, or of the rate run under the mouse.
@@ -802,23 +858,23 @@ void context_menu(App& app, const Data& d, Geo& G) {
         if (const bts_rate_run* r = run_at(d, at)) rf = r->first, rc = r->count;
     std::string rate_menu = std::string(tr("Change rate…", "修改速率…")) + " (" + ui::frames(rc) + tr(" frames)", " 帧)");
     if (ImGui::MenuItem(rate_menu.c_str(), nullptr, false, rc > 0)) {
-        g.rate_open = true, g.rate_first = rf, g.rate_count = rc;
-        g.previewed_mode = -1;
+        S().rate_open = true, S().rate_first = rf, S().rate_count = rc;
+        S().previewed_mode = -1;
     }
     ImGui::Separator();
-    if (g.menu_marker) {
+    if (S().menu_marker) {
         for (int32_t i = 0; i < d.marker_n; ++i) {
-            if (d.markers[i].id != g.menu_marker) continue;
+            if (d.markers[i].id != S().menu_marker) continue;
             if (ImGui::MenuItem(tr("Rename marker…", "重命名标记…"))) start_rename(d.markers[i]);
-            if (ImGui::MenuItem(tr("Delete marker", "删除标记"))) app.edited(bts_marker_remove(app.project, g.menu_marker), "remove marker");
+            if (ImGui::MenuItem(tr("Delete marker", "删除标记"))) app.edited(bts_marker_remove(app.project, S().menu_marker), "remove marker");
         }
     } else if (ImGui::MenuItem((tr("Add marker", "添加标记") + where).c_str())) {
         add_marker(app, at);
     }
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Select all", "全选"), "Ctrl+A")) app.selection = {0, d.n, BTS_TRACK_ALL};
-    if (ImGui::MenuItem(tr("Zoom to selection", "缩放到选区"), "F", false, has)) zoom_to(G, d.n, sel.first, sel.count);
-    if (ImGui::MenuItem(tr("Zoom to fit", "缩放到整个记录"), has ? nullptr : "F")) zoom_to(G, d.n, 0, d.n);
+    if (ImGui::MenuItem(tr("Zoom to selection", "缩放到选区"), "F", false, has)) zoom_to(G, sel.first, sel.count);
+    if (ImGui::MenuItem(tr("Zoom to fit", "缩放到整个记录"), has ? nullptr : "F")) zoom_to(G, 0, d.n);
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Drag mode: overwrite", "拖动模式：覆盖"), nullptr, app.drag_mode == BTS_MOVE_OVERWRITE))
         app.drag_mode = BTS_MOVE_OVERWRITE;
@@ -830,21 +886,21 @@ void context_menu(App& app, const Data& d, Geo& G) {
 // The change-rate dialog's report (design 7.2): the core's dry run, which leaves the record as it is. Asked once per
 // choice.
 void preview_rate(App& app) {
-    g.previewed_to = g.rate_to, g.previewed_mode = g.rate_mode;
-    g.preview = {};
-    g.preview_ok = app.check(bts_edit_rate_report(app.project, app.record, g.rate_first, g.rate_count, g.rate_to,
-                                                  g.rate_mode, &g.preview),
+    S().previewed_to = S().rate_to, S().previewed_mode = S().rate_mode;
+    S().preview = {};
+    S().preview_ok = app.check(bts_edit_rate_report(app.project, app.record, S().rate_first, S().rate_count, S().rate_to,
+                                                  S().rate_mode, &S().preview),
                              "rate preview");
 }
 
 void rate_dialog(App& app, const Data& d) {
-    if (g.rate_open) ImGui::OpenPopup("###change_rate"), g.rate_open = false;
+    if (S().rate_open) ImGui::OpenPopup("###change_rate"), S().rate_open = false;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    std::string title = std::string(tr("Change rate", "修改速率")) + " · " + tr("frames ", "帧 ") + ui::frames(g.rate_first) +
-                        " – " + ui::frames(g.rate_first + g.rate_count - 1) + "###change_rate";
+    std::string title = std::string(tr("Change rate", "修改速率")) + " · " + tr("frames ", "帧 ") + ui::frames(S().rate_first) +
+                        " – " + ui::frames(S().rate_first + S().rate_count - 1) + "###change_rate";
     if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     float em = ImGui::GetFontSize();
-    const bts_rate_run* run = run_at(d, g.rate_first);
+    const bts_rate_run* run = run_at(d, S().rate_first);
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("From", "从"));
     ImGui::SameLine();
@@ -855,21 +911,21 @@ void rate_dialog(App& app, const Data& d) {
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("to", "到"));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(em * 13);
-    if (ImGui::BeginCombo("##to", ui::rate_label(g.rate_to).c_str())) {
+    if (ImGui::BeginCombo("##to", ui::rate_label(S().rate_to).c_str())) {
         for (int fps : ui::kRates)
-            if (ImGui::Selectable(ui::rate_label(fps).c_str(), fps == g.rate_to)) g.rate_to = fps;
+            if (ImGui::Selectable(ui::rate_label(fps).c_str(), fps == S().rate_to)) S().rate_to = fps;
         ImGui::EndCombo();
     }
-    if (ImGui::RadioButton(tr("Keep frames", "保持帧数"), g.rate_mode == BTS_RATE_KEEP_FRAMES)) g.rate_mode = BTS_RATE_KEEP_FRAMES;
+    if (ImGui::RadioButton(tr("Keep frames", "保持帧数"), S().rate_mode == BTS_RATE_KEEP_FRAMES)) S().rate_mode = BTS_RATE_KEEP_FRAMES;
     ui::note(tr("Key runs keep their frame counts; game time changes.", "按键片段保持帧数；游戏时间改变。"));
-    if (ImGui::RadioButton(tr("Keep game time", "保持游戏时间"), g.rate_mode == BTS_RATE_KEEP_GAME_TIME))
-        g.rate_mode = BTS_RATE_KEEP_GAME_TIME;
+    if (ImGui::RadioButton(tr("Keep game time", "保持游戏时间"), S().rate_mode == BTS_RATE_KEEP_GAME_TIME))
+        S().rate_mode = BTS_RATE_KEEP_GAME_TIME;
     ui::note(tr("Key edges move to the nearest frame of the new rate (lossy when the rate drops).",
                 "按键边沿移到新速率最近的帧（降低速率时有损）。"));
-    if (g.previewed_to != g.rate_to || g.previewed_mode != g.rate_mode) preview_rate(app);
+    if (S().previewed_to != S().rate_to || S().previewed_mode != S().rate_mode) preview_rate(app);
 
-    const bts_rate_report& r = g.preview;
-    if (g.preview_ok && ImGui::BeginTable("##report", 2, ImGuiTableFlags_SizingFixedFit, ImVec2(em * 22, 0))) {
+    const bts_rate_report& r = S().preview;
+    if (S().preview_ok && ImGui::BeginTable("##report", 2, ImGuiTableFlags_SizingFixedFit, ImVec2(em * 22, 0))) {
         auto row = [](const char* label, const std::string& value, uint32_t colour = ui::col::text) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -892,7 +948,7 @@ void rate_dialog(App& app, const Data& d) {
         ImGui::EndTable();
     }
     ImGui::PushTextWrapPos(em * 22);
-    ui::note((tr("The trajectory after frame ", "帧 ") + ui::frames(g.rate_first) +
+    ui::note((tr("The trajectory after frame ", "帧 ") + ui::frames(S().rate_first) +
               tr(" changes. The range is simulated again when you apply.", " 之后的轨迹会改变。应用后会重新模拟这一段。"))
                  .c_str());
     ImGui::PopTextWrapPos();
@@ -903,7 +959,7 @@ void rate_dialog(App& app, const Data& d) {
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::col::vec(0xf0b848));
     ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(ui::col::on_accent));
     if (ImGui::Button(tr("Apply", "应用"), ImVec2(bw, 0))) {
-        set_rate(app, g.rate_first, g.rate_count, g.rate_to, g.rate_mode);
+        set_rate(app, S().rate_first, S().rate_count, S().rate_to, S().rate_mode);
         ImGui::CloseCurrentPopup();
     }
     ImGui::PopStyleColor(3);
@@ -912,7 +968,7 @@ void rate_dialog(App& app, const Data& d) {
 
 void popups(App& app, const Data& d) {
     rate_dialog(app, d);
-    if (g.paste_ask) ImGui::OpenPopup("###paste_rate"), g.paste_ask = false;
+    if (S().paste_ask) ImGui::OpenPopup("###paste_rate"), S().paste_ask = false;
     ImVec2 centre = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     std::string title = std::string(tr("Paste at another rate", "以不同速率粘贴")) + "###paste_rate";
@@ -921,17 +977,17 @@ void popups(App& app, const Data& d) {
         uint32_t tracks = 0;
         float from = 0;
         bts_clipboard_info(app.project, &frames, &tracks, &from);
-        const bts_rate_run* r = run_at(d, g.paste_at);
+        const bts_rate_run* r = run_at(d, S().paste_at);
         char buf[200];
         std::snprintf(buf, sizeof buf, tr("The clipboard holds %s frames at %g fps; frame %s runs at %g fps.",
                                           "剪贴板中有 %s 帧，速率 %g fps；帧 %s 的速率是 %g fps。"),
-                      ui::frames(frames).c_str(), std::round(fps_of(from) * 100) / 100, ui::frames(g.paste_at).c_str(),
+                      ui::frames(frames).c_str(), std::round(fps_of(from) * 100) / 100, ui::frames(S().paste_at).c_str(),
                       r ? std::round(fps_of(r->delta_ms) * 100) / 100 : 0.0);
         ImGui::TextUnformatted(buf);
         float bw = ImGui::GetFontSize() * 8;
         auto go = [&](int rate_mode) {
             bts_rate_report rep{};
-            if (app.edited(bts_edit_paste(app.project, app.record, g.paste_at, g.paste_mode, rate_mode, &rep), "paste") &&
+            if (app.edited(bts_edit_paste(app.project, app.record, S().paste_at, S().paste_mode, rate_mode, &rep), "paste") &&
                 rate_mode == BTS_RATE_KEEP_GAME_TIME) {
                 std::snprintf(buf, sizeof buf, tr("pasted keeping game time: %d of %d key edges moved (at most %.3f ms), %d lost",
                                                   "按游戏时间粘贴：%d / %d 个按键边沿移动（最多 %.3f 毫秒），丢失 %d 个"),
@@ -948,17 +1004,17 @@ void popups(App& app, const Data& d) {
         ImGui::EndPopup();
     }
 
-    if (g.rename_open) ImGui::OpenPopup("###marker_name"), g.rename_open = false;
+    if (S().rename_open) ImGui::OpenPopup("###marker_name"), S().rename_open = false;
     ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     title = std::string(tr("Marker", "标记")) + "###marker_name";
     if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
-        bool enter = ImGui::InputText("##name", g.rename_buf, sizeof g.rename_buf, ImGuiInputTextFlags_EnterReturnsTrue);
+        bool enter = ImGui::InputText("##name", S().rename_buf, sizeof S().rename_buf, ImGuiInputTextFlags_EnterReturnsTrue);
         if (ImGui::Button("OK", ImVec2(ImGui::GetFontSize() * 6, 0)) || enter) {
             for (int32_t i = 0; i < d.marker_n; ++i)
-                if (d.markers[i].id == g.rename)
-                    app.edited(bts_marker_update(app.project, g.rename, d.markers[i].frame, g.rename_buf, d.markers[i].colour),
+                if (d.markers[i].id == S().rename)
+                    app.edited(bts_marker_update(app.project, S().rename, d.markers[i].frame, S().rename_buf, d.markers[i].colour),
                                "rename marker");
             ImGui::CloseCurrentPopup();
         }
@@ -983,14 +1039,14 @@ void keyboard(App& app, Data& d, Geo& G, bool focused) {
         if (ImGui::Shortcut(ImGuiMod_Shift | ImGuiKey_Delete)) erase(app, true);
         if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_A)) app.selection = {0, d.n, BTS_TRACK_ALL};
         if (ImGui::Shortcut(ImGuiKey_M)) toggle_marker(app, d, app.frame);
-        if (ImGui::Shortcut(ImGuiKey_F)) has ? zoom_to(G, d.n, sel.first, sel.count) : zoom_to(G, d.n, 0, d.n);
-        if (g.drag.kind == Gesture::none && ImGui::Shortcut(ImGuiKey_Escape)) app.selection = {};
+        if (ImGui::Shortcut(ImGuiKey_F)) has ? zoom_to(G, sel.first, sel.count) : zoom_to(G, 0, d.n);
+        if (S().drag.kind == Gesture::none && ImGui::Shortcut(ImGuiKey_Escape)) app.selection = {};
         d = load(app);
     }
 
     // Key paint. Shift is a paint key, but the shell's step and play shortcuts want their exact modifiers, so with Shift
     // held the Timeline takes those keys itself.
-    bool on = g.paint_armed && focused && !ImGui::GetIO().WantTextInput && d.n > 0;
+    bool on = S().paint_armed && focused && !ImGui::GetIO().WantTextInput && d.n > 0;
     app.paint_takes_keys = on;  // Space and the arrows are painted, not shortcuts (Space is Play / pause by default)
     if (on && ImGui::GetIO().KeyShift) {
         for (const char* action : {"prev", "next", "play", "play_alt"}) {
@@ -1002,7 +1058,7 @@ void keyboard(App& app, Data& d, Geo& G, bool focused) {
         }
     }
     int64_t f = app.frame;
-    if (on && g.paint_last >= 0 && f > g.paint_last && f - g.paint_last <= 4096) {
+    if (on && S().paint_last >= 0 && f > S().paint_last && f - S().paint_last <= 4096) {
         uint32_t held = 0;
         if (ImGui::IsKeyDown(ImGuiKey_UpArrow)) held |= BTS_KEY_UP;
         if (ImGui::IsKeyDown(ImGuiKey_DownArrow)) held |= BTS_KEY_DOWN;
@@ -1010,14 +1066,14 @@ void keyboard(App& app, Data& d, Geo& G, bool focused) {
         if (ImGui::IsKeyDown(ImGuiKey_RightArrow)) held |= BTS_KEY_RIGHT;
         if (ImGui::GetIO().KeyShift) held |= BTS_KEY_SHIFT;
         if (ImGui::IsKeyDown(ImGuiKey_Space)) held |= BTS_KEY_SPACE;
-        if (app.playing && !g.paint_group) g.paint_group = app.check(bts_edit_begin(app.project, tr("key paint", "键盘绘制")), "key paint");
-        app.edited(bts_edit_set_keys(app.project, app.record, g.paint_last + 1, f - g.paint_last, kPaintBits, held), "key paint");
+        if (app.playing && !S().paint_group) S().paint_group = app.check(bts_edit_begin(app.project, tr("key paint", "键盘绘制")), "key paint");
+        app.edited(bts_edit_set_keys(app.project, app.record, S().paint_last + 1, f - S().paint_last, kPaintBits, held), "key paint");
         d = load(app);
     }
-    g.paint_last = on ? f : -1;
-    if (g.paint_group && (!on || !app.playing)) {
+    S().paint_last = on ? f : -1;
+    if (S().paint_group && (!on || !app.playing)) {
         app.edited(bts_edit_end(app.project), "key paint");
-        g.paint_group = false;
+        S().paint_group = false;
     }
 }
 
@@ -1051,7 +1107,9 @@ void draw_ruler(ImDrawList* dl, const Geo& G, const Data& d) {
 }
 
 void draw_label(ImDrawList* dl, const Geo& G, const Row& r) {
-    float em = ImGui::GetFontSize(), cy = (r.y0 + r.y1) * 0.5f, ix = G.left + em * 0.7f, tx = G.left + em * 1.6f;
+    // a row lower than the font (the Compare workspace's blocks) gets a smaller label
+    const float full = ImGui::GetFontSize(), em = std::min(full, (r.y1 - r.y0) * 0.95f);
+    float cy = (r.y0 + r.y1) * 0.5f, ix = G.left + full * 0.7f, tx = G.left + full * 1.6f;
     ImU32 bright = ui::col::rgb(ui::col::bright), soft = ui::col::rgb(ui::col::soft);
     const char* name = "";
     switch (r.lane) {
@@ -1081,7 +1139,7 @@ void draw_label(ImDrawList* dl, const Geo& G, const Row& r) {
             break;
         }
     }
-    dl->AddText(ImVec2(tx, cy - em * 0.5f), soft, name);
+    dl->AddText(ui::font_ui(), em, ImVec2(tx, cy - em * 0.5f), soft, name);
 }
 
 void draw_key_lane(ImDrawList* dl, const Geo& G, const Data& d, const Row& r, const Selection& sel) {
@@ -1113,15 +1171,15 @@ void draw_key_lane(ImDrawList* dl, const Geo& G, const Data& d, const Row& r, co
     }
     // Frame cells when zoomed in.
     if (G.zoom >= 8)
-        for (double f = std::ceil(G.first); f < G.first + G.visible() && f <= double(d.n); f += 1)
+        for (double f = std::ceil(G.f0()); f < G.f1() && f <= double(d.n); f += 1)
             dl->AddLine(ImVec2(G.x(f), r.y1 - 3), ImVec2(G.x(f), r.y1), ui::col::rgb(ui::col::border));
 }
 
 void draw_rate_lane(ImDrawList* dl, const Geo& G, const Data& d, const Row& r) {
     float y0 = r.y0 + 3, y1 = r.y1 - 3;
     const bts_rate_run* end = d.runs + d.run_n;
-    double last = G.first + G.visible();
-    for (const bts_rate_run* it = ending_after(d.runs, d.run_n, G.first); it != end && double(it->first) < last; ++it) {
+    double last = G.f1();
+    for (const bts_rate_run* it = ending_after(d.runs, d.run_n, G.f0()); it != end && double(it->first) < last; ++it) {
         float a = std::max(G.x(double(it->first)), G.x0 - 2), b = std::min(G.x(double(it->first + it->count)), G.x1 + 2);
         if (b - a < 3) {  // runs narrower than 3 px: one hatched span for all of them
             const bts_rate_run* j = it;
@@ -1155,10 +1213,10 @@ void draw_rate_lane(ImDrawList* dl, const Geo& G, const Data& d, const Row& r) {
 
 void draw_events(ImDrawList* dl, const Geo& G, const Data& d, const Row& r) {
     if (!d.trace) return;
-    double last = G.first + G.visible();
+    double last = G.f1();
     int64_t ne = bts_trace_event_count(d.trace);
     float right = -1e9f;
-    for (int64_t i = first_event(d.trace, int64_t(std::floor(G.first))); i < ne; ++i) {
+    for (int64_t i = first_event(d.trace, int64_t(std::floor(G.f0()))); i < ne; ++i) {
         bts_event_info e{};
         bts_trace_event(d.trace, i, &e);
         if (double(e.frame) >= last) break;
@@ -1182,7 +1240,7 @@ void draw_events(ImDrawList* dl, const Geo& G, const Data& d, const Row& r) {
     }
     // PSI frames, zoomed in.
     if (G.zoom >= 6)
-        for (int64_t f = std::max<int64_t>(int64_t(G.first), 0); double(f) < last && f < d.ti.frames; ++f) {
+        for (int64_t f = std::max<int64_t>(int64_t(G.f0()), 0); double(f) < last && f < d.ti.frames; ++f) {
             bts_trace_record rec{};
             if (bts_trace_frame(d.trace, f, &rec) != BTS_OK || rec.psis_this_frame == 0) continue;
             float x = G.x(double(f));
@@ -1194,7 +1252,7 @@ void draw_markers(ImDrawList* dl, const Geo& G, const Data& d, const Row& r) {
     float right = -1e9f, h = (r.y1 - r.y0) * 0.28f, cy = (r.y0 + r.y1) * 0.5f;
     for (int32_t i = 0; i < d.marker_n; ++i) {
         const bts_marker& m = d.markers[i];
-        int64_t f = g.drag.kind == Gesture::marker && g.drag.moved && g.drag.marker == m.id ? g.drag.applied : m.frame;
+        int64_t f = S().drag.kind == Gesture::marker && S().drag.moved && S().drag.marker == m.id ? S().drag.applied : m.frame;
         float x = G.x(double(f) + 0.5);
         if (x < G.x0 - 200 || x > G.x1) continue;
         uint32_t c = m.colour ? m.colour : kMarkerColour;
@@ -1206,7 +1264,7 @@ void draw_markers(ImDrawList* dl, const Geo& G, const Data& d, const Row& r) {
 // The snapshot bar. Null when it is not shown: no session, snapshots not in use for the record (off for the session,
 // an engine or backend that keeps none, off for the record after a fault), or no trace yet.
 const std::vector<int64_t>* held_states(App& app, const Data& d) {
-    State::Held& h = g.held;
+    State::Held& h = S().held;
     bts_snapshot_info i{};
     i.struct_size = sizeof i;
     bts_record_info ri{};
@@ -1260,8 +1318,8 @@ void draw_states(ImDrawList* dl, const Geo& G, const Data& d, const std::vector<
     span(first, at.valid, ui::col::rgb(kStateGreen));
     if (at.pending) span(at.valid, d.n, ui::col::rgb(kStateRed));
     // Each state's own frame, when the states in view are at least a few pixels apart.
-    auto lo = std::lower_bound(held.begin(), held.end(), int64_t(std::floor(G.first)));
-    auto hi = std::upper_bound(held.begin(), held.end(), int64_t(std::ceil(G.first + G.visible())));
+    auto lo = std::lower_bound(held.begin(), held.end(), int64_t(std::floor(G.f0())));
+    auto hi = std::upper_bound(held.begin(), held.end(), int64_t(std::ceil(G.f1())));
     if (lo != held.begin()) --lo;
     if (hi != held.end()) ++hi;
     double gap = 1e18;
@@ -1299,7 +1357,7 @@ void states_tooltip(const Data& d, const std::vector<int64_t>& held, int64_t f) 
 
 void tooltip(const std::vector<Row>& rows, const Data& d, const Hit& h) {
     char buf[256];
-    if (h.zone == Hit::ruler && h.states && g.held.session) return states_tooltip(d, g.held.frames, h.frame);
+    if (h.zone == Hit::ruler && h.states && S().held.session) return states_tooltip(d, S().held.frames, h.frame);
     if (h.zone == Hit::ruler) {
         std::snprintf(buf, sizeof buf, tr("frame %s · %s", "帧 %s · %s"), ui::frames(h.frame).c_str(),
                       ui::seconds(game_ms(d, 0, h.frame + 1)).c_str());
@@ -1338,19 +1396,22 @@ void tooltip(const std::vector<Row>& rows, const Data& d, const Hit& h) {
 }  // namespace
 
 void win::timeline_end_paint(App& app) {
-    g.paint_last = -1;
-    if (!g.paint_group) return;
-    app.edited(bts_edit_end(app.project), "key paint");
-    g.paint_group = false;
+    for (State* s : {&g_edit_state, &g_compare_state}) {
+        s->paint_last = -1;
+        if (!s->paint_group) continue;
+        app.edited(bts_edit_end(app.project), "key paint");
+        s->paint_group = false;
+    }
 }
 
 void win::timeline(App& app) {
+    g_state = &g_edit_state;
     Data d = load(app);
-    if (app.record != g.record) {
-        if (g.drag.open) drag_end(app, g.drag, true);
-        g.drag = Drag{};
-        g.record = app.record;
-        g.zoom = 0;
+    if (app.record != S().record) {
+        if (S().drag.open) drag_end(app, S().drag, true);
+        S().drag = Drag{};
+        S().record = app.record;
+        S().zoom = 0;
         d = load(app);
     }
 
@@ -1361,9 +1422,10 @@ void win::timeline(App& app) {
     G.left = origin.x;
     G.x0 = origin.x + em * 8.5f;
     G.x1 = origin.x + std::max(avail.x, em * 12);
-    G.first = g.first;
-    G.zoom = g.zoom > 0 ? g.zoom : min_zoom(G, d.n);
-    clamp_view(G, d.n);
+    G.first = S().first;
+    G.span = d.n;
+    G.zoom = S().zoom > 0 ? S().zoom : min_zoom(G);
+    clamp_view(G);
 
     header(app, G, d);
     if (!app.record) {
@@ -1374,8 +1436,8 @@ void win::timeline(App& app) {
 
     // Rows: markers, events, rate, the keys; Q, Esc and Enter collapsed into one row unless expanded.
     std::vector<Row> rows = {{Lane::markers, -1, 0, 0, 0}, {Lane::events, -1, 0, 0, 0}, {Lane::rate, -1, BTS_TRACK_DELTA, 0, 0}};
-    for (int k = 0; k < (g.more_keys ? 9 : 6); ++k) rows.push_back({Lane::key, k, 1u << k, 0, 0});
-    if (!g.more_keys) rows.push_back({Lane::more, -1, kMoreBits, 0, 0});
+    for (int k = 0; k < (S().more_keys ? 9 : 6); ++k) rows.push_back({Lane::key, k, 1u << k, 0, 0});
+    if (!S().more_keys) rows.push_back({Lane::more, -1, kMoreBits, 0, 0});
 
     ImVec2 top = ImGui::GetCursorScreenPos();
     avail = ImGui::GetContentRegionAvail();
@@ -1400,23 +1462,23 @@ void win::timeline(App& app) {
     bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 
     // Keep the playhead in view when it moves (playback, stepping, another window seeking).
-    if (app.frame != g.last_playhead && g.drag.kind != Gesture::scrub) {
+    if (app.frame != S().last_playhead && S().drag.kind != Gesture::scrub) {
         double f = double(app.frame);
         if (f < G.first || f + 1 > G.first + G.visible())
             G.first = app.playing && f > G.first ? f - G.visible() * 0.05 : f - G.visible() * 0.5;
-        clamp_view(G, d.n);
+        clamp_view(G);
     }
 
     mouse(app, G, rows, d, hovered);
     keyboard(app, d, G, focused);
-    clamp_view(G, d.n);
+    clamp_view(G);
 
     // Right click: the context menu for what is under the mouse.
     Hit h = hit_test(G, rows, d, ImGui::GetIO().MousePos);
     if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && h.zone != Hit::none && h.zone != Hit::bar && d.n > 0) {
-        g.menu_frame = h.frame, g.menu_key = -1, g.menu_marker = h.marker ? h.marker->id : 0;
+        S().menu_frame = h.frame, S().menu_key = -1, S().menu_marker = h.marker ? h.marker->id : 0;
         if (h.zone == Hit::lane && rows[size_t(h.row)].lane == Lane::key && h.clip)
-            g.menu_key = rows[size_t(h.row)].key, g.menu_clip = *h.clip;
+            S().menu_key = rows[size_t(h.row)].key, S().menu_clip = *h.clip;
         ImGui::OpenPopup("##timeline_menu");
     }
 
@@ -1504,15 +1566,15 @@ void win::timeline(App& app) {
     // A drag that cannot go where the mouse is says why.
     const bool on_differs = differs >= 0 && h.zone == Hit::lane && rows[size_t(h.row)].lane == Lane::events &&
                             std::fabs(differs_x - ImGui::GetIO().MousePos.x) < 8;
-    if (!g.drag.error.empty()) {
-        ImGui::SetTooltip("%s", g.drag.error.c_str());
-    } else if (hovered && g.drag.kind == Gesture::none && !ImGui::IsPopupOpen("##timeline_menu") && on_differs) {
+    if (!S().drag.error.empty()) {
+        ImGui::SetTooltip("%s", S().drag.error.c_str());
+    } else if (hovered && S().drag.kind == Gesture::none && !ImGui::IsPopupOpen("##timeline_menu") && on_differs) {
         char buf[200];
         std::snprintf(buf, sizeof buf, tr("Frame %s: the original game's ball differs from the headless run from here on.",
                                           "第 %s 帧：从这里起，原版游戏的球与无头运行不同。"),
                       ui::frames(differs).c_str());
         ImGui::SetTooltip("%s", buf);
-    } else if (hovered && g.drag.kind == Gesture::none && !ImGui::IsPopupOpen("##timeline_menu")) {
+    } else if (hovered && S().drag.kind == Gesture::none && !ImGui::IsPopupOpen("##timeline_menu")) {
         tooltip(rows, d, h);
     }
 
@@ -1520,7 +1582,315 @@ void win::timeline(App& app) {
     d = load(app);
     popups(app, d);
 
-    g.first = G.first;
-    g.zoom = G.zoom;
-    g.last_playhead = app.frame;
+    S().first = G.first;
+    S().zoom = G.zoom;
+    S().last_playhead = app.frame;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The Compare workspace's timeline: the shared axis' ruler, then one block per record (its name, events and key lanes)
+// on the same axis, each record one frame per axis step; where a record waits for the others at an anchor, its lanes
+// are hatched. The current record's block is the one being edited (a press in another block makes its record the
+// current one). The anchors are lines across the blocks; right click on one in the ruler to remove it.
+
+namespace {
+
+struct Block {
+    TraceRef id;
+    Geo G;
+    Data d;
+    std::vector<Row> rows;
+    float y0 = 0, y1 = 0;  // the block with its head
+};
+
+struct CompareUi {
+    bool scrubbing = false;
+    std::string anchor_menu;  // the anchor key the ruler's menu is for
+} g_cui;
+
+const char* anchor_label(const align::Anchor& a) {
+    switch (a.kind) {
+        case align::kStart: return tr("SR start", "开始计时");
+        case align::kSector: return tr("checkpoint", "盘点");
+        case align::kBall: return tr("ball change", "变球");
+        case align::kPoint: return tr("score ball", "分球");
+        case align::kFinish: return tr("finish", "通关");
+        default: return tr("marked", "手动");
+    }
+}
+
+}  // namespace
+
+void win::compare_timeline(App& app) {
+    g_state = &g_compare_state;
+    struct Restore {
+        ~Restore() { g_state = &g_edit_state, g_axis = nullptr; }
+    } restore;
+    const App::CompareAxis& axis = app.compare_axis();
+    g_axis = &axis;
+    if (axis.records.empty()) {
+        ui::note(tr("Choose a reference and the records to compare (Curves, or the Records list's menu).",
+                    "请先选择参考记录和对比记录（“对比曲线”窗口，或“记录”列表的右键菜单）。"));
+        return;
+    }
+    const align::Layout& L = axis.layout;
+    const float em = ImGui::GetFontSize();
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 top = ImGui::GetCursorScreenPos();
+
+    // The shared geometry: x range, view (in axis steps), ruler and scroll bar.
+    Geo base;
+    base.left = top.x;
+    base.x0 = top.x + em * 8.5f;
+    base.x1 = top.x + std::max(avail.x, em * 12);
+    base.span = std::max<int64_t>(L.length, 1);
+    base.first = S().first;
+    base.zoom = S().zoom > 0 ? S().zoom : min_zoom(base);
+    clamp_view(base);
+    const float ruler_h = em * 1.6f, bar_h = em * 0.75f, head_h = em * 1.25f;
+    base.ruler_y0 = top.y;
+    base.ruler_y1 = top.y + ruler_h;
+
+    // The blocks: head, events, the six keys (Q, Esc and Enter folded into one row unless expanded).
+    std::vector<Block> blocks;
+    const int key_rows = S().more_keys ? 9 : 6;
+    const int rows_per = 1 + key_rows + (S().more_keys ? 0 : 1);
+    const float room = avail.y - ruler_h - bar_h - 8;
+    // the rows share the window's height, down to a readable size; below that the window scrolls (the wheel over the
+    // names on the left)
+    const float row_h =
+        std::clamp((room - head_h * float(axis.records.size())) / float(rows_per * int(axis.records.size())), em * 0.9f, em * 1.4f);
+    float y = base.ruler_y1;
+    for (size_t k = 0; k < axis.records.size(); ++k) {
+        Block b;
+        b.id = axis.records[k];
+        b.G = base;
+        b.G.L = &L, b.G.rec = k;
+        b.G.ruler_y0 = b.G.ruler_y1 = b.G.states_y0 = b.G.states_y1 = -1e9f;  // the shared ruler is the window's own
+        b.d = b.id.game ? Data{} : load(app, b.id.record);
+        b.y0 = y;
+        y += head_h;
+        b.rows.push_back({Lane::events, -1, 0, 0, 0});
+        for (int key = 0; key < key_rows; ++key) b.rows.push_back({Lane::key, key, 1u << key, 0, 0});
+        if (!S().more_keys) b.rows.push_back({Lane::more, -1, kMoreBits, 0, 0});
+        for (Row& r : b.rows) r.y0 = y, r.y1 = y + row_h, y += row_h;
+        b.y1 = y;
+        blocks.push_back(std::move(b));
+    }
+    base.bar_y0 = y + 4;
+    base.bar_y1 = base.bar_y0 + bar_h;
+    for (Block& b : blocks) b.G.bar_y0 = base.bar_y0, b.G.bar_y1 = base.bar_y1;
+
+    ImGui::InvisibleButton("##cmp_canvas", ImVec2(base.x1 - base.left, base.bar_y1 - top.y),
+                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
+    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelX);
+    bool hovered = ImGui::IsItemHovered();
+    const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    const ImVec2 m = ImGui::GetIO().MousePos;
+    // The ruler stays at the top of what the window shows when the blocks scroll.
+    {
+        const float shown_top = ImGui::GetWindowPos().y + ImGui::GetCursorStartPos().y + ImGui::GetScrollY();
+        base.ruler_y0 = std::max(top.y, shown_top);
+        base.ruler_y1 = base.ruler_y0 + ruler_h;
+    }
+    if (hovered && m.x < base.x0 && ImGui::GetIO().MouseWheel != 0 && ImGui::GetScrollMaxY() > 0) {
+        ImGui::SetScrollY(ImGui::GetScrollY() - ImGui::GetIO().MouseWheel * em * 4);
+        hovered = false;  // the wheel scrolled the blocks, it does not zoom
+    }
+    auto step_at = [&](float px) { return int64_t(std::floor(base.first + double(px - base.x0) / base.zoom)); };
+    auto x_of_step = [&](double t) { return base.x0 + float((t - base.first) * base.zoom); };
+
+    // The shared ruler: a press scrubs the axis; right click on an anchor removes it.
+    const bool on_ruler = m.y >= base.ruler_y0 && m.y < base.ruler_y1 && m.x >= base.x0 && m.x < base.x1;
+    if (hovered && on_ruler && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) g_cui.scrubbing = true;
+    if (g_cui.scrubbing) {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) g_cui.scrubbing = false;
+        else app.compare_seek(step_at(std::clamp(m.x, base.x0, base.x1 - 1)));
+    }
+    // the used anchors and where they are on the axis: the start of the segment after each
+    std::vector<std::pair<const align::Anchor*, int64_t>> used;
+    {
+        size_t seg = 1;
+        for (const align::Anchor& a : L.anchors)
+            if (a.state == align::Anchor::used && seg < L.segments.size()) used.push_back({&a, L.segments[seg++].start});
+    }
+    if (hovered && on_ruler && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+        for (const auto& [a, t] : used)
+            if (std::fabs(x_of_step(double(t)) - m.x) < em * 0.6f) {
+                g_cui.anchor_menu = a->key;
+                ImGui::OpenPopup("##cmp_anchor");
+            }
+    if (ImGui::BeginPopup("##cmp_anchor")) {
+        for (const align::Anchor& a : L.anchors)
+            if (a.key == g_cui.anchor_menu) ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", compare_anchor_name(a).c_str());
+        if (g_cui.anchor_menu.rfind("manual:", 0) == 0) {
+            if (ImGui::MenuItem(tr("Remove this anchor", "移除这个锚点")))
+                app.remove_compare_manual(size_t(std::atoi(g_cui.anchor_menu.c_str() + 7)));
+        } else if (ImGui::MenuItem(tr("Remove this anchor", "移除这个锚点"))) {
+            app.set_compare_anchor_off(g_cui.anchor_menu, true);
+        }
+        ImGui::EndPopup();
+    }
+
+    // A press in another record's block makes it the current record (the original game's traces are not edited).
+    Block* cur = nullptr;
+    for (Block& b : blocks)
+        if (!b.id.game && b.id.record == app.record) cur = &b;
+    if (hovered && !g_cui.scrubbing && !on_ruler &&
+        (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
+        for (Block& b : blocks)
+            if (m.y >= b.y0 && m.y < b.y1 && !b.id.game && b.id.record != app.record) {
+                win::timeline_end_paint(app);
+                app.select_record(b.id.record);
+                app.sync_compare_frame();
+                cur = &b;
+                S().drag = Drag{};
+            }
+    // The current block takes the mouse and the keys as the Edit workspace's timeline does.
+    if (cur && !g_cui.scrubbing) {
+        const bool in_cur = m.y >= cur->y0 && m.y < cur->y1;
+        const bool on_bar = m.y >= base.bar_y0 && m.y < base.bar_y1;
+        mouse(app, cur->G, cur->rows, cur->d, hovered && !on_ruler && (in_cur || on_bar));
+        keyboard(app, cur->d, cur->G, focused);
+        clamp_view(cur->G);
+        Hit h = hit_test(cur->G, cur->rows, cur->d, m);
+        if (hovered && in_cur && !on_ruler && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && h.zone == Hit::lane && cur->d.n > 0) {
+            S().menu_frame = h.frame, S().menu_key = -1, S().menu_marker = 0;
+            if (cur->rows[size_t(h.row)].lane == Lane::key && h.clip) S().menu_key = cur->rows[size_t(h.row)].key, S().menu_clip = *h.clip;
+            ImGui::OpenPopup("##timeline_menu");
+        }
+        base.first = cur->G.first, base.zoom = cur->G.zoom;
+        for (Block& b : blocks) b.G.first = base.first, b.G.zoom = base.zoom;
+    } else if (hovered && (ImGui::GetIO().MouseWheel != 0 || ImGui::GetIO().MouseWheelH != 0)) {
+        // no current block: the wheel still zooms and scrolls the axis
+        ImGuiIO& io = ImGui::GetIO();
+        float wy = io.MouseWheel, wx = io.MouseWheelH;
+        if (io.KeyShift) wx += wy, wy = 0;
+        if (wx != 0) base.first -= double(wx) * base.visible() * 0.08;
+        if (wy != 0) {
+            const double at = base.first + double(std::clamp(m.x, base.x0, base.x1) - base.x0) / base.zoom;
+            base.zoom *= std::pow(1.25, double(wy));
+            clamp_view(base);
+            base.first = at - double(std::clamp(m.x, base.x0, base.x1) - base.x0) / base.zoom;
+        }
+        clamp_view(base);
+        for (Block& b : blocks) b.G.first = base.first, b.G.zoom = base.zoom;
+    }
+    // Keep the playhead in view when it moves by itself (playback, stepping).
+    if (app.compare_step != S().last_playhead && !g_cui.scrubbing && S().drag.kind == Gesture::none) {
+        const double t = double(app.compare_step);
+        if (t < base.first || t + 1 > base.first + base.visible()) {
+            base.first = app.playing && t > base.first ? t - base.visible() * 0.05 : t - base.visible() * 0.5;
+            clamp_view(base);
+            for (Block& b : blocks) b.G.first = base.first;
+        }
+    }
+
+    // ---- draw
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float right = base.x1;
+    for (size_t k = 0; k < blocks.size(); ++k) {
+        Block& b = blocks[k];
+        const bool is_cur = &b == cur;
+        const uint32_t colour = compare_colour(k);
+        // head: the record's colour and name
+        dl->AddRectFilled(ImVec2(b.G.left, b.y0), ImVec2(right, b.y0 + head_h), ui::col::rgb(ui::col::panel));
+        dl->AddRectFilled(ImVec2(b.G.left, b.y0), ImVec2(b.G.left + em * 0.3f, b.y1), ui::col::rgb(colour));
+        std::string name = app.trace_name(b.id) + (k == 0 ? tr("  · reference", "  · 参考") : "");
+        if (is_cur) name += tr("  · editing", "  · 编辑中");
+        dl->AddText(ImVec2(b.G.left + em * 0.6f, b.y0 + (head_h - em) * 0.5f), ui::col::rgb(is_cur ? ui::col::bright : colour),
+                    name.c_str());
+        dl->AddRectFilled(ImVec2(b.G.x0, b.rows.front().y0), ImVec2(right, b.rows.back().y1), ui::col::rgb(ui::col::well));
+        dl->PushClipRect(ImVec2(b.G.left, b.rows.front().y0), ImVec2(right, b.rows.back().y1), true);
+        for (const Row& r : b.rows) {
+            dl->AddLine(ImVec2(b.G.left, r.y1 - 0.5f), ImVec2(right, r.y1 - 0.5f), ui::col::rgb(0x1f232a));
+            draw_label(dl, b.G, r);
+        }
+        dl->PushClipRect(ImVec2(b.G.x0, b.rows.front().y0), ImVec2(right, b.rows.back().y1), true);
+        if (b.id.game) {
+            dl->AddText(ImVec2(b.G.x0 + em, b.rows.front().y0 + em * 0.3f), ui::col::rgb(ui::col::dim),
+                        tr("the original game's trace: its keys are the record's", "原版游戏的轨迹：按键与记录相同"));
+        }
+        for (const Row& r : b.rows) {
+            if (r.lane == Lane::events) draw_events(dl, b.G, b.d, r);
+            else if (b.d.n > 0) draw_key_lane(dl, b.G, b.d, r, is_cur ? app.selection : Selection{});
+        }
+        if (is_cur && !app.selection.empty()) {
+            const Selection& sel = app.selection;
+            float a = b.G.x(double(sel.first)), c = std::max(b.G.x(double(sel.first + sel.count)), a + 1);
+            for (const Row& r : b.rows)
+                if (sel.tracks == BTS_TRACK_ALL || (sel.tracks & r.bits))
+                    dl->AddRectFilled(ImVec2(a, r.y0), ImVec2(c, r.y1), ui::col::rgb(ui::col::accent, 40));
+        }
+        // Where the record waits for the others: hatched, with how long when there is room.
+        for (const align::Layout::Gap& gp : L.gaps(k)) {
+            const float a = std::max(x_of_step(double(gp.from)), b.G.x0), c = std::min(x_of_step(double(gp.to)), right);
+            if (c <= a) continue;
+            dl->AddRectFilled(ImVec2(a, b.rows.front().y0), ImVec2(c, b.rows.back().y1), ui::col::rgb(ui::col::panel, 235));
+            hatch(dl, ImVec2(a, b.rows.front().y0), ImVec2(c, b.rows.back().y1), ui::col::rgb(colour, 40), 10);
+            std::string w = std::string(tr("waits ", "等待 ")) + ui::frames(gp.to - gp.from);
+            if (c - a > text_w(em * 0.85f, w.c_str()) + em)
+                dl->AddText(ui::font_ui(), em * 0.85f, ImVec2(a + em * 0.4f, b.rows.front().y0 + 2), ui::col::rgb(colour), w.c_str());
+        }
+        dl->PopClipRect();
+        dl->PopClipRect();
+    }
+    // The ruler over the blocks, then the anchors: a line across the blocks and a tag in the ruler.
+    // (from the window's top: the padding above the ruler shows no scrolled block either)
+    dl->AddRectFilled(ImVec2(base.left, base.ruler_y0 > top.y ? ImGui::GetWindowPos().y : base.ruler_y0), ImVec2(right, base.ruler_y1),
+                      ui::col::rgb(ui::col::panel));
+    {
+        Data axis_data;
+        axis_data.n = base.span;
+        Geo plain = base;  // the ruler counts axis steps
+        draw_ruler(dl, plain, axis_data);
+    }
+    dl->PushClipRect(ImVec2(base.x0, base.ruler_y0), ImVec2(right, y), true);
+    for (const auto& [a, t] : used) {
+        const float x = x_of_step(double(t));
+        dashed_vline(dl, x, base.ruler_y1, y, ui::col::rgb(ui::col::info, 170));
+        tag(dl, x + 2, base.ruler_y0 + ruler_h * 0.45f, base.ruler_y1, anchor_label(*a), ui::col::info, 0.85f, em * 6);
+    }
+    // the frames marked so far for an anchor by hand
+    for (size_t k = 0; k < app.compare_marking.size() && k < blocks.size(); ++k)
+        if (app.compare_marking[k] >= 0) {
+            const float x = blocks[k].G.x(double(app.compare_marking[k]) + 0.5);
+            dl->AddLine(ImVec2(x, blocks[k].y0), ImVec2(x, blocks[k].y1), ui::col::rgb(ui::col::warn), 2.0f);
+        }
+    dl->PopClipRect();
+    // The playhead across everything.
+    const float px = x_of_step(double(app.compare_step) + 0.5);
+    if (px >= base.x0 && px <= right) {
+        dl->AddLine(ImVec2(px, base.ruler_y0 + ruler_h * 0.35f), ImVec2(px, y), IM_COL32_WHITE, 2.0f);
+        const float sz = em * 0.35f;
+        dl->AddTriangleFilled(ImVec2(px - sz, base.ruler_y0), ImVec2(px + sz, base.ruler_y0), ImVec2(px, base.ruler_y0 + sz * 1.4f),
+                              IM_COL32_WHITE);
+    }
+    // Scroll bar: the whole axis, the view as the thumb.
+    dl->AddRectFilled(ImVec2(base.x0, base.bar_y0), ImVec2(right, base.bar_y1), ui::col::rgb(ui::col::field), bar_h * 0.5f);
+    {
+        const float w = right - base.x0;
+        const float a = base.x0 + w * float(base.first / double(base.span)),
+                    c = base.x0 + w * float(std::min(1.0, (base.first + base.visible()) / double(base.span)));
+        dl->AddRectFilled(ImVec2(a, base.bar_y0), ImVec2(std::max(c, a + 6), base.bar_y1), ui::col::rgb(ui::col::field_border), bar_h * 0.5f);
+        const float p = base.x0 + w * float((double(app.compare_step) + 0.5) / double(base.span));
+        dl->AddLine(ImVec2(p, base.bar_y0), ImVec2(p, base.bar_y1), IM_COL32_WHITE);
+    }
+    // The ruler's left: the mode, and what a step is.
+    dl->AddText(ImVec2(base.left + em * 0.4f, base.ruler_y0 + (ruler_h - em) * 0.5f), ui::col::rgb(ui::col::dim),
+                L.position ? tr("same place", "同一位置") : tr("same frame", "同一帧"));
+    if (hovered && on_ruler && !g_cui.scrubbing)
+        ImGui::SetTooltip("%s", tr("Click or drag to move the shared playhead. Right click on an anchor to remove it.",
+                                   "单击或拖动移动共用播放头。右键单击锚点可以移除它。"));
+    if (!S().drag.error.empty()) ImGui::SetTooltip("%s", S().drag.error.c_str());
+
+    if (cur) {
+        context_menu(app, cur->d, cur->G);
+        cur->d = load(app, cur->id.record);
+        popups(app, cur->d);
+    }
+    S().first = base.first;
+    S().zoom = base.zoom;
+    S().last_playhead = app.compare_step;
 }

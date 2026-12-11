@@ -8,6 +8,7 @@
 #include "shell.hpp"
 #include "ui.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -57,12 +58,22 @@ void context_menu(App& app, const bts_record_info& r) {
     if (ImGui::MenuItem(tr("Compare: set as compared", "对比：设为被比较"), nullptr,
                         app.compare_other == r.id && !app.compare_other_game))
         app.compare_other = r.id, app.compare_other_game = false;
+    // One more compared record: the comparison and the Compare workspace take every record of the list.
+    {
+        std::vector<TraceRef> list = app.compare_list();
+        const bool listed = std::find(list.begin(), list.end(), TraceRef{r.id, false}) != list.end();
+        if (ImGui::MenuItem(tr("Compare: add to the compared", "对比：加入被比较"), nullptr, listed,
+                            !listed && app.compare_reference != r.id)) {
+            list.push_back({r.id, false});
+            app.set_compare_list(list);
+        }
+    }
     // The usual check of the headless engine against the game: this record's two traces in Compare.
     const bool game = app.game_run(r.id) != nullptr;
     if (ImGui::MenuItem(tr("Compare: headless against the original game", "对比：无头对原版游戏"), nullptr, false, game)) {
         app.compare_reference = r.id, app.compare_reference_game = false;
         app.compare_other = r.id, app.compare_other_game = true;
-        app.focus.push_back("compare");
+        shell::open_window(app, "compare");
     }
     if (!game)
         ui::tip(tr("Play the record to the end in the original game first.", "请先在原版游戏中把这个记录玩到结束。"));
@@ -369,7 +380,7 @@ void popups(App& app) {
 
 void win::records(App& app) {
     if (ImGui::Button(tr("Import .tas…", "导入 .tas…")))
-        app.dialog_open(App::Files::tas, [&app](const std::string& p) { app.request_import(p); });
+        app.dialog_open_many(App::Files::tas, [&app](const std::vector<std::string>& p) { app.request_imports(p); });
     ImGui::SameLine();
     if (ImGui::Button(tr("New…", "新建…"))) g.create = true;
     ImGui::SameLine();
