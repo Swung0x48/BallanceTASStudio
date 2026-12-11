@@ -19,8 +19,8 @@ using ui::tr;
 
 namespace {
 
-// The terms as the core names them (acc.<id>.x/y/z), in u/s² (physics seconds, as the speed); contact is drawn split into normal and friction when the
-// core has the split (one contact), else whole.
+// The terms as the core names them (acc.<id>.x/y/z), in u/s² (physics seconds, as the speed); the contact term is
+// drawn split into support and friction when the core has the split (one contact), else whole.
 struct Term {
     const char* id;
     const char* en;
@@ -261,17 +261,17 @@ void win::ball(App& app) {
         }
     const bool forces = (o.r.flags & BTS_TF_FORCES) != 0;
 
-    // The legend: each term with its size; a click shows or hides its arrow.
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(fs * 0.5f, fs * 0.2f));
-    const bool split = !std::isnan(acc[5][0]);
+    // The legend: every term always, in a grid of fixed cells, so nothing moves as the values change from frame to
+    // frame (the views below keep their place and size); a click shows or hides a term's arrow.
+    const float cell = fs * 10.5f, left = ImGui::GetCursorPosX();
+    const int columns = std::max(1, int(ImGui::GetContentRegionAvail().x / cell));
     for (int t = 0; t < kTermCount; ++t) {
-        const std::string id = kTerms[t].id;
-        if ((id == "contact" && split) || ((id == "normal" || id == "friction") && !split)) continue;
         const double* a = acc[t];
-        const bool none = std::isnan(a[0]) || (id == "contact" && magnitude(a) < kNothing);
+        const bool none = std::isnan(a[0]) || (std::string(kTerms[t].id) == "contact" && magnitude(a) < kNothing);
         char text[96];
         if (none) std::snprintf(text, sizeof text, "%s –", tr(kTerms[t].en, kTerms[t].zh));
-        else std::snprintf(text, sizeof text, "%s %.1f u/s²", tr(kTerms[t].en, kTerms[t].zh), magnitude(a));
+        else std::snprintf(text, sizeof text, "%s %.1f", tr(kTerms[t].en, kTerms[t].zh), magnitude(a));
+        if (t % columns) ImGui::SameLine(left + cell * float(t % columns));
         ImGui::PushID(t);
         ImGui::PushStyleColor(ImGuiCol_CheckMark, ui::col::vec(kTerms[t].colour));
         ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(none ? ui::col::faint : kTerms[t].colour));
@@ -279,31 +279,33 @@ void win::ball(App& app) {
         ImGui::PopStyleColor(2);
         ui::tip(tr(kTerms[t].tip_en, kTerms[t].tip_zh));
         ImGui::PopID();
-        ImGui::SameLine();
-        if (ImGui::GetContentRegionAvail().x < fs * 9) ImGui::NewLine();
     }
-    ImGui::NewLine();
-    ImGui::PopStyleVar();
     ImGui::SetNextItemWidth(fs * 13);
     ImGui::SliderFloat("##arrow_scale", &g.scale, 0.01f, 0.8f, tr("Arrows: 1 u/s² is %.2f u long", "箭头：1 u/s² 画成 %.2f u 长"),
                        ImGuiSliderFlags_Logarithmic);
     ui::tip(tr("How long the arrows are drawn, in the views' own units (the ball's radius is 2 u); the values do not "
                "change.",
                "箭头画多长，用和视图相同的长度单位（球的半径是 2 u）；不改变数值。"));
-    if (!forces)
-        ui::note(tr("This engine does not report the forces (the 2002 physics): only the total is shown.",
-                    "这个引擎不提供受力数据（2002 原版物理）：只显示合力。"));
-    else if (std::isnan(acc[4][0]) && !std::isnan(acc[0][0]))
-        ui::note(tr("This frame ran more than one PSI: damping and contacts cannot be told apart.",
-                    "这一帧执行了不止一个物理步：阻尼和接触无法分开。"));
-
-    // The ball's mesh and the two views, side by side when the window is wide, else one above the other.
+    ImGui::SameLine(0, fs);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("u/s², physics seconds", "单位 u/s²，按物理秒计"));
+    // One status line, always there (empty when there is nothing to say), so the views do not move when it changes.
     std::string ball_name;
     if (const bts_level* data = app.level_data(o.level); data && o.r.ball_name != 0xFFFFFFFFu)
         if (const char* n = bts_level_name(data, o.r.ball_name)) ball_name = n;
     const Mesh* mesh = ball_name.empty() ? nullptr : mesh_of(app, o.level, ball_name);
+    const char* status = !forces ? tr("This engine does not report the forces (the 2002 physics): only the total is shown.",
+                                      "这个引擎不提供受力数据（2002 原版物理）：只显示合力。")
+                         : std::isnan(acc[4][0]) && !std::isnan(acc[0][0])
+                             ? tr("This frame ran more than one PSI: damping and contacts cannot be told apart.",
+                                  "这一帧执行了不止一个物理步：阻尼和接触无法分开。")
+                         : !mesh ? tr("No mesh of the ball from this engine: only the arrows are drawn.",
+                                      "这个引擎没有提供球的模型：只画箭头。")
+                                 : "";
+    ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", status);
+
+    // The two views, side by side when the window is wide, else one above the other.
     ImVec2 avail = ImGui::GetContentRegionAvail();
-    avail.y -= mesh ? 0 : ImGui::GetTextLineHeightWithSpacing();
     const bool wide = avail.x >= avail.y;
     const ImVec2 one = wide ? ImVec2((avail.x - fs * 0.5f) / 2, avail.y) : ImVec2(avail.x, (avail.y - fs * 0.5f) / 2);
     if (one.x < fs * 4 || one.y < fs * 4) return;
@@ -329,8 +331,4 @@ void win::ball(App& app) {
     draw_view(dl, p1, one, top, tr("Top (as the Map)", "俯视图（同地图）"), tr("→ x   ↑ z", "→ x   ↑ z"), pieces, o,
               mesh, acc, g.shown, g.scale);
     ImGui::Dummy(ImVec2(wide ? one.x * 2 + fs * 0.5f : one.x, wide ? one.y : one.y * 2 + fs * 0.5f));
-    if (!mesh)
-        ImGui::TextColored(ui::col::vec(ui::col::faint), "%s",
-                           tr("No mesh of the ball from this engine: only the arrows are drawn.",
-                              "这个引擎没有提供球的模型：只画箭头。"));
 }
