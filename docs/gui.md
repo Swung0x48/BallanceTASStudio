@@ -660,12 +660,15 @@ world up and gravity are shortened in the front view, as in the game's picture. 
 - the ball's mesh from the level blob (`BALL` class, by the ball's name) as a wire frame turned by `ball_matrix`
   (row vectors: world = local x M); the paper ball collides as the hull of that mesh, the wood and stone balls as a
   sphere of radius 2, drawn as a circle;
-- the stored contacts: the surface, behind the ball: the collision piece the contact touches (the engine's convex
-  block of the partner, `bts_piece_get`, placed by the contact's matrix; a floor's or a rail's is the one triangle
-  touched, a module's its whole block), its faces filled and outlined, the touched face or edge brighter; without one
-  (the 2002 engine, a piece whose message has not come yet) a 6-unit square of the plane through the contact point
-  across its normal (a line when seen edge on); and on top of everything the point, as a ring with a dot, named by what
-  the ball touches (floor, rail, ...);
+- the stored contacts: the surface, behind the ball: the contacted object around the ball, faint (its mesh from the
+  level blob, the triangles within 12 units of the centre; the level blob has the meshes of the floors, rails and
+  stoppers, the static objects of the physics groups, so a mechanism's part has none); over it the collision piece the
+  contact touches (the engine's convex block of the partner, `bts_piece_get`, placed by the contact's matrix; a
+  floor's or a rail's is the one triangle touched, a module's its whole block), its faces filled and outlined, the
+  touched face or edge brighter; with neither (the 2002 engine and a piece whose message has not come yet, or a
+  partner with no mesh) a 6-unit square of the plane through the contact point across its normal (a line when seen
+  edge on); and on top of everything the point, as a ring with a dot, named by what the ball touches (floor, rail,
+  ...);
 - the terms of the last PSI's acceleration (`acc.*`) as arrows from the centre: total, keys, other push, gravity,
   damping, and support and friction where the core splits the contact term (one contact), else the contact term
   whole. The contact term is drawn when it is at least 0.2 u/s², so a bounce that ended inside the PSI shows. The

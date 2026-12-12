@@ -8,10 +8,12 @@
 #include "ui.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -71,10 +73,18 @@ struct Mesh {
     std::vector<std::pair<uint32_t, uint32_t>> edges;
 };
 
+// The level's meshes by name (floors, rails, stoppers, the finish platform: the static objects the physics groups
+// name, in world space), for the level data they were indexed from.
+struct Partners {
+    const bts_level* data = nullptr;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> meshes;
+};
+
 struct State {
     bool shown[kTermCount] = {true, true, true, true, true, true, true, true};
     float scale = 0.2f;  // arrow length in units per u/s² of acceleration (the ball's radius is 2 units)
     Mesh mesh;
+    Partners partners;
 } g;
 
 // The ball's mesh in the level blob (BTS_MESH_BALL, named as the ball), its edges once each.
@@ -138,6 +148,55 @@ void front_axes(const bts_trace_record& r, V3& right, V3& up) {
     up = V3{f.y * right.z - f.z * right.y, f.z * right.x - f.x * right.z, f.x * right.y - f.y * right.x};
 }
 
+using Tri = std::array<V3, 3>;
+// How far from the ball's centre the contacted objects are drawn: past the views' 7 units to their corners.
+constexpr double kNear = 12.0;
+
+// The contacted objects near the ball, per stored contact (empty where the level data has no mesh of that name, such
+// as a mechanism's part, which moves: there the collision piece alone is drawn): the triangles of the object's level
+// mesh whose bounding box reaches within kNear of the centre, relative to the centre. A second contact with the same
+// object gets none (it is drawn once).
+void near_objects(const bts_level* data, const bts_trace_record& r, std::vector<Tri> out[BTS_TRACE_CONTACTS]) {
+    if (!data) return;
+    if (g.partners.data != data) {
+        g.partners = Partners{};
+        g.partners.data = data;
+        bts_level_info info{};
+        bts_level_info_get(data, &info);
+        for (uint32_t m = 0; m < info.mesh_count; ++m) {
+            bts_mesh_view mv{};
+            if (bts_level_mesh_at(data, m, &mv) == BTS_OK && mv.mesh.mesh_class != BTS_MESH_BALL &&
+                mv.mesh.mesh_class != BTS_MESH_DEATH_ZONE)
+                g.partners.meshes[mv.mesh.name].push_back(m);
+        }
+    }
+    const double cx = r.ball_matrix[9], cy = r.ball_matrix[10], cz = r.ball_matrix[11];
+    for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) {
+        const uint32_t name = r.contacts[i].other;
+        bool again = false;
+        for (int j = 0; j < i; ++j) again |= r.contacts[j].other == name;
+        const auto it = g.partners.meshes.find(name);
+        if (again || it == g.partners.meshes.end()) continue;
+        for (uint32_t m : it->second) {
+            bts_mesh_view mv{};
+            if (bts_level_mesh_at(data, m, &mv) != BTS_OK) continue;
+            for (uint32_t t = 0; t < mv.mesh.triangle_count; ++t) {
+                Tri tri;
+                double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+                for (int k = 0; k < 3; ++k) {
+                    const float* p = mv.vertices + size_t(mv.triangles[size_t(t) * 3 + size_t(k)]) * 3;
+                    tri[size_t(k)] = V3{p[0] - cx, p[1] - cy, p[2] - cz};
+                    const double q[3] = {tri[size_t(k)].x, tri[size_t(k)].y, tri[size_t(k)].z};
+                    for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], q[a]), hi[a] = std::max(hi[a], q[a]);
+                }
+                bool near = true;
+                for (int a = 0; a < 3; ++a) near &= lo[a] <= kNear && hi[a] >= -kNear;
+                if (near) out[i].push_back(tri);
+            }
+        }
+    }
+}
+
 // Two unit directions in the plane across n (false if n has no length).
 bool plane_axes(const float n[3], V3& a, V3& b) {
     const double nl = std::sqrt(double(n[0]) * n[0] + double(n[1]) * n[1] + double(n[2]) * n[2]);
@@ -162,9 +221,10 @@ void arrow(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float w) {
 }
 
 // One view: the contacts, the wire frame, the collision sphere of the wood and stone balls, the arrows.
-// pieces: per stored contact, its collision piece (null where there is none)
+// pieces: per stored contact, its collision piece (null where there is none); objects: per stored contact, the
+// contacted object near the ball (near_objects)
 void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char* label, const char* axes,
-               const bts_piece_view* const pieces[BTS_TRACE_CONTACTS],
+               const bts_piece_view* const pieces[BTS_TRACE_CONTACTS], const std::vector<Tri> objects[BTS_TRACE_CONTACTS],
                const Reading& o, const Mesh* mesh, const double acc[kTermCount][3], const bool on[kTermCount],
                double units_per_acc) {
     const float fs = ImGui::GetFontSize();
@@ -172,10 +232,17 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
     dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
     const bts_trace_record& r = o.r;
     const V3 centre{r.ball_matrix[9], r.ball_matrix[10], r.ball_matrix[11]};
-    // contact surfaces, drawn first so the ball is in front of a floor seen from above: the collision piece the
-    // contact touches (the engine's convex block of the partner, placed by the contact's matrix) with the touched
-    // face or edge brighter; without one (the 2002 engine, a piece not sent yet), a square of the plane through the
-    // contact point across its normal, 6 units wide (seen edge on, a line)
+    // contact surfaces, drawn first so the ball is in front of a floor seen from above: the contacted object around
+    // the ball, faint (the level's mesh of a floor, a rail or a stopper); over it the collision piece the contact
+    // touches (the engine's convex block of the partner, placed by the contact's matrix) with the touched face or
+    // edge brighter; with neither (the 2002 engine and a piece not sent yet, or no mesh), a square of the plane
+    // through the contact point across its normal, 6 units wide (seen edge on, a line)
+    for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i)
+        for (const Tri& t : objects[i]) {
+            const ImVec2 a = v.at(t[0]), b = v.at(t[1]), d = v.at(t[2]);
+            dl->AddTriangleFilled(a, b, d, ui::col::rgb(kSurface, 22));
+            dl->AddTriangle(a, b, d, ui::col::rgb(kSurface, 85), 1.0f);
+        }
     for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) {
         const bts_trace_contact& c = r.contacts[i];
         if (const bts_piece_view* pv = pieces[i]) {
@@ -205,6 +272,9 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
             }
             continue;
         }
+        bool drawn = !objects[i].empty();
+        for (int j = 0; j < i; ++j) drawn |= r.contacts[j].other == c.other && !objects[j].empty();
+        if (drawn) continue;
         const V3 p{c.point[0] - centre.x, c.point[1] - centre.y, c.point[2] - centre.z};
         V3 a, b;
         if (!plane_axes(c.normal, a, b)) continue;
@@ -342,10 +412,12 @@ void win::ball(App& app) {
     for (int i = 0; i < o.r.contact_count && i < BTS_TRACE_CONTACTS; ++i)
         if (o.r.pieces[i].id && app.session && bts_piece_get(app.session, o.r.pieces[i].id, &piece_store[i]) == BTS_OK)
             pieces[i] = &piece_store[i];
+    std::vector<Tri> objects[BTS_TRACE_CONTACTS];
+    near_objects(app.level_data(o.record), o.r, objects);
     draw_view(dl, p0, one, front, tr("Front (as the Game View)", "正视图（同游戏画面）"),
-              tr("→ the screen's right   ↑ the screen's up", "→ 画面右方   ↑ 画面上方"), pieces, o, mesh, acc, g.shown,
-              g.scale);
-    draw_view(dl, p1, one, top, tr("Top (as the Map)", "俯视图（同地图）"), tr("→ x   ↑ z", "→ x   ↑ z"), pieces, o,
+              tr("→ the screen's right   ↑ the screen's up", "→ 画面右方   ↑ 画面上方"), pieces, objects, o, mesh, acc,
+              g.shown, g.scale);
+    draw_view(dl, p1, one, top, tr("Top (as the Map)", "俯视图（同地图）"), tr("→ x   ↑ z", "→ x   ↑ z"), pieces, objects, o,
               mesh, acc, g.shown, g.scale);
     ImGui::Dummy(ImVec2(wide ? one.x * 2 + fs * 0.5f : one.x, wide ? one.y : one.y * 2 + fs * 0.5f));
 }
