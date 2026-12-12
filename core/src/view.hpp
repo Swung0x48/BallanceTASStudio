@@ -2,8 +2,10 @@
 // plays the record from its load and draws the frame the view asks for; an older engine that has gone past the target
 // turns into a poser that renders previews from trace records while the new one replays. With snapshots on, a seek
 // back (or far forward inside the frames already played) puts the same engine back to its newest state at or before
-// the target instead (docs/snapshots.md 11); whatever goes wrong there ends in a replay from the load. Runs on the
-// API thread.
+// the target instead, and a new engine (a view opened, a record shown again, the first seek back) continues from the
+// newest state the store holds at or before the target whose records before it are known: an older engine's, or the
+// traces kept beside the states, which a record's pack keeps between runs of the program (docs/snapshots.md 11).
+// Whatever goes wrong there ends in a replay from the load. Runs on the API thread.
 #pragma once
 
 #include "engine.hpp"
@@ -104,6 +106,18 @@ private:
     // the target is replayed from the load.
     void restore_fault();
     void start(int64_t frame);  // a new exact run to `frame` (the old one becomes the poser or retires)
+    // The new exact engine gets the records known without playing them, then restores the newest stored state at or
+    // before frame that they reach, instead of playing from the load. False: it plays from the load (no such state,
+    // or replay_once_), with those records known.
+    bool start_from_state(int64_t frame);
+    // The records of this version from frame 0 known without playing them: the traces the store keeps beside its
+    // states, chained from frame 0, or an older engine's (pose_records_) when they reach further. fit: fitting().
+    void known_records(const std::vector<bts::SnapStore::Entry>& fit, std::vector<bts_trace_record>& out);
+    // A restore to state s: the engine's records before s that it has not played are taken from known_.
+    void take_known(bts::ViewProc& p, int64_t s);
+    // The current record's states become its pack (none when its restores faulted), so a later view, also in a later
+    // run of the program, continues from them.
+    void pack_current();
     // To `frame` behind the exact engine's frame (or past a run that ended): a restore when one can serve, else start.
     void seek(int64_t frame);
     bool can_pose(bts::ViewProc& p) const;
@@ -132,6 +146,8 @@ private:
     uint64_t world_base_ = 0;
     uint64_t world_of(const bts::LoadKey& key) const;  // what a state of an engine with this load is taken in
     std::set<uint64_t> worlds_;  // the worlds whose folders the view's engines write into (held in the store)
+    uint64_t slot_ = 0;          // the current record's pack place (record_slot)
+    bool replay_once_ = false;   // a restore failed: the next start plays from the load
     uint32_t next_run_ = 1;
 
     // What the pictures are of.
@@ -149,6 +165,7 @@ private:
     std::vector<std::string> engine_builds_;  // engines()' texts
     std::vector<std::unique_ptr<bts::ViewProc>> graveyard_;
     std::vector<bts_trace_record> pose_records_;  // an older run's records still valid for posing
+    std::vector<bts_trace_record> known_;  // records of this version known without playing them (known_records)
     bool want_preview_ = false;
 
     std::map<int64_t, std::shared_ptr<bts::ViewPicture>> cache_;  // exact pictures of the current version

@@ -73,9 +73,16 @@ bts_view::~bts_view() {
     for (auto* p : {&exact_, &spare_, &poser_})
         if (*p) retire(std::move(*p));
     graveyard_.clear();  // each Engine's destructor joins its worker (BYE, then the handle after 3 s)
-    // The view's snapshots serve its seeks while it lives: a later view starts from frame 0, so they go with it.
+    // No engine writes any more: the record's states become its pack, then the loose files go.
+    pack_current();
     if (store_)
         for (uint64_t w : worlds_) store_->release(w);
+}
+
+void bts_view::pack_current() {
+    if (!store_ || frames_.empty() || !worlds_.count(world_of(key_))) return;
+    const bool keep = !faulted_.count({project_, record_}) && !session_faulted_;
+    store_->pack(world_of(key_), slot_, keep ? frames_ : std::vector<bts_frame>{});
 }
 
 const std::vector<bts_trace_record>& bts_view::records() const {
@@ -167,18 +174,19 @@ void bts_view::start(int64_t frame) {
     else
         exact_ = launch();
     retire(std::move(spare_));
+    exact_->version = version_;
+    checked_ = 0;
+    want_preview_ = spec_.preview;
+    progress_frame_ = -2;
+    stalled_ = Clock::duration::zero();
+    last_poll_ = Clock::now();
+    if (start_from_state(frame)) return;  // the answer's run goes to the target (advance_restore, run_from_state)
     at(exact_->h()->target).store(frame, std::memory_order_release);
     const int64_t n = frame + 1;
     exact_->engine->start_run(next_run_++, BTS_RUN_WAIT_FOR_INPUT | BTS_RUN_STOP_AT_FINISH | BTS_RUN_STOP_AT_GAMEOVER,
                               std::vector<bts_frame>(frames_.begin(), frames_.begin() + n));
     exact_->run_given = true;
-    exact_->version = version_;
-    progress_frame_ = -2;
-    stalled_ = Clock::duration::zero();
-    last_poll_ = Clock::now();
     exact_->released = n;
-    checked_ = 0;
-    want_preview_ = spec_.preview;
 }
 
 // An engine in the level with the ball in play can pose; one still at the start would show the spawn effect. Its
@@ -206,6 +214,8 @@ int64_t bts_view::restore_point(ViewProc& p, int64_t frame) const {
     int64_t played = static_cast<int64_t>(p.records.size());
     if (p.phase == ViewProc::Phase::run && !p.done)
         played = std::max(played, std::min(at(p.h()->engine_frame).load(std::memory_order_acquire) + 1, p.cut));
+    // the records known without playing them: a state among them takes them (take_known)
+    if (p.version == version_) played = std::max(played, std::min(static_cast<int64_t>(known_.size()), p.cut));
     const int64_t limit = std::min(frame, played);
     int64_t best = -1;
     for (const auto& e : fitting())
@@ -216,6 +226,7 @@ int64_t bts_view::restore_point(ViewProc& p, int64_t frame) const {
 uint64_t bts_view::world_of(const LoadKey& key) const {
     uint64_t world = hash_mix(world_base_, &key.level, sizeof key.level);
     world = hash_text(world, key.ball_order);
+    if (!key.map_hash.empty()) world = hash_text(world, "map:" + key.map_hash);   // a custom map is another world
     const int32_t q[] = {key.quirks.legacy_edit, key.quirks.reset_precision, key.quirks.orig_random,
                          key.quirks.extra_x87,   key.quirks.default_mat,     key.quirks.screen_modes};
     return hash_mix(world, q, sizeof q);
@@ -236,16 +247,71 @@ void bts_view::adopt(ViewProc& p, const EngineOutput& out) {
             store_->discard(world, s.file);
             continue;
         }
-        uint64_t h = input_hash_start();
-        for (int64_t f = 0; f < s.frame; ++f) h = input_hash_add(h, frames_[static_cast<size_t>(f)]);
-        store_->adopt(s.file, SnapKey{world, s.frame, h}, s.bytes, -1, 0, nullptr);
+        // the records since the state before it beside it, when the engine's records reach it (a later view rebuilds
+        // its records from them: known_records)
+        int64_t from = 0;
+        for (const auto& e : store_->fit(world, frames_))
+            if (e.key.frame < s.frame) from = e.key.frame;
+        const bool traced = static_cast<int64_t>(p.records.size()) >= s.frame && p.version == version_;
+        uint64_t h = input_hash_start(), from_input = h;
+        for (int64_t f = 0; f < s.frame; ++f) {
+            if (f == from) from_input = h;
+            h = input_hash_add(h, frames_[static_cast<size_t>(f)]);
+        }
+        store_->adopt(s.file, SnapKey{world, s.frame, h}, s.bytes, traced ? from : -1, traced ? from_input : 0,
+                      traced ? p.records.data() + from : nullptr);
     }
 }
 
-// Docs/snapshots.md 11. The first seek back after the exact engine started still hands it over as the poser, as
-// without snapshots (when it can pose); later ones restore it in place.
+void bts_view::known_records(const std::vector<SnapStore::Entry>& fit, std::vector<bts_trace_record>& out) {
+    out.clear();
+    std::vector<bts_trace_record> part;
+    for (const auto& e : fit) {   // ascending: each trace goes on from the state before it
+        const int64_t have = static_cast<int64_t>(out.size());
+        if (e.key.frame <= have) continue;
+        if (e.trace_from < 0 || e.trace_from > have || !store_->trace(e, part)) break;  // a gap
+        // (a trace that starts before `have` was joined from an earlier state's: the same records again)
+        for (int64_t f = have; f < e.key.frame; ++f) out.push_back(part[static_cast<size_t>(f - e.trace_from)]);
+    }
+    if (pose_records_.size() > out.size()) out = pose_records_;
+}
+
+void bts_view::take_known(ViewProc& p, int64_t s) {
+    if (static_cast<int64_t>(p.records.size()) >= s || static_cast<int64_t>(known_.size()) < s) return;
+    p.records.insert(p.records.end(), known_.begin() + static_cast<std::ptrdiff_t>(p.records.size()),
+                     known_.begin() + static_cast<std::ptrdiff_t>(s));
+}
+
+bool bts_view::start_from_state(int64_t frame) {
+    if (std::exchange(replay_once_, false) || !restores()) return false;
+    ViewProc& e = *exact_;
+    const std::vector<SnapStore::Entry> fit = fitting();
+    // The records known without playing them: a restore needs them up to its state, and a far seek forward inside
+    // them restores too (restore_point).
+    known_records(fit, known_);
+    for (auto it = fit.rbegin(); it != fit.rend(); ++it) {
+        if (it->key.frame <= 0 || it->key.frame > frame || it->key.frame > static_cast<int64_t>(known_.size())) continue;
+        if (!e.engine->restore(it->file, it->key.frame, frames_)) return false;
+        take_known(e, it->key.frame);
+        e.written = it->key.frame;
+        e.answer.reset();
+        e.ask_max = frame;
+        e.asked_version = version_;
+        e.own_frame = 0;
+        e.forward = false;
+        e.asked_again = true;  // a refusal falls back to the load (the engine has nothing to go back to)
+        e.phase = ViewProc::Phase::answer;
+        waited_ = Clock::duration::zero();
+        return true;
+    }
+    return false;
+}
+
+// Docs/snapshots.md 11. A seek back restores the exact engine in place when it has a state at or before the target
+// (about 0.1 s; a new engine would first boot and load, about 1 s). Without one the target is replayed by a new
+// engine (start: from a stored state when one fits), and the old one becomes the poser when it can pose.
 void bts_view::seek(int64_t frame) {
-    if (exact_ && exact_->phase == ViewProc::Phase::run && !can_pose(*exact_) && restore_point(*exact_, frame) >= 0)
+    if (exact_ && exact_->phase == ViewProc::Phase::run && restore_point(*exact_, frame) >= 0)
         begin_restore();
     else
         start(frame);
@@ -292,6 +358,7 @@ void bts_view::advance_restore() {
             fall_back();
             return;
         }
+        take_known(e, point);
         e.asked_version = version_;
         e.own_frame = own;
         e.forward = point > own;
@@ -364,6 +431,7 @@ void bts_view::restore_fault() {
     if (shown_ && shown_->frame >= from) shown_.reset();
     if (preview_ && preview_->frame >= from) preview_.reset();
     if (pose_records_.size() > static_cast<size_t>(from)) pose_records_.resize(static_cast<size_t>(from));
+    if (known_.size() > static_cast<size_t>(from)) known_.resize(static_cast<size_t>(from));
     mismatch_frame_ = -1;
     mismatch_field_.clear();
     checked_ = std::min(checked_, from);
@@ -375,6 +443,7 @@ void bts_view::restore_fault() {
 
 void bts_view::fall_back() {
     const int64_t t = drawn_target();
+    replay_once_ = true;  // the restore failed: the next engine plays from the load, not from another stored state
     if (exact_->version == version_ && exact_->records.size() > pose_records_.size()) pose_records_ = exact_->records;
     retire(std::move(exact_));
     start(t);
@@ -459,18 +528,27 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
         if (exact_ && exact_->version == version_ && exact_->records.size() > pose_records_.size())
             pose_records_ = exact_->records;
         if (pose_records_.size() > static_cast<size_t>(keep)) pose_records_.resize(static_cast<size_t>(keep));
+        if (known_.size() > static_cast<size_t>(keep)) known_.resize(static_cast<size_t>(keep));
         for (auto it = cache_.begin(); it != cache_.end();) it = it->first >= keep ? cache_.erase(it) : std::next(it);
         if (preview_ && preview_->frame >= keep) preview_.reset();
         if (shown_ && shown_->frame >= keep) shown_.reset();
         if (!same) {
             retire(std::move(exact_));  // their level, quirks or record are another's
             retire(std::move(poser_));
+            pack_current();             // the record shown before keeps its states for later
         }
         project_ = &project;
         record_ = record;
         key_ = key;
         version_ = r.version;
         frames_ = r.frames;
+        if (!same && snapshots()) {
+            // what the store keeps of this record (its pack, from an earlier view or run) becomes loose files
+            slot_ = record_slot(r);
+            const uint64_t w = world_of(key_);
+            if (worlds_.insert(w).second) store_->hold(w);
+            store_->unpack_for(w, frames_);
+        }
         end_ = -1;
         end_tried_ = false;
         failed_ = hung_ = false;
@@ -519,7 +597,6 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
 
 void bts_view::drain(ViewProc& p) {
     EngineOutput o = p.engine->take();
-    adopt(p, o);
     // A run cancelled for a restore still hands over the records it played (below an edit's frame); a run from a
     // state writes over the records from s.
     const size_t first = static_cast<size_t>(o.first_frame);
@@ -531,6 +608,7 @@ void bts_view::drain(ViewProc& p) {
                   p.records.begin() + static_cast<std::ptrdiff_t>(first));
         p.written = std::max(p.written, static_cast<int64_t>(first + n));
     }
+    adopt(p, o);  // after the records: a state's trace beside it is taken from them
     const bool was_done = p.done;
     if (o.done) {
         p.end_reason = o.done_msg.end_reason;
@@ -616,6 +694,7 @@ void bts_view::request_preview(bts_session* session) {
     const size_t t = static_cast<size_t>(want);
     if (exact_ && t < exact_->records.size()) r = exact_->records[t];
     else if (t < pose_records_.size()) r = pose_records_[t];
+    else if (t < known_.size()) r = known_[t];
     else {
         // The session's trace (a forward jump). Its camera_dir is the direction to the camera's target in every build
         // (protocol 3), the one Render() turns the camera to, so the record poses as it is.
@@ -800,3 +879,4 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
     s.struct_size = size;
     std::memcpy(out, &s, size);
 }
+

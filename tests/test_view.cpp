@@ -32,7 +32,7 @@ struct ViewHarness {
         reopen();
         args = std::move(view_args);
         for (auto& a : args) argv.push_back(a.c_str());
-        bts_view_options vo{sizeof vo};
+        snapshots_ = snapshots;
         vo.engine_path = BTS_FAKE_ENGINE;
         vo.scratch_dir = scratch.c_str();
         vo.width = 64;
@@ -41,10 +41,14 @@ struct ViewHarness {
         vo.engine_args = argv.data();
         vo.engine_arg_count = int32_t(argv.size());
         vo.hang_timeout_ms = hang_ms;
-        if (*snapshots) REQUIRE_OK(bts_settings_set("snapshots", snapshots));
-        const bts_status opened = bts_view_open(&vo, &v);
-        if (*snapshots) REQUIRE_OK(bts_settings_set("snapshots", nullptr));
-        REQUIRE_OK(opened);
+        open_view();
+    }
+    // The view closed and opened again with the same options (as the GUI's next run does): what it keeps of the
+    // record is in the store.
+    void reopen_view() {
+        bts_view_close(v);
+        v = nullptr;
+        open_view();
     }
     ~ViewHarness() {
         bts_view_close(v);
@@ -136,6 +140,21 @@ struct ViewHarness {
     }
 
 private:
+    // Each harness keeps its view's snapshots in a folder of its own: the store keeps them between views (a record's
+    // pack), and the records of every case are alike.
+    void open_view() {
+        static int harnesses = 0;
+        if (snapshot_dir_.empty()) snapshot_dir_ = u8(test_dir() / ("view-snapshots-" + std::to_string(++harnesses)));
+        if (*snapshots_) REQUIRE_OK(bts_settings_set("snapshots", snapshots_));
+        REQUIRE_OK(bts_settings_set("snapshot_dir", snapshot_dir_.c_str()));
+        const bts_status opened = bts_view_open(&vo, &v);
+        if (*snapshots_) REQUIRE_OK(bts_settings_set("snapshots", nullptr));
+        REQUIRE_OK(bts_settings_set("snapshot_dir", nullptr));
+        REQUIRE_OK(opened);
+    }
+    std::string snapshot_dir_;
+    bts_view_options vo{sizeof vo};
+    const char* snapshots_ = "";
     std::vector<std::string> args, session_args;
     std::vector<const char*> argv, session_argv;
 };
@@ -635,20 +654,53 @@ TEST_CASE("view: a record switch starts another engine; its seeks back restore i
     h.checked();
 }
 
-// The poser rule: with previews on, the first seek back hands the exact engine over as the poser (a replay from the
-// load, as without snapshots); the next ones restore.
-TEST_CASE("view: the first seek back still makes the poser") {
+// The poser rule with snapshots: a seek back that a state serves restores the exact engine in place, also the first
+// one (the records past the target stay); a seek back before the first state replays from the load with a new engine,
+// and the old one becomes the poser.
+TEST_CASE("view: with previews a seek back restores in place, and a replay makes the poser") {
     ViewHarness h({}, -1, 0, "0.5", true);
     h.until([&] { return bts_session_busy(h.s) == 0; });
     h.exact(2500);
     h.wait_records(2501);
     h.exact(400);
-    h.wait_records(401);
+    h.wait_records(2501);
+    h.exact(100);   // before the first state: a new engine from the load
+    h.wait_records(101);
     h.exact(1500);
     h.wait_records(1501);
     h.exact(600);
     h.wait_records(1501);
-    h.exact(200);
-    h.wait_records(1501);
+    h.checked();
+}
+
+// The first seek back with previews restores the state at 2245 instead of playing 2 300 frames from the load (over
+// 2.3 s at the fake engine's 1000 frames/s here).
+TEST_CASE("view: the first seek back restores") {
+    ViewHarness h({"--frame-sleep-us", "1000"}, -1, 0, "0.5", true);
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2500);
+    h.wait_records(2501);
+    h.exact(2300);
+    CHECK(h.st.last_seek_ms < 1200);
+    h.wait_records(2501);
+    h.checked();
+    h.exact(2450);  // forward from there: the same run goes on
+    h.checked();
+}
+
+// A view opened again (the GUI's next run of the program) gets the record's states from its pack, with the records
+// before them from the traces beside them: a far target restores instead of playing from the load.
+TEST_CASE("view: a view opened later continues from the states the record's pack keeps") {
+    ViewHarness h({"--frame-sleep-us", "1000"}, -1, 0, "0.5");
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(2500);
+    h.wait_records(2501);
+    h.reopen_view();
+    h.exact(2300);
+    CHECK(h.st.last_seek_ms < 1200);
+    h.wait_records(2301);
+    h.checked();
+    h.exact(100);  // before the first state: from the load
+    h.wait_records(101);
     h.checked();
 }

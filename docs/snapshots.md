@@ -153,10 +153,12 @@ references), takes its first state, and then restores the file.
 - **A restore that does not succeed.** A refused or lost snapshot is removed from the store, and the next run of the
   record plays from frame 0 once (not the next older snapshot at once: a refusal may be the engine's, not the
   file's). A lost restore turns the record's snapshots off for the session, as before.
-- **The Game View** uses the same store through its render engine, for its seeks inside the frames it has played in
-  this run of the program. Its files are its own: the world's hash holds the executable, and a file names its
-  engine build, which another build refuses, so a render engine's and a pool engine's snapshots never fit each
-  other.
+- **The Game View** uses the same store through its render engine. Its files are its own: the world's hash holds the
+  executable (and a custom map's hash, as the session's does), and a file names its engine build, which another
+  build refuses, so a render engine's and a pool engine's snapshots never fit each other. Like a session, the view
+  keeps the trace records since the state before beside each state, unpacks a record's pack when it shows the record
+  and packs the record's states when it shows another or closes, so a later view, also in a later run of the
+  program, continues from them (section 11).
 
 ### The folder's size
 
@@ -230,9 +232,6 @@ same gates with the same counts.)
   20 065 a drawing engine's holds 3.99 MB against 1.49 MB, of which 2.5 MB is mesh geometry only a drawing engine
   changes (`meshes` 2 529 110 bytes against 24 512; `render_lists` 1 178 against 698). What the two engines do share
   is the input and the trace: the Game View checks every record its engine plays against the session's.
-- The Game View's engine starts from frame 0 in every run of the program: a restore needs the view's own records up
-  to the state, and the view writes no trace files, so a state of an earlier run is used only after the engine has
-  played past it again. The session's side (the trace, the edits) is what a later run gets from the store.
 - The 2002 backend keeps no snapshots, as before.
 - A snapshot costs more to take than when it stayed in the engine's memory: it is written (about 14 ms each on HS12
   against 7.5 ms), and a close packs (0.25 s for HS12).
@@ -1075,11 +1074,17 @@ engines never restart by themselves for a changed setting: docs/gui.md, Settings
   its frame. `bts_view_records` therefore gives the records of the current version the render engine has played: the
   current run's and, when that run continued from a state, the records before its state and those of earlier runs
   past it that it has not played again yet.
-- **Where a poser comes from.** Today a poser is made only from the exact engine on a seek back (`start`), and a record
-  switch retires both. With restores in place that source disappears, so the first seek back after the exact engine
-  starts still hands it over as the poser exactly as today (when it can pose), and later seeks back restore in place.
-  A record switch retires both as today; the new record's first seek back again yields a poser. Previews for far jumps
-  (`want_preview_`) therefore work from the second seek on, as they do today.
+- **Where a poser comes from.** A poser is made only from the exact engine when a seek back is replayed by a new
+  engine (`start`). Every seek back that a state of the exact engine serves restores it in place, the first one too
+  (until 2026-12-12 the first seek back still made the poser and replayed from the load; a new engine boots and loads
+  for about 1 s, a restore takes about 0.1 s). A record switch retires both.
+- **A new engine** (the view opened, a record shown, a seek back with no state of the exact engine at or before it)
+  first gets the records known without playing them (`known_records`): the traces kept beside the store's states,
+  chained from frame 0, or the poser's records when they reach further. It restores the newest stored state at or
+  before the target that they reach instead of playing from the load (`start_from_state`; a refusal or any failure
+  replays from the load once), and a far seek forward inside them restores too (`restore_point` counts them). A
+  restore takes the records before its state from them (`take_known`); the run's check against the session's trace
+  covers them like any other records.
 - **Cost.** About 8 ms of restore plus up to one interval of frames at 4 500-7 800 frames/s, under 0.13 s at 528
   frames (the first estimate). Measured in the product gate (the final engines, 960 x 720, no previews, one view at a
   time): the median seek back took 86 ms on SR01, 109 ms on SR06, 118 ms on HS04_6925_2_27_295_esc and 212 ms on HS12
@@ -2124,6 +2129,24 @@ process can read and is not yet refused when another process reads the snapshot 
 function address is not checked to lie in the executable. The engine copy keeps three tables for the whole process
 (the first bytes of constant locals, the chunk checksums, the pointer codes) and was run in batch mode, one level
 per process; in a product engine they belong to the engine's store and start again at a load.
+
+### Game View: the first seek back and a later run (2026-12-12)
+
+The view's states are packed with the record as a session's are, with their traces, and a new render engine
+continues from them; every seek back a state serves restores in place (section 11). The view's world also holds a
+custom map's hash now (before, a custom map's view states fitted the level's own world). Tests: two new view cases
+(the first seek back restores, a view opened again continues from the record's pack) and the poser case changed (a seek back before the first
+state replays and makes the poser); each harness has its own snapshot folder; `ctest` 3/3. Measured in the GUI
+(hidden, HS01_4741_1_29_696, 960 x 720, the store4 engines), time from the target to its exact picture:
+
+| | open at 17186 | first seek back, to 9000 | 16000 | 3000 | 12000 |
+|---|---|---|---|---|---|
+| before (v1.4.0) | 2.9 s | 1.3 to 2.5 s | 1.2 s | 0.08 s | |
+| empty snapshot folder | 2.77 s | 0.05 s | 0.07 s | 0.07 s | 0.09 s |
+| the record's pack from an earlier run | 1.26 to 1.51 s | 0.04 s | 0.07 s | 0.07 s | 0.10 s |
+
+Every picture EXACT, with no mismatch against the session's trace. The 1.3 to 1.5 s of an open with a pack is the
+render engine's start and load and the restore.
 
 ## Review points not taken
 

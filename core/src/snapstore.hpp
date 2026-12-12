@@ -45,6 +45,9 @@ uint64_t hash_text(uint64_t h, const std::string& text);
 uint64_t hash_file_identity(uint64_t h, const fs::path& path);
 // The game files a level is built from, as their names, sizes and times (the folder's top files and "3D Entities").
 uint64_t game_identity(const fs::path& game_root);
+// The place of a record's pack in the store: its .tas file, or its name when it has none. Two records that share a
+// place take the pack from each other, which costs the loser a replay.
+uint64_t record_slot(const Record& r);
 
 class SnapStore {
 public:

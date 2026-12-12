@@ -64,12 +64,6 @@ std::string event_differs(const bts_event& ev, const std::string& text, const bt
     return {};
 }
 
-// The place of a record's pack in the store: its .tas file, or its name when it has none. Two records that share a
-// place take the pack from each other, which costs the loser a replay.
-uint64_t slot_of(const Record& r) {
-    return bts::hash_text(bts::input_hash_start(), r.tas_path.empty() ? r.name : bts::path_to_utf8(r.tas_path));
-}
-
 const char* failure_text(RestoreResult::Outcome o) {
     switch (o) {
         case RestoreResult::Outcome::refused: return "the engine refused the restore: ";
@@ -118,7 +112,7 @@ bts_session::~bts_session() {
         try {
             const Record& r = project_->record(id);
             // (a record whose restored run a check found wrong keeps none)
-            store_->pack(world(r), slot_of(r), t.ss_fault ? std::vector<bts_frame>{} : r.frames);
+            store_->pack(world(r), bts::record_slot(r), t.ss_fault ? std::vector<bts_frame>{} : r.frames);
         } catch (const std::exception&) {
         }
     }

@@ -583,9 +583,14 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
     from the load, and the view restores nothing for that record for the rest of its life. It also restores nothing
     for a record whose snapshots the session has turned off after a fault. A difference in a run from the load is
     shown as before (DIFFERS FROM TRACE).
-  - **The poser.** The first seek back after an exact engine starts still hands it over as the poser, as without
-    snapshots, when previews are on, no poser exists and its ball is in play; later seeks back restore in place.
-    Previews for far jumps therefore come from the second seek on, as before.
+  - **The poser.** Every seek back that a state of the exact engine serves restores it in place, the first one too.
+    Only a seek back replayed by a new engine hands the old one over as the poser (previews on, no poser yet, its
+    ball in play).
+  - **A new engine** (the view opened, a record shown, a seek back with no state of the exact engine) continues from
+    the newest stored state at or before the target whose records before it are known without playing: the traces
+    the store keeps beside its states (the view packs a record's states with them when it shows another record or
+    closes, so a later run of the program has them too), or the poser's records. A far seek forward inside those
+    records restores as well. Any failure replays from the load once (docs/snapshots.md 11).
   - **Records.** A restore keeps the records the view holds past the state (they are of the same version) and the run
     from s writes over them; the check compares only records below what the current run has written (or what lay
     before its state), and goes back to s at each restore, so a run from a state is checked frame by frame against the

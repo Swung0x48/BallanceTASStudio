@@ -122,6 +122,10 @@ uint64_t hash_file_identity(uint64_t h, const fs::path& path) {
     return hash_mix(h, &time, sizeof time);
 }
 
+uint64_t record_slot(const Record& r) {
+    return hash_text(input_hash_start(), r.tas_path.empty() ? r.name : path_to_utf8(r.tas_path));
+}
+
 uint64_t game_identity(const fs::path& game_root) {
     uint64_t h = kFnvStart;
     std::vector<fs::path> files;
