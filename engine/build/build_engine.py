@@ -10,7 +10,9 @@ Steps:
   2. Unless --plain: apply engine/patches/common/*.diff and engine/patches/<flavour>/*.diff in name order,
      then copy engine/host/*, engine/host/<flavour>/* and proto/bts_proto.h into OUT/src/BallanceMMOServer/sim/.
   3. Configure and build BallanceMMOSimTool with the sim-only, x87 SOFT recipe in OUT/build. SDL is compiled in place
-     from third_party/SDL (it is not exported).
+     from third_party/SDL (it is not exported), except on macOS: there SDL 3.2 cannot link without video (the dummy
+     tray leaves macOS to the Cocoa tray, which is compiled only with video), so third_party/SDL is exported into
+     OUT/sdl and engine/patches/sdl-macos/*.diff are applied to it.
 
 --plain builds SimTool exactly as pinned. It is the reference that the Studio host is compared against.
 
@@ -20,14 +22,16 @@ Recipe (RECIPE_VERSION; docs/engine.md 1). The engine holds no path of the build
   other       -ffile-prefix-map=<REPO>=. -ffile-prefix-map=<OUT>=. on C and C++, -DCMAKE_SKIP_RPATH=ON (the pinned
               recipe's RUNPATH ':$ORIGIN:lib:../lib' would search the working directory first)
   Linux       also -static-libstdc++ -static-libgcc on the link (no GLIBCXX / CXXABI need)
+  macOS       the maps in the configuration's C and C++ flags too (bgfx replaces CMAKE_CXX_FLAGS on Apple), and
+              CMAKE_OSX_DEPLOYMENT_TARGET 13.3 (otherwise the build machine's own version)
 The flags go in through CMAKE_<LANG>_FLAGS_INIT / CMAKE_EXE_LINKER_FLAGS_INIT, so CMake's own defaults stay. They are
 read only at the first configure of a build directory, so OUT/recipe.txt records the recipe OUT/build was configured
 with, and a run whose recipe differs (or an OUT/build without the stamp) is refused with exit 6: delete OUT/build or
 choose another --out.
 
 Build id: bts-<flavour>[-plain]-<BallanceMMO commit, 8 hex>-<hash, 8 hex>. The hash covers RECIPE_VERSION, the commit
-of third_party/SDL, the patches, the host files and proto/bts_proto.h. It does not cover the compiler, the vcpkg
-packages, the environment or the platform: the same tree gives the same id on Windows and Linux.
+of third_party/SDL, the patches, the host files and proto/bts_proto.h (and on macOS the SDL patches). It does not cover
+the compiler, the vcpkg packages, the environment or the platform: the same tree gives the same id on Windows and Linux.
 
 Linux needs GCC 13 or newer (GCC 11 refuses BallanceMMO's -fexcess-precision=standard for C++) and CMake 3.24 or newer;
 scripts/linux/ holds the container recipe.
@@ -62,6 +66,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BMMO = REPO / "third_party" / "BallanceMMO"
 SDL = REPO / "third_party" / "SDL"
+MACOS = sys.platform == "darwin"
 FLAVOURS = {"x64soft": "x64", "x86p2002": "x86", "render": "x64"}
 FLAVOUR_CMAKE = {"render": ["-DBMMO_SIM_RENDER=ON"]}   # the option engine/patches/render adds
 # The build recipe beyond the patches and host files (the path trims, no RUNPATH, static libstdc++ on Linux). Raise it
@@ -79,7 +84,10 @@ def export_tree(repo: Path, commit: str, dest: Path, prefix: str, log: list[str]
     data = git(repo, "archive", "--format=tar", commit)
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         members = [m for m in tar.getmembers() if not (m.issym() or m.islnk())]   # test-tree symlinks only
-        tar.extractall(dest / prefix if prefix else dest, members=members, filter="data")
+        # The "data" filter where tarfile has it (Python 3.12, and the security releases of 3.8-3.11); macOS's own
+        # Python 3.9 has none, and the archive is git's own export of a pinned commit.
+        safe = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+        tar.extractall(dest / prefix if prefix else dest, members=members, **safe)
     log.append(f"{prefix or '.'} {commit}")
     for line in git(repo, "ls-tree", "-r", commit).decode().splitlines():
         meta, path = line.split("\t", 1)
@@ -115,8 +123,9 @@ def env_path(name: str, default: str | None = None) -> str:
     return value.replace("\\", "/")
 
 
-def recipe_flags(out: Path) -> dict[str, str]:
-    """The *_FLAGS_INIT values and extra cache options of the recipe, for this platform and output directory."""
+def recipe_flags(out: Path, config: str) -> dict[str, str]:
+    """The *_FLAGS_INIT values and extra cache options of the recipe, for this platform, output directory and
+    configuration."""
     if os.name == "nt":
         trims = " ".join(f"/d1trimfile:{d}\\" for d in (out / "src", out / "build", REPO / "third_party"))
         return {"CMAKE_C_FLAGS_INIT": trims, "CMAKE_CXX_FLAGS_INIT": trims,
@@ -126,6 +135,11 @@ def recipe_flags(out: Path) -> dict[str, str]:
     flags = {"CMAKE_C_FLAGS_INIT": maps, "CMAKE_CXX_FLAGS_INIT": maps, "CMAKE_SKIP_RPATH": "ON"}
     if sys.platform.startswith("linux"):
         flags["CMAKE_EXE_LINKER_FLAGS_INIT"] = "-static-libstdc++ -static-libgcc"
+    if MACOS:
+        # bgfx's CMake replaces CMAKE_CXX_FLAGS with "-ObjC++" on Apple (the render flavour), so the maps go into the
+        # configuration's flags too, which it keeps.
+        flags[f"CMAKE_C_FLAGS_{config.upper()}_INIT"] = flags[f"CMAKE_CXX_FLAGS_{config.upper()}_INIT"] = maps
+        flags["CMAKE_OSX_DEPLOYMENT_TARGET"] = "13.3"   # the Studio's own oldest macOS (CMakeLists.txt)
     return flags
 
 
@@ -158,6 +172,7 @@ def main() -> int:
         host_files.append(REPO / "proto" / "bts_proto.h")   # the host speaks the frozen contract
         host_files.append(REPO / "proto" / "bts_snapshot.h")   # and its snapshot messages
     patches = [] if a.plain else patch_list(a.flavour)
+    sdl_patches = sorted((REPO / "engine" / "patches" / "sdl-macos").glob("*.diff")) if MACOS else []
     bmmo_commit = git(BMMO, "rev-parse", "HEAD").decode().strip()
     try:
         sdl_commit = git(SDL, "rev-parse", "HEAD").decode().strip()
@@ -166,11 +181,11 @@ def main() -> int:
     # The recipe and SDL go into the last field: core/src/view.cpp commit_of() reads the field before it.
     id_prefix = f"recipe {RECIPE_VERSION}\nsdl {sdl_commit}\n".encode()
     build_id = (f"bts-{a.flavour}{'-plain' if a.plain else ''}-{bmmo_commit[:8]}-"
-                f"{tree_hash(patches + host_files, id_prefix)}")
+                f"{tree_hash(patches + host_files + sdl_patches, id_prefix)}")
 
     # Flags given as *_FLAGS_INIT apply only at the first configure of OUT/build: a build directory made by another
     # recipe (or by one before the stamp existed) would silently keep its old flags, so it is refused.
-    flags = recipe_flags(out)
+    flags = recipe_flags(out, a.config)
     recipe = f"recipe {RECIPE_VERSION}\n" + "".join(f"{k}={v}\n" for k, v in sorted(flags.items()))
     recipe_stamp = out / "recipe.txt"
     if (build / "CMakeCache.txt").exists():
@@ -205,10 +220,20 @@ def main() -> int:
         patch_stamp.write_text(patch_hash + "\n")
     for f in host_files:
         shutil.copy2(f, src / "BallanceMMOServer" / "sim" / f.name)
+    sdl_dir = SDL
+    if sdl_patches:
+        sdl_dir = out / "sdl"
+        if sdl_dir.exists():
+            shutil.rmtree(sdl_dir)
+        export_tree(SDL, sdl_commit, sdl_dir, "", [])
+        for p in sdl_patches:
+            print(f"applying {p.relative_to(REPO).as_posix()}")
+            env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(sdl_dir.parent))
+            subprocess.run(["git", "apply", "-p1", "--whitespace=nowarn", str(p)], cwd=sdl_dir, check=True, env=env)
 
     cmake = os.environ.get("BTS_CMAKE", "cmake")
     cfg = [cmake, "-S", str(src), "-B", str(build), "-G", "Ninja", f"-DCMAKE_BUILD_TYPE={a.config}",
-           f"-DFETCHCONTENT_SOURCE_DIR_BMMO_SDL3={SDL.as_posix()}", "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+           f"-DFETCHCONTENT_SOURCE_DIR_BMMO_SDL3={sdl_dir.as_posix()}", "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
            "-DBUILD_CLIENT=OFF", "-DBUILD_SERVER=ON", "-DBMMO_BUILD_SIM=ON", "-DBMMO_BUILD_SIM_ONLY=ON",
            "-DBMMO_BUILD_PHYSICS_RT=OFF", "-DBMMO_PHYSICS_PORTABLE_MATH=ON", "-DBMMO_PHYSICS_FP_STRICT=ON",
            "-DBMMO_PHYSICS_X87=SOFT", f"-DBMMO_BUILD_ID={build_id}"]

@@ -14,7 +14,7 @@ below for what was settled and what stays open.
 
 ## Layout
 
-The same on every platform (`.exe` / `.dll` on Windows, `libbtstudio.so` on Linux):
+The same on every platform (`.exe` / `.dll` on Windows, `libbtstudio.so` on Linux, `libbtstudio.dylib` on macOS):
 
 ```
 btstudio-gui.exe  btstudio.exe  btstudio.dll          the GUI, the CLI, the core library
@@ -81,8 +81,9 @@ a folder, and checks the result for these kinds.
    - `--engines DIR` holds one folder per flavour, either as build_engine.py leaves it
      (`<flavour>/build/BallanceMMOServer/BallanceMMOSimTool[.exe]`) or flat (`<flavour>/BallanceMMOSimTool[.exe]`),
      each with `<flavour>/BUILD_ID`.
-   - `--name` defaults to `BallanceTASStudio-<version>-<win-x64|linux-x64>`, the version from the top-level
-     `CMakeLists.txt`. `--zip` also writes a `.zip` (Windows) or `.tar.gz` (Linux, with no user or group names).
+   - `--name` defaults to `BallanceTASStudio-<version>-<win-x64|linux-x64|mac-arm64>`, the version from the top-level
+     `CMakeLists.txt`. `--zip` also writes a `.zip` (Windows) or `.tar.gz` (macOS and Linux, with no user or group
+     names).
    - `--msvc-redist DIR` is the folder `VC/Redist/MSVC/<version>` of a Visual Studio installation. By default it comes
      from `VCToolsRedistDir` (set by vcvarsall), else from vswhere and `Microsoft.VCRedistVersion.default.txt`.
    - A tree with changes is refused; `--allow-dirty` packages it anyway and records `"dirty": true`. Such a package is
@@ -118,6 +119,12 @@ The script fails, naming each file, when:
 - on Linux, checked on a Linux host, a file is writable by group or others. The script copies ELF files as
   `rwxr-xr-x` and every other file as `rw-r--r--`, because a checkout on a Windows drive mounted into Linux shows every
   file as `rwxrwxrwx`, which the `.tar.gz` would keep;
+- on macOS, checked on a macOS host (`otool`, `codesign`; on another host a Mach-O file is only named), a Mach-O file
+  needs a library that is neither the system's (`/usr/lib/`, `/System/Library/`) nor beside it through `@rpath`,
+  `@loader_path` or `@executable_path`; has an `LC_RPATH` that is not relative to itself; needs a macOS newer than
+  13.3 (`LC_BUILD_VERSION` minos); or has no valid signature. The script strips every Mach-O file it copies with
+  `strip -x` and signs it again ad hoc (`codesign --force --sign -`): strip changes the file, and an Apple silicon Mac
+  runs no unsigned code;
 - any file holds a home-directory path, ASCII or UTF-16: `\Users\<name>`, `/home/<name>`, `/Users/<name>`;
 - an exe, DLL or ELF file holds a build path: an absolute path (drive-letter, or on ELF files also `/...`) that lies
   inside this repository or the build and engine folders given to the script, or that names a source, object or
@@ -129,7 +136,7 @@ The script fails, naming each file, when:
 - a file differs from `MANIFEST.json`, or is not listed in it, or an engine's `BUILD_ID` differs from the id
   `MANIFEST.json` records for it.
 
-The flavours a package must hold, and whether the PE or the ELF checks apply, follow the package's platform (the
+The flavours a package must hold, and whether the PE, the ELF or the Mach-O checks apply, follow the package's platform (the
 `platform` of its `MANIFEST.json`; the host's when there is no manifest), not the host the script runs on. It prints the libraries taken from the system, the package's file count and size, and the archive's
 size.
 

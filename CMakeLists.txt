@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
+# macOS: the programs run on macOS 13.3 and later (the first with floating-point std::to_chars), whatever the version of
+# the machine that builds them. Set before project(); engine/build/build_engine.py gives the engine the same.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "The oldest macOS the programs run on")
 project(BallanceTASStudio VERSION 1.3.0 LANGUAGES C CXX)
 
 # The engine (engine/) is not part of this build: it is built from the pinned BallanceMMO tree by
@@ -31,8 +34,14 @@ else ()
     # The build directory too: the debug info's compilation directory is the build directory. The last matching map
     # wins, so a build directory inside the source tree is mapped by its own entry.
     add_compile_options(-ffile-prefix-map=${CMAKE_SOURCE_DIR}=. -ffile-prefix-map=${CMAKE_BINARY_DIR}=.)
-    # The programs find libbtstudio.so beside themselves ($ORIGIN), not in the absolute build directory.
-    set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
+    # The programs find libbtstudio.so / .dylib beside themselves ($ORIGIN, @loader_path), not in the absolute build
+    # directory.
+    if (APPLE)
+        set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
+        set(CMAKE_INSTALL_RPATH "@loader_path")
+    else ()
+        set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
+    endif ()
 endif ()
 
 # Linux packages run on other distributions: libstdc++ and libgcc are linked in, so the binaries need only glibc
