@@ -685,6 +685,10 @@ view draws:
   yellow, rail cyan, stopper pink, wood tan, mechanism lime, ball light blue, unknown grey), the same for every point
   of one kind; the kinds touched are named once each under the view's title, so points close together do not hide
   each other's names;
+- with no contact at the playhead (the ball in the air), what the nearest frame before it with contacts touched, at
+  most 528 frames back (2 s at 264 frames/s; read from the trace, so a frame always shows the same): its objects and
+  collision pieces, faint, with no touched face, point or plane, and "In the air; last touched: ..." under the title.
+  The view does not flicker each time the ball leaves a surface for a few frames;
 - the terms of the last PSI's acceleration (`acc.*`) as arrows from the centre: total, keys, other push, gravity,
   damping, and support and friction where the core splits the contact term (one contact), else the contact term
   whole. The contact term is drawn when it is at least 0.2 u/s², so a bounce that ended inside the PSI shows. The
