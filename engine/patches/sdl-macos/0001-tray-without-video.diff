@@ -1,0 +1,14 @@
+diff --git a/src/tray/dummy/SDL_tray.c b/src/tray/dummy/SDL_tray.c
+--- a/src/tray/dummy/SDL_tray.c
++++ b/src/tray/dummy/SDL_tray.c
+@@ -21,7 +21,9 @@
+ 
+ #include "SDL_internal.h"
+ 
+-#ifndef SDL_PLATFORM_MACOS
++// Ballance TAS Studio (engine/patches/sdl-macos): the engine builds SDL without video, and on macOS the Cocoa tray is
++// compiled only with video, so the dummy tray must stand in for it there too.
++#if !defined(SDL_PLATFORM_MACOS) || !defined(SDL_VIDEO_DRIVER_COCOA)
+ 
+ #include "../SDL_tray_utils.h"
+ 

@@ -20,6 +20,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import struct
@@ -30,13 +31,36 @@ import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-WINDOWS = sys.platform == "win32"
+# A package is of the host's kind: "win", "mac" or "linux". The check takes the kind of the package it checks.
+KIND = {"win32": "win", "darwin": "mac"}.get(sys.platform, "linux")
+WINDOWS = KIND == "win"
+MACOS = KIND == "mac"
+PLATFORM = {"win": "win-x64", "linux": "linux-x64",
+            "mac": "mac-arm64" if platform.machine() == "arm64" else "mac-x64"}[KIND]
 EXE = ".exe" if WINDOWS else ""
 ENGINE_EXE = "BallanceMMOSimTool" + EXE
-# The core finds an engine at <dir of the core library>/engine/<flavour>/ (docs/core.md "Engine resolution").
-FLAVOURS = ["x64soft", "render"] + (["x86p2002"] if WINDOWS else [])   # this host's package; the check takes its own
-PROGRAMS = (["btstudio-gui.exe", "btstudio.exe", "btstudio.dll"] if WINDOWS
-            else ["btstudio-gui", "btstudio", "libbtstudio.so"])
+CORE_LIBRARY = {"win": "btstudio.dll", "mac": "libbtstudio.dylib", "linux": "libbtstudio.so"}
+MACOS_FLOOR = (13, 3)   # CMAKE_OSX_DEPLOYMENT_TARGET of CMakeLists.txt and engine/build/build_engine.py
+
+
+def kind_of(platform_name):
+    """The kind of a package from MANIFEST.json's platform ("win-x64", "mac-arm64", "linux-x64")."""
+    return {"win": "win", "mac": "mac"}.get(platform_name.split("-")[0], "linux")
+
+
+def programs_of(kind):
+    exe = ".exe" if kind == "win" else ""
+    return [f"btstudio-gui{exe}", f"btstudio{exe}", CORE_LIBRARY[kind]]
+
+
+def flavours_of(kind):
+    """The engine flavours a package of this kind holds. The core finds an engine at <dir of the core
+    library>/engine/<flavour>/ (docs/core.md "Engine resolution")."""
+    return ["x64soft", "render"] + (["x86p2002"] if kind == "win" else [])
+
+
+FLAVOURS = flavours_of(KIND)
+PROGRAMS = programs_of(KIND)
 
 # Licence texts named in THIRD_PARTY_NOTICES.md. A package has no source trees, so the texts are copied:
 # licenses/<name> <- the file inside the component's tree. "engines" entries go only with a package that holds engines.
@@ -115,7 +139,7 @@ point it at (the folder with `base.cmo`, `Database.tdb` and `3D Entities`).
 - Playing a record in the original game (optional, Windows) needs the mod BTStudioIO in the game folder. The mod
   comes with the package (`mod/`); the setup wizard's page "Mod installation" tells you before it installs it (one
   file, `ModLoader/Mods/BTStudioIO.bmodp`) and lists what else that folder needs (BallancePlayer, BML+).
-- The command line is `btstudio{exe}`: `btstudio help`, and `btstudio check --probe` to test the setup.
+{macos_en}- The command line is `btstudio{exe}`: `btstudio help`, and `btstudio check --probe` to test the setup.
   References: `docs/cli.md`, `docs/gui.md`. Instructions for AI agents: `skills/`.
 - Settings are kept per user, not in this folder. So are the snapshots that let a record continue from where it
   was instead of being simulated from its start: the folder `snapshots` beside the settings, at most 1 GB unless
@@ -144,7 +168,7 @@ the complete source of everything in this package; `engine/build/build_engine.py
 - 在原版游戏中播放记录（可选，仅 Windows）需要在游戏目录里安装 BTStudioIO 模组。模组随包附带（`mod/`）；设置向导的
   “模组安装”一页会先告诉你再安装（只写入一个文件 `ModLoader/Mods/BTStudioIO.bmodp`），并列出该目录还需要什么
   （BallancePlayer、BML+）。
-- 命令行程序是 `btstudio{exe}`：`btstudio help`；`btstudio check --probe` 检查设置是否可用。
+{macos_zh}- 命令行程序是 `btstudio{exe}`：`btstudio help`；`btstudio check --probe` 检查设置是否可用。
   参考文档：`docs/cli.md`、`docs/gui.md`。给 AI agent 的说明：`skills/`。
 - 设置按用户保存，不写进这个目录。快照也是：它让记录再次打开时从上次的位置继续，而不是从头模拟，保存在设置旁边的
   `snapshots` 目录，默认最多占 1 GB，可在“设置”里修改（记录关闭时每条记录是一个压缩文件）。
@@ -154,6 +178,17 @@ the complete source of everything in this package; `engine/build/build_engine.py
 
 源码：{source}，对应 `MANIFEST.json` 里的提交。这个源码树连同其子模块固定的引擎源码，就是本包全部内容的
 完整源码；引擎由其中的 `engine/build/build_engine.py` 构建（见 `THIRD_PARTY_NOTICES.md` 第 3 节）。
+"""
+
+
+MACOS_NOTE_EN = """\
+- macOS: the programs carry no developer signature from Apple. If macOS refuses to open them, run once in Terminal
+  `xattr -dr com.apple.quarantine <this folder>` (the folder you unpacked). Playing in the original game is not
+  available on macOS.
+"""
+MACOS_NOTE_ZH = """\
+- macOS：程序没有 Apple 开发者签名。如果 macOS 拒绝打开，在“终端”里运行一次
+  `xattr -dr com.apple.quarantine <本目录>`（解压出来的目录）。macOS 上不能在原版游戏中播放。
 """
 
 
@@ -278,6 +313,57 @@ def elf_info(path):
 
 # The newest symbol versions a Linux binary may need: the glibc of Ubuntu 22.04, the build base of scripts/linux/
 # (docs/packaging.md). libstdc++ and libgcc are linked in, so no GLIBCXX or CXXABI version may be needed at all.
+MACHO_MAGIC = {b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"}   # 64-bit Mach-O, universal (fat) binary
+
+
+def macho_errors(path, rel):
+    """The errors of one Mach-O file of a macOS package (none for another file). Needs the host's otool and
+    codesign: on another host a Mach-O file is only named. Every library is the system's (/usr/lib, /System) or
+    found beside the file through @rpath / @loader_path; every LC_RPATH is relative to the file; the file runs on
+    MACOS_FLOOR and has a valid signature (an arm64 Mac runs no unsigned code)."""
+    with open(path, "rb") as f:
+        if f.read(4) not in MACHO_MAGIC:
+            return []
+    if not MACOS:
+        print(f"note: {rel}: a Mach-O file, checked only on macOS")
+        return []
+
+    def tool(*cmd):
+        r = subprocess.run(list(cmd) + [str(path)], capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    errors = []
+    _, own = tool("otool", "-D")
+    own_id = own.splitlines()[1].strip() if len(own.splitlines()) > 1 else None
+    _, deps = tool("otool", "-L")
+    for line in deps.splitlines()[1:]:
+        lib = line.strip().split(" (compatibility")[0]
+        if not lib or lib == own_id:
+            continue
+        if lib.startswith(("/usr/lib/", "/System/Library/")):
+            continue
+        if lib.startswith(("@rpath/", "@loader_path/", "@executable_path/")):
+            if not (path.parent / lib.split("/", 1)[1]).is_file():
+                errors.append(f"{rel} needs {lib}, which is not beside it")
+        else:
+            errors.append(f"{rel} needs {lib}, neither the system's nor beside it")
+    _, loads = tool("otool", "-l")
+    lines = loads.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() == "cmd LC_RPATH":
+            entry = next((l.strip().split()[1] for l in lines[i + 1:i + 4] if l.strip().startswith("path ")), "")
+            if not entry.startswith(("@loader_path", "@executable_path")):
+                errors.append(f"{rel}: LC_RPATH '{entry}' is not relative to the file")
+        if line.strip() == "cmd LC_BUILD_VERSION":
+            minos = next((l.split()[1] for l in lines[i + 1:i + 5] if l.strip().startswith("minos ")), "")
+            if tuple(int(x) for x in minos.split(".") if x.isdigit()) > MACOS_FLOOR:
+                errors.append(f"{rel} needs macOS {minos}, newer than {'.'.join(map(str, MACOS_FLOOR))}")
+    rc, text = tool("codesign", "--verify", "--strict")
+    if rc:
+        errors.append(f"{rel}: no valid signature ({text.strip()[:120]})")
+    return errors
+
+
 GLIBC_FLOOR = (2, 35)
 FORBIDDEN_VERSIONS = ("GLIBCXX", "CXXABI")
 
@@ -369,26 +455,22 @@ def files_of(root):
     return sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file())
 
 
-def flavours_of(windows):
-    return ["x64soft", "render"] + (["x86p2002"] if windows else [])
-
-
-def check_package(root, windows=WINDOWS, roots=()):
+def check_package(root, kind=KIND, roots=()):
     """Every check on a finished package folder. Returns the list of errors (empty when it passes). roots: absolute
     directories (besides this repository) whose appearance in a binary fails the check, e.g. the build directory."""
     root = Path(root)
     errors = []
     rels = files_of(root)
+    windows = kind == "win"
     exe = ".exe" if windows else ""
-    flavours = flavours_of(windows)
+    flavours = flavours_of(kind)
     for rel in rels:
         if forbidden(rel):
             errors.append(f"{rel}: a file of a forbidden kind (build by-product, test program or game file)")
         # Modes mean something only when both the package and the host are POSIX.
         if not windows and not WINDOWS and (root / rel).stat().st_mode & 0o022:
             errors.append(f"{rel}: writable by group or others (mode {(root / rel).stat().st_mode & 0o777:o})")
-    needed = (["btstudio-gui.exe", "btstudio.exe", "btstudio.dll"] if windows
-              else ["btstudio-gui", "btstudio", "libbtstudio.so"])
+    needed = programs_of(kind)
     needed += [f"engine/{f}/BallanceMMOSimTool{exe}" for f in flavours] + [f"engine/{f}/BUILD_ID" for f in flavours]
     needed += ["LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "MANIFEST.json"]
     for rel in needed:
@@ -422,6 +504,8 @@ def check_package(root, windows=WINDOWS, roots=()):
                     errors.append(f"{rel} imports {dll}, a VC++ runtime DLL that is not beside it")
                 else:
                     errors.append(f"{rel} imports {dll}, which is neither beside it nor a known Windows system DLL")
+        elif kind == "mac":
+            errors += macho_errors(p, rel)
         elif not windows:
             info = elf_info(p)
             if info is None:
@@ -578,9 +662,10 @@ def copy(src, dst):
     shutil.copy2(src, dst)
     if not WINDOWS:
         # A checkout on a Windows drive mounted into Linux shows every file as rwxrwxrwx; the package's own modes are
-        # rwxr-xr-x for ELF files and rw-r--r-- for the rest, whatever the source tree's.
+        # rwxr-xr-x for ELF and Mach-O files and rw-r--r-- for the rest, whatever the source tree's.
         with open(dst, "rb") as f:
-            os.chmod(dst, 0o755 if f.read(4) == b"\x7fELF" else 0o644)
+            magic = f.read(4)
+        os.chmod(dst, 0o755 if magic == b"\x7fELF" or magic in MACHO_MAGIC else 0o644)
 
 
 def strip_elf(path):
@@ -594,13 +679,29 @@ def strip_elf(path):
         raise Fail(f"strip {path} failed: {r.stderr.strip()}")
 
 
+def strip_macho(path):
+    """strip -x (no local symbols; a dylib keeps the exports it needs), then an ad hoc signature again: strip changes
+    the file, and an arm64 Mac runs no unsigned code. The unstripped binaries stay in the build tree."""
+    for cmd in (["strip", "-x", str(path)], ["codesign", "--force", "--sign", "-", str(path)]):
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            raise Fail(f"{' '.join(cmd)} failed: {r.stderr.strip()}")
+
+
+def strip_binary(path):
+    if MACOS:
+        strip_macho(path)
+    elif not WINDOWS and elf_info(path) is not None:
+        strip_elf(path)
+
+
 def assemble(args):
     version = project_version()
     commit, dirty = git_state()
     if dirty and not args.allow_dirty:
         raise Fail("the working tree has changes; commit them, or pass --allow-dirty for a package that is not "
                    "to be published")
-    name = args.name or f"BallanceTASStudio-{version}-{'win-x64' if WINDOWS else 'linux-x64'}"
+    name = args.name or f"BallanceTASStudio-{version}-{PLATFORM}"
     if args.prefix:
         final = Path(args.prefix).resolve()
         stage = final.with_name(final.name + ".partial")
@@ -619,14 +720,12 @@ def assemble(args):
         if not (bindir / prog).is_file():
             raise Fail(f"{bindir / prog} is missing; build the core, the CLI and the GUI first")
         copy(bindir / prog, stage / prog)
-        if not WINDOWS and elf_info(stage / prog) is not None:
-            strip_elf(stage / prog)
+        strip_binary(stage / prog)
     build_ids = {}
     for flavour in FLAVOURS:
         exe, build_id = find_engine(args.engines, flavour)
         copy(exe, stage / "engine" / flavour / ENGINE_EXE)
-        if not WINDOWS:
-            strip_elf(stage / "engine" / flavour / ENGINE_EXE)
+        strip_binary(stage / "engine" / flavour / ENGINE_EXE)
         copy(build_id, stage / "engine" / flavour / "BUILD_ID")
         build_ids[flavour] = build_id.read_text().splitlines()[0].strip()
     if WINDOWS:
@@ -654,11 +753,13 @@ def assemble(args):
             raise Fail(f"licence text {src} is missing; check out the submodules (git submodule update --init "
                        f"--recursive third_party/BallanceMMO, except vcpkg and GameNetworkingSockets)")
         copy(REPO / src, stage / "licenses" / dest)
-    (stage / "README.md").write_text(USER_README.format(version=version, exe=EXE, source=SOURCE_URL), encoding="utf-8")
+    (stage / "README.md").write_text(USER_README.format(version=version, exe=EXE, source=SOURCE_URL,
+                                                        macos_en=MACOS_NOTE_EN if MACOS else "",
+                                                        macos_zh=MACOS_NOTE_ZH if MACOS else ""), encoding="utf-8")
 
     files = [{"path": rel, "size": (stage / rel).stat().st_size, "sha256": sha256(stage / rel)}
              for rel in files_of(stage)]
-    manifest = {"name": name, "version": version, "platform": "win-x64" if WINDOWS else "linux-x64",
+    manifest = {"name": name, "version": version, "platform": PLATFORM,
                 "commit": commit, "dirty": dirty, "engines": build_ids, "mod": mod_id, "files": files}
     (stage / "MANIFEST.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
 
@@ -710,7 +811,7 @@ def main():
     ap.add_argument("--mod", help="Windows: the folder of the original game's mod as mod/build/build_mod.py leaves it "
                                   "(BTStudioIO.bmodp, BTStudioIO_start.exe, BTStudioIO_nofocus.dll, BUILD_ID)")
     ap.add_argument("--name", help="package name (default BallanceTASStudio-<version>-<platform>)")
-    ap.add_argument("--zip", action="store_true", help="also write a .zip (Windows) or .tar.gz (Linux)")
+    ap.add_argument("--zip", action="store_true", help="also write a .zip (Windows) or .tar.gz (macOS, Linux)")
     ap.add_argument("--msvc-redist", help="MSVC redist folder VC/Redist/MSVC/<version> (default: from vcvarsall's "
                                           "environment, else vswhere)")
     ap.add_argument("--allow-dirty", action="store_true", help="package a working tree with changes")
@@ -720,8 +821,8 @@ def main():
         if args.check:
             # The package's own platform (MANIFEST.json), not the host's: a Linux package checked on Windows too.
             mpath = Path(args.check) / "MANIFEST.json"
-            platform = json.loads(mpath.read_text(encoding="utf-8")).get("platform") if mpath.is_file() else None
-            errors = check_package(args.check, windows=WINDOWS if platform is None else platform.startswith("win"))
+            name = json.loads(mpath.read_text(encoding="utf-8")).get("platform") if mpath.is_file() else None
+            errors = check_package(args.check, kind=KIND if name is None else kind_of(name))
             if errors:
                 raise Fail("the package fails its checks:\n  " + "\n  ".join(errors))
             print(f"{args.check}: every check passes")

@@ -26,9 +26,9 @@ ends the script with `VCVARS-FAILED` (exit 4). Output: `runtime/engine/x64soft/b
 
 **Build id.** `bts-<flavour>[-plain]-<BallanceMMO commit, 8 hex>-<hash, 8 hex>` is compiled in, reported by HELLO and
 written to `OUT/BUILD_ID`. The hash covers the script's `RECIPE_VERSION`, the commit of `third_party/SDL`, the patches,
-the host files and `proto/bts_proto.h`. It does not cover the compiler and its version, the vcpkg packages, the
-environment or the platform, and it does not see uncommitted changes inside `third_party/SDL`: the same tree gives
-the same id on Windows and Linux. The BallanceMMO commit stays the third field because `core/src/view.cpp`
+the host files and `proto/bts_proto.h`, and on macOS also `engine/patches/sdl-macos/` (below). It does not cover the
+compiler and its version, the vcpkg packages, the environment or the platform, and it does not see uncommitted changes
+inside `third_party/SDL`: the same tree gives the same id on Windows and Linux. The BallanceMMO commit stays the third field because `core/src/view.cpp`
 `commit_of()` reads it there; the recipe and SDL went into the last field. Ids made before recipe 2 (for example
 `bts-x64soft-ba5ba279-1105411b`) hashed the patches and host files only.
 
@@ -45,6 +45,16 @@ the same id on Windows and Linux. The BallanceMMO commit stays the third field b
   repository is mapped by its own entry) and `-DCMAKE_SKIP_RPATH=ON`: the pinned recipe sets the RUNPATH
   `:$ORIGIN:lib:../lib`, whose empty first entry makes the loader search the working directory first.
 - Linux: also `-static-libstdc++ -static-libgcc`, so the engine needs glibc only.
+- macOS: the prefix maps also in `CMAKE_<C|CXX>_FLAGS_<CONFIG>_INIT`, because bgfx's CMake replaces `CMAKE_CXX_FLAGS`
+  with `-ObjC++` on Apple (the render flavour's Metal renderer would otherwise keep its `__FILE__`s), and
+  `CMAKE_OSX_DEPLOYMENT_TARGET` 13.3, the programs' own oldest macOS (otherwise the build machine's version).
+  These flags exist only on macOS and came with its first engine, so they did not raise `RECIPE_VERSION`.
+
+macOS: SDL 3.2 cannot link without video there (its dummy tray leaves macOS to the Cocoa tray, which SDL compiles only
+with video), so on macOS the script exports `third_party/SDL` into `OUT/sdl`, applies `engine/patches/sdl-macos/*.diff`
+(the dummy tray stands in when Cocoa video is off) and builds that copy. The macOS id therefore differs from the
+Windows and Linux id of the same tree. It needs the Xcode command line tools, CMake 3.24 or newer, Ninja and
+Python 3.9 or newer (macOS's own Python 3.9 has no tarfile `data` filter; the script uses it where there is one).
 
 Basis, x64soft on Windows (2026-12-08, `runtime/engine/final3/x64soft`, 173 s at `--jobs 8`): the engine holds no
 path of the repository (the final2 build held 4: the `.pdb` path, an IVP `__FILE__` and two SDL `__FILE__`s); its

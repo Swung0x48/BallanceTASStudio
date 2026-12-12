@@ -1,5 +1,4 @@
-// POSIX implementation of os.hpp: posix_spawn, a Unix socket, shm_open. Compiled on macOS and Linux; the Windows
-// build is the one exercised by the tests so far.
+// POSIX implementation of os.hpp: posix_spawn, a Unix socket, shm_open. Compiled on macOS and Linux.
 #include "os.hpp"
 
 #include <fcntl.h>
@@ -77,20 +76,40 @@ private:
     int code_ = -1;
 };
 
+// A socket's path must fit sun_path: 104 bytes on macOS, whose temporary folder alone takes about 50. A path that does
+// not fit goes into a folder of its own under /tmp (mkdtemp: only this user can enter it), removed with the socket.
+std::string socket_path(const std::string& unique, const fs::path& dir, std::string& own_dir) {
+    std::string path = path_to_utf8(dir / (unique + ".sock"));
+    if (path.size() < sizeof sockaddr_un{}.sun_path) return path;
+    char folder[] = "/tmp/bts-XXXXXX";
+    if (!mkdtemp(folder)) fail(BTS_E_IO, sys_error("mkdtemp"));
+    own_dir = folder;
+    return own_dir + "/" + unique + ".sock";
+}
+
 class SocketChannel final : public Channel {
 public:
-    SocketChannel(const std::string& unique, const fs::path& dir) : name_(path_to_utf8(dir / (unique + ".sock"))) {
+    SocketChannel(const std::string& unique, const fs::path& dir) : name_(socket_path(unique, dir, own_dir_)) {
         sockaddr_un addr{};
-        if (name_.size() >= sizeof addr.sun_path) fail(BTS_E_IO, "socket path too long: " + name_);
+        if (name_.size() >= sizeof addr.sun_path) {
+            remove_own_dir();
+            fail(BTS_E_IO, "socket path too long: " + name_);
+        }
         listen_ = socket(AF_UNIX, SOCK_STREAM, 0);
-        if (listen_ < 0) fail(BTS_E_IO, sys_error("socket"));
+        if (listen_ < 0) {
+            remove_own_dir();
+            fail(BTS_E_IO, sys_error("socket"));
+        }
         close_on_exec(listen_);
         addr.sun_family = AF_UNIX;
         std::memcpy(addr.sun_path, name_.c_str(), name_.size() + 1);
         ::unlink(name_.c_str());
         if (bind(listen_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || listen(listen_, 1) != 0) {
+            std::string error = sys_error("bind");
             close(listen_);
-            fail(BTS_E_IO, sys_error("bind"));
+            ::unlink(name_.c_str());
+            remove_own_dir();
+            fail(BTS_E_IO, error);
         }
     }
     ~SocketChannel() override {
@@ -161,11 +180,19 @@ public:
     }
 
     void unlink() override {
-        if (!unlinked_) ::unlink(name_.c_str());
+        if (!unlinked_) {
+            ::unlink(name_.c_str());
+            remove_own_dir();
+        }
         unlinked_ = true;
     }
 
 private:
+    void remove_own_dir() {
+        if (!own_dir_.empty()) rmdir(own_dir_.c_str());
+    }
+
+    std::string own_dir_;   // declared before name_, whose initializer fills it
     std::string name_;
     int listen_ = -1, conn_ = -1;
     bool unlinked_ = false;

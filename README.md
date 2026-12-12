@@ -55,9 +55,10 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
   back the same way. Snapshots are files in one folder that every engine writes and restores and that is kept
   between sessions (held to a size, the ones used longest ago removed first), so a record opened again, or one
   that begins like another, is not simulated from its start ([docs/snapshots.md](docs/snapshots.md)).
-- **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux.
-  The render engine was tried on Linux only in WSL2 (WSLg, X11, a CPU renderer): the Game View picture works there.
-  macOS is untested.
+- **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux and on
+  macOS (Apple silicon, macOS 13.3 or later). The render engine was tried on Linux only in WSL2 (WSLg, X11, a CPU
+  renderer): the Game View picture works there. On macOS it draws with Metal. Playing in the original game is
+  Windows only.
 - **Setup:** a package carries its engines (`engine/` beside the core library, found without any setting;
   [docs/packaging.md](docs/packaging.md)); a setup wizard in the GUI asks for what is missing, first of all your game
   folder; `btstudio check` tells the same on the command line.
