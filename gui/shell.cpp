@@ -750,16 +750,43 @@ void dialogs(App& app) {
                     ImGui::SetNextItemWidth(em * 8.5f);
                     ImGui::SliderInt("##level", &im.level, 1, 13, tr("Level %d", "第 %d 关"));
                 } else {
-                    // the map file (the first one chosen is offered to the other custom rows that have none), and
-                    // the slot it loads into
-                    const std::string shown = im.map.empty() ? tr("Choose the map file…", "选择自制图文件…") : file_name(im.map);
-                    if (ImGui::Button((shown + "##map").c_str(), ImVec2(em * 11, 0)))
-                        app.dialog_open(App::Files::map, [&app, i](const std::string& path) {
-                            if (i >= app.imports.size()) return;
-                            app.imports[i].map = path;
-                            for (App::Import& other : app.imports)
-                                if (other.custom && other.map.empty()) other.map = path;
-                        });
+                    // the map file: one the project's records already run (with the level place they use), one
+                    // chosen in another row, or a file chosen now (the first chosen goes to the other custom rows
+                    // still without one); then the slot it loads into
+                    const std::string shown = im.map.empty() ? tr("Choose the map…", "选择自制图…") : file_name(im.map);
+                    ImGui::SetNextItemWidth(em * 11);
+                    if (ImGui::BeginCombo("##map", shown.c_str())) {
+                        std::vector<std::pair<std::string, int32_t>> known;  // map, the level place it is used in
+                        for (int32_t k = 0; k < bts_project_record_count(app.project); ++k) {
+                            const bts_record_info ri = app.info(bts_project_record_at(app.project, k));
+                            if (ri.map_path && *ri.map_path &&
+                                std::none_of(known.begin(), known.end(), [&](const auto& m) { return m.first == ri.map_path; }))
+                                known.push_back({ri.map_path, ri.level});
+                        }
+                        for (const App::Import& other : app.imports)
+                            if (other.custom && !other.map.empty() &&
+                                std::none_of(known.begin(), known.end(), [&](const auto& m) { return m.first == other.map; }))
+                                known.push_back({other.map, 0});
+                        if (!known.empty()) {
+                            ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Maps of this project", "工程里已有的自制图"));
+                            for (const auto& [path, slot] : known) {
+                                if (ImGui::Selectable((file_name(path) + "##" + path).c_str(), path == im.map)) {
+                                    im.map = path;
+                                    if (slot > 0) im.level = slot;   // the place its records use
+                                }
+                                ui::tip(path.c_str());
+                            }
+                            ImGui::Separator();
+                        }
+                        if (ImGui::Selectable(tr("Choose a file…", "选择文件…")))
+                            app.dialog_open(App::Files::map, [&app, i](const std::string& path) {
+                                if (i >= app.imports.size()) return;
+                                app.imports[i].map = path;
+                                for (App::Import& other : app.imports)
+                                    if (other.custom && other.map.empty()) other.map = path;
+                            });
+                        ImGui::EndCombo();
+                    }
                     if (!im.map.empty()) ui::tip(im.map.c_str());
                     ImGui::SameLine();
                     ImGui::SetNextItemWidth(em * 9.5f);

@@ -585,8 +585,9 @@ frame). The current record's playhead follows the axis.
 - **Several files at once**: a drop of several files, or several chosen in File → Import, are imported together
   (`App::request_imports`): one dialog lists every file whose level the name does not tell (or all of them when the
   options ask, as they always do outside a screenshot run), each with Original level or Custom map: an original
-  level's number, or a custom map's file (`.nmo`; the first one chosen goes to the other custom rows still without
-  one) and the level whose place it takes, level 1 unless chosen (the note says to choose the one the record was
+  level's number, or a custom map, from a list of the maps the project's records already run (picking one also takes
+  the level place they use) and the other rows' maps, or a file chosen there (`.nmo`; the first one chosen goes to
+  the other custom rows still without one), and the level whose place it takes, level 1 unless chosen (the note says to choose the one the record was
   played in: BML+'s `CustomMap.LevelNumber`, random among 2 to 11 when that is 0). Import waits until every custom
   row has its file. In the Compare workspace the imported records join the comparison (the first
   is the reference when there is none); the last one is the current record. A project dropped with them opens and
