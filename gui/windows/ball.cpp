@@ -120,6 +120,24 @@ struct View {
     }
 };
 
+// The front view looks as the game camera does (camera_dir, from the camera to its target, which looks down on the
+// ball): the screen's right is the camera's horizontal right, its up is across that and the direction of view, so a
+// vector reads as it would in the Game View (without the perspective). Without a camera direction: level, along
+// camera_yaw. Left-handed world: right = up x forward, the screen's up = forward x right.
+void front_axes(const bts_trace_record& r, V3& right, V3& up) {
+    const bool cam = r.flags & BTS_TF_CAMERA;
+    V3 f{r.camera_dir[0], r.camera_dir[1], r.camera_dir[2]};
+    const double fl = std::sqrt(f.x * f.x + f.y * f.y + f.z * f.z), hl = std::hypot(f.x, f.z);
+    if (!cam || !(fl > 1e-6) || !(hl > 1e-6 * fl)) {
+        const double yaw = cam ? r.camera_yaw : 0.0;
+        right = V3{std::cos(yaw), 0, -std::sin(yaw)}, up = V3{0, 1, 0};
+        return;
+    }
+    f = V3{f.x / fl, f.y / fl, f.z / fl};
+    right = V3{f.z * fl / hl, 0, -f.x * fl / hl};
+    up = V3{f.y * right.z - f.z * right.y, f.z * right.x - f.x * right.z, f.x * right.y - f.y * right.x};
+}
+
 // Two unit directions in the plane across n (false if n has no length).
 bool plane_axes(const float n[3], V3& a, V3& b) {
     const double nl = std::sqrt(double(n[0]) * n[0] + double(n[1]) * n[1] + double(n[2]) * n[2]);
@@ -312,11 +330,9 @@ void win::ball(App& app) {
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 p1 = wide ? ImVec2(p0.x + one.x + fs * 0.5f, p0.y) : ImVec2(p0.x, p0.y + one.y + fs * 0.5f);
     const double s = std::min(one.x, one.y) / 2.0 / 7.0;  // 7 units from the centre to the nearest edge
-    // front: along the camera's direction of view (the player's view), world up; the camera's right to the right
-    const double yaw = (o.r.flags & BTS_TF_CAMERA) ? o.r.camera_yaw : 0.0;
     View front, top;
     front.c = ImVec2(p0.x + one.x / 2, p0.y + one.y / 2), front.s = s;
-    front.right = V3{std::cos(yaw), 0, -std::sin(yaw)}, front.up = V3{0, 1, 0};
+    front_axes(o.r, front.right, front.up);
     top.c = ImVec2(p1.x + one.x / 2, p1.y + one.y / 2), top.s = s;
     top.right = V3{1, 0, 0}, top.up = V3{0, 0, 1};
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -326,8 +342,9 @@ void win::ball(App& app) {
     for (int i = 0; i < o.r.contact_count && i < BTS_TRACE_CONTACTS; ++i)
         if (o.r.pieces[i].id && app.session && bts_piece_get(app.session, o.r.pieces[i].id, &piece_store[i]) == BTS_OK)
             pieces[i] = &piece_store[i];
-    draw_view(dl, p0, one, front, tr("Front (the camera's view)", "正视图（视角方向）"),
-              tr("→ the camera's right   ↑ up", "→ 视角右方   ↑ 上"), pieces, o, mesh, acc, g.shown, g.scale);
+    draw_view(dl, p0, one, front, tr("Front (as the Game View)", "正视图（同游戏画面）"),
+              tr("→ the screen's right   ↑ the screen's up", "→ 画面右方   ↑ 画面上方"), pieces, o, mesh, acc, g.shown,
+              g.scale);
     draw_view(dl, p1, one, top, tr("Top (as the Map)", "俯视图（同地图）"), tr("→ x   ↑ z", "→ x   ↑ z"), pieces, o,
               mesh, acc, g.shown, g.scale);
     ImGui::Dummy(ImVec2(wide ? one.x * 2 + fs * 0.5f : one.x, wide ? one.y : one.y * 2 + fs * 0.5f));

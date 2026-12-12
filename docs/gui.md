@@ -652,8 +652,10 @@ reference's level and map. Playing a custom map in the original game is refused.
 ### Ball
 
 The Ball window (`gui/windows/ball.cpp`, a tab beside the Map) shows the current record's ball at the playhead in two
-views of 7 units around its centre: front, along the camera's direction of view (`camera_yaw`: the camera's right to
-the right, world up; the player's view), and top, as the Map (x right, z up). Each draws:
+views of 7 units around its centre: front, as the Game View sees it (along `camera_dir`, the game camera's direction
+of view, which looks down on the ball: the camera's horizontal right to the right, the screen's up up, no perspective;
+level along `camera_yaw` when a frame has no camera direction), and top, as the Map (x right, z up). Seen from above,
+world up and gravity are shortened in the front view, as in the game's picture. Each draws:
 
 - the ball's mesh from the level blob (`BALL` class, by the ball's name) as a wire frame turned by `ball_matrix`
   (row vectors: world = local x M); the paper ball collides as the hull of that mesh, the wood and stone balls as a
