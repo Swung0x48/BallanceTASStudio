@@ -660,7 +660,8 @@ as in the game's picture. The user turns it (title "Turned by you"), and it then
 playhead moves and the game camera turns:
 
 - a drag on the view turns it as a turntable: across about the world's up, up and down about the screen's right, never
-  past looking straight down or up; the wheel zooms (0.3 to 4 times);
+  past looking straight down or up; the wheel over the view, or the Zoom slider above it, zooms (0.2 to 8 times; at
+  1 the nearest edge is 7 units from the centre); Back to the game's view also sets the zoom back to 1;
 - ImGuizmo's view cube in the top right corner (`third_party/ImGuizmo`, MIT; x red, y green, z blue): a click on a
   face, an edge or a corner turns the view to look from there, easing over some frames; a drag on the cube turns the
   view as well;

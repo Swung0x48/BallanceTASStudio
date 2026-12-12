@@ -108,6 +108,9 @@ struct V3 {
     double x = 0, y = 0, z = 0;
 };
 
+// The view's zoom: 1 draws 7 units from the centre to the nearest edge.
+constexpr float kZoomMin = 0.2f, kZoomMax = 8.0f;
+
 // One Ball window's own settings and view.
 struct Pane {
     bool shown[kTermCount] = {true, true, true, true, true, true, true, true};
@@ -500,6 +503,13 @@ void ball_window(App& app, int index) {
     ImGui::EndDisabled();
     ui::tip(tr("Opens one more Ball window, docked beside this one, with a view of its own (at most 4).",
                "再打开一个球体窗口，停靠在这个窗口旁边，有自己的视角（最多 4 个）。"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(fs * 9);
+    ImGui::SliderFloat("##zoom", &pane.zoom, kZoomMin, kZoomMax, tr("Zoom %.2fx", "缩放 %.2fx"),
+                       ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+    ui::tip(tr("How large the view draws the ball; the wheel over the view does the same. At 1x the nearest edge is 7 u "
+               "from the ball's centre.",
+               "视图把球画多大；在视图上滚动滚轮也一样。1x 时球心到最近的边是 7 u。"));
     ImGui::SameLine(0, fs);
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", status);
@@ -523,7 +533,7 @@ void ball_window(App& app, int index) {
         turn(pane, io.MouseDelta.x, io.MouseDelta.y);
     }
     if (ImGui::IsItemHovered() && io.MouseWheel != 0)
-        pane.zoom = std::clamp(pane.zoom * std::pow(1.15f, io.MouseWheel), 0.3f, 4.0f);
+        pane.zoom = std::clamp(pane.zoom * std::pow(1.15f, io.MouseWheel), kZoomMin, kZoomMax);
     ui::tip(tr("Drag to turn the view, the wheel to zoom; the cube's faces, edges and corners turn it to look that way.",
                "拖动旋转视角，滚轮缩放；点击右上角立方体的面、棱或角，转到从那个方向看。"));
 
