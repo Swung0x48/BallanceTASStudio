@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 # macOS: the programs run on macOS 13.3 and later (the first with floating-point std::to_chars), whatever the version of
 # the machine that builds them. Set before project(); engine/build/build_engine.py gives the engine the same.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "The oldest macOS the programs run on")
-project(BallanceTASStudio VERSION 1.3.0 LANGUAGES C CXX)
+project(BallanceTASStudio VERSION 1.4.0 LANGUAGES C CXX)
 
 # The engine (engine/) is not part of this build: it is built from the pinned BallanceMMO tree by
 # engine/build/build_engine.py, with its own toolchain and architecture. This tree builds the core library,
