@@ -63,8 +63,29 @@ double magnitude(const double a[3]) { return std::sqrt(a[0] * a[0] + a[1] * a[1]
 // Below this the contact term is the rounding of the split (median 3e-5 u/s² in the air on the reference records).
 constexpr double kNothing = 0.2;
 
-// The contact surface and points: a stone grey plane, the point in the accent colour.
-constexpr uint32_t kSurface = 0x8a93a3, kPoint = 0xffd166;
+// The contact surfaces: stone grey; the points and the touched faces in their kind's colour (contact_colour).
+constexpr uint32_t kSurface = 0x8a93a3;
+
+// A contact's colour by what the ball touches (bts_contact_kind): its point, its touched face or edge and its entry in
+// the views' list of what is touched.
+uint32_t contact_colour(uint32_t kind) {
+    switch (kind) {
+        case BTS_CONTACT_FLOOR: return 0xffd166;
+        case BTS_CONTACT_RAIL: return 0x3fd4d4;
+        case BTS_CONTACT_STOPPER: return 0xff7ad9;
+        case BTS_CONTACT_WOOD: return 0xd9b38c;
+        case BTS_CONTACT_MODULE: return 0xa3e635;
+        case BTS_CONTACT_BALL: return 0x9fb4ff;
+        default: return 0x9aa0a6;
+    }
+}
+
+// A contact point: a ring with a dot.
+void contact_mark(ImDrawList* dl, ImVec2 at, float radius, uint32_t rgb) {
+    dl->AddCircle(at, radius, ui::col::rgb(ui::col::app_bg), 24, 4.0f);
+    dl->AddCircle(at, radius, ui::col::rgb(rgb), 24, 2.0f);
+    dl->AddCircleFilled(at, radius / 3.0f, ui::col::rgb(rgb));
+}
 
 
 struct Mesh {
@@ -263,12 +284,13 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
                 const uint16_t* x = pv->triangles + size_t(t) * 3;
                 dl->AddTriangle(pts[x[0]], pts[x[1]], pts[x[2]], ui::col::rgb(kSurface, 190), 1.2f);
             }
+            const uint32_t touched = contact_colour(c.kind);
             if (tp.feature == BTS_PIECE_TRIANGLE) {
                 const ImVec2 &a = pts[tp.index[0]], &b = pts[tp.index[1]], &d = pts[tp.index[2]];
-                dl->AddTriangleFilled(a, b, d, ui::col::rgb(kPoint, 60));
-                dl->AddTriangle(a, b, d, ui::col::rgb(kPoint, 230), 2.0f);
+                dl->AddTriangleFilled(a, b, d, ui::col::rgb(touched, 60));
+                dl->AddTriangle(a, b, d, ui::col::rgb(touched, 230), 2.0f);
             } else if (tp.feature == BTS_PIECE_EDGE) {
-                dl->AddLine(pts[tp.index[0]], pts[tp.index[1]], ui::col::rgb(kPoint, 230), 3.0f);
+                dl->AddLine(pts[tp.index[0]], pts[tp.index[1]], ui::col::rgb(touched, 230), 3.0f);
             }
             continue;
         }
@@ -313,21 +335,27 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
         const V3 a{acc[t][0] * k, acc[t][1] * k, acc[t][2] * k};
         arrow(dl, v.at(V3{}), v.at(a), ui::col::rgb(kTerms[t].colour), id == "total" ? 2.5f : 1.8f);
     }
-    // contact points on top of everything: a ring with a dot, and what the ball touches
+    // contact points on top of everything, in their kind's colour; what they touch is named once per kind under the
+    // title, so points close together do not hide each other's names
+    uint32_t kinds[BTS_TRACE_CONTACTS];
+    int kind_count = 0;
     for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) {
         const bts_trace_contact& c = r.contacts[i];
-        const ImVec2 sp = v.at(V3{c.point[0] - centre.x, c.point[1] - centre.y, c.point[2] - centre.z});
-        dl->AddCircle(sp, fs * 0.42f, ui::col::rgb(ui::col::app_bg), 24, 4.0f);
-        dl->AddCircle(sp, fs * 0.42f, ui::col::rgb(kPoint), 24, 2.0f);
-        dl->AddCircleFilled(sp, fs * 0.14f, ui::col::rgb(kPoint));
-        const char* what = ui::contact_name(int(c.kind));
-        const ImVec2 at(sp.x + fs * 0.6f, sp.y - fs * 0.5f), ts = ImGui::CalcTextSize(what);
-        dl->AddRectFilled(ImVec2(at.x - fs * 0.15f, at.y), ImVec2(at.x + ts.x + fs * 0.15f, at.y + ts.y),
-                          ui::col::rgb(ui::col::well, 220), fs * 0.2f);
-        dl->AddText(at, ui::col::rgb(kPoint), what);
+        contact_mark(dl, v.at(V3{c.point[0] - centre.x, c.point[1] - centre.y, c.point[2] - centre.z}), fs * 0.42f,
+                     contact_colour(c.kind));
+        if (std::find(kinds, kinds + kind_count, c.kind) == kinds + kind_count) kinds[kind_count++] = c.kind;
     }
     dl->PopClipRect();
     dl->AddText(ImVec2(p0.x + fs * 0.4f, p0.y + fs * 0.3f), ui::col::rgb(ui::col::dim), label);
+    ImVec2 at(p0.x + fs * 0.4f, p0.y + fs * 1.6f);
+    for (int k = 0; k < kind_count; ++k) {
+        const char* what = ui::contact_name(int(kinds[k]));
+        const float w = fs * 1.0f + ImGui::CalcTextSize(what).x;
+        if (k > 0 && at.x + w > p0.x + size.x - fs * 0.4f) at = ImVec2(p0.x + fs * 0.4f, at.y + fs * 1.3f);
+        contact_mark(dl, ImVec2(at.x + fs * 0.35f, at.y + fs * 0.5f), fs * 0.32f, contact_colour(kinds[k]));
+        dl->AddText(ImVec2(at.x + fs * 0.85f, at.y), ui::col::rgb(contact_colour(kinds[k])), what);
+        at.x += w + fs * 0.8f;
+    }
     dl->AddText(ImVec2(p0.x + fs * 0.4f, p0.y + size.y - fs * 1.4f), ui::col::rgb(ui::col::faint), axes);
 }
 
