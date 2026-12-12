@@ -9,8 +9,9 @@ Published: v1.0 (2026-12-09), v1.1 and v1.1.1 (2026-12-10), v1.2.0 and v1.3.0 (2
 releases of the tags `v1.0`, `v1.1`, `v1.1.1`, `v1.2.0` and `v1.3.0`). v1.1 holds the mod for the original game and the
 engines of the snapshot store; v1.1.1 and v1.2.0 have the same engines and mod (v1.1.1: the setup wizard's
 corrections; v1.2.0: the Compare workspace); v1.3.0 has new engines and a new mod (protocol 5: the ball's forces, the
-player balls' meshes and the contacts' collision pieces). See "Before publishing"
-below for what was settled and what stays open.
+player balls' meshes and the contacts' collision pieces). v1.3.0 also has a macOS package for Apple silicon,
+added on 2026-12-12 and built from the tag `v1.3.0-macos` (`v1.3.0` with the macOS build changes; "macOS" below).
+See "Before publishing" below for what was settled and what stays open.
 
 ## Layout
 
@@ -229,3 +230,34 @@ Open: the CLI's `--game-root` does not reach the render probe of `check --probe`
 `game_root.x87soft`); a `--screenshot` without an `--input` `picture` line does not wait for the render engine's
 picture. No GUI run on a real X11 or Wayland desktop and no run on a distribution other than Ubuntu and Arch was
 made.
+
+## macOS
+
+A macOS package is built on a Mac (Apple silicon) with the Xcode command line tools, CMake 3.24 or newer, Ninja and
+Python 3.9 or newer, from a checkout with its submodules (vcpkg and GameNetworkingSockets are not needed):
+
+```sh
+python3 engine/build/build_engine.py --flavour x64soft --out <engines>/x64soft
+python3 engine/build/build_engine.py --flavour render --out <engines>/render
+cmake -S . -B <build> -G Ninja -DCMAKE_BUILD_TYPE=Release -DBTS_BUILD_GUI=ON
+cmake --build <build> && ctest --test-dir <build>
+python3 scripts/package.py --build <build> --engines <engines> --out <folder> --zip
+```
+
+- **What makes the binaries portable:** the programs and the engines are built for macOS 13.3
+  (`CMAKE_OSX_DEPLOYMENT_TARGET`; otherwise the build machine's own version); the programs find `libbtstudio.dylib`
+  through `@loader_path`; every library else is the system's; the engines carry no path of the build machine
+  (docs/engine.md 1); `package.py` strips every Mach-O file and signs it again ad hoc.
+- **What it holds:** the GUI, the CLI, the core library, the x64soft and render engines (the render engine draws with
+  Metal). There is no 2002 engine and no mod: both need Windows.
+- **Not notarized:** the programs carry no Apple developer signature, so a downloaded package is quarantined. The
+  package's README tells the user to run `xattr -dr com.apple.quarantine <folder>` once if macOS refuses to open it.
+
+Basis (2026-12-12, v1.3.0 with the macOS changes, the tag `v1.3.0-macos`, on an Apple M-series Mac mini, macOS 27,
+Apple clang 21): `ctest` 3/3 (before the socket path fix in `core/src/os_posix.cpp`, 54 test cases failed: a socket
+path under macOS's temporary folder is longer than the 104 bytes of `sun_path`); the package is 41 files, 41.0 MB,
+its `.tar.gz` 15.3 MB; `package.py --check` passes it on the Mac and the personal-data scan finds nothing. Unpacked
+elsewhere: `check --probe` passes for x87soft and the render engine with the bundled engines; the packaged CLI and
+x64soft engine give traces of all 37 reference records byte-equal to those of the Windows v1.3.0 package; the GUI
+(hidden, `--screenshot`) shows HS01 frame 3000 and SR01 frame 9216 with the Game View EXACT. Not tried: a package
+downloaded through a browser (the quarantine), an Intel Mac, a macOS older than 27.
