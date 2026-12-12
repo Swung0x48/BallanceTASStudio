@@ -245,10 +245,9 @@ void g_circle(const Gauges& o) {
                "向下 = 在减少。下落和起跳不会移动这个点，垂直方向见旁边的数字（自由下落为 -20 u/s²）。"
                "取 0.1 秒游戏时间内的平均值；内圈 10 u/s²，外圈 20 u/s²。逐 PSI 的原始值见通道 accel_lat、"
                "accel_long 和 accel_vert。"));
-    ImGui::SameLine(0, fs * 0.8f);
 
-    // The three acceleration axes, then heading and vertical speed, beside it in two columns.
-    ImGui::BeginGroup();
+    // The three acceleration axes, then heading and vertical speed: beside the circle in two columns, or one line
+    // each, or under the circle when the window is too narrow for either.
     struct Item { const char* label; std::string value; } items[] = {
         // the units go with the labels (the values share a narrow column), but for the degree sign
         {tr("Across u/s²", "横向 u/s²"), dfmt("%+.1f", o.lat)},
@@ -258,16 +257,51 @@ void g_circle(const Gauges& o) {
         {tr("Climb u/s", "升降速度 u/s"), dfmt("%+.1f", o.vspeed)},
     };
     const int count = int(sizeof items / sizeof items[0]);
-    const float pitch = fs * 2.3f;
-    float col_w = std::max(fs * 5.0f, (ImGui::GetContentRegionAvail().x - fs) * 0.5f);
-    ImVec2 q = ImGui::GetCursorScreenPos();
-    q.y += (d - (pitch * 2 + fs * 2.1f)) * 0.5f;
+    // Widths from the text in this font (the system font a platform gives is wider or narrower) and from a fixed
+    // widest value, so the layout does not change while the numbers do.
+    const float gap = fs * 0.8f, value_w = text_width(true, 1.0f, "-00.0");
+    float column[2] = {value_w, value_w}, label_w = 0;
     for (int i = 0; i < count; ++i) {
-        ImVec2 cell(q.x + float(i % 2) * col_w, q.y + float(i / 2) * pitch);
-        text(dl, false, 1.0f, cell, ui::col::dim, items[i].label);
-        text(dl, true, 1.0f, ImVec2(cell.x, cell.y + fs * 1.15f), ui::col::text, items[i].value);
+        float w = text_width(false, 1.0f, items[i].label);
+        column[i % 2] = std::max(column[i % 2], w);
+        label_w = std::max(label_w, w);
     }
-    ImGui::Dummy(ImVec2(col_w * 2, d));
+    const float two_w = column[0] + gap + column[1], one_w = label_w + gap * 0.5f + value_w;
+    const float full = ImGui::GetContentRegionAvail().x;
+    float room = full - d - gap, beside_h = d;
+    if (two_w <= room || one_w <= room) {
+        ImGui::SameLine(0, gap);
+    } else {
+        room = full;
+        beside_h = 0;
+    }
+    ImGui::BeginGroup();
+    ImVec2 q = ImGui::GetCursorScreenPos();
+    float used, block;
+    if (two_w <= room) {
+        // Two columns, each label above its value; the second column at the half when there is room for it.
+        const float pitch = fs * 2.3f, second = std::max(column[0] + gap, (room - fs) * 0.5f);
+        block = pitch * 2 + fs * 2.1f;
+        q.y += std::max(0.0f, (beside_h - block) * 0.5f);
+        for (int i = 0; i < count; ++i) {
+            ImVec2 cell(q.x + float(i % 2) * second, q.y + float(i / 2) * pitch);
+            text(dl, false, 1.0f, cell, ui::col::dim, items[i].label);
+            text(dl, true, 1.0f, ImVec2(cell.x, cell.y + fs * 1.15f), ui::col::text, items[i].value);
+        }
+        used = second + column[1];
+    } else {
+        // One line each, the label and then its value.
+        const float pitch = fs * 1.3f;
+        block = pitch * float(count);
+        q.y += std::max(0.0f, (beside_h - block) * 0.5f);
+        for (int i = 0; i < count; ++i) {
+            ImVec2 cell(q.x, q.y + float(i) * pitch);
+            text(dl, false, 1.0f, cell, ui::col::dim, items[i].label);
+            text(dl, true, 1.0f, ImVec2(cell.x + label_w + gap * 0.5f, cell.y), ui::col::text, items[i].value);
+        }
+        used = one_w;
+    }
+    ImGui::Dummy(ImVec2(used, std::max(beside_h, block)));
     ImGui::EndGroup();
 }
 
