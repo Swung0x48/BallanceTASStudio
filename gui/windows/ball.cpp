@@ -1,11 +1,14 @@
 // Ball (docs/gui.md, "Ball"): the current record's ball at the playhead, drawn as a wire frame turned as the ball is,
-// in a front view (along the camera, the player's view) and a top view (as the Map: x right, z up), with its contacts
-// and the terms of its acceleration in its last PSI as arrows from its centre.
+// in one view the user turns (as the Game View sees it until then), with its contacts and the terms of its
+// acceleration in its last PSI as arrows from its centre. Up to kBallWindows of these windows, each with its own view.
 #include "windows/windows.hpp"
 
 #include "app.hpp"
 #include "reading.hpp"
+#include "shell.hpp"
 #include "ui.hpp"
+
+#include <ImGuizmo.h>
 
 #include <algorithm>
 #include <array>
@@ -101,11 +104,27 @@ struct Partners {
     std::unordered_map<uint32_t, std::vector<uint32_t>> meshes;
 };
 
-struct State {
+struct V3 {
+    double x = 0, y = 0, z = 0;
+};
+
+// One Ball window's own settings and view.
+struct Pane {
     bool shown[kTermCount] = {true, true, true, true, true, true, true, true};
     float scale = 0.2f;  // arrow length in units per u/s² of acceleration (the ball's radius is 2 units)
+    // The view: as the Game View sees it (follow) until the user turns it; then fixed in the world (right, up: the
+    // screen's directions in the world) until "Back to the game's view".
+    bool follow = true;
+    V3 right{1, 0, 0}, up{0, 1, 0};
+    float zoom = 1.0f;
+    bool dragging = false;  // the view's own drag (not the cube's) goes on
+};
+
+struct State {
+    Pane panes[win::kBallWindows];
     Mesh mesh;
     Partners partners;
+    int moved_frame = -1;  // the UI frame in which a view cube last turned a view (it eases over several frames)
 } g;
 
 // The ball's mesh in the level blob (BTS_MESH_BALL, named as the ball), its edges once each.
@@ -135,10 +154,6 @@ const Mesh* mesh_of(App& app, bts_record_id record, const std::string& ball) {
     }
     return g.mesh.v.empty() ? nullptr : &g.mesh;
 }
-
-struct V3 {
-    double x = 0, y = 0, z = 0;
-};
 
 // A view: a projection of world offsets from the ball's centre onto the canvas.
 struct View {
@@ -170,14 +185,11 @@ void front_axes(const bts_trace_record& r, V3& right, V3& up) {
 }
 
 using Tri = std::array<V3, 3>;
-// How far from the ball's centre the contacted objects are drawn: past the views' 7 units to their corners.
-constexpr double kNear = 12.0;
-
 // The contacted objects near the ball, per stored contact (empty where the level data has no mesh of that name, such
 // as a mechanism's part, which moves: there the collision piece alone is drawn): the triangles of the object's level
-// mesh whose bounding box reaches within kNear of the centre, relative to the centre. A second contact with the same
+// mesh whose bounding box comes within reach of the centre (along each axis), relative to the centre. A second contact with the same
 // object gets none (it is drawn once).
-void near_objects(const bts_level* data, const bts_trace_record& r, std::vector<Tri> out[BTS_TRACE_CONTACTS]) {
+void near_objects(const bts_level* data, const bts_trace_record& r, double reach, std::vector<Tri> out[BTS_TRACE_CONTACTS]) {
     if (!data) return;
     if (g.partners.data != data) {
         g.partners = Partners{};
@@ -211,7 +223,7 @@ void near_objects(const bts_level* data, const bts_trace_record& r, std::vector<
                     for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], q[a]), hi[a] = std::max(hi[a], q[a]);
                 }
                 bool near = true;
-                for (int a = 0; a < 3; ++a) near &= lo[a] <= kNear && hi[a] >= -kNear;
+                for (int a = 0; a < 3; ++a) near &= lo[a] <= reach && hi[a] >= -reach;
                 if (near) out[i].push_back(tri);
             }
         }
@@ -244,7 +256,7 @@ void arrow(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float w) {
 // One view: the contacts, the wire frame, the collision sphere of the wood and stone balls, the arrows.
 // pieces: per stored contact, its collision piece (null where there is none); objects: per stored contact, the
 // contacted object near the ball (near_objects)
-void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char* label, const char* axes,
+void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char* label,
                const bts_piece_view* const pieces[BTS_TRACE_CONTACTS], const std::vector<Tri> objects[BTS_TRACE_CONTACTS],
                const Reading& o, const Mesh* mesh, const double acc[kTermCount][3], const bool on[kTermCount],
                double units_per_acc) {
@@ -356,12 +368,66 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
         dl->AddText(ImVec2(at.x + fs * 0.85f, at.y), ui::col::rgb(contact_colour(kinds[k])), what);
         at.x += w + fs * 0.8f;
     }
-    dl->AddText(ImVec2(p0.x + fs * 0.4f, p0.y + size.y - fs * 1.4f), ui::col::rgb(ui::col::faint), axes);
+    // the world's axes, bottom left, in the view cube's colours (x red, y green, z blue): which way the view looks
+    const ImVec2 origin(p0.x + fs * 2.2f, p0.y + size.y - fs * 2.2f);
+    const V3 axis[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const uint32_t axis_col[3] = {0xe05a5a, 0x5ec962, 0x4a8cff};
+    for (int a = 0; a < 3; ++a) {
+        const ImVec2 e = v.at(axis[a]), d(e.x - v.c.x, e.y - v.c.y);
+        const float len = std::sqrt(d.x * d.x + d.y * d.y);
+        const float k = float(fs * 1.5 / std::max(1e-6, v.s));
+        const ImVec2 tip(origin.x + d.x * k, origin.y + d.y * k);
+        dl->AddLine(origin, tip, ui::col::rgb(axis_col[a]), 2.0f);
+        const char name[2] = {"xyz"[a], 0};
+        if (len * k > fs * 0.4f)  // an axis seen end on has no direction to name
+            dl->AddText(ImVec2(tip.x + d.x / len * fs * 0.35f - fs * 0.25f, tip.y + d.y / len * fs * 0.35f - fs * 0.5f),
+                        ui::col::rgb(axis_col[a]), name);
+    }
 }
 
-}  // namespace
+// The view's three directions in the world: the screen's right and up, and the direction it looks (left-handed:
+// forward = right x up).
+V3 cross(const V3& a, const V3& b) { return V3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+V3 unit(const V3& a) {
+    const double l = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+    return l > 0 ? V3{a.x / l, a.y / l, a.z / l} : a;
+}
 
-void win::ball(App& app) {
+// A drag turns the view as a turntable: about the world's up by dx, then about the screen's right by dy; never past
+// looking straight down or up (the screen's up would point down).
+void turn(Pane& p, float dx, float dy) {
+    const double a = dx * 0.01, b = dy * 0.01;
+    auto yaw = [&](const V3& v) {
+        return V3{v.x * std::cos(a) + v.z * std::sin(a), v.y, -v.x * std::sin(a) + v.z * std::cos(a)};
+    };
+    V3 right = unit(yaw(p.right)), up = unit(yaw(p.up));
+    const V3 fwd = cross(right, up);
+    const V3 up2{up.x * std::cos(b) + fwd.x * std::sin(b), up.y * std::cos(b) + fwd.y * std::sin(b),
+                 up.z * std::cos(b) + fwd.z * std::sin(b)};
+    if (up2.y >= 0) up = unit(up2);
+    p.right = right, p.up = unit(cross(cross(right, up), right));
+}
+
+// The view as ImGuizmo's view matrix (left-handed, as its LookAt makes it: columns right, up, forward; the camera
+// length units back from the ball), and back.
+void to_matrix(const Pane& p, float length, float m[16]) {
+    const V3 r = p.right, u = p.up, f = cross(p.right, p.up), eye{-f.x * length, -f.y * length, -f.z * length};
+    const V3 axes[3] = {r, u, f};
+    for (int c = 0; c < 3; ++c) {
+        m[0 + c] = float(c == 0 ? r.x : c == 1 ? u.x : f.x);
+        m[4 + c] = float(c == 0 ? r.y : c == 1 ? u.y : f.y);
+        m[8 + c] = float(c == 0 ? r.z : c == 1 ? u.z : f.z);
+        m[12 + c] = float(-(axes[c].x * eye.x + axes[c].y * eye.y + axes[c].z * eye.z));
+    }
+    m[3] = m[7] = m[11] = 0, m[15] = 1;
+}
+void from_matrix(const float m[16], Pane& p) {
+    p.right = unit(V3{m[0], m[4], m[8]});
+    p.up = unit(V3{m[1], m[5], m[9]});
+}
+
+void ball_window(App& app, int index) {
+    Pane& pane = g.panes[index];
     const Reading& o = app.reading();
     const float fs = ImGui::GetFontSize();
     if (!o.have || !(o.r.flags & BTS_TF_BALL) || !(o.r.flags & BTS_TF_IVP)) {
@@ -391,13 +457,13 @@ void win::ball(App& app) {
         ImGui::PushID(t);
         ImGui::PushStyleColor(ImGuiCol_CheckMark, ui::col::vec(kTerms[t].colour));
         ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(none ? ui::col::faint : kTerms[t].colour));
-        ImGui::Checkbox(text, &g.shown[t]);
+        ImGui::Checkbox(text, &pane.shown[t]);
         ImGui::PopStyleColor(2);
         ui::tip(tr(kTerms[t].tip_en, kTerms[t].tip_zh));
         ImGui::PopID();
     }
     ImGui::SetNextItemWidth(fs * 13);
-    ImGui::SliderFloat("##arrow_scale", &g.scale, 0.01f, 0.8f, tr("Arrows: 1 u/s² is %.2f u long", "箭头：1 u/s² 画成 %.2f u 长"),
+    ImGui::SliderFloat("##arrow_scale", &pane.scale, 0.01f, 0.8f, tr("Arrows: 1 u/s² is %.2f u long", "箭头：1 u/s² 画成 %.2f u 长"),
                        ImGuiSliderFlags_Logarithmic);
     ui::tip(tr("How long the arrows are drawn, in the views' own units (the ball's radius is 2 u); the values do not "
                "change.",
@@ -405,10 +471,11 @@ void win::ball(App& app) {
     ImGui::SameLine(0, fs);
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("u/s², physics seconds", "单位 u/s²，按物理秒计"));
-    // One status line, always there (empty when there is nothing to say), so the views do not move when it changes.
+    // The view's buttons, then one status line, always there (empty when there is nothing to say), so the view does not
+    // move when it changes.
     std::string ball_name;
     if (const bts_level* data = app.level_data(o.record); data && o.r.ball_name != 0xFFFFFFFFu)
-        if (const char* n = bts_level_name(data, o.r.ball_name)) ball_name = n;
+        if (const char* name = bts_level_name(data, o.r.ball_name)) ball_name = name;
     const Mesh* mesh = ball_name.empty() ? nullptr : mesh_of(app, o.record, ball_name);
     const char* status = !forces ? tr("This engine does not report the forces (the 2002 physics): only the total is shown.",
                                       "这个引擎不提供受力数据（2002 原版物理）：只显示合力。")
@@ -418,21 +485,52 @@ void win::ball(App& app) {
                          : !mesh ? tr("No mesh of the ball from this engine: only the arrows are drawn.",
                                       "这个引擎没有提供球的模型：只画箭头。")
                                  : "";
+    ImGui::BeginDisabled(pane.follow && pane.zoom == 1.0f);
+    if (ImGui::Button(tr("Back to the game's view", "回到游戏视角"))) pane.follow = true, pane.zoom = 1.0f;
+    ImGui::EndDisabled();
+    ui::tip(tr("The view follows the Game View again (the game camera's direction), at the first zoom.",
+               "视图重新跟随游戏画面（游戏摄像机的方向），缩放复原。"));
+    ImGui::SameLine();
+    int next = -1;
+    for (int k = win::kBallWindows - 1; k > 0; --k)
+        if (!shell::window_open(win::ball_window_id(k))) next = k;
+    ImGui::BeginDisabled(next < 0);
+    if (ImGui::Button(tr("Another Ball window", "再开一个球体窗口")))
+        shell::open_window_beside(app, win::ball_window_id(next), ImGui::GetWindowDockID());
+    ImGui::EndDisabled();
+    ui::tip(tr("Opens one more Ball window, docked beside this one, with a view of its own (at most 4).",
+               "再打开一个球体窗口，停靠在这个窗口旁边，有自己的视角（最多 4 个）。"));
+    ImGui::SameLine(0, fs);
+    ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", status);
 
-    // The two views, side by side when the window is wide, else one above the other.
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    const bool wide = avail.x >= avail.y;
-    const ImVec2 one = wide ? ImVec2((avail.x - fs * 0.5f) / 2, avail.y) : ImVec2(avail.x, (avail.y - fs * 0.5f) / 2);
-    if (one.x < fs * 4 || one.y < fs * 4) return;
+    // The view: the ball turned by dragging and zoomed by the wheel, ImGuizmo's view cube in its corner.
+    const ImVec2 size = ImGui::GetContentRegionAvail();
+    if (size.x < fs * 4 || size.y < fs * 4) return;
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const ImVec2 p1 = wide ? ImVec2(p0.x + one.x + fs * 0.5f, p0.y) : ImVec2(p0.x, p0.y + one.y + fs * 0.5f);
-    const double s = std::min(one.x, one.y) / 2.0 / 7.0;  // 7 units from the centre to the nearest edge
-    View front, top;
-    front.c = ImVec2(p0.x + one.x / 2, p0.y + one.y / 2), front.s = s;
-    front_axes(o.r, front.right, front.up);
-    top.c = ImVec2(p1.x + one.x / 2, p1.y + one.y / 2), top.s = s;
-    top.right = V3{1, 0, 0}, top.up = V3{0, 0, 1};
+    const float side = std::min(fs * 6.0f, std::min(size.x, size.y) * 0.35f);
+    const ImVec2 cube(p0.x + size.x - side - fs * 0.3f, p0.y + fs * 0.3f);
+    // the cube takes the clicks on it: the view's own drag is off there (not while a drag goes on)
+    const bool on_cube = ImGui::IsMouseHoveringRect(cube, ImVec2(cube.x + side, cube.y + side)) && !pane.dragging;
+    if (on_cube) ImGui::BeginDisabled();
+    ImGui::InvisibleButton("##view", size);
+    if (on_cube) ImGui::EndDisabled();
+    pane.dragging = ImGui::IsItemActive();
+    const ImGuiIO& io = ImGui::GetIO();
+    if (pane.follow) front_axes(o.r, pane.right, pane.up);
+    if (pane.dragging && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
+        pane.follow = false;
+        turn(pane, io.MouseDelta.x, io.MouseDelta.y);
+    }
+    if (ImGui::IsItemHovered() && io.MouseWheel != 0)
+        pane.zoom = std::clamp(pane.zoom * std::pow(1.15f, io.MouseWheel), 0.3f, 4.0f);
+    ui::tip(tr("Drag to turn the view, the wheel to zoom; the cube's faces, edges and corners turn it to look that way.",
+               "拖动旋转视角，滚轮缩放；点击右上角立方体的面、棱或角，转到从那个方向看。"));
+
+    View view;
+    view.c = ImVec2(p0.x + size.x / 2, p0.y + size.y / 2);
+    view.s = std::min(size.x, size.y) / 2.0 / 7.0 * pane.zoom;  // 7 units from the centre to the nearest edge at zoom 1
+    view.right = pane.right, view.up = pane.up;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // the contacts' collision pieces, from the session (a piece may come after the record that names it)
     bts_piece_view piece_store[BTS_TRACE_CONTACTS];
@@ -441,11 +539,34 @@ void win::ball(App& app) {
         if (o.r.pieces[i].id && app.session && bts_piece_get(app.session, o.r.pieces[i].id, &piece_store[i]) == BTS_OK)
             pieces[i] = &piece_store[i];
     std::vector<Tri> objects[BTS_TRACE_CONTACTS];
-    near_objects(app.level_data(o.record), o.r, objects);
-    draw_view(dl, p0, one, front, tr("Front (as the Game View)", "正视图（同游戏画面）"),
-              tr("→ the screen's right   ↑ the screen's up", "→ 画面右方   ↑ 画面上方"), pieces, objects, o, mesh, acc,
-              g.shown, g.scale);
-    draw_view(dl, p1, one, top, tr("Top (as the Map)", "俯视图（同地图）"), tr("→ x   ↑ z", "→ x   ↑ z"), pieces, objects, o,
-              mesh, acc, g.shown, g.scale);
-    ImGui::Dummy(ImVec2(wide ? one.x * 2 + fs * 0.5f : one.x, wide ? one.y : one.y * 2 + fs * 0.5f));
+    near_objects(app.level_data(o.record), o.r, std::hypot(size.x, size.y) / 2.0 / view.s + 2.0, objects);
+    draw_view(dl, p0, size, view,
+              pane.follow ? tr("As the Game View", "同游戏画面") : tr("Turned by you", "自由视角"), pieces, objects, o, mesh,
+              acc, pane.shown, pane.scale);
+
+    // ImGuizmo's view cube, over the view: a click on a face, edge or corner turns to look that way (it eases there
+    // over a few frames); a drag on it turns the view too
+    float m[16], before[16];
+    to_matrix(pane, 8.0f, m);
+    std::copy(m, m + 16, before);
+    ImGuizmo::SetDrawlist(dl);
+    ImGuizmo::ViewManipulate(m, 8.0f, cube, ImVec2(side, side), 0);
+    if (!std::equal(m, m + 16, before)) {
+        pane.follow = false;
+        from_matrix(m, pane);
+        g.moved_frame = ImGui::GetFrameCount();
+    }
 }
+
+}  // namespace
+
+const char* win::ball_window_id(int n) {
+    static const char* const ids[kBallWindows] = {"ball", "ball2", "ball3", "ball4"};
+    return ids[std::clamp(n, 0, kBallWindows - 1)];
+}
+bool win::ball_moving() { return g.moved_frame >= ImGui::GetFrameCount() - 1; }
+
+void win::ball(App& app) { ball_window(app, 0); }
+void win::ball2(App& app) { ball_window(app, 1); }
+void win::ball3(App& app) { ball_window(app, 2); }
+void win::ball4(App& app) { ball_window(app, 3); }

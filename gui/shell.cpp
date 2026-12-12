@@ -105,9 +105,7 @@ void dock_space(App& app) {
         compare ? build_compare_layout(dock, vp) : build_default_layout(dock, vp);
         if (g_reset_layout)
             for (Window& w : windows())
-                if (w.compare == compare)
-                    w.open = std::strcmp(w.id, "settings") != 0 && std::strcmp(w.id, "accuracy") != 0 &&
-                             std::strcmp(w.id, "engines") != 0;
+                if (w.compare == compare) w.open = w.reset_open;
         // The tabs in front once the windows exist (the next frame); requests made before (--focus) come after.
         if (compare) app.focus.insert(app.focus.begin(), {"cmp_map", "cmp_timeline"});
         else app.focus.insert(app.focus.begin(), {"game_view", "timeline"});
@@ -881,14 +879,17 @@ std::vector<Window>& windows() {
         {"game_view", "Game View", "游戏画面", win::game_view, kPicture, true},
         {"map", "Map", "地图", win::map, kPicture, true},
         {"ball", "Ball", "球体", win::ball, kPicture, true},
+        {"ball2", "Ball 2", "球体 2", win::ball2, kPicture, false, false, false},
+        {"ball3", "Ball 3", "球体 3", win::ball3, kPicture, false, false, false},
+        {"ball4", "Ball 4", "球体 4", win::ball4, kPicture, false, false, false},
         {"dashboard", "Dashboard", "仪表盘", win::dashboard, 0, true},
         {"timeline", "Timeline", "时间轴", win::timeline, kPicture, true},
         {"frame_inspector", "Frame Inspector", "帧检查器", win::frame_inspector, 0, true},
         {"records", "Records", "记录", win::records, 0, true},
         {"log", "Log", "日志", win::log, 0, true},
-        {"engines", "Engines", "引擎", win::engines, 0, false},
-        {"settings", "Settings", "设置", win::settings, 0, false},
-        {"accuracy", "Accuracy", "精确度", win::accuracy, 0, false},
+        {"engines", "Engines", "引擎", win::engines, 0, false, false, false},
+        {"settings", "Settings", "设置", win::settings, 0, false, false, false},
+        {"accuracy", "Accuracy", "精确度", win::accuracy, 0, false, false, false},
         // the Compare workspace
         {"cmp_views", "Game View", "游戏画面", win::compare_views, kPicture, true, true},
         {"cmp_map", "Map", "地图", win::compare_map, kPicture, true, true},
@@ -899,6 +900,20 @@ std::vector<Window>& windows() {
         {"cmp_log", "Log", "日志", win::log, 0, true, true},
     };
     return list;
+}
+
+// Windows to dock on their next Begin (open_window_beside): id -> dock node.
+static std::vector<std::pair<std::string, ImGuiID>> g_dock_next;
+
+void open_window_beside(App& app, const char* id, ImGuiID dock) {
+    if (dock) g_dock_next.emplace_back(id, dock);
+    open_window(app, id);
+}
+
+bool window_open(const char* id) {
+    for (const Window& w : windows())
+        if (std::strcmp(w.id, id) == 0) return w.open;
+    return false;
 }
 
 void open_window(App& app, const char* id) {
@@ -1031,6 +1046,12 @@ void draw(App& app) {
         w.visible = false;
         if (!w.open || w.compare != compare) continue;
         std::string title = std::string(tr(w.en, w.zh)) + "###" + w.id;
+        for (auto it = g_dock_next.begin(); it != g_dock_next.end(); ++it)
+            if (it->first == w.id) {
+                ImGui::SetNextWindowDockID(it->second, ImGuiCond_Always);
+                g_dock_next.erase(it);
+                break;
+            }
         w.visible = ImGui::Begin(title.c_str(), &w.open, w.flags);
         if (w.visible) w.draw(app);
         ImGui::End();

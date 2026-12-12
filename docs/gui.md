@@ -651,17 +651,30 @@ reference's level and map. Playing a custom map in the original game is refused.
 
 ### Ball
 
-The Ball window (`gui/windows/ball.cpp`, a tab beside the Map) shows the current record's ball at the playhead in two
-views of 7 units around its centre: front, as the Game View sees it (along `camera_dir`, the game camera's direction
-of view, which looks down on the ball: the camera's horizontal right to the right, the screen's up up, no perspective;
-level along `camera_yaw` when a frame has no camera direction), and top, as the Map (x right, z up). Seen from above,
-world up and gravity are shortened in the front view, as in the game's picture. Each draws:
+The Ball window (`gui/windows/ball.cpp`, a tab beside the Map) shows the current record's ball at the playhead in one
+view, 7 units from the centre to the nearest edge at the first zoom, without perspective. At first, and again after
+**Back to the game's view**, the view looks as the Game View does (title "As the Game View"): along `camera_dir`, the
+game camera's direction of view, which looks down on the ball (the camera's horizontal right to the right, the
+screen's up up; level along `camera_yaw` when a frame has no camera direction), so world up and gravity are shortened
+as in the game's picture. The user turns it (title "Turned by you"), and it then stays fixed in the world while the
+playhead moves and the game camera turns:
+
+- a drag on the view turns it as a turntable: across about the world's up, up and down about the screen's right, never
+  past looking straight down or up; the wheel zooms (0.3 to 4 times);
+- ImGuizmo's view cube in the top right corner (`third_party/ImGuizmo`, MIT; x red, y green, z blue): a click on a
+  face, an edge or a corner turns the view to look from there, easing over some frames; a drag on the cube turns the
+  view as well;
+- the world's axes, small, in the bottom left corner, in the cube's colours, show which way the view looks.
+
+**Another Ball window** opens one more, docked beside it, with a view, terms and arrow scale of its own: Ball 2, Ball
+3 and Ball 4 (window ids `ball2` to `ball4`, also in the View menu; closed at the start and after Reset layout). The
+view draws:
 
 - the ball's mesh from the level blob (`BALL` class, by the ball's name) as a wire frame turned by `ball_matrix`
   (row vectors: world = local x M); the paper ball collides as the hull of that mesh, the wood and stone balls as a
   sphere of radius 2, drawn as a circle;
 - the stored contacts: the surface, behind the ball: the contacted object around the ball, faint (its mesh from the
-  level blob, the triangles within 12 units of the centre; the level blob has the meshes of the floors, rails and
+  level blob, the triangles that reach into the view; the level blob has the meshes of the floors, rails and
   stoppers, the static objects of the physics groups, so a mechanism's part has none); over it the collision piece the
   contact touches (the engine's convex block of the partner, `bts_piece_get`, placed by the contact's matrix; a
   floor's or a rail's is the one triangle touched, a module's its whole block), its faces filled and outlined, the
@@ -674,10 +687,10 @@ world up and gravity are shortened in the front view, as in the game's picture. 
 - the terms of the last PSI's acceleration (`acc.*`) as arrows from the centre: total, keys, other push, gravity,
   damping, and support and friction where the core splits the contact term (one contact), else the contact term
   whole. The contact term is drawn when it is at least 0.2 u/s², so a bounce that ended inside the PSI shows. The
-  arrows are drawn in the views' units: a slider sets how many units 1 u/s² is long (0.01 to 0.8, default 0.2, so
+  arrows are drawn in the view's units: a slider sets how many units 1 u/s² is long (0.01 to 0.8, default 0.2, so
   gravity's 20 u/s² is 4 u, two ball radii).
 
-The legend above the views lists each term with its size in u/s² (physics seconds, as the speed); a click shows or hides its arrow. Notes say when the
+The legend above the view lists each term with its size in u/s² (physics seconds, as the speed); a click shows or hides its arrow. Notes say when the
 engine has no forces (the 2002 engine: the total only) or the frame ran two or more PSIs (no damping or contact).
 
 ### Map

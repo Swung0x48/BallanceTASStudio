@@ -13,12 +13,14 @@ authoritative.
 | SDL | https://github.com/libsdl-org/SDL.git | `96292a5b` (release-3.2.20) | zlib | `third_party/SDL/LICENSE.txt` |
 | Dear ImGui (docking branch) | https://github.com/ocornut/imgui.git | `144727fa` (v1.93.1-docking) | MIT | `third_party/imgui/LICENSE.txt` |
 | ImPlot | https://github.com/epezent/implot.git | `72de2783` (v1.1-1) | MIT | `third_party/implot/LICENSE` |
+| ImGuizmo | https://github.com/CedricGuillemet/ImGuizmo.git | `5b473bc6` (master) | MIT | `third_party/ImGuizmo/LICENSE` |
 | doctest | https://github.com/doctest/doctest.git | `d44d4f6e` (v2.5.0) | MIT | `third_party/doctest/LICENSE.txt` |
 | miniz | https://github.com/richgel999/miniz.git | `77d0dce8` (3.1.2) | MIT | `third_party/miniz/LICENSE` |
 | yyjson | https://github.com/ibireme/yyjson.git | `64475360` (0.13.0) | MIT | `third_party/yyjson/LICENSE` |
 | zstd | https://github.com/facebook/zstd.git | `f8745da6` (v1.5.7) | BSD 3-Clause (zstd is dual BSD / GPL-2.0; the BSD terms are used) | `third_party/zstd/LICENSE` |
 
-Use in Studio: SDL, ImGui and ImPlot are linked into the GUI; miniz (legacy `.tas` streams, PNG output), yyjson
+Use in Studio: SDL, ImGui, ImPlot and ImGuizmo (only `src/ImGuizmo.cpp`: the Ball window's view cube) are linked into
+the GUI; miniz (legacy `.tas` streams, PNG output), yyjson
 (project files, JSON output) and zstd (`lib/`'s C files: the pack a record's snapshots become while it is closed) into
 the core library; doctest only into the tests. SDL is also built from this
 submodule inside the engine build (below).

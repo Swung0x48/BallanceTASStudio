@@ -12,15 +12,17 @@ set(SDL_AUDIO OFF CACHE BOOL "" FORCE)
 set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 add_subdirectory(${BTS_THIRD_PARTY}/SDL ${CMAKE_BINARY_DIR}/third_party/SDL EXCLUDE_FROM_ALL)
 
-# Dear ImGui (docking branch) with the SDL3 and OpenGL 3 backends, and ImPlot.
+# Dear ImGui (docking branch) with the SDL3 and OpenGL 3 backends, ImPlot, and ImGuizmo's view cube (the Ball window).
 set(_imgui ${BTS_THIRD_PARTY}/imgui)
 set(_implot ${BTS_THIRD_PARTY}/implot)
+set(_imguizmo ${BTS_THIRD_PARTY}/ImGuizmo/src)
 add_library(bts_imgui STATIC
         ${_imgui}/imgui.cpp ${_imgui}/imgui_draw.cpp ${_imgui}/imgui_tables.cpp ${_imgui}/imgui_widgets.cpp
         ${_imgui}/imgui_demo.cpp
         ${_imgui}/backends/imgui_impl_sdl3.cpp ${_imgui}/backends/imgui_impl_opengl3.cpp
-        ${_implot}/implot.cpp ${_implot}/implot_items.cpp ${_implot}/implot_demo.cpp)
-target_include_directories(bts_imgui PUBLIC ${_imgui} ${_imgui}/backends ${_implot})
+        ${_implot}/implot.cpp ${_implot}/implot_items.cpp ${_implot}/implot_demo.cpp
+        ${_imguizmo}/ImGuizmo.cpp)
+target_include_directories(bts_imgui PUBLIC ${_imgui} ${_imgui}/backends ${_implot} ${_imguizmo})
 target_compile_definitions(bts_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
 target_link_libraries(bts_imgui PUBLIC SDL3::SDL3-static)
 

@@ -21,11 +21,16 @@ struct Window {
     ImGuiWindowFlags flags;
     bool open;
     bool compare = false;  // a window of the Compare workspace (else of the Edit workspace)
+    bool reset_open = true;  // open after "Reset layout" (else closed: the windows opened on demand)
     bool visible = false;  // drawn last UI frame (open, its workspace shown, and its tab in front)
 };
 std::vector<Window>& windows();
 // Opens it and brings it to the front, its workspace shown ("wizard": the setup wizard).
 void open_window(App& app, const char* id);
+// Opens it docked into a dock node (a window's GetWindowDockID; 0: where it was last, or floating) and brings it to
+// the front.
+void open_window_beside(App& app, const char* id, ImGuiID dock);
+bool window_open(const char* id);
 // Shows a workspace: its windows and its layout.
 void show_workspace(App& app, App::Workspace ws);
 // Opens Settings on its User tab, scrolled to a row and lit for a moment (a setting key, e.g. "game_root.x87soft").
