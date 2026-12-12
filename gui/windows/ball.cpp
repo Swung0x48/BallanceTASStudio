@@ -429,6 +429,13 @@ void from_matrix(const float m[16], Pane& p) {
     p.up = unit(V3{m[1], m[5], m[9]});
 }
 
+// The next item on this line when its width fits, else on the next line (a wide font, a narrow window).
+void same_line_if_fits(float width, float spacing = -1.0f) {
+    ImGui::SameLine(0, spacing);
+    if (ImGui::GetContentRegionAvail().x < width) ImGui::NewLine();
+}
+float button_width(const char* label) { return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2; }
+
 void ball_window(App& app, int index) {
     Pane& pane = g.panes[index];
     const Reading& o = app.reading();
@@ -471,11 +478,12 @@ void ball_window(App& app, int index) {
     ui::tip(tr("How long the arrows are drawn, in the views' own units (the ball's radius is 2 u); the values do not "
                "change.",
                "箭头画多长，用和视图相同的长度单位（球的半径是 2 u）；不改变数值。"));
-    ImGui::SameLine(0, fs);
+    const char* units = tr("u/s², physics seconds", "单位 u/s²，按物理秒计");
+    same_line_if_fits(ImGui::CalcTextSize(units).x, fs);
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("u/s², physics seconds", "单位 u/s²，按物理秒计"));
-    // The view's buttons, then one status line, always there (empty when there is nothing to say), so the view does not
-    // move when it changes.
+    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", units);
+    // The view's buttons (on as many lines as the window needs), then one status line, always there (empty when there
+    // is nothing to say), so the view does not move when it changes.
     std::string ball_name;
     if (const bts_level* data = app.level_data(o.record); data && o.r.ball_name != 0xFFFFFFFFu)
         if (const char* name = bts_level_name(data, o.r.ball_name)) ball_name = name;
@@ -493,25 +501,24 @@ void ball_window(App& app, int index) {
     ImGui::EndDisabled();
     ui::tip(tr("The view follows the Game View again (the game camera's direction), at the first zoom.",
                "视图重新跟随游戏画面（游戏摄像机的方向），缩放复原。"));
-    ImGui::SameLine();
+    const char* another = tr("Another Ball window", "再开一个球体窗口");
+    same_line_if_fits(button_width(another));
     int next = -1;
     for (int k = win::kBallWindows - 1; k > 0; --k)
         if (!shell::window_open(win::ball_window_id(k))) next = k;
     ImGui::BeginDisabled(next < 0);
-    if (ImGui::Button(tr("Another Ball window", "再开一个球体窗口")))
+    if (ImGui::Button(another))
         shell::open_window_beside(app, win::ball_window_id(next), ImGui::GetWindowDockID());
     ImGui::EndDisabled();
     ui::tip(tr("Opens one more Ball window, docked beside this one, with a view of its own (at most 4).",
                "再打开一个球体窗口，停靠在这个窗口旁边，有自己的视角（最多 4 个）。"));
-    ImGui::SameLine();
+    same_line_if_fits(fs * 9);
     ImGui::SetNextItemWidth(fs * 9);
     ImGui::SliderFloat("##zoom", &pane.zoom, kZoomMin, kZoomMax, tr("Zoom %.2fx", "缩放 %.2fx"),
                        ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
     ui::tip(tr("How large the view draws the ball; the wheel over the view does the same. At 1x the nearest edge is 7 u "
                "from the ball's centre.",
                "视图把球画多大；在视图上滚动滚轮也一样。1x 时球心到最近的边是 7 u。"));
-    ImGui::SameLine(0, fs);
-    ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", status);
 
     // The view: the ball turned by dragging and zoomed by the wheel, ImGuizmo's view cube in its corner.
