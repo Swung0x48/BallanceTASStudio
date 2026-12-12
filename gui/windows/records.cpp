@@ -51,6 +51,19 @@ void context_menu(App& app, const bts_record_info& r) {
     if (ImGui::MenuItem(tr("Simulate", "模拟"))) app.simulate(r.id);
     if (ImGui::MenuItem(tr("Cancel run", "取消模拟"))) app.cancel(r.id);
     ImGui::Separator();
+    // The custom map: choose its file (a missing one found again, or another map), or run the original level.
+    const bts_record_id id = r.id;
+    if (ImGui::MenuItem(*r.map_path ? tr("Custom map file…", "自制图文件…") : tr("Use a custom map…", "改用自制图…")))
+        app.dialog_open(App::Files::map, [&app, id](const std::string& path) {
+            if (app.edited(bts_record_set(app.project, id, "map", path.c_str()), "custom map")) {
+                app.log_line(1, std::string(app.info(id).name) + tr(": custom map ", "：自制图 ") + path);
+                app.simulate(id);
+            }
+        });
+    if (*r.map_path && ImGui::MenuItem(tr("Use the original level", "改用原版关卡"))) {
+        if (app.edited(bts_record_set(app.project, id, "map", ""), "custom map")) app.simulate(id);
+    }
+    ImGui::Separator();
     // These two set the record's headless trace (the game's is the item below).
     if (ImGui::MenuItem(tr("Compare: set as reference", "对比：设为参考"), nullptr,
                         app.compare_reference == r.id && !app.compare_reference_game))
@@ -103,7 +116,6 @@ void context_menu(App& app, const bts_record_info& r) {
         std::snprintf(g.name, sizeof g.name, "%s", r.name);
     }
     if (ImGui::MenuItem(tr("Export .tas…", "导出 .tas…"))) {
-        bts_record_id id = r.id;
         app.dialog_save(App::Files::tas, std::string(r.name) + ".tas", [&app, id](const std::string& p) {
             if (app.check(bts_record_export_tas(app.project, id, p.c_str()), "export .tas"))
                 app.log_line(1, tr("exported ", "已导出 ") + p);
@@ -234,15 +246,34 @@ void row(App& app, const bts_record_info& r) {
     ImGui::TableNextColumn();
     ImGui::SetNextItemWidth(-1);
     char level[16];
-    std::snprintf(level, sizeof level, r.level ? "%d" : "?", r.level);
-    if (ImGui::BeginCombo("##level", level, ImGuiComboFlags_NoArrowButton)) {
+    // a custom map: its slot with a mark, warn-coloured when its file is missing or changed (an offline file)
+    const bool custom = r.map_path && *r.map_path;
+    const bool offline = custom && (r.map_state == BTS_MAP_MISSING || r.map_state == BTS_MAP_CHANGED);
+    std::snprintf(level, sizeof level, r.level ? (custom ? "%d*" : "%d") : "?", r.level);
+    if (offline) ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(ui::col::error));
+    const bool level_open = ImGui::BeginCombo("##level", level, ImGuiComboFlags_NoArrowButton);
+    if (offline) ImGui::PopStyleColor();
+    if (custom) {
+        char head[96];
+        std::snprintf(head, sizeof head, tr("Custom map in level %d's place:", "自制图，占用第 %d 关的位置："), r.level);
+        std::string tip = std::string(head) + "\n" + r.map_path;
+        if (r.map_state == BTS_MAP_MISSING)
+            tip += tr("\nThe file is not there: choose it again (right click → Custom map file…).",
+                      "\n文件找不到了：请重新指定（右键 → 自制图文件…）。");
+        else if (r.map_state == BTS_MAP_CHANGED)
+            tip += tr("\nThe file has changed since it was chosen: choose it again to run the new content.",
+                      "\n文件内容和当初选择时不一样了：重新指定它，才会按新内容模拟。");
+        ui::tip(tip.c_str());
+    }
+    if (level_open) {
         ImGui::TextDisabled("%s", tr("Re-simulates the record", "会重新模拟该记录"));
         for (int l = 1; l <= 13; ++l)
             if (ImGui::Selectable(std::to_string(l).c_str(), l == r.level))
                 app.edited(bts_record_set(app.project, r.id, "level", std::to_string(l).c_str()), "level");
         ImGui::EndCombo();
     }
-    ui::tip(tr("The record's level. A change re-simulates the record (undoable).", "记录的关卡。修改后会重新模拟该记录（可撤销）。"));
+    if (!custom)
+        ui::tip(tr("The record's level. A change re-simulates the record (undoable).", "记录的关卡。修改后会重新模拟该记录（可撤销）。"));
 
     // Frames, game time
     ui::push_mono();

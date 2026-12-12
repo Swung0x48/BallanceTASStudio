@@ -584,7 +584,11 @@ frame). The current record's playhead follows the axis.
   per workspace and a geometry (`Geo`) that maps a record's frames onto the axis.
 - **Several files at once**: a drop of several files, or several chosen in File → Import, are imported together
   (`App::request_imports`): one dialog lists every file whose level the name does not tell (or all of them when the
-  options ask), each with its level. In the Compare workspace the imported records join the comparison (the first
+  options ask, as they always do outside a screenshot run), each with Original level or Custom map: an original
+  level's number, or a custom map's file (`.nmo`; the first one chosen goes to the other custom rows still without
+  one) and the level whose place it takes, level 1 unless chosen (the note says to choose the one the record was
+  played in: BML+'s `CustomMap.LevelNumber`, random among 2 to 11 when that is 0). Import waits until every custom
+  row has its file. In the Compare workspace the imported records join the comparison (the first
   is the reference when there is none); the last one is the current record. A project dropped with them opens and
   they go into it.
 
@@ -632,6 +636,17 @@ splits out of each when its serial moves.
   gained, orange = lost); then SR and the headless HS with their deltas. Rows are the union of all comparisons'
   splits in the reference's order; sectors read "1-2", as in the game.
 - Beside the charts when the window is wide enough, else below them (the window then scrolls).
+
+### Custom maps
+
+A record may run a custom map (`bts_record_info.map_path`): the engines load the `.nmo` into its level's place, which
+still decides the start ball, the sky, the music and the level bonus. The toolbar's record list and the log name it
+("custom map NAME (level 3's slot)", `App::level_text`); Records shows the level as "3*", with the map's path in the
+tooltip, red when the file is missing or changed since it was chosen (an offline file: the record does not run until
+its file is chosen again). Records' context menu: Custom map file… (choose the file: a missing one found again, or
+another map) and Use the original level; both are undoable and simulate again. The Map, the Ball window and the
+contact names read the record's own level data (`bts_level_get_for_record`). Compare offers only records of the
+reference's level and map. Playing a custom map in the original game is refused.
 
 ### Ball
 

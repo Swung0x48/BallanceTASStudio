@@ -534,6 +534,7 @@ void Engine::run_engine() {
     // directory is the working directory rather than an argument.
     std::vector<std::string> args = {"--studio-host", "--pipe", channel_->name(), "--shm", shm_->name()};
     if (!spec_.game_root.empty()) args.insert(args.end(), {"--root", path_to_utf8(spec_.game_root)});
+    if (!key_.map.empty()) args.insert(args.end(), {"--map", path_to_utf8(key_.map)});
     args.insert(args.end(), spec_.extra_args.begin(), spec_.extra_args.end());
     if (stop_) return;
     if (retail()) {

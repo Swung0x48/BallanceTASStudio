@@ -46,6 +46,10 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
   the pictures, dashboards and timelines side by side, and the curves. The records share the game time (pauses folded out if you choose), or meet at
   anchors (checkpoints, ball changes, the finish, frames you mark) where the faster one waits, so its wait shows what
   it gained. Several `.tas` files can be dropped or imported at once.
+- **Ball window**: the ball turned as it is (its mesh as a wire frame), front and top, with the forces on it as
+  arrows and the collision piece each contact touches.
+- **Custom maps**: a record can run a custom map (`.nmo`) in a level's place; importing a `.tas` asks whether it is an
+  original level or a custom map. A map file that went missing or changed is marked until it is chosen again.
 - **Snapshots** (on by default, a state every 2 s of game time; Settings or `--snapshots`): after an edit the
   record continues from the newest snapshot at or before the edit instead of from frame 0, and the Game View seeks
   back the same way. Snapshots are files in one folder that every engine writes and restores and that is kept

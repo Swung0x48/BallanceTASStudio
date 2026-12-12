@@ -78,10 +78,10 @@ struct State {
 } g;
 
 // The ball's mesh in the level blob (BTS_MESH_BALL, named as the ball), its edges once each.
-const Mesh* mesh_of(App& app, int32_t level, const std::string& ball) {
-    const std::string key = std::to_string(level) + "/" + ball;
+const Mesh* mesh_of(App& app, bts_record_id record, const std::string& ball) {
+    const bts_level* data = app.level_data(record);
+    const std::string key = std::to_string(reinterpret_cast<uintptr_t>(data)) + "/" + ball;
     if (g.mesh.key == key) return g.mesh.v.empty() ? nullptr : &g.mesh;
-    const bts_level* data = app.level_data(level);
     if (!data) return nullptr;
     g.mesh = Mesh{};
     g.mesh.key = key;
@@ -291,9 +291,9 @@ void win::ball(App& app) {
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("u/s², physics seconds", "单位 u/s²，按物理秒计"));
     // One status line, always there (empty when there is nothing to say), so the views do not move when it changes.
     std::string ball_name;
-    if (const bts_level* data = app.level_data(o.level); data && o.r.ball_name != 0xFFFFFFFFu)
+    if (const bts_level* data = app.level_data(o.record); data && o.r.ball_name != 0xFFFFFFFFu)
         if (const char* n = bts_level_name(data, o.r.ball_name)) ball_name = n;
-    const Mesh* mesh = ball_name.empty() ? nullptr : mesh_of(app, o.level, ball_name);
+    const Mesh* mesh = ball_name.empty() ? nullptr : mesh_of(app, o.record, ball_name);
     const char* status = !forces ? tr("This engine does not report the forces (the 2002 physics): only the total is shown.",
                                       "这个引擎不提供受力数据（2002 原版物理）：只显示合力。")
                          : std::isnan(acc[4][0]) && !std::isnan(acc[0][0])

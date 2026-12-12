@@ -63,6 +63,8 @@ struct LoadKey {
     int32_t level = 0;
     std::string ball_order;
     Quirks quirks;
+    fs::path map;          // a custom map loaded into the level's slot (the engine's --map); empty: the level's own
+    std::string map_hash;  // its sha256, so a changed file is another key
     bool operator==(const LoadKey&) const = default;
 };
 

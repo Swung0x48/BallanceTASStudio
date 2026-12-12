@@ -448,7 +448,7 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
         return;
     }
     frame = std::clamp<int64_t>(frame, 0, static_cast<int64_t>(r.frames.size()) - 1);
-    LoadKey key{r.level, r.ball_order, r.quirks};
+    LoadKey key{r.level, r.ball_order, r.quirks, r.map.path, r.map.hash};
     const bool same = &project == project_ && record == record_ && key == key_;
     // The frames too: another project opened at the same address can have a record with the same id and version.
     const bool changed = !same || r.version != version_ || r.frames.size() != frames_.size() ||

@@ -162,7 +162,8 @@ struct App {
     std::string name(bts_record_id id) const;
     // The record's trace in the session, or null (no session). Fetch it again every UI frame: never keep it.
     bts_trace* trace(bts_record_id id);
-    const bts_level* level_data(int32_t level);  // null until the session has exported that level
+    // The record's level data as it runs it (its custom map's when it has one); null until the session exported it.
+    const bts_level* level_data(bts_record_id record);
     std::string project_setting(const char* key) const;
     bool set_project_setting(const char* key, const std::string& value);
     std::string backend() const;     // the project's backend: "x87soft" or "phys2002"
@@ -265,7 +266,10 @@ struct App {
     void new_project();
     bool open(const std::string& path, int32_t level = 0);  // .btsproj, or a .tas into a new project
     bool save(const std::string& path = "");                 // "" = the project's own path (asks if none)
-    bool import_tas(const std::string& path, int32_t level); // into the current project, then simulate
+    // into the current project (map: a custom map's .nmo, loaded into the level's slot), then simulate
+    bool import_tas(const std::string& path, int32_t level, const std::string& map = {});
+    // "level 3", or "custom map NAME (level 3's slot)" for a record with a custom map
+    std::string level_text(bts_record_id id);
     // Imports .tas files into the current project. Each needs its level: one the file name tells (SR01..., HS05...,
     // Level_3 ...) is taken as it is when the options allow it; otherwise the shell's import dialog asks for all of
     // them at once, the guesses preset. In the Compare workspace the imported records join the comparison (the first
@@ -274,8 +278,10 @@ struct App {
     void request_imports(const std::vector<std::string>& paths);
     struct Import {
         std::string path;
-        int32_t level = 1;
+        int32_t level = 1;     // the original level, or the slot a custom map loads into
         bool guessed = false;  // the level was guessed from the name (the dialog says so)
+        bool custom = false;   // a custom map: map is its .nmo file
+        std::string map;
     };
     std::vector<Import> imports;     // the shell's import dialog is open for these
     void import_all(const std::vector<Import>& list);  // the dialog's Import
@@ -287,7 +293,7 @@ struct App {
     // Native file dialogs (SDL). The callback runs on the UI thread in a later poll(), only if a path was chosen.
     using PathFn = std::function<void(const std::string&)>;
     using PathsFn = std::function<void(const std::vector<std::string>&)>;
-    enum class Files { tas, project, project_or_tas, any };
+    enum class Files { tas, project, project_or_tas, map, any };
     void dialog_open(Files files, PathFn fn);
     void dialog_open_many(Files files, PathsFn fn);  // several may be chosen (at least one when fn runs)
     void dialog_save(Files files, const std::string& suggested, PathFn fn);

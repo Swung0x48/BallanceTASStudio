@@ -77,6 +77,7 @@ class headless_engine;
 struct studio_host_args {
     // SimTool's arguments as its parse() read them
     std::string root;           // --root
+    std::string map;            // --map: a custom map (UTF-8 path) loaded into the level's slot (BallanceMMO step CMAP)
     std::string tas;            // --tas: raw frames (batch)
     int level = 0;              // --level (batch; IPC: the LOAD message)
     int boot_ticks = 400;       // --boot-ticks

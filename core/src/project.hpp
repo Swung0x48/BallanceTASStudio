@@ -10,10 +10,19 @@
 
 namespace bts {
 
+// A custom map: a level file of the user's (an .nmo) that the engines load into the record's level slot instead of the
+// slot's own file; the slot still decides the start ball, the sky, the music and the level bonus.
+struct MapRef {
+    fs::path path;     // absolute; empty: the original level
+    std::string hash;  // sha256 of the file when it was chosen (hex)
+    bool operator==(const MapRef& o) const { return path == o.path && hash == o.hash; }
+};
+
 struct Record {
     int32_t id = 0;
     std::string name;
     int32_t level = 0;
+    MapRef map;
     fs::path tas_path;
     uint32_t colour = 0xE0A030;
     std::string ball_order;  // "" = "ckid"
@@ -25,6 +34,12 @@ struct Record {
 
     // tas_path as UTF-8 for bts_record_info (replaced only when the path changes, so earlier views stay valid).
     mutable std::string tas_text;
+    // The map file as found when last looked at (bts_map_state), by its size and time; the path as UTF-8.
+    mutable std::string map_text;
+    mutable int32_t map_state = 0;
+    mutable uintmax_t map_seen_size = 0;
+    mutable fs::file_time_type map_seen_time{};
+    int32_t check_map() const;
     // Derived tracks, rebuilt when version changes.
     mutable uint64_t tracks_version = 0;
     mutable std::vector<std::vector<bts_clip>> clips;  // per key bit (32)
@@ -58,6 +73,7 @@ struct RecordProps {
     int32_t level = 0;
     uint32_t colour = 0;
     std::string ball_order;
+    MapRef map;
 };
 
 // One invertible primitive change. A command is a list of them; undo applies the inverses in reverse order.
@@ -121,6 +137,7 @@ public:
     // An edit (one undo step): level, colour and ball order. A change of the level or the ball order (what a run loads)
     // makes the record's traces stale from frame 0; ball_order "ckid" is stored as "".
     void set_props(Record& r, int32_t level, uint32_t colour, std::string ball_order, const std::string& label);
+    void set_map(Record& r, MapRef map, const std::string& label);
     // Map marks, as edits.
     int32_t map_mark_add(int32_t level, const float pos[3], const std::string& name, const std::string& kind);
     void map_mark_remove(int32_t id);

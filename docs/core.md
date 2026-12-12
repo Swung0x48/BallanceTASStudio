@@ -318,6 +318,17 @@ and the comparison all break the route at jumps (`bts_trace::jumped`).
 With two or more PSIs in a frame (below 66 fps) each PSI damps a speed the trace does not hold, so damping and the
 contacts are NaN there. Without the forces block (the 2002 engine) everything but `total` is NaN.
 
+### Custom maps
+
+A record's custom map (`Record::map`: the file's absolute path and its sha256 when it was chosen;
+`bts_record_set "map"`, undoable, a new version) goes into the load key: its engines start with `--map FILE` and load
+it into the level's place (the pinned engine's step CMAP: the level loader's file prefix pointed at a copy named as
+the slot's file). The level data is kept by level and map hash, the snapshot world takes the hash, so two maps in one
+slot never share engines, states or level data. The project file keeps it per record as `"map": {"file": relative
+path, "sha256": hex}`. `map_state` checks the file when its size or time moved: missing or changed, and `simulate`
+refuses the record until its file is chosen again (the hash then is the new content's). The original game refuses a
+custom map.
+
 ### Collision pieces
 
 The engines send each collision piece once per process (`BTS_MSG_PIECE`); the session keeps them by id

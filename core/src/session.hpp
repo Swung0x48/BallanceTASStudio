@@ -32,8 +32,10 @@ struct bts_session final : bts::ProjectListener {
     void simulate(int32_t record, int32_t priority, uint32_t flags);
     void cancel(int32_t record);
     bts_trace* trace(int32_t record);
-    const bts_level* level(int32_t level) const;
+    // The level data the engines exported, by level and custom map (its hash; "" for the level's own file).
+    const bts_level* level(int32_t level, const std::string& map_hash = {}) const;
     const bts::Piece* piece(uint64_t id) const { return pieces_.find(id); }
+    const bts::Project& project() const { return *project_; }
     void poll(bts_notice* out, int32_t max, int32_t* count);
     bts_status wait(int32_t timeout_ms);
     bool busy() const;
@@ -134,7 +136,7 @@ private:
     void finish_run(Tracked& t, const bts_msg_done& d, const std::string& error);
     void schedule();
     void start(Tracked& t);
-    void take_level(bts::EngineOutput& out);
+    void take_level(bts::EngineOutput& out, const bts::LoadKey& key);
     void retire(std::unique_ptr<bts::Engine> engine);
     void begin_run(Tracked& t, std::unique_ptr<bts::Engine> engine, int64_t first, int64_t check_limit);
     void restored(Tracked& t, const bts::RestoreResult& rr);
@@ -164,7 +166,7 @@ private:
     std::map<int32_t, Tracked> tracked_;
     std::unique_ptr<bts::Engine> spare_;
     std::vector<std::unique_ptr<bts::Engine>> graveyard_;
-    std::map<int32_t, std::unique_ptr<bts_level>> levels_;
+    std::map<std::pair<int32_t, std::string>, std::unique_ptr<bts_level>> levels_;
     bts::PieceTable pieces_;
     std::deque<Notice> notices_;
     std::vector<Notice> delivered_;  // keeps the texts of the last poll alive

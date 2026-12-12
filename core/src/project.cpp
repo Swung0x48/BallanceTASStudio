@@ -1,5 +1,6 @@
 #include "project.hpp"
 
+#include "hash.hpp"
 #include "tas.hpp"
 
 #include <yyjson.h>
@@ -195,11 +196,42 @@ void Project::set_props(Record& r, int32_t level, uint32_t colour, std::string b
     Change c;
     c.kind = Change::PropsSet;
     c.record = r.id;
-    c.props_before = {r.level, r.colour, r.ball_order};
-    c.props_after = {level, colour, std::move(ball_order)};
+    c.props_before = {r.level, r.colour, r.ball_order, r.map};
+    c.props_after = {level, colour, std::move(ball_order), r.map};
     std::vector<Change> changes;
     changes.push_back(std::move(c));
     execute(label, std::move(changes));
+}
+
+void Project::set_map(Record& r, MapRef map, const std::string& label) {
+    if (map == r.map) return;
+    Change c;
+    c.kind = Change::PropsSet;
+    c.record = r.id;
+    c.props_before = {r.level, r.colour, r.ball_order, r.map};
+    c.props_after = {r.level, r.colour, r.ball_order, std::move(map)};
+    std::vector<Change> changes;
+    changes.push_back(std::move(c));
+    execute(label, std::move(changes));
+}
+
+// The custom map file now: BTS_MAP_NONE without one, OK when it is there with the hash it had when it was chosen,
+// MISSING when it is not there, CHANGED when its content differs. Hashed again only when its size or time moved.
+int32_t Record::check_map() const {
+    if (map.path.empty()) return map_state = BTS_MAP_NONE;
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(map.path, ec);
+    if (ec) return map_state = BTS_MAP_MISSING;
+    const fs::file_time_type time = fs::last_write_time(map.path, ec);
+    if (map_state != BTS_MAP_NONE && size == map_seen_size && time == map_seen_time) return map_state;
+    map_seen_size = size, map_seen_time = time;
+    std::string h;
+    try {
+        h = sha256_file(map.path);
+    } catch (const std::exception&) {
+        return map_state = BTS_MAP_MISSING;
+    }
+    return map_state = h == map.hash ? BTS_MAP_OK : BTS_MAP_CHANGED;
 }
 
 int32_t Project::map_mark_add(int32_t level, const float pos[3], const std::string& name, const std::string& kind) {
@@ -362,10 +394,11 @@ void Project::apply(const Change& c, bool forward) {
     } else if (c.kind == Change::PropsSet) {
         Record& r = record(c.record);
         const RecordProps& to = forward ? c.props_after : c.props_before;
-        bool load = to.level != r.level || to.ball_order != r.ball_order;
+        bool load = to.level != r.level || to.ball_order != r.ball_order || !(to.map == r.map);
         r.level = to.level;
         r.colour = to.colour;
         r.ball_order = to.ball_order;
+        if (!(to.map == r.map)) r.map = to.map, r.map_state = 0;
         dirty = true;
         if (load) {  // what a run loads changed: every frame is stale (the colour alone changes no run)
             ++r.version;
@@ -929,6 +962,13 @@ std::unique_ptr<Project> Project::open(const fs::path& file) {
         colour_from_string(json_str(v, "colour", "#e0a030"), &r.colour);
         r.ball_order = json_str(v, "ball_order");
         if (r.ball_order == "ckid") r.ball_order.clear();
+        // a custom map: its file relative to the project (or absolute on another drive) and the hash it had
+        if (yyjson_val* m = yyjson_obj_get(v, "map"); yyjson_is_obj(m)) {
+            const std::string map_file = json_str(m, "file");
+            if (map_file.empty()) fail(BTS_E_FORMAT, "record " + name + " has a map without a file");
+            r.map.path = (dir / path_from_utf8(map_file)).lexically_normal();
+            r.map.hash = json_str(m, "sha256");
+        }
         r.notes = json_str(v, "notes");
         // A quirk the file leaves out keeps its default (files from before the quirks have none).
         size_t qi, qmax;
@@ -1082,6 +1122,13 @@ void Project::save(const fs::path* target) {
         yyjson_mut_obj_add_strcpy(doc, o, "tas", rels.c_str());
         yyjson_mut_obj_add_strcpy(doc, o, "colour", colour_to_string(r->colour).c_str());
         yyjson_mut_obj_add_strcpy(doc, o, "ball_order", r->ball_order.empty() ? "ckid" : r->ball_order.c_str());
+        if (!r->map.path.empty()) {
+            yyjson_mut_val* m = yyjson_mut_obj_add_obj(doc, o, "map");
+            std::u8string mg = relative_to(r->map.path, dir).generic_u8string();
+            std::string mrel(mg.begin(), mg.end());
+            yyjson_mut_obj_add_strcpy(doc, m, "file", mrel.c_str());
+            yyjson_mut_obj_add_strcpy(doc, m, "sha256", r->map.hash.c_str());
+        }
         yyjson_mut_val* q = yyjson_mut_obj_add_obj(doc, o, "quirks");
         for (const QuirkDef& d : quirk_table()) {
             if (!d.field) continue;

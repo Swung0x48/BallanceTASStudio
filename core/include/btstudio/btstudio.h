@@ -292,6 +292,9 @@ BTS_API int32_t bts_project_dirty(const bts_project* project);
 BTS_API bts_status bts_project_get_setting(const bts_project* project, const char* key, const char** value);
 BTS_API bts_status bts_project_set_setting(bts_project* project, const char* key, const char* value);
 
+/* A record's custom map file as found now (bts_record_info.map_state). */
+enum bts_map_state { BTS_MAP_NONE = 0, BTS_MAP_OK = 1, BTS_MAP_MISSING = 2, BTS_MAP_CHANGED = 3 };
+
 typedef struct bts_record_info {
     bts_record_id id;
     const char* name;            /* unique in the project ("id" in the project file) */
@@ -306,6 +309,13 @@ typedef struct bts_record_info {
     double game_time_ms;         /* sum of the deltas */
     uint32_t unknown_keys;       /* key bits above BTS_KEY_ENTER present anywhere in the record */
     int32_t modified;            /* frames changed since loaded or saved */
+    /* A custom map: a level file (.nmo) the engines load into the level slot instead of the slot's own file; the
+     * slot still decides the start ball, the sky, the music and the level bonus. Set with bts_record_set "map". */
+    const char* map_path;        /* absolute; "" = the original level */
+    const char* map_hash;        /* sha256 (hex) of the file when it was chosen; "" without a map */
+    int32_t map_state;           /* bts_map_state: is the file there with that content now (checked again when its
+                                    size or time moved) */
+    int32_t reserved;
 } bts_record_info;
 
 /* Reads a legacy .tas (design 6.1). The record's name is the file stem, made unique. The record keeps this file as its
@@ -1137,6 +1147,9 @@ typedef struct bts_mesh_view {
 /* The level data a session's engines exported (owned by the session). BTS_E_NOT_READY until a run of that level
  * has loaded (BTS_NOTICE_LEVEL). */
 BTS_API bts_status bts_level_get(bts_session* session, int32_t level, const bts_level** out);
+/* The level data of a record's level as it runs it: its custom map's when it has one (bts_level_get gives the
+ * original levels'). BTS_E_NOT_READY until a run of that level and map has loaded. */
+BTS_API bts_status bts_level_get_for_record(bts_session* session, bts_record_id record, const bts_level** out);
 /* Parses a level blob (the BTS_MSG_LEVEL payload). Free with bts_level_free. */
 BTS_API bts_status bts_level_parse(const void* data, size_t size, bts_level** out);
 BTS_API void bts_level_free(bts_level* level);

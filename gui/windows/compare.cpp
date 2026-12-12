@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <limits>
 #include <string>
@@ -472,7 +473,9 @@ void win::compare_records_popup(App& app) {
                 app.set_compare_list(kept);
             }
             ImGui::TableNextColumn();
-            const bool other_level = ref_info.id && ref_info.level && ri.level && ri.level != ref_info.level;
+            // another level, or another map in the same level's place (a custom map against the original level)
+            const bool other_level = ref_info.id && ref_info.level && ri.level &&
+                                     (ri.level != ref_info.level || std::strcmp(ri.map_hash, ref_info.map_hash) != 0);
             bool on = listed;
             ImGui::BeginDisabled(is_ref || other_level);
             if (ImGui::Checkbox("##cmp", &on)) {
@@ -481,7 +484,7 @@ void win::compare_records_popup(App& app) {
                 app.set_compare_list(ids);
             }
             ImGui::EndDisabled();
-            if (other_level) ui::tip(tr("Another level than the reference's", "与参考记录不是同一关"));
+            if (other_level) ui::tip(tr("Another level or map than the reference's", "与参考记录不是同一关或同一张图"));
             ImGui::PopID();
         }
         ImGui::EndTable();

@@ -365,6 +365,7 @@ void uninstall_mod(const fs::path& copy) {
 }
 
 LoadKey retail_load_key(const Record& r) {
+    if (!r.map.path.empty()) fail(BTS_E_UNSUPPORTED, "the original game cannot play a custom map");
     LoadKey k;
     k.level = r.level;
     k.ball_order = "";

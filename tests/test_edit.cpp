@@ -530,3 +530,51 @@ TEST_CASE("record properties and map marks are undoable; merge_last; the rate ch
     CHECK(std::string(v) == "0");
     bts_project_close(p);
 }
+
+TEST_CASE("a custom map: set, saved beside the project, undone, and its file checked (missing, changed)") {
+    fs::path dir = test_dir() / "proj-map";
+    fs::remove_all(dir);
+    fs::create_directories(dir / "maps");
+    const fs::path map = dir / "maps" / u8"地图 one.nmo";
+    { std::ofstream(map, std::ios::binary) << "level file bytes"; }
+    bts_project* p = new_project();
+    bts_record_id r = 0;
+    REQUIRE_OK(bts_record_create(p, "main", 3, 50, 264, &r));
+    bts_record_info i{};
+    REQUIRE_OK(bts_record_info_get(p, r, &i));
+    CHECK(std::string(i.map_path).empty());
+    CHECK(i.map_state == BTS_MAP_NONE);
+    const uint64_t v0 = i.version;
+    REQUIRE_OK(bts_record_set(p, r, "map", u8(map).c_str()));
+    REQUIRE_OK(bts_record_info_get(p, r, &i));
+    CHECK(fs::u8path(i.map_path) == map);
+    CHECK(std::string(i.map_hash).size() == 64);
+    CHECK(i.map_state == BTS_MAP_OK);
+    CHECK(i.version > v0);  // a run of another map: the trace is stale
+    CHECK(i.level == 3);    // the slot stays
+    CHECK(bts_record_set(p, r, "map", u8(dir / "none.nmo").c_str()) == BTS_E_IO);
+    // saved relative to the project, read back with its hash
+    const std::string file = u8(dir / "m.btsproj");
+    REQUIRE_OK(bts_project_save(p, file.c_str()));
+    bts_project* q = nullptr;
+    REQUIRE_OK(bts_project_open(file.c_str(), &q));
+    bts_record_id rq = bts_project_record_at(q, 0);
+    bts_record_info iq{};
+    REQUIRE_OK(bts_record_info_get(q, rq, &iq));
+    CHECK(fs::u8path(iq.map_path) == map);
+    CHECK(std::string(iq.map_hash) == i.map_hash);
+    CHECK(iq.map_state == BTS_MAP_OK);
+    // the file changed, then gone: the record says so (an offline file)
+    { std::ofstream(map, std::ios::binary) << "other bytes, longer"; }
+    REQUIRE_OK(bts_record_info_get(q, rq, &iq));
+    CHECK(iq.map_state == BTS_MAP_CHANGED);
+    fs::remove(map);
+    REQUIRE_OK(bts_record_info_get(q, rq, &iq));
+    CHECK(iq.map_state == BTS_MAP_MISSING);
+    bts_project_close(q);
+    // undo gives the original level back
+    REQUIRE_OK(bts_edit_undo(p));
+    REQUIRE_OK(bts_record_info_get(p, r, &i));
+    CHECK(std::string(i.map_path).empty());
+    bts_project_close(p);
+}

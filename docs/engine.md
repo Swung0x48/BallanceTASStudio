@@ -307,6 +307,11 @@ time it meets it. Measured on SR01, SR09, HS04 and HS08: floors and rails 3 poin
 the prop balls 157; every contact point lies on its touched feature within 6e-5 u of its gap on floors and rails (a
 face's normal along the contact's), within 0.12 u on moving modules.
 
+A custom map: `--map FILE` (UTF-8, made absolute) is the engine's `map_file`: the pinned engine loads the file into
+the LOAD's level slot instead of the slot's own `Level_NN.NMO` (BallanceMMO step CMAP), so the slot still decides the
+start ball, the sky, the music and the level bonus. Checked with BallanceMMO's mechanism arena in level 1's place on
+both physics engines: the ball starts at the arena's spawn (-20, 3.65, 15).
+
 The level blob ends with the three player balls' meshes (`BALL` class, named `Ball_Wood`, `Ball_Stone`,
 `Ball_Paper`), vertices in the ball's own space: the wire frame the GUI turns by `ball_matrix`. The paper ball's
 Physicalize hull is its mesh `Ball_Paper_Mesh`, the one exported (the engine says so in its log); the wood and stone

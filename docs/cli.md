@@ -62,7 +62,9 @@ btstudio help
 - **Ranges** `A:B` are frames A to B − 1 (B excluded, as in a Python slice). `A:` runs to the end and `:B` starts at 0.
   Frame indices count from 0, and event numbers are n = index + 1 (design §2).
 - **Levels**: `--level N` (1..13) is required by every command that simulates. A record's level comes from the project
-  when it has one.
+  when it has one. `--map FILE.nmo` on the same commands runs a custom map in level N's place (it decides the start
+  ball, the sky, the music and the level bonus); the record keeps it, as the project keeps it (docs/core.md, "Custom
+  maps").
 - **Quirks** (the engine's accuracy switches, docs/engine.md 10; `btstudio quirks` lists them): every command that
   takes `--level` also takes `--<id> VALUE` for each quirk that is not locked, with the id's underscores written as
   dashes. A switch takes `on`, `off`, `true`, `false`, `1` or `0`; a count a whole number in its range.

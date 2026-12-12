@@ -536,6 +536,9 @@ bool Host::load(const frame_scheme &s, std::string &error) {
     const auto t0 = std::chrono::steady_clock::now();
     bmmo::sim::engine_options options;
     options.game_root = args_.root;
+    // A custom map: the engine loads it into the level's slot instead of the slot's own file (the slot still decides
+    // the ball, the sky, the music and the level bonus).
+    if (!args_.map.empty()) options.map_file = std::filesystem::u8path(args_.map);
     options.log = [this](const std::string &text) {
         std::fprintf(stderr, "%s\n", text.c_str());
         if (sink_) sink_(1, text);
@@ -2976,6 +2979,7 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--ss-edit-stale" && has_value) host.ss_edit_stale = argv[++i];
         else if (arg == "--ss-keep-stale") host.ss_keep_stale = true;
         else if (arg == "--rand-selftest") host.rand_selftest = true;
+        else if (arg == "--map" && has_value) host.map = studio_ipc::native_to_utf8(argv[++i]);
         else rest.push_back(argv[i]);
     }
     return rest;
@@ -2988,6 +2992,10 @@ int studio_host_main(const studio_host_args &args) {
     studio_host_args host = args;
     std::error_code ec;
     if (!host.root.empty()) host.root = std::filesystem::absolute(host.root, ec).string();
+    if (!host.map.empty()) {
+        const auto u8 = std::filesystem::absolute(std::filesystem::u8path(host.map), ec).u8string();
+        host.map.assign(u8.begin(), u8.end());
+    }
     const std::filesystem::path dumps = host.batch && !host.out_dir.empty() ? std::filesystem::absolute(host.out_dir, ec)
                                                                             : std::filesystem::current_path(ec);
     bmmo::sim::set_crash_dump_dir(dumps.string().c_str());

@@ -1,4 +1,5 @@
 // The C boundary: argument checks, exceptions to status codes, views into core-owned memory.
+#include "hash.hpp"
 #include "common.hpp"
 #include "compare.hpp"
 #include "map.hpp"
@@ -488,6 +489,14 @@ BTS_API bts_status bts_record_info_get(const bts_project* p, bts_record_id recor
         for (const auto& f : r.frames) unknown |= f.keys & ~uint32_t{BTS_KEYS_EDITABLE};
         out->unknown_keys = unknown;
         out->modified = r.modified;
+        {
+            std::u8string u = r.map.path.u8string();
+            std::string text(u.begin(), u.end());
+            if (text != r.map_text) r.map_text = std::move(text);
+        }
+        out->map_path = r.map_text.c_str();
+        out->map_hash = r.map.hash.c_str();
+        out->map_state = r.check_map();
     });
 }
 
@@ -512,6 +521,16 @@ BTS_API bts_status bts_record_set(bts_project* p, bts_record_id record, const ch
             pr.set_props(r, r.level, colour, r.ball_order, "colour");
         } else if (k == "ball_order") {
             pr.set_props(r, r.level, r.colour, v, "ball order");
+        } else if (k == "map") {
+            // a custom map by its file, hashed now ("": the original level again)
+            MapRef m;
+            if (!v.empty()) {
+                m.path = fs::absolute(path_from_utf8(v)).lexically_normal();
+                std::error_code ec;
+                if (!fs::is_regular_file(m.path, ec)) fail(BTS_E_IO, "no map file " + v);
+                m.hash = bts::sha256_file(m.path);
+            }
+            pr.set_map(r, std::move(m), "custom map");
         } else if (k == "notes") {
             r.notes = v;
         } else if (k == "tas") {
@@ -1225,6 +1244,14 @@ BTS_API bts_status bts_level_get(bts_session* s, int32_t level, const bts_level*
         need(s, "session"), need(out, "out");
         *out = s->level(level);
         if (!*out) fail(BTS_E_NOT_READY, "level " + std::to_string(level) + " has not been exported yet");
+    });
+}
+BTS_API bts_status bts_level_get_for_record(bts_session* s, bts_record_id record, const bts_level** out) {
+    return guard([&] {
+        need(s, "session"), need(out, "out");
+        const Record& r = s->project().record(record);
+        *out = s->level(r.level, r.map.hash);
+        if (!*out) fail(BTS_E_NOT_READY, "the level of record " + r.name + " has not been exported yet");
     });
 }
 BTS_API bts_status bts_piece_get(bts_session* s, uint64_t id, bts_piece_view* out) {

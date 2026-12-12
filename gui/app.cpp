@@ -57,12 +57,14 @@ const SDL_DialogFileFilter kTas[] = {{"TAS records (*.tas)", "tas"}, {"All files
 const SDL_DialogFileFilter kProject[] = {{"TAS Studio projects (*.btsproj)", "btsproj"}, {"All files", "*"}};
 const SDL_DialogFileFilter kEither[] = {{"Projects and TAS records", "btsproj;tas"}, {"All files", "*"}};
 const SDL_DialogFileFilter kAny[] = {{"All files", "*"}};
+const SDL_DialogFileFilter kMap[] = {{"Ballance levels (*.nmo)", "nmo;NMO"}, {"All files", "*"}};
 
 std::pair<const SDL_DialogFileFilter*, int> filters(App::Files f) {
     switch (f) {
         case App::Files::tas: return {kTas, 2};
         case App::Files::project: return {kProject, 2};
         case App::Files::project_or_tas: return {kEither, 2};
+        case App::Files::map: return {kMap, 2};
         default: return {kAny, 1};
     }
 }
@@ -525,9 +527,9 @@ bts_trace* App::trace(bts_record_id id) {
     return t;
 }
 
-const bts_level* App::level_data(int32_t level) {
+const bts_level* App::level_data(bts_record_id id) {
     const bts_level* l = nullptr;
-    if (!session || bts_level_get(session, level, &l) != BTS_OK) return nullptr;
+    if (!session || !id || bts_level_get_for_record(session, id, &l) != BTS_OK) return nullptr;
     return l;
 }
 
@@ -1364,16 +1366,33 @@ bool App::save(const std::string& path) {
     return true;
 }
 
-bool App::import_tas(const std::string& path, int32_t level) {
+bool App::import_tas(const std::string& path, int32_t level, const std::string& map) {
     bts_record_id id = 0;
     if (!check(bts_record_import_tas(project, path.c_str(), level, &id), "import .tas")) return false;
+    // a custom map before the first run: the record runs its map from the start
+    if (!map.empty() && !check(bts_record_set(project, id, "map", map.c_str()), "custom map")) {
+        bts_record_remove(project, id);
+        return false;
+    }
     ++changes;
     select_record(id);
     bts_record_info i = info(id);
-    log_line(1, tr("imported ", "已导入 ") + std::string(i.name) + " (" + ui::frames(i.frames) + tr(" frames, level ", " 帧，第 ") +
-                    std::to_string(level) + tr(")", " 关）"));
+    log_line(1, tr("imported ", "已导入 ") + std::string(i.name) + " (" + ui::frames(i.frames) + tr(" frames, ", " 帧，") +
+                    level_text(id) + ")");
     if (level > 0) simulate(id);
     return true;
+}
+
+std::string App::level_text(bts_record_id id) {
+    const bts_record_info i = info(id);
+    char b[64];
+    std::snprintf(b, sizeof b, tr("level %d", "第 %d 关"), i.level);
+    if (!i.map_path || !*i.map_path) return b;
+    std::string name = i.map_path;
+    const size_t cut = name.find_last_of("/\\");
+    if (cut != std::string::npos) name = name.substr(cut + 1);
+    std::snprintf(b, sizeof b, tr(" (level %d's slot)", "（第 %d 关位置）"), i.level);
+    return std::string(tr("custom map ", "自制图 ")) + name + b;
 }
 
 void App::request_imports(const std::vector<std::string>& paths) {
@@ -1397,7 +1416,7 @@ void App::request_imports(const std::vector<std::string>& paths) {
 void App::import_all(const std::vector<Import>& list) {
     std::vector<bts_record_id> made;
     for (const Import& i : list)
-        if (import_tas(i.path, i.level)) made.push_back(record);
+        if (import_tas(i.path, i.level, i.custom ? i.map : std::string())) made.push_back(record);
     if (workspace == Workspace::compare && !made.empty()) {
         std::vector<TraceRef> list2 = compare_list();
         for (bts_record_id id : made) {

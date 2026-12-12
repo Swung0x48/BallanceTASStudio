@@ -94,7 +94,7 @@ void Reading::refresh(App& app) {
     if (ti.level) level = ti.level;
     for (size_t i = 0; i < list.size(); ++i)
         if (!list[i].derived && bts_trace_channel(t, list[i].name.c_str(), frame, 1, &raw_[i]) != BTS_OK) raw_[i] = kNaN;
-    const bts_level* data = app.level_data(level);
+    const bts_level* data = app.level_data(record);
     for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) {
         const char* name = data && r.contacts[i].other != 0xFFFFFFFFu ? bts_level_name(data, r.contacts[i].other) : nullptr;
         contact_names.push_back(name ? name : "");

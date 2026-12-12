@@ -836,7 +836,7 @@ static void draw_map(App& app) {
     const bool dt = channel == "dt";
 
     // The level's static layer, rebuilt when the session's level data changes.
-    const bts_level* data = cur.level > 0 ? app.level_data(cur.level) : nullptr;
+    const bts_level* data = cur.level > 0 ? app.level_data(cur.id) : nullptr;
     if (data != S().level.data || cur.level != S().level.number) {
         if (cur.level != S().level.number) S().moved = false;  // a new level is shown whole
         if (data) build_level(S().level, data, cur.level);

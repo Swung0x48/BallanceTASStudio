@@ -447,17 +447,15 @@ void toolbar(App& app) {
     // Record
     begin(em);
     bts_record_info cur = app.current();
-    char cur_label[160];
-    std::snprintf(cur_label, sizeof cur_label, tr("%s · Level %d", "%s · 第 %d 关"), cur.id ? cur.name : "-", cur.level);
+    const std::string cur_label = cur.id ? std::string(cur.name) + " · " + app.level_text(cur.id) : std::string();
     label(tr("Record", "记录"));
     ImGui::SetNextItemWidth(em * 12);
-    if (ImGui::BeginCombo("##record", cur.id ? cur_label : tr("(none)", "（无）"))) {
+    if (ImGui::BeginCombo("##record", cur.id ? cur_label.c_str() : tr("(none)", "（无）"))) {
         for (int32_t i = 0; i < bts_project_record_count(app.project); ++i) {
             bts_record_info r = app.info(bts_project_record_at(app.project, i));
-            char item[160];
-            std::snprintf(item, sizeof item, tr("%s · Level %d", "%s · 第 %d 关"), r.name, r.level);
+            const std::string item = std::string(r.name) + " · " + app.level_text(r.id);
             ImGui::PushID(r.id);
-            if (ImGui::Selectable(item, r.id == app.record)) app.select_record(r.id);
+            if (ImGui::Selectable(item.c_str(), r.id == app.record)) app.select_record(r.id);
             ImGui::PopID();
         }
         ImGui::EndCombo();
@@ -723,37 +721,78 @@ void dialogs(App& app) {
     const bool many = app.imports.size() > 1;
     std::string title = std::string(many ? tr("Import records", "导入记录") : tr("Import record", "导入记录")) + "###import";
     if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ui::note(many ? tr("Which level is each record for?", "每个记录分别是哪一关的？")
-                      : tr("Which level is this record for?", "这个记录是哪一关的？"));
+        ui::note(many ? tr("Which level is each record for: an original level, or a custom map?",
+                           "每个记录分别是哪一关的？原版关卡，还是自制图？")
+                      : tr("Which level is this record for: an original level, or a custom map?",
+                           "这个记录是哪一关的？原版关卡，还是自制图？"));
         const float em = ImGui::GetFontSize();
-        if (ImGui::BeginTable("##imports", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
+        auto file_name = [](const std::string& p) {
+            const size_t cut = p.find_last_of("/\\");
+            return p.substr(cut == std::string::npos ? 0 : cut + 1);
+        };
+        if (ImGui::BeginTable("##imports", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
             for (size_t i = 0; i < app.imports.size(); ++i) {
                 App::Import& im = app.imports[i];
                 ImGui::PushID(int(i));
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                {
-                    const size_t cut = im.path.find_last_of("/\\");
-                    ImGui::AlignTextToFramePadding();
-                    ImGui::TextUnformatted(im.path.c_str() + (cut == std::string::npos ? 0 : cut + 1));
-                }
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(file_name(im.path).c_str());
                 ui::tip(im.path.c_str());
                 ImGui::TableNextColumn();
-                ImGui::SetNextItemWidth(em * 8.5f);
-                ImGui::SliderInt("##level", &im.level, 1, 13, tr("Level %d", "第 %d 关"));
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.15f, 0));
+                if (ui::toggle_button(tr("Original level", "原版关卡"), !im.custom, ui::Toggle::segment)) im.custom = false;
+                ImGui::SameLine();
+                if (ui::toggle_button(tr("Custom map", "自制图"), im.custom, ui::Toggle::segment)) im.custom = true;
+                ImGui::PopStyleVar();
+                ImGui::TableNextColumn();
+                if (!im.custom) {
+                    ImGui::SetNextItemWidth(em * 8.5f);
+                    ImGui::SliderInt("##level", &im.level, 1, 13, tr("Level %d", "第 %d 关"));
+                } else {
+                    // the map file (the first one chosen is offered to the other custom rows that have none), and
+                    // the slot it loads into
+                    const std::string shown = im.map.empty() ? tr("Choose the map file…", "选择自制图文件…") : file_name(im.map);
+                    if (ImGui::Button((shown + "##map").c_str(), ImVec2(em * 11, 0)))
+                        app.dialog_open(App::Files::map, [&app, i](const std::string& path) {
+                            if (i >= app.imports.size()) return;
+                            app.imports[i].map = path;
+                            for (App::Import& other : app.imports)
+                                if (other.custom && other.map.empty()) other.map = path;
+                        });
+                    if (!im.map.empty()) ui::tip(im.map.c_str());
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(em * 9.5f);
+                    ImGui::SliderInt("##slot", &im.level, 1, 13, tr("level %d's slot", "第 %d 关位置"));
+                    ui::tip(tr("The level whose place the map takes: it decides the start ball, the sky, the music and "
+                               "the level bonus (100 x the level).",
+                               "自制图占用哪一关的位置：它决定开局的球、天空、音乐和关卡奖励分（100 × 关卡号）。"));
+                }
                 ImGui::PopID();
             }
             ImGui::EndTable();
         }
-        if (std::any_of(app.imports.begin(), app.imports.end(), [](const App::Import& i) { return i.guessed; }))
+        const bool any_custom = std::any_of(app.imports.begin(), app.imports.end(), [](const App::Import& i) { return i.custom; });
+        if (std::any_of(app.imports.begin(), app.imports.end(), [](const App::Import& i) { return i.guessed && !i.custom; }))
             ui::note(tr("A level preset from the file or folder name may be wrong: check it.",
                         "按文件名或文件夹名预选的关卡可能不对，请确认。"));
+        if (any_custom)
+            ui::note(tr("A custom map is loaded into a level's place, level 1 unless you choose another. Choose the one the "
+                        "record was played in: with BML+ that is its setting CustomMap.LevelNumber, and when that is 0 "
+                        "BML+ picks one of levels 2 to 11 at random each time.",
+                        "自制图要借用某一关的位置来加载，默认第 1 关。请选录制时用的那一关：在 BML+ 里就是设置项 "
+                        "CustomMap.LevelNumber；这一项为 0 时，BML+ 每次会在第 2～11 关里随机挑一个。"));
+        const bool ready = std::none_of(app.imports.begin(), app.imports.end(),
+                                        [](const App::Import& i) { return i.custom && i.map.empty(); });
+        ImGui::BeginDisabled(!ready);
         if (ImGui::Button(many ? tr("Import all", "全部导入") : tr("Import", "导入"), button_size())) {
             const std::vector<App::Import> list = std::move(app.imports);
             app.imports.clear();
             app.import_all(list);
             ImGui::CloseCurrentPopup();
         }
+        ImGui::EndDisabled();
+        if (!ready) ui::tip(tr("Choose the map file of every custom map first.", "请先为每个自制图选择文件。"));
         ImGui::SameLine();
         if (ImGui::Button(tr("Cancel", "取消"), button_size())) {
             app.imports.clear();

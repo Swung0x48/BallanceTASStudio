@@ -15,7 +15,7 @@ namespace {
 constexpr int64_t kInputHeadroom = 16384;
 constexpr int64_t kMinCapacity = 65536;
 // What a run of the record loads: an engine serves only runs with its key.
-bts::LoadKey load_key(const Record& r) { return {r.level, r.ball_order, r.quirks}; }
+bts::LoadKey load_key(const Record& r) { return {r.level, r.ball_order, r.quirks, r.map.path, r.map.hash}; }
 
 // Input frames an engine must hold for a run of the record: a live run gets headroom for appends.
 int64_t input_need(const Record& r, uint32_t sim_flags) {
@@ -134,7 +134,7 @@ bts_session::Tracked& bts_session::track(int32_t record) {
         t.trace = std::make_unique<bts_trace>();
         t.trace->level = r.level;
         t.trace->version = r.version;
-        t.trace->level_data = level(r.level);
+        t.trace->level_data = level(r.level, r.map.hash);
     }
     return t;
 }
@@ -160,6 +160,12 @@ void bts_session::simulate(int32_t record, int32_t priority, uint32_t flags) {
     Tracked& t = track(record);
     const Record& r = project_->record(record);
     if (r.level < 1 || r.level > 13) bts::fail(BTS_E_ARG, "record " + r.name + " has no level (1..13)");
+    // a custom map runs only as it was chosen: a file that went or changed is chosen again first (bts_record_set map)
+    if (const int32_t m = r.check_map(); m == BTS_MAP_MISSING)
+        bts::fail(BTS_E_NOT_FOUND, "the custom map of record " + r.name + " is not there: " + bts::path_to_utf8(r.map.path));
+    else if (m == BTS_MAP_CHANGED)
+        bts::fail(BTS_E_ARG, "the custom map of record " + r.name + " has changed since it was chosen: " +
+                                 bts::path_to_utf8(r.map.path));
     t.priority = priority;
     t.flags = flags;
     t.wanted = true;
@@ -186,8 +192,8 @@ void bts_session::cancel(int32_t record) {
 
 bts_trace* bts_session::trace(int32_t record) { return track(record).trace.get(); }
 
-const bts_level* bts_session::level(int32_t level) const {
-    auto it = levels_.find(level);
+const bts_level* bts_session::level(int32_t level, const std::string& map_hash) const {
+    auto it = levels_.find({level, map_hash});
     return it == levels_.end() ? nullptr : it->second.get();
 }
 
@@ -206,6 +212,7 @@ bool bts_session::keeps_states(const Tracked& t) const { return ss_on_ && !t.ss_
 uint64_t bts_session::world(const Record& r) const {
     uint64_t h = bts::hash_mix(world_base_, &r.level, sizeof r.level);
     h = bts::hash_text(h, r.ball_order);
+    if (!r.map.hash.empty()) h = bts::hash_text(h, "map:" + r.map.hash);   // a custom map is another world
     const int32_t q[] = {r.quirks.legacy_edit, r.quirks.reset_precision, r.quirks.orig_random,
                          r.quirks.extra_x87,   r.quirks.default_mat,     r.quirks.screen_modes};
     return bts::hash_mix(h, q, sizeof q);
@@ -370,7 +377,7 @@ void bts_session::begin_run(Tracked& t, std::unique_ptr<Engine> engine, int64_t 
     t.trace->state = BTS_TRACE_RUNNING;
     t.trace->version = r.version;
     t.trace->level = r.level;
-    t.trace->level_data = level(r.level);
+    t.trace->level_data = level(r.level, r.map.hash);
     t.trace->error.clear();
     notify(BTS_NOTICE_RUN_STARTED, t.record, first, 0, static_cast<int32_t>(t.run->id));
 }
@@ -531,7 +538,7 @@ void bts_session::record_removed(int32_t record) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Merging engine output
 
-void bts_session::take_level(EngineOutput& out) {
+void bts_session::take_level(EngineOutput& out, const bts::LoadKey& key) {
     for (auto& [lvl, text] : out.logs) notify(BTS_NOTICE_LOG, 0, 0, 0, lvl, std::move(text));
     out.logs.clear();
     for (const auto& p : out.pieces) pieces_.add(p);
@@ -540,10 +547,12 @@ void bts_session::take_level(EngineOutput& out) {
     try {
         auto lv = bts::parse_level(out.level_blob.data(), out.level_blob.size());
         int32_t n = lv->level;
-        if (levels_.count(n)) return;
-        levels_[n] = std::move(lv);
+        const std::pair<int32_t, std::string> lk{n, key.map_hash};
+        if (levels_.count(lk)) return;
+        levels_[lk] = std::move(lv);
         for (auto& [id, t] : tracked_)
-            if (t.trace->level == n) t.trace->level_data = levels_[n].get(), ++t.trace->generation;
+            if (t.trace->level == n && project_->record(id).map.hash == key.map_hash)
+                t.trace->level_data = levels_[lk].get(), ++t.trace->generation;
         notify(BTS_NOTICE_LEVEL, 0, 0, 0, n);
     } catch (const bts::Error& e) {
         notify(BTS_NOTICE_LOG, 0, 0, 0, 3, std::string("level blob rejected: ") + e.what());
@@ -553,7 +562,7 @@ void bts_session::take_level(EngineOutput& out) {
 void bts_session::merge(Tracked& t) {
     Run& run = *t.run;
     EngineOutput out = run.engine->take();
-    take_level(out);  // also for a discarded run: the level blob comes only once
+    take_level(out, run.engine->key());  // also for a discarded run: the level blob comes only once
     if (run.discard) return merge_discarded(t, out);
     if (run.restoring) {
         if (out.restored) restored(t, *out.restored);
@@ -751,7 +760,7 @@ void bts_session::start(Tracked& t) {
     if (!engine && spare_ && spare_->idle() && spare_->key() == key && spare_->capacity() >= need) engine = std::move(spare_);
     if (!engine)
         engine = std::make_unique<Engine>(spec_, key, std::max(need + kInputHeadroom, kMinCapacity),
-                                          !levels_.count(r.level), signal_);
+                                          !levels_.count({r.level, r.map.hash}), signal_);
     // The engine takes states while it plays, sent before its first run (an engine without the capability ignores it).
     if (keeps_states(t) && !home) engine->configure(ss_.interval_ms, store_dir(r));
     if (pick && engine->restore(pick->file, pick->key.frame, r.frames)) {
@@ -769,14 +778,14 @@ void bts_session::start(Tracked& t) {
         t.trace->state = BTS_TRACE_RUNNING;
         t.trace->version = r.version;
         t.trace->level = r.level;
-        t.trace->level_data = level(r.level);
+        t.trace->level_data = level(r.level, r.map.hash);
         t.trace->error.clear();
         return;
     }
     if (!engine->idle()) {   // it could not be asked to restore and has played: a fresh one replays
         retire(std::move(engine));
         engine = std::make_unique<Engine>(spec_, key, std::max(need + kInputHeadroom, kMinCapacity),
-                                          !levels_.count(r.level), signal_);
+                                          !levels_.count({r.level, r.map.hash}), signal_);
         if (keeps_states(t)) engine->configure(ss_.interval_ms, store_dir(r));
     }
     // A replay from frame 0: everything still valid is re-simulated and checked. A trace read from the store has no
@@ -828,7 +837,7 @@ void bts_session::schedule() {
         if (!(spare_ && spare_->idle() && spare_->key() == key && spare_->capacity() >= input_need(r, first->flags))) {
             retire(std::move(spare_));
             int64_t capacity = std::max(static_cast<int64_t>(r.frames.size()) * 2 + kInputHeadroom, kMinCapacity);
-            spare_ = std::make_unique<Engine>(spec_, key, capacity, !levels_.count(r.level), signal_);
+            spare_ = std::make_unique<Engine>(spec_, key, capacity, !levels_.count({r.level, r.map.hash}), signal_);
         }
     }
     // The re-check from frame 0 (check 4), one at a time: one asked for by bts_session_verify as soon as the pool has
@@ -885,7 +894,7 @@ void bts_session::drain_recheck() {
     if (!recheck_) return;
     Recheck& rc = *recheck_;
     EngineOutput out = rc.engine->take();
-    take_level(out);
+    take_level(out, rc.engine->key());
     auto it = tracked_.find(rc.record);
     if (it == tracked_.end() || it->second.trace->version != rc.version) return drop_recheck(false);
     Tracked& t = it->second;
@@ -957,7 +966,7 @@ void bts_session::pump() {
     std::erase_if(graveyard_, [](const auto& e) { return e->worker_done(); });
     if (spare_) {
         EngineOutput out = spare_->take();
-        take_level(out);
+        take_level(out, spare_->key());
         if (!out.error.empty()) {
             notify(BTS_NOTICE_LOG, 0, 0, 0, 3, "spare engine failed: " + out.error);
             retire(std::move(spare_));
@@ -968,7 +977,7 @@ void bts_session::pump() {
         if (t.home) {
             // An idle home engine: its log lines, and its death (found here, or at the next edit) without a notice.
             EngineOutput out = t.home->take();
-            take_level(out);
+            take_level(out, t.home->key());
             if (!out.error.empty() || t.home->worker_done()) retire(std::move(t.home));
         }
     }

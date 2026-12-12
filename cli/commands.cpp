@@ -236,7 +236,8 @@ Args parse_args(const std::vector<std::string>& argv, const std::vector<std::str
             continue;
         }
         bts_quirk_info q{};
-        if (contains(allowed, "--level") && quirk_option(w, &q)) {
+        // a command that takes --level takes --map (a custom map loaded into that level's place) and the quirks
+        if (contains(allowed, "--level") && (quirk_option(w, &q) || w == "--map")) {
             if (i + 1 >= argv.size()) usage(w + " needs 1 value(s)");
             a.opts.push_back({w, {argv[i + 1]}});
             ++i;
@@ -356,6 +357,7 @@ bts_record_id resolve(Context& ctx, const Args& a, const std::string* token) {
     }
     if (a.has("--level") && record_info(ctx, id).level != level_arg(a))
         check(bts_record_set(p, id, "level", std::to_string(level_arg(a)).c_str()));
+    if (const std::string* map = a.get("--map")) check(bts_record_set(p, id, "map", map->c_str()));
     for (const auto& [option, values] : a.opts) {
         bts_quirk_info q{};
         if (quirk_option(option, &q)) check(bts_record_quirk_set(p, id, q.id, quirk_value(q, values.at(0))));
@@ -2665,6 +2667,8 @@ const char* help_text() {
   btstudio channels              trace channel names
   btstudio quirks                the engine's accuracy switches; set one with --<id> VALUE on any command
                                  that takes --level (--extra-x87 off, --screen-modes 28)
+  --map FILE.nmo                 on any command that takes --level: a custom map loaded into that level's
+                                 place (it decides the start ball, sky, music and level bonus)
   btstudio settings [KEY [VALUE]] [--unset KEY]
   btstudio check [--backend B] [--probe] [--level N] [--copy DIR] [--mod FILE]
                                  the engines, game folders, the game copy and (--probe) a test load;
