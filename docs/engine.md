@@ -1346,7 +1346,11 @@ block of the view block (`proto/bts_view_ghosts.h`, proto/README.md); an engine 
   (`Ball_Wood`, `Ball_Stone`, `Ball_Paper`, the hidden ones included), multiplies its materials' diffuse, ambient,
   emissive and specular colours by the ghost's colour, sets the diffuse alpha to 0.5 with alpha blending
   (source alpha, inverse source alpha), sets the ghost's matrix as the world transformation and renders the mesh, then
-  puts every material field back. No object is made, shown, hidden or moved.
+  puts every material field back. No object is made, shown, hidden or moved. A mesh drawn with other materials builds
+  other render groups and texture channels in it (and a hidden ball's mesh, never drawn, gets them for the first
+  time), so the callback keeps each ghost mesh's picture record (the snapshot's mesh record) before its first ghost
+  and writes it back after the last, as a restore does (`BtsCkAccess::mesh_keep`, `mesh_put_back`); a record that
+  cannot be written back stops the engine.
 - **Why not copies.** A first build copied the three balls 8 times at frame 0 (as the SpiritTrail mod does), hidden
   and shown only for a picture. The copies alone changed the world: the level blob gained their 24 names (moving
   name indices, so the contacts' `other` in the trace), and with the names left out, the game's own later copies
@@ -1359,6 +1363,13 @@ block of the view block (`proto/bts_view_ghosts.h`, proto/README.md); an engine 
   frame (or it has not drawn it), it draws that frame again and publishes it. The core waits for that picture (at
   most 2 s, then a restore or replay as without ghosts) instead of seeking, so moving the playhead while the reference
   waits at an anchor or past its end moves only the ghosts, at the cost of one render.
-- **Check (`--view-ghost-test`).** In batch mode this draws 8 ghosts at the player ball on every frame drawn. The 37
-  reference records, run with `--render 640x480 --view-draw-every 5 --view-ghost-test`, gave `trace.bin`,
-  `level.bin` and `events.bin` byte-equal to the x64soft engine's on 37/37.
+- **Checks (`--view-ghost-test`).** In batch mode this draws 8 ghosts at the player ball (each ball type) on every frame
+  drawn. The 37 reference records, run with `--render 640x480 --view-draw-every 5 --view-ghost-test`, gave
+  `trace.bin`, `level.bin` and `events.bin` byte-equal to the x64soft engine's on 37/37. The state of HS01_4741 at
+  frame 10033 (`--ss-dump`, drawing every fifth frame) with ghosts and without: equal in every part except those that
+  differ between two runs without ghosts as well (entities, 2D entities, particles, the 2D derived rects, the
+  allocator, and the parameters of TT GetMemoryStatus); before the mesh put-back its meshes part was 51 KB larger.
+  `--ss-gate 7` with ghosts: SR06_1_29_838_264 49 played and equal, 0 lost; HS01_4741 gives the same counts with ghosts
+  as without (its later states differ in TT Sky when every fifth frame is drawn, ghosts or not). In the GUI, on one
+  config folder: the Edit Game View restored states the Compare view had stored and the reverse (frames 14 785,
+  20 593, 21 649, 23 761), each picture EXACT with no mismatch.

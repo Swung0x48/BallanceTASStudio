@@ -1575,6 +1575,13 @@ void stamp_transparent(CKContext *ctx, CKDWORD value) {
 }  // namespace
 
 void BtsCkAccess::before_render(CKContext *ctx) { stamp_transparent(ctx, kStampStale); }
+
+void BtsCkAccess::mesh_keep(CKObject *mesh, bytes &out) { picture_record(mesh, CK_MESHES, out); }
+
+bool BtsCkAccess::mesh_put_back(CKContext *ctx, CKObject *mesh, const bytes &rec) {
+    return picture_fits(ctx, mesh, CK_MESHES, rec.data(), rec.size()).empty() &&
+           picture_write(ctx, mesh, CK_MESHES, rec.data(), rec.size(), ck_options{});
+}
 void BtsCkAccess::after_render(CKContext *ctx) { stamp_transparent(ctx, kStampSeen); }
 
 

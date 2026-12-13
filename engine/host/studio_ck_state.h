@@ -220,6 +220,12 @@ public:
     // exactly the nodes it sees, whatever the time, and the stamps between draws follow from the draws alone.
     static void before_render(CKContext *ctx);
     static void after_render(CKContext *ctx);
+    // The render build's ghost balls (render/studio_view.cpp, proto/bts_view_ghosts.h): a mesh drawn with other
+    // materials keeps what that draw builds (its render groups, texture channels, face lists). mesh_keep reads the
+    // mesh's picture record before such draws and mesh_put_back writes it back after them, as a restore does, so the
+    // mesh is left as the world's own draws made it.
+    static void mesh_keep(CKObject *mesh, bts_ss::bytes &out);
+    static bool mesh_put_back(CKContext *ctx, CKObject *mesh, const bts_ss::bytes &rec);
 
 private:
     // ck_state::initial_conditions of the world, leaving out the objects in `skip`.
