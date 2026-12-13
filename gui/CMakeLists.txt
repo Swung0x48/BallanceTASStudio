@@ -42,7 +42,6 @@ add_executable(btstudio-gui
         windows/force_analysis.cpp
         windows/dashboard.cpp
         windows/compare.cpp
-        windows/compare_dashboard.cpp
         windows/compare_views.cpp
         windows/records.cpp
         windows/settings.cpp

@@ -534,8 +534,8 @@ Edit and Compare are workspaces (the toolbar's Edit and Compare; `App::workspace
 Edit. Each has its own windows in its own dock space, so each keeps its layout while the other is shown; the
 View menu lists the shown workspace's windows and Reset layout resets that one. Original game is the Edit workspace
 with the Game View on the original game. The Compare workspace's windows: Game View (`cmp_views`), Map (`cmp_map`),
-Curves (`compare`, the window below), Dashboard (`cmp_dashboard`), Timeline (`cmp_timeline`), and its own Records and
-Log tabs. The Edit workspace's Game View keeps its render engine while hidden.
+Curves (`compare`, the window below), Force analysis (`cmp_force`), Dashboard (`cmp_dashboard`), Timeline
+(`cmp_timeline`), and its own Records and Log tabs. The Edit workspace's Game View keeps its render engine while hidden.
 
 **The shared axis** (`gui/align.*`, `App::compare_axis`). The reference and the compared records (`compare_list`,
 the original game's traces included) share one playhead, `App::compare_t`, a point of the axis. The axis is game
@@ -572,8 +572,16 @@ frame). The current record's playhead follows the axis.
   grey), and each ball at its frame; a waiting ball is a ring. No colouring by channel and no route list here. The
   hover finds the nearest frame of any record's route (its name in the tooltip); a click makes that record the
   current one and moves the axis to where it shows that frame.
-- **Dashboard**: a column per record: frame, SR, Δt against the reference at the same place (the Curves' Δt), speed,
-  sector, points, lives, HS, ball, height, keys, game time; a waiting record says so in its head.
+- **Dashboard**: a column per record, the reference first, each the whole Edit dashboard of the frame the record shows
+  (speed, the acceleration circle with its trail and axes, the tiles, the keys, the contact and its pressure bar)
+  under a head with the record's colour, name and frame and, while it waits at an anchor, how long; a compared
+  record's speed row also has its Δt against the reference at the same place (the Curves' Δt) and at the last split.
+  The columns fill the window when it is wide enough, else each keeps a dashboard's width and the table scrolls.
+- **Force analysis** (`gui/windows/force_analysis.cpp`): a view per record side by side (the reference first), each
+  at the frame the record shows, drawn as the Edit window's (the ball's wire frame, the collision meshes, the contacts,
+  the arrows), titled with the record's name in its colour. The views share one turn and zoom (a drag on any of
+  them, the wheel, the view cube in the last one's corner; following, they look as the first record's game camera),
+  one legend that switches the terms, and one arrow scale; each lists its terms' sizes under it.
 - **Timeline**: the Fold pauses check box above it, the shared ruler (seconds of game time; the mode at its left, the
   anchors' tags; a press scrubs the axis), then a block per record: its name in its colour, events and key lanes, each
   frame as wide as its delta. Where a record waits, its lanes are hatched with how long. The anchors are lines across
@@ -1140,8 +1148,8 @@ its tests ran), the 1280 × 800 size. Checks: "Checks of the original game's set
 
 The Main mockup: Game View (with Settings and Accuracy as tabs), Map and Dashboard on top; Timeline (with Records,
 Log and Engines as tabs) and Frame Inspector below. View → Reset layout restores it. Settings, Accuracy and Engines
-are closed until they are asked for. The Compare workspace's layout: the pictures, the map (Curves as a tab) and the
-dashboard on top, the timelines below (Records and Log as tabs).
+are closed until they are asked for. The Compare workspace's layout: the pictures, the map (Curves and Force analysis
+as tabs) and the dashboard on top, the timelines below (Records and Log as tabs).
 
 - The toolbar's Edit and Compare show those workspaces ("Compare workspace" above); in the Compare workspace the
   toolbar has the Align switch and Anchors…. Original game makes the original game the Game View's source and shows

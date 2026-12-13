@@ -89,6 +89,7 @@ void build_compare_layout(ImGuiID dock, ImGuiViewport* vp) {
     ImGui::DockBuilderDockWindow("###cmp_views", views);
     ImGui::DockBuilderDockWindow("###cmp_map", map);
     ImGui::DockBuilderDockWindow("###compare", map);
+    ImGui::DockBuilderDockWindow("###cmp_force", map);
     ImGui::DockBuilderDockWindow("###cmp_dashboard", dash);
     ImGui::DockBuilderDockWindow("###cmp_timeline", bottom);
     ImGui::DockBuilderDockWindow("###cmp_records", bottom);
@@ -893,6 +894,7 @@ std::vector<Window>& windows() {
         // the Compare workspace
         {"cmp_views", "Game View", "游戏画面", win::compare_views, kPicture, true, true},
         {"cmp_map", "Map", "地图", win::compare_map, kPicture, true, true},
+        {"cmp_force", "Force analysis", "受力分析", win::compare_force_analysis, kPicture, true, true},
         {"compare", "Curves", "对比曲线", win::compare, 0, true, true},
         {"cmp_dashboard", "Dashboard", "仪表盘", win::compare_dashboard, 0, true, true},
         {"cmp_timeline", "Timeline", "时间轴", win::compare_timeline, ImGuiWindowFlags_NoScrollWithMouse, true, true},

@@ -24,6 +24,9 @@ void force_analysis2(App& app);
 void force_analysis3(App& app);
 void force_analysis4(App& app);
 const char* force_window_id(int n);
+// The Compare workspace's Force analysis: every record of the shared axis side by side, at the frame it shows at the
+// Compare playhead, the views turned together.
+void compare_force_analysis(App& app);
 // A view cube turned a view in this UI frame or the last: it eases over several frames, so keep drawing.
 bool force_moving();
 void dashboard(App& app);

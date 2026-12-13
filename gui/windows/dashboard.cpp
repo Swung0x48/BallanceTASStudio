@@ -1,6 +1,7 @@
 // Dashboard (design 13): VBOX-style gauges of the frame at the playhead, read from the trace: speed and the time
 // delta to the Compare reference, a g-circle, heading and vertical speed, tiles (SR, HS, points, lives, ball, sector,
-// sector time, height, camera, rate, PSI phase), the keys as on a keyboard, and the contact with its pressure.
+// sector time, height, camera, rate, PSI phase), the keys as on a keyboard, and the contact with its pressure. The
+// Compare workspace's dashboard shows the same for every compared record, side by side.
 #include "windows/windows.hpp"
 
 #include "app.hpp"
@@ -9,7 +10,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <limits>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -55,25 +58,51 @@ struct State {
     uint64_t pressure_serial = 0;
 } g;
 
-Gauges gauges(App& app, const Reading& rd, bts_trace* t) {
+// Where a dashboard reads its frame: the Edit dashboard from App::reading(), a Compare column from its trace.
+struct Source {
+    const bts_trace* t = nullptr;
+    int64_t frame = -1;
+    bool have = false, stale = false, pending = false;
+    bts_trace_record r{};
+    uint32_t keys = 0;
+    std::string contact;                                 // the first contact's object, "" if unknown
+    std::function<double(const char*)> value;           // a channel at the frame
+    std::function<double(int, int64_t)> accel;          // accel_lat (0), accel_long (1), accel_vert (2) at a frame
+};
+
+// The Edit dashboard's source: the playhead's frame as App::reading() holds it.
+Source edit_source(const Reading& rd, const bts_trace* t) {
+    Source s;
+    s.t = t, s.frame = rd.frame, s.have = rd.have, s.stale = rd.stale, s.pending = !rd.derived_ready(), s.r = rd.r;
+    s.keys = rd.keys;
+    if (!rd.contact_names.empty()) s.contact = rd.contact_names[0];
+    s.value = [&rd](const char* name) { return rd.value(name); };
+    s.accel = [&rd](int which, int64_t i) {
+        static const int32_t index[3] = {channel_index("accel_lat"), channel_index("accel_long"), channel_index("accel_vert")};
+        return rd.derived_at(index[which], i);
+    };
+    return s;
+}
+
+Gauges gauges(const Source& src) {
     Gauges o;
-    o.have = rd.have, o.stale = rd.stale, o.frame = rd.frame, o.r = rd.r, o.keys = rd.keys;
+    o.have = src.have, o.stale = src.stale, o.frame = src.frame, o.r = src.r, o.keys = src.keys;
+    const bts_trace* t = src.t;
     if (!o.have || !t) return o;
-    const int64_t f = rd.frame;
-    o.pending = !rd.derived_ready();
-    o.speed = rd.value("speed");
-    o.vspeed = rd.value("vspeed");
+    const int64_t f = src.frame;
+    o.pending = src.pending;
+    o.speed = src.value("speed");
+    o.vspeed = src.value("vspeed");
     // lat, lon and vert: the channels' mean over the last kGaugeSmoothS of game time (see the constant).
-    static const int32_t lat = channel_index("accel_lat"), lon = channel_index("accel_long"),
-                         vert = channel_index("accel_vert");
-    const double dt = rd.r.delta_ms > 0 ? rd.r.delta_ms : 1000.0 / 264;
+    constexpr int lat = 0, lon = 1, vert = 2;
+    const double dt = src.r.delta_ms > 0 ? src.r.delta_ms : 1000.0 / 264;
     const int64_t win = std::clamp<int64_t>(std::llround(kGaugeSmoothS * 1000.0 / dt), 1, 256);
     const int64_t step = std::max<int64_t>(1, win / 6);  // the trail reaches about four windows back
-    auto mean = [&](int32_t channel, int64_t end) {  // over (end - win, end]; NaN when no frame there has a value
+    auto mean = [&](int channel, int64_t end) {  // over (end - win, end]; NaN when no frame there has a value
         double sum = 0;
         int count = 0;
         for (int64_t i = std::max<int64_t>(0, end - win + 1); i <= end; ++i) {
-            double v = rd.derived_at(channel, i);
+            double v = src.accel(channel, i);
             if (std::isfinite(v)) sum += v, ++count;
         }
         return count ? sum / count : kNaN;
@@ -81,12 +110,12 @@ Gauges gauges(App& app, const Reading& rd, bts_trace* t) {
     o.lat = mean(lat, f);
     o.lon = mean(lon, f);
     o.vert = mean(vert, f);
-    o.heading = rd.value("heading");
-    o.height = rd.value("height");
-    o.pressure = rd.value("pressure");
-    o.hs = rd.value("hs");
-    o.hs_pending = rd.value("hs_pending");
-    if (double v = rd.value("hs_glow"); v > 0) o.hs_glow = v;
+    o.heading = src.value("heading");
+    o.height = src.value("height");
+    o.pressure = src.value("pressure");
+    o.hs = src.value("hs");
+    o.hs_pending = src.value("hs_pending");
+    if (double v = src.value("hs_glow"); v > 0) o.hs_glow = v;
     for (int64_t k = kTrail; k >= 1; --k) {
         if (f - k * step < 0) continue;
         double x = mean(lat, f - k * step), y = mean(lon, f - k * step);
@@ -105,25 +134,49 @@ Gauges gauges(App& app, const Reading& rd, bts_trace* t) {
         }
         o.sector_ms = o.r.sr_ms - start;
     }
-    if (!rd.contact_names.empty()) o.contact = rd.contact_names[0];
-
-    // The time delta against the Compare reference, when this record is the one compared.
-    if (app.record == app.compare_other)
-        if (const bts_comparison* c = app.comparison()) {
-            bts_compare_curve curve{};
-            if (bts_comparison_curve(c, &curve) == BTS_OK && curve.count > 0) {
-                const int64_t* end = curve.frame + curve.count;
-                const int64_t* at = std::lower_bound(curve.frame, end, f);
-                if (at != end && *at == f) o.vs_ref_ms = curve.dt_ms[at - curve.frame];
-            }
-            const bts_split* splits = nullptr;
-            int32_t n = 0;
-            if (bts_comparison_splits(c, &splits, &n) == BTS_OK)
-                for (int32_t i = 0; i < n; ++i)
-                    if (splits[i].frame_other >= 0 && splits[i].frame_other <= f && std::isfinite(splits[i].delta_ms))
-                        o.split_ms = splits[i].delta_ms;
-        }
+    o.contact = src.contact;
     return o;
+}
+
+// The time delta against a reference at frame f of the compared trace (the comparison's curve), and at the last split
+// passed.
+void vs_reference(const bts_comparison* c, int64_t f, Gauges& o) {
+    if (!c) return;
+    bts_compare_curve curve{};
+    if (bts_comparison_curve(c, &curve) == BTS_OK && curve.count > 0) {
+        const int64_t* end = curve.frame + curve.count;
+        const int64_t* at = std::lower_bound(curve.frame, end, f);
+        if (at != end && *at == f) o.vs_ref_ms = curve.dt_ms[at - curve.frame];
+    }
+    const bts_split* splits = nullptr;
+    int32_t n = 0;
+    if (bts_comparison_splits(c, &splits, &n) == BTS_OK)
+        for (int32_t i = 0; i < n; ++i)
+            if (splits[i].frame_other >= 0 && splits[i].frame_other <= f && std::isfinite(splits[i].delta_ms))
+                o.split_ms = splits[i].delta_ms;
+}
+
+// The pressure bar's full scale of a trace: the 99th percentile of its contact pressures (rare spikes, several times
+// the usual reading, would leave the bar nearly empty otherwise). Kept per trace until its valid frames change.
+double pressure_scale(const bts_trace* t) {
+    static std::map<const bts_trace*, std::pair<int64_t, double>> cache;
+    bts_trace_info ti{};
+    if (!t || bts_trace_info_get(t, &ti) != BTS_OK) return 0;
+    auto it = cache.find(t);
+    if (it != cache.end() && it->second.first == ti.valid_frames) return it->second.second;
+    if (cache.size() > 32) cache.clear();
+    double scale = 0;
+    std::vector<double> p(size_t(ti.valid_frames));
+    if (!p.empty() && bts_trace_channel(t, "pressure", 0, ti.valid_frames, p.data()) == BTS_OK) {
+        p.erase(std::remove_if(p.begin(), p.end(), [](double v) { return !(v > 0); }), p.end());
+        if (!p.empty()) {
+            auto at = p.begin() + std::ptrdiff_t(double(p.size() - 1) * 0.99);
+            std::nth_element(p.begin(), at, p.end());
+            scale = *at;
+        }
+    }
+    cache[t] = {ti.valid_frames, scale};
+    return scale;
 }
 
 // ---- Drawing --------------------------------------------------------------------------------------------------------
@@ -402,7 +455,8 @@ void keys(uint32_t k) {
     ImGui::Dummy(ImVec2((x0 + 5.2f) * (s + gap), s * 2 + gap));
 }
 
-void contact(const Gauges& o) {
+// scale: the pressure bar's full scale (pressure_scale).
+void contact(const Gauges& o, double scale) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float fs = ImGui::GetFontSize(), w = ImGui::GetContentRegionAvail().x;
     std::string line = tr("Contact", "接触");
@@ -424,8 +478,8 @@ void contact(const Gauges& o) {
     dl->PopClipRect();
     float y = p.y + fs * 1.35f, h = fs * 0.45f;
     dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + h), colour(ui::col::field), h * 0.5f);
-    if (std::isfinite(o.pressure) && o.pressure > 0 && g.pressure_scale > 0) {
-        float frac = float(std::min(1.0, o.pressure / g.pressure_scale));
+    if (std::isfinite(o.pressure) && o.pressure > 0 && scale > 0) {
+        float frac = float(std::min(1.0, o.pressure / scale));
         dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w * frac, y + h), colour(ui::col::blue), h * 0.5f);
     }
     ImGui::Dummy(ImVec2(w, fs * 1.35f + h));
@@ -434,36 +488,8 @@ void contact(const Gauges& o) {
                                    "满刻度是这个记录接触压力的第 99 百分位数。"));
 }
 
-}  // namespace
-
-void win::dashboard(App& app) {
-    const Reading& rd = app.reading();
-    bts_trace* t = app.trace(app.record);
-    bts_trace_info ti{};
-    if (t && bts_trace_info_get(t, &ti) != BTS_OK) t = nullptr;
-    if (t && (g.pressure_record != app.record || g.pressure_serial != rd.derived_serial)) {
-        // The pressure bar's full scale: the 99th percentile of the record's contact pressures (rare spikes, several
-        // times the usual reading, would leave the bar nearly empty otherwise). Taken when the reading copies the
-        // derived channels again, so the core has just computed "pressure" and does not compute it again here.
-        g.pressure_scale = 0;
-        std::vector<double> p(size_t(ti.valid_frames));
-        if (!p.empty() && bts_trace_channel(t, "pressure", 0, ti.valid_frames, p.data()) == BTS_OK) {
-            p.erase(std::remove_if(p.begin(), p.end(), [](double v) { return !(v > 0); }), p.end());
-            if (!p.empty()) {
-                auto at = p.begin() + std::ptrdiff_t(double(p.size() - 1) * 0.99);
-                std::nth_element(p.begin(), at, p.end());
-                g.pressure_scale = *at;
-            }
-        }
-        g.pressure_record = app.record;
-        g.pressure_serial = rd.derived_serial;
-    }
-    const Gauges o = gauges(app, rd, t);
-
-    header(app, o);
-    if (!app.record) return;
-    g_dim = o.stale;
-    g_pending = o.pending;
+// The gauges below the header, for one record: speed, the acceleration circle, the tiles, the keys and the contact.
+void body(const Gauges& o, int32_t level, double scale) {
     ImGui::Spacing();
     speed_row(o);
     ImGui::Spacing();
@@ -473,7 +499,7 @@ void win::dashboard(App& app) {
     const bts_trace_record& r = o.r;
     bool ball = o.have && (r.flags & BTS_TF_BALL);
     double fps = o.have && r.delta_ms > 0 ? 1000.0 / r.delta_ms : kNaN;
-    std::string sector = o.have && r.sector > 0 ? std::to_string(rd.level) + "-" + std::to_string(r.sector) : "–";
+    std::string sector = o.have && r.sector > 0 ? std::to_string(level) + "-" + std::to_string(r.sector) : "–";
     char psi[32] = "–";
     if (o.psi_k == 1) std::snprintf(psi, sizeof psi, "%.0f PSI", o.psi_n);
     else if (o.psi_k > 1) std::snprintf(psi, sizeof psi, "%.0f / %.3g", o.psi_n, o.psi_k);
@@ -510,6 +536,108 @@ void win::dashboard(App& app) {
     ImGui::Spacing();
     keys(o.keys);
     ImGui::Spacing();
-    contact(o);
+    contact(o, scale);
+}
+
+}  // namespace
+
+void win::dashboard(App& app) {
+    const Reading& rd = app.reading();
+    bts_trace* t = app.trace(app.record);
+    bts_trace_info ti{};
+    if (t && bts_trace_info_get(t, &ti) != BTS_OK) t = nullptr;
+    // The pressure bar's full scale, taken again when the reading copies the derived channels again (the core has
+    // just computed "pressure" then, so it does not compute it again here).
+    if (t && (g.pressure_record != app.record || g.pressure_serial != rd.derived_serial)) {
+        g.pressure_scale = pressure_scale(t);
+        g.pressure_record = app.record;
+        g.pressure_serial = rd.derived_serial;
+    }
+    Gauges o = gauges(edit_source(rd, t));
+    // The time delta against the Compare reference, when this record is the one compared.
+    if (o.have && app.record == app.compare_other) vs_reference(app.comparison(), o.frame, o);
+
+    header(app, o);
+    if (!app.record) return;
+    g_dim = o.stale;
+    g_pending = o.pending;
+    body(o, rd.level, g.pressure_scale);
     g_dim = g_pending = false;
+}
+
+// Compare workspace: one column per record of the shared axis (the reference first), each the whole dashboard of the
+// frame it shows at the Compare playhead (App::compare_axis), with its time against the reference at the same place
+// (the Compare curves' Δt) and at the last split. A record that waits for the others at an anchor says so in its head.
+void win::compare_dashboard(App& app) {
+    const App::CompareAxis& axis = app.compare_axis();
+    if (axis.records.empty()) {
+        ui::note(tr("Choose a reference and the records to compare (the toolbar's Compared records…, or the Records "
+                    "list's menu).",
+                    "请先选择参考记录和对比记录（工具栏的“对比记录…”，或“记录”列表的右键菜单）。"));
+        return;
+    }
+    const align::Layout& L = axis.layout;
+    const int cols = int(axis.records.size());
+    const float fs = ImGui::GetFontSize();
+    if (!ImGui::BeginTable("##cmp_dash", cols, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit |
+                                                    ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY))
+        return;
+    // the columns fill the window when it is wide, else each keeps a dashboard's width and the table scrolls
+    const float width = std::max(fs * 16.0f, (ImGui::GetContentRegionAvail().x - fs * float(cols)) / float(cols));
+    for (int k = 0; k < cols; ++k)
+        ImGui::TableSetupColumn(("##c" + std::to_string(k)).c_str(), ImGuiTableColumnFlags_WidthFixed, width);
+    ImGui::TableNextRow();
+    for (int k = 0; k < cols; ++k) {
+        ImGui::TableNextColumn();
+        ImGui::PushID(k);
+        const TraceRef id = axis.records[size_t(k)];
+        const bts_trace* t = app.trace_of(id);
+        const int64_t f = L.frame_at(size_t(k), app.compare_t);
+        Source src;
+        src.t = t, src.frame = f;
+        bts_trace_info ti{};
+        src.have = t && bts_trace_info_get(t, &ti) == BTS_OK && f >= 0 && f < ti.frames &&
+                   bts_trace_frame(t, f, &src.r) == BTS_OK;
+        const bts_frame* frames = nullptr;
+        int64_t n = 0;
+        if (!id.game && bts_record_frames(app.project, id.record, &frames, &n) == BTS_OK && f < n) src.keys = frames[f].keys;
+        else if (src.have) src.keys = src.r.keys;
+        if (src.have && src.r.contact_count > 0)
+            if (const bts_level* data = app.level_data(id.record))
+                if (const char* name = bts_level_name(data, src.r.contacts[0].other)) src.contact = name;
+        src.value = [t, f](const char* name) {
+            double v = kNaN;
+            if (bts_trace_channel(t, name, f, 1, &v) != BTS_OK) v = kNaN;
+            return v;
+        };
+        src.accel = [t](int which, int64_t i) {
+            static const char* const names[3] = {"accel_lat", "accel_long", "accel_vert"};
+            double v = kNaN;
+            if (bts_trace_channel(t, names[which], i, 1, &v) != BTS_OK) v = kNaN;
+            return v;
+        };
+        Gauges o = gauges(src);
+        if (k > 0 && o.have) {
+            uint64_t serial = 0;
+            std::string error;
+            vs_reference(app.comparison(axis.records[0], id, &serial, &error), f, o);
+        }
+        // Head: the record's colour and name, its frame, and whether it waits.
+        ImGui::TextColored(ui::col::vec(compare_colour(size_t(k))), "%s%s", k == 0 ? "◆ " : "● ", app.trace_name(id).c_str());
+        double waiting = 0;
+        for (const align::Layout::Gap& gap : L.gaps(size_t(k)))
+            if (app.compare_t >= gap.from && app.compare_t < gap.to) waiting = gap.to - app.compare_t;
+        ui::push_mono();
+        ImGui::TextColored(ui::col::vec(ui::col::dim), "%s %s", tr("frame", "帧"), ui::frames(f).c_str());
+        ui::pop_font();
+        if (waiting > 0) {
+            ImGui::SameLine();
+            ImGui::TextColored(ui::col::vec(ui::col::warn), tr("waits %s", "等待 %s"), app.compare_span_text(waiting).c_str());
+        }
+        bts_record_info ri{};
+        const int32_t level = bts_record_info_get(app.project, id.record, &ri) == BTS_OK ? ri.level : 0;
+        body(o, level, pressure_scale(t));
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
 }
