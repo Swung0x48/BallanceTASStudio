@@ -1,4 +1,4 @@
-// Ball (docs/gui.md, "Ball"): the current record's ball at the playhead, drawn as a wire frame turned as the ball is,
+// Force analysis (docs/gui.md, "Force analysis"; window ids ball to ball4): the current record's ball at the playhead, drawn as a wire frame turned as the ball is,
 // in one view the user turns (as the Game View sees it until then), with its contacts and the terms of its
 // acceleration in its last PSI as arrows from its centre. Up to kBallWindows of these windows, each with its own view.
 #include "windows/windows.hpp"
@@ -102,6 +102,11 @@ struct Mesh {
 struct Partners {
     const bts_level* data = nullptr;
     std::unordered_map<uint32_t, std::vector<uint32_t>> meshes;
+    struct Box {
+        uint32_t mesh = 0, name = 0;
+        float lo[3], hi[3];  // its vertices' bounding box (world)
+    };
+    std::vector<Box> boxes;  // every such mesh
 };
 
 struct V3 {
@@ -111,7 +116,7 @@ struct V3 {
 // The view's zoom: 1 draws 7 units from the centre to the nearest edge.
 constexpr float kZoomMin = 0.2f, kZoomMax = 8.0f;
 
-// One Ball window's own settings and view.
+// One Force analysis window's own settings and view.
 struct Pane {
     bool shown[kTermCount] = {true, true, true, true, true, true, true, true};
     float scale = 0.2f;  // arrow length in units per u/s² of acceleration (the ball's radius is 2 units)
@@ -123,21 +128,6 @@ struct Pane {
     bool dragging = false;  // the view's own drag (not the cube's) goes on
 };
 
-// With no contact at the playhead, the view keeps drawing what the ball touched last, faint, so it does not flicker
-// each time the ball leaves a surface for a few frames: the contacts of the nearest frame before it that had any, at
-// most this many frames back (2 s at 264 frames/s). Read from the trace, so the same frame always shows the same.
-constexpr int64_t kLookBack = 528;
-
-// That frame's record (false: none within kLookBack, or no trace).
-bool last_contacts(App& app, const Reading& o, bts_trace_record& out) {
-    bts_trace* tr = nullptr;
-    if (!app.session || bts_trace_get(app.session, o.record, &tr) != BTS_OK || !tr) return false;
-    for (int64_t f = o.frame - 1; f >= 0 && f >= o.frame - kLookBack; --f) {
-        if (bts_trace_frame(tr, f, &out) != BTS_OK) return false;
-        if (out.contact_count > 0) return true;
-    }
-    return false;
-}
 
 struct State {
     Pane panes[win::kBallWindows];
@@ -204,11 +194,13 @@ void front_axes(const bts_trace_record& r, V3& right, V3& up) {
 }
 
 using Tri = std::array<V3, 3>;
-// The contacted objects near the ball, per stored contact (empty where the level data has no mesh of that name, such
-// as a mechanism's part, which moves: there the collision piece alone is drawn): the triangles of the object's level
-// mesh whose bounding box comes within reach of the centre (along each axis), relative to the centre. A second contact with the same
-// object gets none (it is drawn once).
-void near_objects(const bts_level* data, const bts_trace_record& r, double reach, std::vector<Tri> out[BTS_TRACE_CONTACTS]) {
+
+// The collision meshes the view reaches: every level mesh of a floor, a rail or a stopper (the static objects of the
+// physics groups, and the finish platform) with a triangle whose bounding box comes within reach of the centre along
+// each axis, relative to the centre; those of the objects a contact of r touches go to touched, the rest to others.
+// Mechanisms' parts move and have no level mesh: only their collision piece is drawn, when touched.
+void near_meshes(const bts_level* data, const bts_trace_record& r, double reach, std::vector<Tri>& others,
+                 std::vector<Tri>& touched) {
     if (!data) return;
     if (g.partners.data != data) {
         g.partners = Partners{};
@@ -217,34 +209,41 @@ void near_objects(const bts_level* data, const bts_trace_record& r, double reach
         bts_level_info_get(data, &info);
         for (uint32_t m = 0; m < info.mesh_count; ++m) {
             bts_mesh_view mv{};
-            if (bts_level_mesh_at(data, m, &mv) == BTS_OK && mv.mesh.mesh_class != BTS_MESH_BALL &&
-                mv.mesh.mesh_class != BTS_MESH_DEATH_ZONE)
-                g.partners.meshes[mv.mesh.name].push_back(m);
+            if (bts_level_mesh_at(data, m, &mv) != BTS_OK || mv.mesh.mesh_class == BTS_MESH_BALL ||
+                mv.mesh.mesh_class == BTS_MESH_DEATH_ZONE || !mv.mesh.vertex_count)
+                continue;
+            g.partners.meshes[mv.mesh.name].push_back(m);
+            Partners::Box b{m, mv.mesh.name, {1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
+            for (uint32_t v = 0; v < mv.mesh.vertex_count; ++v)
+                for (int a = 0; a < 3; ++a) {
+                    b.lo[a] = std::min(b.lo[a], mv.vertices[size_t(v) * 3 + size_t(a)]);
+                    b.hi[a] = std::max(b.hi[a], mv.vertices[size_t(v) * 3 + size_t(a)]);
+                }
+            g.partners.boxes.push_back(b);
         }
     }
-    const double cx = r.ball_matrix[9], cy = r.ball_matrix[10], cz = r.ball_matrix[11];
-    for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) {
-        const uint32_t name = r.contacts[i].other;
-        bool again = false;
-        for (int j = 0; j < i; ++j) again |= r.contacts[j].other == name;
-        const auto it = g.partners.meshes.find(name);
-        if (again || it == g.partners.meshes.end()) continue;
-        for (uint32_t m : it->second) {
-            bts_mesh_view mv{};
-            if (bts_level_mesh_at(data, m, &mv) != BTS_OK) continue;
-            for (uint32_t t = 0; t < mv.mesh.triangle_count; ++t) {
-                Tri tri;
-                double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
-                for (int k = 0; k < 3; ++k) {
-                    const float* p = mv.vertices + size_t(mv.triangles[size_t(t) * 3 + size_t(k)]) * 3;
-                    tri[size_t(k)] = V3{p[0] - cx, p[1] - cy, p[2] - cz};
-                    const double q[3] = {tri[size_t(k)].x, tri[size_t(k)].y, tri[size_t(k)].z};
-                    for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], q[a]), hi[a] = std::max(hi[a], q[a]);
-                }
-                bool near = true;
-                for (int a = 0; a < 3; ++a) near &= lo[a] <= reach && hi[a] >= -reach;
-                if (near) out[i].push_back(tri);
+    const double c[3] = {r.ball_matrix[9], r.ball_matrix[10], r.ball_matrix[11]};
+    for (const Partners::Box& b : g.partners.boxes) {
+        bool near = true;
+        for (int a = 0; a < 3; ++a) near &= b.lo[a] - c[a] <= reach && b.hi[a] - c[a] >= -reach;
+        if (!near) continue;
+        bool contacted = false;
+        for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) contacted |= r.contacts[i].other == b.name;
+        std::vector<Tri>& out = contacted ? touched : others;
+        bts_mesh_view mv{};
+        if (bts_level_mesh_at(data, b.mesh, &mv) != BTS_OK) continue;
+        for (uint32_t t = 0; t < mv.mesh.triangle_count; ++t) {
+            Tri tri;
+            double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+            for (int k = 0; k < 3; ++k) {
+                const float* p = mv.vertices + size_t(mv.triangles[size_t(t) * 3 + size_t(k)]) * 3;
+                tri[size_t(k)] = V3{p[0] - c[0], p[1] - c[1], p[2] - c[2]};
+                const double q[3] = {tri[size_t(k)].x, tri[size_t(k)].y, tri[size_t(k)].z};
+                for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], q[a]), hi[a] = std::max(hi[a], q[a]);
             }
+            bool in = true;
+            for (int a = 0; a < 3; ++a) in &= lo[a] <= reach && hi[a] >= -reach;
+            if (in) out.push_back(tri);
         }
     }
 }
@@ -272,30 +271,31 @@ void arrow(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float w) {
                           ImVec2(b.x - ux * h + uy * h * 0.5f, b.y - uy * h - ux * h * 0.5f), col);
 }
 
-// One view: the contacts, the wire frame, the collision sphere of the wood and stone balls, the arrows.
-// r: the frame's record, its contacts those to draw; remembered: they are an earlier frame's (the ball touches
-// nothing now): their objects and pieces are drawn faint, with no touched face, point or plane.
-// pieces: per stored contact, its collision piece (null where there is none); objects: per stored contact, the
-// contacted object near the ball (near_objects)
+// One view: the collision meshes around the ball, the contacts, the wire frame, the collision sphere of the wood and
+// stone balls, the arrows. pieces: per stored contact, its collision piece (null where there is none); others,
+// touched: the collision meshes the view reaches, of the objects the ball does not touch and of those it does
+// (near_meshes).
 void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char* label, const bts_trace_record& r,
-               bool remembered, const bts_piece_view* const pieces[BTS_TRACE_CONTACTS],
-               const std::vector<Tri> objects[BTS_TRACE_CONTACTS], const Mesh* mesh, const double acc[kTermCount][3],
+               const bts_piece_view* const pieces[BTS_TRACE_CONTACTS], const std::vector<Tri>& others,
+               const std::vector<Tri>& touched, const Mesh* mesh, const double acc[kTermCount][3],
                const bool on[kTermCount], double units_per_acc) {
     const float fs = ImGui::GetFontSize();
     dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), ui::col::rgb(ui::col::well));
     dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
     const V3 centre{r.ball_matrix[9], r.ball_matrix[10], r.ball_matrix[11]};
-    // contact surfaces, drawn first so the ball is in front of a floor seen from above: the contacted object around
-    // the ball, faint (the level's mesh of a floor, a rail or a stopper); over it the collision piece the contact
+    // surfaces, drawn first so the ball is in front of a floor seen from above: every collision mesh the view
+    // reaches, faint, those of the touched objects a little brighter; over them the collision piece each contact
     // touches (the engine's convex block of the partner, placed by the contact's matrix) with the touched face or
-    // edge brighter; with neither (the 2002 engine and a piece not sent yet, or no mesh), a square of the plane
-    // through the contact point across its normal, 6 units wide (seen edge on, a line)
-    for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i)
-        for (const Tri& t : objects[i]) {
+    // edge brighter in its kind's colour; with neither a piece nor a level mesh (the 2002 engine and a piece not sent
+    // yet, or a mechanism), a square of the plane through the contact point across its normal, 6 units wide
+    for (const auto* list : {&others, &touched}) {
+        const bool lit = list == &touched;
+        for (const Tri& t : *list) {
             const ImVec2 a = v.at(t[0]), b = v.at(t[1]), d = v.at(t[2]);
-            dl->AddTriangleFilled(a, b, d, ui::col::rgb(kSurface, 22));
-            dl->AddTriangle(a, b, d, ui::col::rgb(kSurface, 85), 1.0f);
+            dl->AddTriangleFilled(a, b, d, ui::col::rgb(kSurface, lit ? 28 : 14));
+            dl->AddTriangle(a, b, d, ui::col::rgb(kSurface, lit ? 110 : 55), 1.0f);
         }
+    }
     for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) {
         const bts_trace_contact& c = r.contacts[i];
         if (const bts_piece_view* pv = pieces[i]) {
@@ -310,27 +310,23 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
             }
             for (uint32_t t = 0; t < pv->triangle_count; ++t) {
                 const uint16_t* x = pv->triangles + size_t(t) * 3;
-                dl->AddTriangleFilled(pts[x[0]], pts[x[1]], pts[x[2]], ui::col::rgb(kSurface, remembered ? 22 : 40));
+                dl->AddTriangleFilled(pts[x[0]], pts[x[1]], pts[x[2]], ui::col::rgb(kSurface, 40));
             }
             for (uint32_t t = 0; t < pv->triangle_count; ++t) {
                 const uint16_t* x = pv->triangles + size_t(t) * 3;
-                dl->AddTriangle(pts[x[0]], pts[x[1]], pts[x[2]], ui::col::rgb(kSurface, remembered ? 85 : 190),
-                                remembered ? 1.0f : 1.2f);
+                dl->AddTriangle(pts[x[0]], pts[x[1]], pts[x[2]], ui::col::rgb(kSurface, 190), 1.2f);
             }
-            if (remembered) continue;
-            const uint32_t touched = contact_colour(c.kind);
+            const uint32_t kind_col = contact_colour(c.kind);
             if (tp.feature == BTS_PIECE_TRIANGLE) {
                 const ImVec2 &a = pts[tp.index[0]], &b = pts[tp.index[1]], &d = pts[tp.index[2]];
-                dl->AddTriangleFilled(a, b, d, ui::col::rgb(touched, 60));
-                dl->AddTriangle(a, b, d, ui::col::rgb(touched, 230), 2.0f);
+                dl->AddTriangleFilled(a, b, d, ui::col::rgb(kind_col, 60));
+                dl->AddTriangle(a, b, d, ui::col::rgb(kind_col, 230), 2.0f);
             } else if (tp.feature == BTS_PIECE_EDGE) {
-                dl->AddLine(pts[tp.index[0]], pts[tp.index[1]], ui::col::rgb(touched, 230), 3.0f);
+                dl->AddLine(pts[tp.index[0]], pts[tp.index[1]], ui::col::rgb(kind_col, 230), 3.0f);
             }
             continue;
         }
-        bool drawn = !objects[i].empty() || remembered;
-        for (int j = 0; j < i; ++j) drawn |= r.contacts[j].other == c.other && !objects[j].empty();
-        if (drawn) continue;
+        if (g.partners.meshes.count(c.other)) continue;  // its level mesh is drawn
         const V3 p{c.point[0] - centre.x, c.point[1] - centre.y, c.point[2] - centre.z};
         V3 a, b;
         if (!plane_axes(c.normal, a, b)) continue;
@@ -375,20 +371,13 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
     int kind_count = 0;
     for (int i = 0; i < r.contact_count && i < BTS_TRACE_CONTACTS; ++i) {
         const bts_trace_contact& c = r.contacts[i];
-        if (!remembered)
-            contact_mark(dl, v.at(V3{c.point[0] - centre.x, c.point[1] - centre.y, c.point[2] - centre.z}), fs * 0.42f,
-                         contact_colour(c.kind));
+        contact_mark(dl, v.at(V3{c.point[0] - centre.x, c.point[1] - centre.y, c.point[2] - centre.z}), fs * 0.42f,
+                     contact_colour(c.kind));
         if (std::find(kinds, kinds + kind_count, c.kind) == kinds + kind_count) kinds[kind_count++] = c.kind;
     }
     dl->PopClipRect();
     dl->AddText(ImVec2(p0.x + fs * 0.4f, p0.y + fs * 0.3f), ui::col::rgb(ui::col::dim), label);
     ImVec2 at(p0.x + fs * 0.4f, p0.y + fs * 1.6f);
-    if (remembered && kind_count) {  // nothing touched now: what was touched last, named without marks
-        std::string text = tr("In the air; last touched: ", "空中；上次接触：");
-        for (int k = 0; k < kind_count; ++k) text += std::string(k ? ", " : "") + ui::contact_name(int(kinds[k]));
-        dl->AddText(at, ui::col::rgb(ui::col::faint), text.c_str());
-        kind_count = 0;
-    }
     for (int k = 0; k < kind_count; ++k) {
         const char* what = ui::contact_name(int(kinds[k]));
         const float w = fs * 1.0f + ImGui::CalcTextSize(what).x;
@@ -527,7 +516,7 @@ void ball_window(App& app, int index) {
     ImGui::EndDisabled();
     ui::tip(tr("The view follows the Game View again (the game camera's direction), at the first zoom.",
                "视图重新跟随游戏画面（游戏摄像机的方向），缩放复原。"));
-    const char* another = tr("Another Ball window", "再开一个球体窗口");
+    const char* another = tr("Another Force analysis window", "再开一个受力分析窗口");
     same_line_if_fits(button_width(another));
     int next = -1;
     for (int k = win::kBallWindows - 1; k > 0; --k)
@@ -536,8 +525,8 @@ void ball_window(App& app, int index) {
     if (ImGui::Button(another))
         shell::open_window_beside(app, win::ball_window_id(next), ImGui::GetWindowDockID());
     ImGui::EndDisabled();
-    ui::tip(tr("Opens one more Ball window, docked beside this one, with a view of its own (at most 4).",
-               "再打开一个球体窗口，停靠在这个窗口旁边，有自己的视角（最多 4 个）。"));
+    ui::tip(tr("Opens one more Force analysis window, docked beside this one, with a view of its own (at most 4).",
+               "再打开一个受力分析窗口，停靠在这个窗口旁边，有自己的视角（最多 4 个）。"));
     same_line_if_fits(fs * 9);
     ImGui::SetNextItemWidth(fs * 9);
     ImGui::SliderFloat("##zoom", &pane.zoom, kZoomMin, kZoomMax, tr("Zoom %.2fx", "缩放 %.2fx"),
@@ -581,25 +570,11 @@ void ball_window(App& app, int index) {
     for (int i = 0; i < o.r.contact_count && i < BTS_TRACE_CONTACTS; ++i)
         if (o.r.pieces[i].id && app.session && bts_piece_get(app.session, o.r.pieces[i].id, &piece_store[i]) == BTS_OK)
             pieces[i] = &piece_store[i];
-    // The contacts to draw: this frame's, or with none the last ones before it (remembered), on the ball as it is now.
-    bts_trace_record shown = o.r, last{};
-    const bool remembered = o.r.contact_count == 0 && last_contacts(app, o, last);
-    if (remembered) {
-        const int n = std::min<int>(last.contact_count, BTS_TRACE_CONTACTS);
-        shown.contact_count = static_cast<uint8_t>(n);
-        std::copy(last.contacts, last.contacts + n, shown.contacts);
-        std::copy(last.pieces, last.pieces + n, shown.pieces);
-        for (int i = 0; i < n; ++i)
-            pieces[i] = shown.pieces[i].id && app.session &&
-                                bts_piece_get(app.session, shown.pieces[i].id, &piece_store[i]) == BTS_OK
-                            ? &piece_store[i]
-                            : nullptr;
-    }
-    std::vector<Tri> objects[BTS_TRACE_CONTACTS];
-    near_objects(app.level_data(o.record), shown, std::hypot(size.x, size.y) / 2.0 / view.s + 2.0, objects);
+    std::vector<Tri> others, touched;
+    near_meshes(app.level_data(o.record), o.r, std::hypot(size.x, size.y) / 2.0 / view.s + 2.0, others, touched);
     draw_view(dl, p0, size, view,
-              pane.follow ? tr("As the Game View", "同游戏画面") : tr("Turned by you", "自由视角"), shown, remembered,
-              pieces, objects, mesh, acc, pane.shown, pane.scale);
+              pane.follow ? tr("As the Game View", "同游戏画面") : tr("Turned by you", "自由视角"), o.r, pieces, others,
+              touched, mesh, acc, pane.shown, pane.scale);
 
     // ImGuizmo's view cube, over the view: a click on a face, edge or corner turns to look that way (it eases there
     // over a few frames); a drag on it turns the view too

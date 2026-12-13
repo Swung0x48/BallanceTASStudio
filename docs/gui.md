@@ -645,13 +645,14 @@ still decides the start ball, the sky, the music and the level bonus. The toolba
 ("custom map NAME (level 3's slot)", `App::level_text`); Records shows the level as "3*", with the map's path in the
 tooltip, red when the file is missing or changed since it was chosen (an offline file: the record does not run until
 its file is chosen again). Records' context menu: Custom map file… (choose the file: a missing one found again, or
-another map) and Use the original level; both are undoable and simulate again. The Map, the Ball window and the
+another map) and Use the original level; both are undoable and simulate again. The Map, the Force analysis window and the
 contact names read the record's own level data (`bts_level_get_for_record`). Compare offers only records of the
 reference's level and map. Playing a custom map in the original game is refused.
 
-### Ball
+### Force analysis
 
-The Ball window (`gui/windows/ball.cpp`, a tab beside the Map) shows the current record's ball at the playhead in one
+The Force analysis window (`gui/windows/ball.cpp`, window id `ball`, a tab beside the Map; called Ball before
+2026-12-12) shows the current record's ball at the playhead in one
 view, 7 units from the centre to the nearest edge at the first zoom, without perspective. At first, and again after
 **Back to the game's view**, the view looks as the Game View does (title "As the Game View"): along `camera_dir`, the
 game camera's direction of view, which looks down on the ball (the camera's horizontal right to the right, the
@@ -667,28 +668,26 @@ playhead moves and the game camera turns:
   view as well;
 - the world's axes, small, in the bottom left corner, in the cube's colours, show which way the view looks.
 
-**Another Ball window** opens one more, docked beside it, with a view, terms and arrow scale of its own: Ball 2, Ball
-3 and Ball 4 (window ids `ball2` to `ball4`, also in the View menu; closed at the start and after Reset layout). The
-view draws:
+**Another Force analysis window** opens one more, docked beside it, with a view, terms and arrow scale of its own:
+Force analysis 2, 3 and 4 (window ids `ball2` to `ball4`, also in the View menu; closed at the start and after Reset
+layout). The view draws:
 
 - the ball's mesh from the level blob (`BALL` class, by the ball's name) as a wire frame turned by `ball_matrix`
   (row vectors: world = local x M); the paper ball collides as the hull of that mesh, the wood and stone balls as a
   sphere of radius 2, drawn as a circle;
-- the stored contacts: the surface, behind the ball: the contacted object around the ball, faint (its mesh from the
-  level blob, the triangles that reach into the view; the level blob has the meshes of the floors, rails and
-  stoppers, the static objects of the physics groups, so a mechanism's part has none); over it the collision piece the
-  contact touches (the engine's convex block of the partner, `bts_piece_get`, placed by the contact's matrix; a
-  floor's or a rail's is the one triangle touched, a module's its whole block), its faces filled and outlined, the
-  touched face or edge brighter in its kind's colour; with neither (the 2002 engine and a piece whose message has not come yet, or a
-  partner with no mesh) a 6-unit square of the plane through the contact point across its normal (a line when seen
-  edge on); and on top of everything the point, as a ring with a dot in the colour of what the ball touches (floor
-  yellow, rail cyan, stopper pink, wood tan, mechanism lime, ball light blue, unknown grey), the same for every point
-  of one kind; the kinds touched are named once each under the view's title, so points close together do not hide
-  each other's names;
-- with no contact at the playhead (the ball in the air), what the nearest frame before it with contacts touched, at
-  most 528 frames back (2 s at 264 frames/s; read from the trace, so a frame always shows the same): its objects and
-  collision pieces, faint, with no touched face, point or plane, and "In the air; last touched: ..." under the title.
-  The view does not flicker each time the ball leaves a surface for a few frames;
+- the collision meshes the view reaches, behind the ball: every level mesh of a floor, a rail or a stopper (the static
+  objects of the physics groups, and the finish platform; from the level blob) with a triangle that comes within
+  the view's reach, faint, those of the objects a contact touches a little brighter, so the surroundings stay
+  drawn while the ball is in the air (a mechanism's parts move and have no level mesh);
+- the stored contacts: over the meshes the collision piece each contact touches (the engine's convex block of the
+  partner, `bts_piece_get`, placed by the contact's matrix; a floor's or a rail's is the one triangle touched, a
+  module's its whole block), its faces filled and outlined, the touched face or edge brighter in its kind's colour;
+  with neither a piece nor a level mesh (the 2002 engine and a piece whose message has not come yet, or a
+  mechanism) a 6-unit square of the plane through the contact point across its normal (a line when seen edge on);
+  and on top of everything the point, as a ring with a dot in the colour of what the ball touches (floor yellow,
+  rail cyan, stopper pink, wood tan, mechanism lime, ball light blue, unknown grey), the same for every point of one
+  kind; the kinds touched are named once each under the view's title, so points close together do not hide each
+  other's names;
 - the terms of the last PSI's acceleration (`acc.*`) as arrows from the centre: total, keys, other push, gravity,
   damping, and support and friction where the core splits the contact term (one contact), else the contact term
   whole. The contact term is drawn when it is at least 0.2 u/s², so a bounce that ended inside the PSI shows. The

@@ -16,7 +16,8 @@ void frame_inspector(App& app);
 void game_view(App& app);
 void map(App& app);
 // The ball at the playhead as a turned wire frame in a view the user turns, with the terms of its acceleration as
-// arrows. Up to kBallWindows Ball windows, each with its own view: ball, ball2, ball3, ball4 (ids ball_window_id).
+// arrows (the Force analysis window). Up to kBallWindows of them, each with its own view: ball, ball2, ball3, ball4
+// (ids ball_window_id).
 constexpr int kBallWindows = 4;
 void ball(App& app);
 void ball2(App& app);
