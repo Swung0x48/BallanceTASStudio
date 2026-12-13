@@ -133,6 +133,10 @@ struct studio_pictures {
     // IPC with a view block: the host restored state `frame`, so the next frame played is `frame` (the view block's
     // engine_frame becomes frame - 1). Null without a view block.
     void (*restored)(int64_t frame) = nullptr;
+    // Called while an IPC run waits for its next input frame, and between runs while the host waits for the next
+    // message (about every millisecond): the view draws the frame it last played again when its ghosts changed
+    // (bts_view_ghosts.h). Null without a ghost block.
+    void (*waiting)() = nullptr;
 };
 extern studio_pictures g_studio_pictures;
 

@@ -861,6 +861,18 @@ BTS_API bts_status bts_view_set_target(bts_view* view, bts_project* project, bts
  * the render engine is x87-soft), and a session other than the last poll's (a restart, a backend switch, NULL) starts
  * the check over, mismatch_frame included. Never waits. */
 BTS_API bts_status bts_view_poll(bts_view* view, bts_session* session, bts_view_status* out);
+/* A ghost ball of a Game View: another record's ball drawn into the pictures, half transparent, its materials' colours
+ * multiplied by `colour` (the Compare workspace's compared records, docs/gui.md). */
+typedef struct bts_ghost {
+    int32_t ball_type;           /* bts_ball_type; 0: none (the slot is empty) */
+    uint32_t colour;             /* 0xRRGGBB */
+    float matrix[12];            /* the ball's world matrix, as bts_trace_record.ball_matrix */
+} bts_ghost;
+/* The ghosts drawn into the view's pictures from now on (at most 8; more are left out; count 0: none). The picture
+ * of a frame counts as exact only when it was drawn with the ghosts set last: a change draws the target again (the
+ * render engine draws it at once when it waits at that frame; else a restore or a replay). Call it before
+ * bts_view_set_target for the frame the ghosts belong to. */
+BTS_API bts_status bts_view_set_ghosts(bts_view* view, const bts_ghost* ghosts, int32_t count);
 /* The trace records the view's render engine has played of the current record version (record i = frame i): the
  * current run's, and, when that run continued from a snapshot, the records before its state and those of earlier
  * runs past it that it has not played again yet. Valid until the next poll or set_target. */

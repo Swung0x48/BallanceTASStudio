@@ -1247,7 +1247,7 @@ $ENGINE --studio-host --batch ... --render 960x720 --view-frames 5000,15000 --vi
   the picture mode stops at `--view-shm` ("unknown arguments"), and the core's message quotes that line.
 - `--view-frames LIST` (batch): draw and save only these frames as `DIR/frame_<i>.png` (`--view-dir`, default the
   working directory at start-up). `--view-draw-every N` also draws every N-th frame without reading it back (a
-  diagnostic for 11.3).
+  diagnostic for 11.3). `--view-ghost-test` draws 8 ghosts at the player ball in every frame drawn (11.5).
 
 ### 11.2 The draw rule
 
@@ -1333,3 +1333,32 @@ against every frame or every third frame drawn, frame 5000 identical in all thre
 
 The pictures therefore depend very slightly on which earlier frames were drawn (render-spike 5.2's per-`Render()`
 animation): playback, which draws every target, and a seek, which draws one frame, can differ by a pixel.
+
+### 11.5 Ghost balls (2026-12-13)
+
+The Compare workspace shows one picture: the reference's run, with every compared record's ball drawn into it as a
+ghost (docs/gui.md, "Compare workspace"). The core writes up to 8 ghosts (ball type, colour, world matrix) into a
+block of the view block (`proto/bts_view_ghosts.h`, proto/README.md); an engine that does not read it draws none.
+
+- **Drawing.** Around each picture (a target frame, a pose, and the redraw below) the engine adds a render-context
+  post-render callback (after the transparent objects, before the 2D sprites, so the HUD stays on top) and removes it
+  after the render. For each ghost the callback takes the current mesh of the player ball of the ghost's type
+  (`Ball_Wood`, `Ball_Stone`, `Ball_Paper`, the hidden ones included), multiplies its materials' diffuse, ambient,
+  emissive and specular colours by the ghost's colour, sets the diffuse alpha to 0.5 with alpha blending
+  (source alpha, inverse source alpha), sets the ghost's matrix as the world transformation and renders the mesh, then
+  puts every material field back. No object is made, shown, hidden or moved.
+- **Why not copies.** A first build copied the three balls 8 times at frame 0 (as the SpiritTrail mod does), hidden
+  and shown only for a picture. The copies alone changed the world: the level blob gained their 24 names (moving
+  name indices, so the contacts' `other` in the trace), and with the names left out, the game's own later copies
+  (the `PC_TwoFlames` flames from level 6 on) came out in another order in the blob. The callback makes nothing.
+- **Pictures and ghosts.** The engine writes the ghosts' serial it drew with beside each slot; the core counts a
+  picture as the frame's exact one only when that serial is the one set now, so a change of the ghosts draws the
+  target again.
+- **Redraw in place.** While the engine waits for input during a run, or for the next message after a run, it checks
+  the block every millisecond: when the target is the frame it last played and the ghosts changed since it drew that
+  frame (or it has not drawn it), it draws that frame again and publishes it. The core waits for that picture (at
+  most 2 s, then a restore or replay as without ghosts) instead of seeking, so moving the playhead while the reference
+  waits at an anchor or past its end moves only the ghosts, at the cost of one render.
+- **Check (`--view-ghost-test`).** In batch mode this draws 8 ghosts at the player ball on every frame drawn. The 37
+  reference records, run with `--render 640x480 --view-draw-every 5 --view-ghost-test`, gave `trace.bin`,
+  `level.bin` and `events.bin` byte-equal to the x64soft engine's on 37/37.

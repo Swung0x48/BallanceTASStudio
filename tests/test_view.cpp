@@ -704,3 +704,25 @@ TEST_CASE("view: a view opened later continues from the states the record's pack
     h.wait_records(101);
     h.checked();
 }
+
+// Ghosts with an engine that does not read the ghost block (the fake engine): its pictures stay exact, with no
+// endless redraw, before and after the ghosts change.
+TEST_CASE("view: ghosts set for an engine without them leave its pictures exact") {
+    ViewHarness h;
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(500);
+    bts_ghost g{};
+    g.ball_type = BTS_BALL_WOOD;
+    g.colour = 0x4aa8ff;
+    g.matrix[0] = g.matrix[4] = g.matrix[8] = 1.0f;
+    REQUIRE_OK(bts_view_set_ghosts(h.v, &g, 1));
+    h.exact(500);
+    h.exact(800);
+    g.matrix[9] = 3.0f;
+    REQUIRE_OK(bts_view_set_ghosts(h.v, &g, 1));
+    h.exact(800);
+    REQUIRE_OK(bts_view_set_ghosts(h.v, nullptr, 0));
+    h.exact(300);
+    CHECK(bts_view_set_ghosts(h.v, nullptr, 2) == BTS_E_ARG);
+    h.checked();
+}

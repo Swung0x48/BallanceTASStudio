@@ -958,6 +958,21 @@ BTS_API bts_status bts_view_set_target(bts_view* v, bts_project* p, bts_record_i
         v->set_target(proj(p), record, frame, flags);
     });
 }
+BTS_API bts_status bts_view_set_ghosts(bts_view* v, const bts_ghost* ghosts, int32_t count) {
+    return guard([&] {
+        need(v, "view");
+        if (count < 0 || (count > 0 && !ghosts)) fail(BTS_E_ARG, "ghosts: a count below 0, or no array");
+        std::vector<bts_view_ghost> list;
+        for (int32_t i = 0; i < count && i < BTS_VIEW_GHOSTS; ++i) {
+            bts_view_ghost g{};
+            g.ball_type = ghosts[i].ball_type > 0 ? static_cast<uint32_t>(ghosts[i].ball_type) : 0u;
+            g.colour = ghosts[i].colour & 0xFFFFFFu;
+            std::memcpy(g.matrix, ghosts[i].matrix, sizeof g.matrix);
+            list.push_back(g);
+        }
+        v->set_ghosts(list);
+    });
+}
 BTS_API bts_status bts_view_poll(bts_view* v, bts_session* s, bts_view_status* out) {
     return guard([&] {
         need(v, "view"), need(out, "out");

@@ -85,3 +85,25 @@ carries it.
 |---|---|
 | 1 | First version, added in protocol 3 (as `bts_savestate.h`): states in the memory of the engine that took them. |
 | 2 | A snapshot is a file in a store folder. CONFIG names the folder and a file tag and has no budget; SAVED names the file and lists no drops; RESTORE names a file and its frame instead of a frame limit and a drop mark; RESTORED has no count of states held. Renamed from savestate: the file, `BTS_SNAPSHOT_VERSION`, `BTS_ENGINE_SNAPSHOTS`, `BTS_MSG_SNAPSHOT_*`, `bts_msg_snapshot_config`. |
+
+## bts_view_ghosts.h
+
+`bts_view_ghosts.h` adds ghost balls to the Game View's view block (`bts_view_header`, `BTS_VIEW_VERSION` 1) without
+changing `bts_proto.h`: the Compare workspace draws the reference's run and every compared record's ball as a
+ghost, the player ball's mesh, half transparent, its material colours multiplied by the record's route colour
+(docs/gui.md, "Compare workspace"). The core puts `bts_view_ghost_block` right after the view header, at
+`BTS_VIEW_GHOST_OFFSET`, and the picture slots after it; the slot offsets in the header say where they are, so an
+engine that does not know the block still finds its slots and draws no ghosts. The core writes up to
+`BTS_VIEW_GHOSTS` (8) ghosts under a seqlock with a serial naming them; the engine sets `engine_reads`, draws the
+ghosts into each picture from a render callback (no object is made or moved, so a trace and a snapshot are the same
+with ghosts and without) and writes the serial it drew with beside each slot. A picture counts as the frame's exact
+one only for the ghosts set now; while the engine waits at the target (for input, or between runs) it draws the frame
+again when the ghosts change. docs/engine.md 11.5 has the engine's side. The engine build copies this header and
+hashes it into the engine build id, like `bts_snapshot.h`. It is plain C (`tests/c_header.c` includes it and checks
+the sizes in C).
+
+`BTS_VIEW_GHOST_VERSION` changes whenever a layout or meaning in this header changes.
+
+| Ghost version | Change |
+|---|---|
+| 1 | First version. |

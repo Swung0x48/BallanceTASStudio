@@ -117,7 +117,7 @@ struct Script {
     int wait = 0;
     bool idle = false;       // "idle": wait until App::busy() is false, at most timeout_s
     uint64_t idle_ns = 0;    // when that wait began
-    bool picture = false;    // "picture": wait for the Game View (win::game_view_settled), at most timeout_s
+    bool picture = false;    // "picture": wait for the Game View (win::game_view_settled; Compare: its picture), at most timeout_s
     uint64_t picture_ns = 0; // when that wait began
     double timeout_s = 300;  // --timeout, or the script's "timeout S"
     bool probe = false;      // "probe": wait for the setup wizard's and Settings' folder checks and probes
@@ -152,11 +152,13 @@ bool script_step(Script& s, App& app) {
     if (s.idle && app.busy() && double(SDL_GetTicksNS() - s.idle_ns) * 1e-9 < s.timeout_s) return true;
     if (s.idle && app.busy()) std::fprintf(stderr, "idle: still busy after --timeout: %s\n", app.status().c_str());
     s.idle = false;
-    if (s.picture && !win::game_view_settled(app) && double(SDL_GetTicksNS() - s.picture_ns) * 1e-9 < s.timeout_s)
-        return true;
+    // In the Compare workspace: its one picture.
+    const bool compare = app.workspace == App::Workspace::compare;
+    const auto settled = [&] { return compare ? win::compare_views_settled(app) : win::game_view_settled(app); };
+    if (s.picture && !settled() && double(SDL_GetTicksNS() - s.picture_ns) * 1e-9 < s.timeout_s) return true;
     if (s.picture)
-        std::fprintf(stderr, "picture: %s%s\n", win::game_view_settled(app) ? "" : "not settled within --timeout: ",
-                     win::game_view_report(app).c_str());
+        std::fprintf(stderr, "picture: %s%s\n", settled() ? "" : "not settled within --timeout: ",
+                     compare ? win::compare_views_report().c_str() : win::game_view_report(app).c_str());
     s.picture = false;
     if (s.probe && app.setup_busy()) return true;
     s.probe = false;

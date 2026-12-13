@@ -12,6 +12,8 @@
 #include "snapstore.hpp"
 #include "project.hpp"
 
+#include <bts_view_ghosts.h>
+
 #include <chrono>
 #include <map>
 #include <memory>
@@ -77,6 +79,7 @@ struct ViewPicture {
     uint32_t kind = 0;  // bts_view_picture_kind
     int width = 0, height = 0;
     double render_ms = 0;
+    uint64_t ghosts = 0;  // the ghosts' serial it was drawn with (bts_view_ghosts.h; 0: none)
     std::vector<uint8_t> rgba;
 };
 
@@ -89,6 +92,9 @@ struct bts_view {
     ~bts_view();
 
     void set_target(const bts::Project& project, int32_t record, int64_t frame, uint32_t flags);
+    // The ghost balls drawn into the pictures from now on (at most BTS_VIEW_GHOSTS; none: an empty list). A picture
+    // is the exact one of a frame only when it was drawn with the ghosts set now.
+    void set_ghosts(const std::vector<bts_view_ghost>& ghosts);
     void poll(bts_session* session, bts_view_status* out);
     const std::vector<bts_trace_record>& records() const;
     void engines(std::vector<bts_engine_state>& out);  // bts_view_engines
@@ -132,6 +138,12 @@ private:
     void release_to(int64_t frame);
     void drain(bts::ViewProc& p);
     bool copy_picture(bts::ViewProc& p, bts::ViewPicture& out);
+    void write_ghosts(bts::ViewProc& p);  // the ghosts set now into its block
+    // The engine draws a frame again when the ghosts change while it waits at it (it read the ghost block).
+    bool redraws(bts::ViewProc& p) const;
+    // The exact engine stands at frame (waiting for input there, or between runs after its run ended) and draws it
+    // again for the ghosts set now: the target written, true while that picture may still come (2 s).
+    bool redraw_here(int64_t frame);
     void request_preview(bts_session* session);
     // True when it found a difference in frames a restored run wrote (a fault of the restore, not of the record).
     bool check(bts_session* session);
@@ -169,6 +181,13 @@ private:
     bool want_preview_ = false;
 
     std::map<int64_t, std::shared_ptr<bts::ViewPicture>> cache_;  // exact pictures of the current version
+    std::vector<bts_view_ghost> ghosts_;  // set_ghosts
+    uint64_t ghost_serial_ = 0;           // their serial (0: none)
+    uint64_t end_serial_ = 0;             // the ghosts the replay to end_ was made for
+    uint64_t replay_serial_ = ~0ull;      // the ghosts an ended run was last replayed for
+    int64_t redraw_frame_ = -1;           // redraw_here: the frame and ghosts asked for, and since when
+    uint64_t redraw_serial_ = 0;
+    Clock::time_point redraw_at_{};
     std::shared_ptr<bts::ViewPicture> preview_, shown_;
     uint32_t shown_flags_ = 0;
     uint64_t serial_ = 0;

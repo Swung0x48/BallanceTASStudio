@@ -111,7 +111,8 @@ void bts_view::engines(std::vector<bts_engine_state>& out) {
 std::unique_ptr<ViewProc> bts_view::launch() {
     auto p = std::make_unique<ViewProc>();
     const uint64_t pixels = uint64_t(spec_.width) * uint64_t(spec_.height) * 4;
-    const uint64_t first = align64(sizeof(bts_view_header)), slot = align64(pixels);
+    // the header, the ghost block (bts_view_ghosts.h), then the picture slots
+    const uint64_t first = align64(BTS_VIEW_GHOST_OFFSET + sizeof(bts_view_ghost_block)), slot = align64(pixels);
     const uint64_t total = first + slot * BTS_VIEW_SLOTS;
     p->mem = os::create_shared_memory(os::unique_name() + "-v", static_cast<size_t>(total));
     bts_view_header* h = p->h();
@@ -124,6 +125,11 @@ std::unique_ptr<ViewProc> bts_view::launch() {
     h->target = -1;
     h->engine_frame = -1;
     for (int i = 0; i < BTS_VIEW_SLOTS; ++i) h->slots[i].offset = first + slot * static_cast<uint64_t>(i);
+    auto* gb = reinterpret_cast<bts_view_ghost_block*>(p->mem->data() + BTS_VIEW_GHOST_OFFSET);
+    std::memset(gb, 0, sizeof *gb);
+    gb->magic = BTS_VIEW_GHOST_MAGIC;
+    gb->version = BTS_VIEW_GHOST_VERSION;
+    write_ghosts(*p);
     EngineSpec es = spec_.engine;
     es.extra_args.insert(es.extra_args.end(), {"--render", std::to_string(spec_.width) + "x" + std::to_string(spec_.height),
                                                 "--view-shm", p->mem->name()});
@@ -473,7 +479,7 @@ bool bts_view::edit_in_place(int64_t keep) {
     }
     e.version = version_;
     e.cut = Engine::kNoFrame;  // the run reads the edited frames from here on
-    if (cache_.count(frame)) return true;  // its picture is from before the edit
+    if (exact_picture(frame)) return true;  // its picture is from before the edit
     if (frame <= played) {
         seek(frame);
         return true;
@@ -574,8 +580,9 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
         start(frame);
         return;
     }
-    if (failed_ || cache_.count(frame)) return;
+    if (failed_ || exact_picture(frame)) return;
     if (exact_ && exact_->phase != ViewProc::Phase::run) return;  // a restore under way: its run goes to the target
+    if (redraw_here(frame)) return;
     if (!exact_ || exact_->done) {
         seek(frame);
         return;
@@ -593,6 +600,54 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
     at(exact_->h()->target).store(frame, std::memory_order_release);
     release_to(frame);
     if (!follow_ && frame - played > kFarAhead) want_preview_ = spec_.preview;
+}
+
+void bts_view::set_ghosts(const std::vector<bts_view_ghost>& ghosts) {
+    const size_t n = std::min(ghosts.size(), size_t(BTS_VIEW_GHOSTS));
+    uint64_t serial = 0;
+    if (n) {
+        serial = hash_mix(input_hash_start(), ghosts.data(), n * sizeof(bts_view_ghost));
+        if (!serial) serial = 1;
+    }
+    if (serial == ghost_serial_) return;
+    ghosts_.assign(ghosts.begin(), ghosts.begin() + static_cast<std::ptrdiff_t>(n));
+    ghost_serial_ = serial;
+    for (ViewProc* p : {exact_.get(), poser_.get(), spare_.get()})
+        if (p) write_ghosts(*p);
+    preview_.reset();  // posed with the ghosts before
+}
+
+void bts_view::write_ghosts(ViewProc& p) {
+    auto* gb = reinterpret_cast<bts_view_ghost_block*>(p.mem->data() + BTS_VIEW_GHOST_OFFSET);
+    at(gb->seq).fetch_add(1, std::memory_order_acq_rel);  // odd: being written
+    gb->count = static_cast<uint32_t>(ghosts_.size());
+    if (!ghosts_.empty()) std::memcpy(gb->ghosts, ghosts_.data(), ghosts_.size() * sizeof(bts_view_ghost));
+    gb->serial = ghost_serial_;
+    at(gb->seq).fetch_add(1, std::memory_order_release);
+}
+
+bool bts_view::redraw_here(int64_t frame) {
+    if (!exact_ || frame < 0) return false;
+    ViewProc& e = *exact_;
+    if (e.phase != ViewProc::Phase::run || !e.error.empty() || e.dead || e.posing || at(e.h()->failed).load() ||
+        !redraws(e) || at(e.h()->engine_frame).load(std::memory_order_acquire) != frame)
+        return false;
+    if (e.done ? e.end_reason == BTS_END_ERROR : e.released != frame + 1) return false;  // not standing there
+    const auto now = Clock::now();
+    if (redraw_frame_ != frame || redraw_serial_ != ghost_serial_) {
+        redraw_frame_ = frame;
+        redraw_serial_ = ghost_serial_;
+        redraw_at_ = now;
+    } else if (now - redraw_at_ > std::chrono::seconds(2)) {
+        return false;  // no picture came: as without the redraw (a restore, or a replay)
+    }
+    at(e.h()->target).store(frame, std::memory_order_release);
+    return true;
+}
+
+bool bts_view::redraws(ViewProc& p) const {
+    auto* gb = reinterpret_cast<bts_view_ghost_block*>(p.mem->data() + BTS_VIEW_GHOST_OFFSET);
+    return at(gb->engine_reads).load(std::memory_order_acquire) != 0;
 }
 
 void bts_view::drain(ViewProc& p) {
@@ -644,6 +699,10 @@ bool bts_view::copy_picture(ViewProc& p, ViewPicture& out) {
     out.width = static_cast<int>(s.width);
     out.height = static_cast<int>(s.height);
     out.render_ms = s.render_ms;
+    // the ghosts it was drawn with; an engine that does not read the ghost block draws none, whatever is set
+    out.ghosts = redraws(p) ? at(reinterpret_cast<bts_view_ghost_block*>(p.mem->data() + BTS_VIEW_GHOST_OFFSET)
+                                     ->slot_serial[(n - 1) % BTS_VIEW_SLOTS]).load()
+                            : ghost_serial_;
     const size_t bytes = size_t(out.width) * size_t(out.height) * 4;
     if (out.width != spec_.width || out.height != spec_.height || s.offset + bytes > h->total_size) return false;
     out.rgba.resize(bytes);
@@ -656,7 +715,7 @@ bool bts_view::copy_picture(ViewProc& p, ViewPicture& out) {
 
 const ViewPicture* bts_view::exact_picture(int64_t frame) const {
     auto it = cache_.find(frame);
-    return it == cache_.end() ? nullptr : it->second.get();
+    return it == cache_.end() || it->second->ghosts != ghost_serial_ ? nullptr : it->second.get();
 }
 
 // The engine's own reason when it gave one (the view block), else the core's error plus the engine log's last
@@ -810,12 +869,23 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
         note_end();
         const int64_t want = drawn_target();
         if (restoring) {
+        } else if (!failed_ && want >= 0 && !exact_picture(want) && redraw_here(want)) {
+            // It stands at the target: it draws the frame again with the ghosts set now (bts_view_ghosts.h).
         } else if (!failed_ && want >= 0 && played >= want && !exact_picture(want) && !exact_->done) {
             seek(want);
-        } else if (!failed_ && exact_->done && end_ >= 0 && target_ > end_ && !exact_picture(end_) && !end_tried_) {
-            // A target past the run's end, found when the run stopped there: to the run's last frame, once.
+        } else if (!failed_ && exact_->done && end_ >= 0 && target_ > end_ && !exact_picture(end_) &&
+                   (!end_tried_ || (ghost_serial_ != end_serial_ && cache_.count(end_)))) {
+            // A target past the run's end, found when the run stopped there: to the run's last frame, once (and
+            // again for other ghosts).
             end_tried_ = true;
+            end_serial_ = ghost_serial_;
             seek(end_);
+        } else if (!failed_ && exact_->done && want >= 0 && (end_ < 0 || want <= end_) && !exact_picture(want) &&
+                   cache_.count(want) && ghost_serial_ != replay_serial_) {
+            // The run has ended and the ghosts changed: the frame is drawn again (a restore, or a replay), once for
+            // these ghosts.
+            replay_serial_ = ghost_serial_;
+            seek(want);
         }
     }
     request_preview(session);
@@ -829,8 +899,8 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
     uint32_t flags = 0;
     auto newest = cache_.upper_bound(target_);
     const int64_t want = drawn_target();
-    if (target_ >= 0 && cache_.count(target_)) pick = cache_[target_], flags = BTS_VIEW_EXACT;
-    else if (want != target_ && cache_.count(want))
+    if (target_ >= 0 && exact_picture(target_)) pick = cache_[target_], flags = BTS_VIEW_EXACT;
+    else if (want != target_ && exact_picture(want))
         pick = cache_[want], flags = BTS_VIEW_EXACT | BTS_VIEW_OLD;  // past the run's end: its last frame
     else if (follow_ && newest != cache_.begin() && target_ - std::prev(newest)->first <= kFollowLag)
         pick = std::prev(newest)->second, flags = BTS_VIEW_EXACT;  // playback: the engine's newest, a few frames behind

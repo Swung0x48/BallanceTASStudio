@@ -565,9 +565,14 @@ Playback moves the axis at the playback speed; Step moves the current record (el
 End and every seek move the axis (a seek to a frame of the current record goes to the point where it shows that
 frame). The current record's playhead follows the axis.
 
-- **Game View**: the reference and the first compared record side by side (one above the other in a tall window), each
-  drawn by a render view of its own at the frame it shows, with its name, frame and SR in its colour, and how long it
-  waits while it waits (in seconds). The views close (their render engines go) when the window is not drawn.
+- **Game View** (`gui/windows/compare_views.cpp`): one picture, the reference's run drawn by a render view at the
+  frame it shows, with every compared record's ball in it as a ghost (at most 8): the player ball of the type the
+  record has there, half transparent, its material colours multiplied by the record's colour, at the pose the
+  record's trace has at the frame it shows (no interpolation; docs/engine.md 11.5). A record of another level or map
+  has no ghost. A line per record in its colour, the reference first, gives its name, frame and SR, how long it
+  waits while it waits (in seconds), and for a compared record without a ghost why. When only the ghosts move (the
+  reference waits at an anchor or is past its end) the render engine draws the same frame again with them, without
+  a seek. The view closes (its render engines go) when the window is not drawn.
 - **Map**: one map with the route of every record of the axis on the level, each in its colour (the reference
   grey), and each ball at its frame; a waiting ball is a ring. No colouring by channel and no route list here. The
   hover finds the nearest frame of any record's route (its name in the tooltip); a click makes that record the
@@ -1148,7 +1153,7 @@ its tests ran), the 1280 × 800 size. Checks: "Checks of the original game's set
 
 The Main mockup: Game View (with Settings and Accuracy as tabs), Map and Dashboard on top; Timeline (with Records,
 Log and Engines as tabs) and Frame Inspector below. View → Reset layout restores it. Settings, Accuracy and Engines
-are closed until they are asked for. The Compare workspace's layout: the pictures, the map (Curves and Force analysis
+are closed until they are asked for. The Compare workspace's layout: the picture, the map (Curves and Force analysis
 as tabs) and the dashboard on top, the timelines below (Records and Log as tabs).
 
 - The toolbar's Edit and Compare show those workspaces ("Compare workspace" above); in the Compare workspace the

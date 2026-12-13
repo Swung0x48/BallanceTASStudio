@@ -2691,7 +2691,18 @@ int run_ipc(const studio_host_args &a) {
         ss.config_set = false;
         host->configure_snapshots(ss.interval_ms, ss.verify, ss.store, ss.tag);
     };
-    while (studio_ipc::receive(type, msg, true) > 0) {
+    // Between runs a view's engine keeps drawing its last frame again when the ghosts change (g_studio_pictures.waiting)
+    // while it waits for the next message.
+    auto next_message = [&]() {
+        if (!g_studio_pictures.waiting) return studio_ipc::receive(type, msg, true);
+        for (;;) {
+            const int got = studio_ipc::receive(type, msg, false);
+            if (got != 0) return got;
+            g_studio_pictures.waiting();
+            studio_ipc::sleep_ms(1);
+        }
+    };
+    while (next_message() > 0) {
         if (type == BTS_MSG_BYE) break;
         if (type == BTS_MSG_LOAD && msg.size() < sizeof(bts_msg_load)) {   // answered, with no side effect
             bts_msg_loaded reply{};
@@ -2905,6 +2916,7 @@ int run_ipc(const studio_host_args &a) {
                         const int got = shm.read(f, in);
                         if (got > 0) return 1;
                         if (got == 0 && !(req.run_flags & BTS_RUN_WAIT_FOR_INPUT)) return 0;
+                        if (g_studio_pictures.waiting) g_studio_pictures.waiting();
                         studio_ipc::sleep_ms(1);
                     }
                 },

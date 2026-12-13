@@ -43,7 +43,8 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
   the mod; a record played to the end in the game keeps the game's trace, and Records, Compare and the Timeline
   show whether it equals the headless one ([docs/gui.md](docs/gui.md)).
 - **Compare workspace**: the reference and the records compared with it on one playhead: every route on one map,
-  the pictures, the force analysis, full dashboards and timelines side by side, and the curves. The records share the game time (pauses folded out if you choose), or meet at
+  one picture with the compared balls in it as ghosts in their colours, the force analysis, full dashboards and
+  timelines side by side, and the curves. The records share the game time (pauses folded out if you choose), or meet at
   anchors (checkpoints, ball changes, the finish, frames you mark) where the faster one waits, so its wait shows what
   it gained. Several `.tas` files can be dropped or imported at once.
 - **Force analysis window**: the ball turned as it is (its mesh as a wire frame), in a view you turn (a view cube, a

@@ -9,20 +9,31 @@
 //                            --ss-pictures the snapshot gate takes them instead and compares them, studio_host.h)
 //   --view-dir DIR           where those go (default: the working directory at start-up)
 //   --view-draw-every N      batch mode, a diagnostic: also draw (without reading back) every N-th frame
+//   --view-ghost-test        batch mode, a diagnostic: every frame drawn has 8 ghosts at the player ball (a check that
+//                            ghosts leave the world as it is)
 //
 // A process told to pose (BTS_VIEW_MODE_POSE) stops simulating at its next tick and serves pose requests: the ball
 // and the in-game camera set from a trace record, rendered and read back. It never simulates again (posing writes the
 // ball, the camera, its target and the sky box) and leaves only by quit, a stale core_beat, or being killed.
+//
+// Ghost balls (bts_view_ghosts.h): no object is made or moved for them. A render-context callback, after the
+// transparent objects and before the 2D sprites (the HUD), draws the mesh of the player ball of the ghost's type at
+// the ghost's matrix, its materials' colours times the ghost's colour and half transparent for that draw only, then
+// puts the materials back: the world, a trace and a snapshot are the same with ghosts as without. While a run waits
+// for input, or between runs, at the frame it last played and that frame is the target, a change of the ghosts draws
+// that frame again.
 
 #include "studio_render.h"
 #include "studio_host.h"
 #include "bts_proto.h"
+#include "bts_view_ghosts.h"
 #include "headless_engine.hpp"
 
 #include "CKAll.h"
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -43,11 +54,16 @@ struct options {
     std::string shm;
     std::set<long long> frames;
     long long draw_every = 0;
+    bool ghost_test = false;
     std::filesystem::path dir;
 } o;
 
 bts_view_header *g_view = nullptr;
+bts_view_ghost_block *g_ghosts = nullptr;   // in the view block, when the core made it
+headless_engine *g_engine = nullptr;
 int g_frame0 = 0;
+long long g_drawn_frame = -1;   // the last frame drawn (exact) and the ghosts' serial it was drawn with
+uint64_t g_drawn_serial = 0;
 
 template <class T>
 std::atomic_ref<T> at(T &v) {
@@ -69,13 +85,15 @@ std::atomic_ref<T> at(T &v) {
     exit_now(4);
 }
 
-void publish(long long frame, uint32_t kind, int width, int height, const std::vector<unsigned char> &rgba, double ms) {
+void publish(long long frame, uint32_t kind, int width, int height, const std::vector<unsigned char> &rgba, double ms,
+             uint64_t ghost_serial) {
     if (static_cast<uint32_t>(width) != g_view->width || static_cast<uint32_t>(height) != g_view->height)
         fail("the picture is " + std::to_string(width) + "x" + std::to_string(height) + ", the view block's " +
              std::to_string(g_view->width) + "x" + std::to_string(g_view->height));
     const uint64_t n = at(g_view->published).load(std::memory_order_acquire);
     bts_view_slot &s = g_view->slots[n % BTS_VIEW_SLOTS];
     at(s.seq).fetch_add(1);   // odd: being written
+    if (g_ghosts) at(g_ghosts->slot_serial[n % BTS_VIEW_SLOTS]).store(ghost_serial);
     s.frame = frame;
     s.width = static_cast<uint32_t>(width);
     s.height = static_cast<uint32_t>(height);
@@ -84,6 +102,110 @@ void publish(long long frame, uint32_t kind, int width, int height, const std::v
     std::memcpy(reinterpret_cast<unsigned char *>(g_view) + s.offset, rgba.data(), rgba.size());
     at(s.seq).fetch_add(1);   // even again
     at(g_view->published).store(n + 1, std::memory_order_release);
+}
+
+// ---- Ghost balls ---------------------------------------------------------------------------------------------------
+
+// The ghosts the core wrote, read under the block's seqlock; their serial (0: none or no block).
+uint64_t read_ghosts(std::vector<bts_view_ghost> &out) {
+    out.clear();
+    if (!g_ghosts) return 0;
+    for (int spin = 0; spin < 4096; ++spin) {
+        const uint64_t s1 = at(g_ghosts->seq).load(std::memory_order_acquire);
+        if (s1 & 1u) continue;
+        const uint32_t n = std::min<uint32_t>(at(g_ghosts->count).load(), BTS_VIEW_GHOSTS);
+        out.assign(g_ghosts->ghosts, g_ghosts->ghosts + n);
+        const uint64_t serial = at(g_ghosts->serial).load();
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (at(g_ghosts->seq).load(std::memory_order_relaxed) == s1) return serial;
+    }
+    out.clear();
+    return 0;
+}
+
+// The render-context callback: every ghost drawn with its ball type's mesh, tinted for that draw.
+void draw_ghosts(CKRenderContext *dev, void *arg) {
+    static const char *balls[] = {"Ball_Wood", "Ball_Stone", "Ball_Paper"};
+    const auto &list = *static_cast<const std::vector<bts_view_ghost> *>(arg);
+    CKContext *ctx = dev->GetCKContext();
+    struct saved {
+        CKMaterial *m;
+        VxColor diffuse, ambient, emissive, specular;
+        CKBOOL blend;
+        VXBLEND_MODE src, dst;
+    };
+    std::vector<saved> materials;
+    for (const bts_view_ghost &gh : list) {
+        if (gh.ball_type < 1 || gh.ball_type > 3) continue;
+        auto *ball = static_cast<CK3dEntity *>(
+            ctx->GetObjectByNameAndParentClass(const_cast<char *>(balls[gh.ball_type - 1]), CKCID_3DENTITY, nullptr));
+        CKMesh *mesh = ball ? ball->GetCurrentMesh() : nullptr;
+        if (!mesh) continue;
+        const float r = float((gh.colour >> 16) & 0xFF) / 255.0f, g = float((gh.colour >> 8) & 0xFF) / 255.0f,
+                    b = float(gh.colour & 0xFF) / 255.0f;
+        materials.clear();
+        for (int k = 0; k < mesh->GetMaterialCount(); ++k) {
+            CKMaterial *m = mesh->GetMaterial(k);
+            if (!m) continue;
+            materials.push_back({m, m->GetDiffuse(), m->GetAmbient(), m->GetEmissive(), m->GetSpecular(),
+                                 m->AlphaBlendEnabled(), m->GetSourceBlend(), m->GetDestBlend()});
+            // every colour of the material times the ghost's (a lit and a self-lit ball alike), half transparent
+            const auto tint = [&](VxColor c) { return VxColor(c.r * r, c.g * g, c.b * b, c.a); };
+            VxColor d = tint(m->GetDiffuse());
+            d.a = 0.5f;
+            m->SetDiffuse(d);
+            m->SetAmbient(tint(m->GetAmbient()));
+            m->SetEmissive(tint(m->GetEmissive()));
+            m->SetSpecular(tint(m->GetSpecular()));
+            m->EnableAlphaBlend(TRUE);
+            m->SetSourceBlend(VXBLEND_SRCALPHA);
+            m->SetDestBlend(VXBLEND_INVSRCALPHA);
+        }
+        VxMatrix world;
+        world.SetIdentity();
+        for (int row = 0; row < 4; ++row)
+            for (int col = 0; col < 3; ++col) world[row][col] = gh.matrix[3 * row + col];
+        dev->SetWorldTransformationMatrix(world);
+        mesh->Render(dev, ball);
+        for (const saved &m : materials) {
+            m.m->SetDiffuse(m.diffuse);
+            m.m->SetAmbient(m.ambient);
+            m.m->SetEmissive(m.emissive);
+            m.m->SetSpecular(m.specular);
+            m.m->EnableAlphaBlend(m.blend);
+            m.m->SetSourceBlend(m.src);
+            m.m->SetDestBlend(m.dst);
+        }
+    }
+}
+
+// --view-ghost-test: 8 ghosts of every type at the player ball's matrix, in the Compare colours' range.
+std::vector<bts_view_ghost> test_ghosts(CKContext *ctx) {
+    std::vector<bts_view_ghost> out;
+    CK3dEntity *ball = nullptr;
+    for (const char *name : {"Ball_Wood", "Ball_Stone", "Ball_Paper"}) {
+        auto *e = static_cast<CK3dEntity *>(ctx->GetObjectByNameAndParentClass(const_cast<char *>(name), CKCID_3DENTITY, nullptr));
+        if (e && e->IsVisible()) ball = e;
+    }
+    if (!ball) return out;
+    const VxMatrix &m = ball->GetWorldMatrix();
+    for (int i = 0; i < BTS_VIEW_GHOSTS; ++i) {
+        bts_view_ghost g{};
+        g.ball_type = uint32_t(1 + i % 3);
+        g.colour = 0x4aa8ffu ^ uint32_t(i * 0x203040);
+        for (int row = 0; row < 4; ++row)
+            for (int col = 0; col < 3; ++col) g.matrix[3 * row + col] = m[row][col] + (row == 3 && col == 0 ? float(i) : 0.0f);
+        out.push_back(g);
+    }
+    return out;
+}
+
+// shared::render with the ghosts drawn into it.
+void render_with(CKRenderContext *rc, bool read, const std::vector<bts_view_ghost> &ghosts) {
+    void *arg = const_cast<std::vector<bts_view_ghost> *>(&ghosts);
+    if (!ghosts.empty()) rc->AddPostRenderCallBack(draw_ghosts, arg, FALSE, FALSE);
+    shared::render(rc, read);
+    if (!ghosts.empty()) rc->RemovePostRenderCallBack(draw_ghosts, arg);
 }
 
 // Ball and in-game camera from a trace record (render-spike 7, 9 recommendation 10). The camera's right and up axes
@@ -157,11 +279,13 @@ void pose(CKContext *ctx, const bts_trace_record &r) {
         std::memcpy(&r, &g_view->pose_record, sizeof r);
         const auto t0 = clock_type::now();
         pose(ctx, r);
-        shared::render(rc, true);
+        std::vector<bts_view_ghost> ghosts;
+        const uint64_t serial = read_ghosts(ghosts);
+        render_with(rc, true, ghosts);
         int w = 0, h = 0;
         if (!shared::take_shot(w, h, rgba)) fail("the read-back of a posed frame failed");
         publish(r.frame, BTS_VIEW_PIC_POSED, w, h, rgba,
-                std::chrono::duration<double, std::milli>(clock_type::now() - t0).count());
+                std::chrono::duration<double, std::milli>(clock_type::now() - t0).count(), serial);
         served = seq;
         at(g_view->pose_done).store(seq, std::memory_order_release);
     }
@@ -176,6 +300,7 @@ void after_tick(headless_engine &engine) {
     const long long frame = static_cast<long long>(engine.ticks()) - g_frame0 - 1;
     if (frame < 0) return;   // boot and hidden ticks: not drawn (render-spike 9, recommendation 6)
     CKContext *ctx = engine.context();
+    g_engine = &engine;
     bool draw, read;
     if (g_view) {
         if (at(g_view->mode).load(std::memory_order_acquire) == BTS_VIEW_MODE_POSE) pose_loop(engine);
@@ -188,14 +313,18 @@ void after_tick(headless_engine &engine) {
         shared::look_at(ctx);
     } else {
         const auto t0 = clock_type::now();
-        shared::render(engine.render_context(), read);
+        std::vector<bts_view_ghost> ghosts;
+        const uint64_t serial = g_view ? read_ghosts(ghosts) : 0;
+        if (!g_view && o.ghost_test) ghosts = test_ghosts(ctx);
+        render_with(engine.render_context(), read, ghosts);
+        if (read && g_view) g_drawn_frame = frame, g_drawn_serial = serial;
         if (read) {
             std::vector<unsigned char> rgba;
             int w = 0, h = 0;
             if (!shared::take_shot(w, h, rgba)) fail("the read-back of frame " + std::to_string(frame) + " failed");
             const double ms = std::chrono::duration<double, std::milli>(clock_type::now() - t0).count();
             if (g_view) {
-                publish(frame, BTS_VIEW_PIC_EXACT, w, h, rgba, ms);
+                publish(frame, BTS_VIEW_PIC_EXACT, w, h, rgba, ms, serial);
             } else if (g_studio_pictures.sink && g_studio_pictures.sink(frame, w, h, rgba, ms)) {
                 // taken by the host (the snapshot gate's picture comparison)
             } else {
@@ -209,6 +338,27 @@ void after_tick(headless_engine &engine) {
         }
     }
     if (g_view) at(g_view->engine_frame).store(frame, std::memory_order_release);
+}
+
+// While a run waits for input: the frame last played drawn again when it is the target and the ghosts changed since it
+// was drawn (or it was not drawn at all: the target came back to it after the engine passed it).
+void waiting() {
+    if (!g_view || !g_ghosts || !g_engine ||
+        at(g_view->mode).load(std::memory_order_acquire) != BTS_VIEW_MODE_PLAY)
+        return;
+    const long long frame = static_cast<long long>(at(g_view->engine_frame).load(std::memory_order_acquire));
+    if (frame < 0 || at(g_view->target).load(std::memory_order_acquire) != frame) return;
+    std::vector<bts_view_ghost> ghosts;
+    const uint64_t serial = read_ghosts(ghosts);
+    if (frame == g_drawn_frame && serial == g_drawn_serial) return;
+    const auto t0 = clock_type::now();
+    render_with(g_engine->render_context(), true, ghosts);
+    std::vector<unsigned char> rgba;
+    int w = 0, h = 0;
+    if (!shared::take_shot(w, h, rgba)) fail("the read-back of frame " + std::to_string(frame) + " failed");
+    g_drawn_frame = frame, g_drawn_serial = serial;
+    publish(frame, BTS_VIEW_PIC_EXACT, w, h, rgba, std::chrono::duration<double, std::milli>(clock_type::now() - t0).count(),
+            serial);
 }
 
 bool parse_list(const char *s, std::set<long long> &out) {
@@ -233,6 +383,7 @@ bool studio_view_take_options(std::vector<char *> &args) {
         else if (a == "--view-dir" && has) o.dir = std::filesystem::absolute(args[++i]);
         else if (a == "--view-frames" && has) ok = parse_list(args[++i], o.frames);
         else if (a == "--view-draw-every" && has) o.draw_every = std::atoll(args[++i]);
+        else if (a == "--view-ghost-test") o.ghost_test = true;
         else rest.push_back(args[i]);
         if (!ok) {
             std::fprintf(stderr, "render: bad value for %s\n", std::string(a).c_str());
@@ -260,6 +411,15 @@ void studio_view_install(int frame0_tick) {
             fail("the view block " + o.shm + " is not a version " + std::to_string(BTS_VIEW_VERSION) + " view block");
         }
         at(g_view->engine_frame).store(-1);
+        // the ghost block, when the core made one (an older core's block has pictures there)
+        if (g_view->total_size >= BTS_VIEW_GHOST_OFFSET + sizeof(bts_view_ghost_block)) {
+            auto *gb = reinterpret_cast<bts_view_ghost_block *>(block + BTS_VIEW_GHOST_OFFSET);
+            if (gb->magic == BTS_VIEW_GHOST_MAGIC && gb->version == BTS_VIEW_GHOST_VERSION) {
+                g_ghosts = gb;
+                at(g_ghosts->engine_reads).store(1, std::memory_order_release);
+                g_studio_pictures.waiting = waiting;
+            }
+        }
         // After a restore to state s the next frame ticked is s: engine_frame goes back to s - 1 (it may go down), so
         // the core's pacing and its drain agree. Drawing from s on follows the view block's target as before; the
         // tick count the frames are numbered from is restored with the state.

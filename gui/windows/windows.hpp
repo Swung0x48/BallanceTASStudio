@@ -38,6 +38,10 @@ void compare_timeline(App& app);
 void compare_dashboard(App& app);
 void compare_views(App& app);
 void compare_views_close();  // its render engines, when the window is not drawn
+// The Compare picture has arrived for the playhead with the ghosts set now (as game_view_settled; screenshot scripts),
+// and its state in one line.
+bool compare_views_settled(App& app);
+std::string compare_views_report();
 void compare_records_popup(App& app);  // the toolbar's Compared records…: the reference and the compared
 void records(App& app);
 void settings(App& app);
