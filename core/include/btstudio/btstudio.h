@@ -861,8 +861,8 @@ BTS_API bts_status bts_view_set_target(bts_view* view, bts_project* project, bts
  * the render engine is x87-soft), and a session other than the last poll's (a restart, a backend switch, NULL) starts
  * the check over, mismatch_frame included. Never waits. */
 BTS_API bts_status bts_view_poll(bts_view* view, bts_session* session, bts_view_status* out);
-/* A ghost ball of a Game View: another record's ball drawn into the pictures, half transparent, its materials' colours
- * multiplied by `colour` (the Compare workspace's compared records, docs/gui.md). */
+/* A ghost ball of a Game View: another record's ball drawn into the pictures, translucent, lit in `colour` with its
+ * own texture faintly over it (the Compare workspace's compared records, docs/gui.md). */
 typedef struct bts_ghost {
     int32_t ball_type;           /* bts_ball_type; 0: none (the slot is empty) */
     uint32_t colour;             /* 0xRRGGBB */

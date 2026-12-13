@@ -508,6 +508,11 @@ the same frame, and the Frame Inspector's header and editors show the frame its 
   - **Camera**: `camera_yaw`'s nearest quarter turn Q0..Q3 and the offset from it in degrees.
   - **Pressure bar**: full scale is the 99th percentile of the record's positive `pressure` values (SR01: about 54,
     while single spikes reach 190).
+- **Spin rad/s** and **Spin axis** tiles: the core's `spin`, and `spin_heading` with `spin_tilt` (the axis's
+  horizontal direction as the Heading, then its angle above the horizontal; the tilt alone when the axis is
+  vertical). Rolling straight ahead the axis points to the right of the travel (the Heading + 90°), and a wood or
+  stone ball rolling without slipping turns at its speed / 2: HS01_4741 at frame 9 000 reads 17.1 u/s, Heading 89°,
+  Spin 8.6 rad/s, axis 179° -9°.
 - **Sector time** is SR time since the last `BTS_EV_SECTOR` at or before the frame (since the SR start in sector 1).
   When the current record is the Compare pair's `other`, the Dashboard also shows the comparison's Δt at the frame
   and the delta at the last split passed.
@@ -567,7 +572,7 @@ frame). The current record's playhead follows the axis.
 
 - **Game View** (`gui/windows/compare_views.cpp`): one picture, the reference's run drawn by a render view at the
   frame it shows, with every compared record's ball in it as a ghost (at most 8): the player ball of the type the
-  record has there, half transparent, its material colours multiplied by the record's colour, at the pose the
+  record has there, translucent, lit in the record's colour with the ball's own texture faintly over it, at the pose the
   record's trace has at the frame it shows (no interpolation; docs/engine.md 11.5). A record of another level or map
   has no ghost. A line per record in its colour, the reference first, gives its name, frame and SR, how long it
   waits while it waits (in seconds), and for a compared record without a ghost why. When only the ghosts move (the
@@ -586,7 +591,8 @@ frame). The current record's playhead follows the axis.
   at the frame the record shows, drawn as the Edit window's (the ball's wire frame, the collision meshes, the contacts,
   the arrows), titled with the record's name in its colour. The views share one turn and zoom (a drag on any of
   them, the wheel, the view cube in the last one's corner; following, they look as the first record's game camera),
-  one legend that switches the terms, and one arrow scale; each lists its terms' sizes under it.
+  one legend that switches the terms and the spin, and one arrow scale; each lists its terms' sizes and its spin
+  rate under it.
 - **Timeline**: the Fold pauses check box above it, the shared ruler (seconds of game time; the mode at its left, the
   anchors' tags; a press scrubs the axis), then a block per record: its name in its colour, events and key lanes, each
   frame as wide as its delta. Where a record waits, its lanes are hatched with how long. The anchors are lines across
@@ -704,9 +710,15 @@ layout). The view draws:
   damping, and support and friction where the core splits the contact term (one contact), else the contact term
   whole. The contact term is drawn when it is at least 0.2 u/s², so a bounce that ended inside the PSI shows. The
   arrows are drawn in the view's units: a slider sets how many units 1 u/s² is long (0.01 to 0.8, default 0.2, so
-  gravity's 20 u/s² is 4 u, two ball radii).
+  gravity's 20 u/s² is 4 u, two ball radii);
+- the rotation, in pink (the core's `spin.x/y/z`, docs/core.md): the axis as a faint line through the ball, an arrow
+  from the centre along the angular velocity, 0.5 u per rad/s (a ball rolling at 15 u/s turns at 7.5 rad/s: 3.75 u),
+  and a ring around the axis 2.5 u from the centre whose arrowhead points the way the ball's surface moves there
+  (the velocity ω × p of its points, so the sense reads right in the game's left-handed world). Nothing is drawn
+  below 0.05 rad/s.
 
-The legend above the view lists each term with its size in u/s² (physics seconds, as the speed); a click shows or hides its arrow. Notes say when the
+The legend above the view lists each term with its size in u/s² (physics seconds, as the speed), and Spin with its
+rate in rad/s; a click shows or hides its arrow (Spin: the axis, the arrow and the ring). Notes say when the
 engine has no forces (the 2002 engine: the total only) or the frame ran two or more PSIs (no damping or contact).
 
 ### Map

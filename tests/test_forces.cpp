@@ -68,3 +68,33 @@ TEST_CASE("the acceleration splits into gravity, the keys' push, damping and the
     CHECK(std::isnan(at(t, "acc.contact.y", 3)));
     bts_trace_free(t);
 }
+
+TEST_CASE("spin: the core's rot_speed in world axes, its size, the axis's heading and tilt") {
+    // Frame 0: the core turned 90 degrees about world y (q = (0, sin 45, 0, cos 45)), so its x axis is world -z: a
+    // rot_speed of 7.5 about the core's x is 7.5 about world -z (axis heading 180, level). Frame 1: no turn, the
+    // rot_speed (3, 4, 0): axis heading 90 (+x), tilt atan(4/3) up. Frame 2: no physics object.
+    std::vector<bts_trace_record> recs(3);
+    const double h = std::sqrt(0.5);
+    for (size_t i = 0; i < recs.size(); ++i) {
+        recs[i].frame = int64_t(i);
+        recs[i].delta_ms = 1000.0f / 132;
+        recs[i].flags = BTS_TF_BALL | (i < 2 ? BTS_TF_IVP : 0);
+        recs[i].ivp_quat[3] = 1;
+    }
+    recs[0].ivp_quat[1] = h, recs[0].ivp_quat[3] = h;
+    recs[0].angular_velocity[0] = 7.5f;
+    recs[1].angular_velocity[0] = 3, recs[1].angular_velocity[1] = 4;
+    bts_trace* t = nullptr;
+    REQUIRE_OK(bts_trace_create(1, recs.data(), int64_t(recs.size()), nullptr, &t));
+    CHECK(at(t, "spin", 0) == doctest::Approx(7.5));
+    CHECK(std::abs(at(t, "spin.x", 0)) < 1e-9);
+    CHECK(at(t, "spin.z", 0) == doctest::Approx(-7.5));
+    CHECK(at(t, "spin_heading", 0) == doctest::Approx(180));
+    CHECK(std::abs(at(t, "spin_tilt", 0)) < 1e-9);
+    CHECK(at(t, "spin", 1) == doctest::Approx(5));
+    CHECK(at(t, "spin_heading", 1) == doctest::Approx(90));
+    CHECK(at(t, "spin_tilt", 1) == doctest::Approx(std::atan2(4.0, 3.0) * 180 / 3.14159265358979323846));
+    CHECK(std::isnan(at(t, "spin", 2)));
+    CHECK(std::isnan(at(t, "spin_heading", 2)));
+    bts_trace_free(t);
+}

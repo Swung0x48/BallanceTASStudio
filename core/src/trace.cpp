@@ -144,6 +144,13 @@ std::vector<ChannelDesc> make_channels() {
     derived("accel_lat", "u/s²", "horizontal acceleration across the horizontal velocity, + = to the right of the travel");
     derived("accel_vert", "u/s²", "vertical acceleration, + = up (-20 in free fall)");
     derived("heading", "deg", "direction of horizontal travel: 0 = +z, 90 = +x");
+    derived("spin", "rad/s", "the ball's rotation speed, |angular velocity| (IVP core rot_speed)");
+    derived("spin.x", "rad/s", "angular velocity x, world axes (rot_speed turned by ivp_quat); rolling straight ahead "
+                               "it points to the right of the travel");
+    derived("spin.y", "rad/s", "angular velocity y (up), world axes");
+    derived("spin.z", "rad/s", "angular velocity z, world axes");
+    derived("spin_heading", "deg", "horizontal direction of the rotation axis (the angular velocity): 0 = +z, 90 = +x");
+    derived("spin_tilt", "deg", "the rotation axis above the horizontal, + = up");
     derived("distance", "u", "distance travelled by the ball (respawn jumps excluded)");
     derived("height", "u", "touching: centre to the lowest contact under it; else the centre above the floor");
     derived("contact", "", "0 airborne, else the first contact's kind (an unknown kind is 0 too); NaN without physics");
@@ -414,6 +421,24 @@ void bts_trace::compute(const std::string& name, std::vector<double>& out) const
         for (int64_t i = 0; i < n; ++i)
             if (std::hypot(vel(i, 0), vel(i, 2)) > 1e-3)
                 out[i] = std::fmod(std::atan2(vel(i, 0), vel(i, 2)) * 180 / std::numbers::pi + 360, 360);
+    } else if (name.rfind("spin", 0) == 0) {
+        // The core's rot_speed is in the core's axes; ivp_quat turns them into the world's (world = q x local x q*).
+        static const int f_rot = bts::field_index("angular_velocity"), f_quat = bts::field_index("ivp_quat");
+        for (int64_t i = 0; i < n; ++i) {
+            if (!physics(i) || std::isnan(raw(f_rot, 0, i))) continue;
+            const double qx = raw(f_quat, 0, i), qy = raw(f_quat, 1, i), qz = raw(f_quat, 2, i), qw = raw(f_quat, 3, i);
+            const double vx = raw(f_rot, 0, i), vy = raw(f_rot, 1, i), vz = raw(f_rot, 2, i);
+            // v + 2w (q x v) + 2 q x (q x v)
+            const double tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
+            const double w[3] = {vx + qw * tx + (qy * tz - qz * ty), vy + qw * ty + (qz * tx - qx * tz),
+                                 vz + qw * tz + (qx * ty - qy * tx)};
+            const double size = std::hypot(w[0], w[1], w[2]), flat = std::hypot(w[0], w[2]);
+            if (name == "spin") out[i] = size;
+            else if (name.size() == 6 && name[4] == '.') out[i] = w[name[5] - 'x'];
+            else if (name == "spin_heading" && flat > 1e-3)
+                out[i] = std::fmod(std::atan2(w[0], w[2]) * 180 / std::numbers::pi + 360, 360);
+            else if (name == "spin_tilt" && size > 1e-3) out[i] = std::atan2(w[1], flat) * 180 / std::numbers::pi;
+        }
     } else if (name == "accel_long" || name == "accel_lat" || name == "accel_vert") {
         // The velocity changes only at a PSI (at 264 fps every second frame repeats it), so differentiate between
         // PSI frames over the physics clock and hold the value in between. Without physics there is nothing to hold.

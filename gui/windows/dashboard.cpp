@@ -1,6 +1,6 @@
 // Dashboard (design 13): VBOX-style gauges of the frame at the playhead, read from the trace: speed and the time
 // delta to the Compare reference, a g-circle, heading and vertical speed, tiles (SR, HS, points, lives, ball, sector,
-// sector time, height, camera, rate, PSI phase), the keys as on a keyboard, and the contact with its pressure. The
+// sector time, height, spin and its axis, camera, rate, PSI phase), the keys as on a keyboard, and the contact with its pressure. The
 // Compare workspace's dashboard shows the same for every compared record, side by side.
 #include "windows/windows.hpp"
 
@@ -41,6 +41,7 @@ struct Gauges {
     uint32_t keys = 0;   // the trace's keys, or the record's where the trace has no frame
     double speed = kNaN, vspeed = kNaN, lat = kNaN, lon = kNaN, vert = kNaN, heading = kNaN, height = kNaN,
            pressure = kNaN,
+           spin = kNaN, spin_heading = kNaN, spin_tilt = kNaN,  // the rotation: rad/s, the axis's direction (deg)
            hs = kNaN,
            hs_pending = kNaN,  // the points of the small score balls in flight
            hs_glow = 0;        // the game's score box glow, 0..1
@@ -112,6 +113,9 @@ Gauges gauges(const Source& src) {
     o.vert = mean(vert, f);
     o.heading = src.value("heading");
     o.height = src.value("height");
+    o.spin = src.value("spin");
+    o.spin_heading = src.value("spin_heading");
+    o.spin_tilt = src.value("spin_tilt");
     o.pressure = src.value("pressure");
     o.hs = src.value("hs");
     o.hs_pending = src.value("hs_pending");
@@ -523,6 +527,22 @@ void body(const Gauges& o, int32_t level, double scale) {
         {tr("Height", "高度"), dfmt("%.1f", o.height),
          tr("Touching: centre to the lowest contact under the ball. In the air: centre above the floor below.",
             "接触时：球心到下方最低接触点；空中：球心到下方地面的高度。")},
+        {tr("Spin rad/s", "转速 rad/s"), dfmt("%.1f", o.spin),
+         tr("How fast the ball turns: its angular velocity in radians per physics second (as the speed; 6.28 is one "
+            "turn). A wood or stone ball rolling without slipping turns at its speed / 2. The channel spin.",
+            "球转得多快：角速度，单位为弧度每物理秒（和速度一样按物理秒计；6.28 是一圈）。"
+            "木球或石球不打滑地滚动时，转速等于速度 / 2。通道 spin。")},
+        {tr("Spin axis", "转轴"),
+         !std::isfinite(o.spin_tilt) ? "–"
+         : !std::isfinite(o.spin_heading) ? fmt("%+.0f°", o.spin_tilt)
+                                          : fmt("%.0f°", o.spin_heading) + " " + fmt("%+.0f°", o.spin_tilt),
+         tr("The direction the rotation axis points (the angular velocity's): first its horizontal direction, as the "
+            "Heading (0° = +z, 90° = +x), then how far it points above (+) or below (-) the horizontal. Rolling "
+            "straight ahead the axis points to the right of the travel, so its direction is the Heading + 90°; seen "
+            "from the axis's tip the ball turns clockwise. Channels spin_heading and spin_tilt.",
+            "转轴指向的方向（角速度的方向）：先是它的水平方向，和“朝向”一样（0° = +z，90° = +x），然后是它比水平面"
+            "高（+）或低（-）多少度。直着向前滚动时，转轴指向前进方向的右侧，所以方向是“朝向”+ 90°；从转轴的尖端"
+            "看，球顺时针转。通道 spin_heading 和 spin_tilt。")},
         {tr("Camera", "视角"), o.have ? camera(r) : "–",
          tr("The camera yaw's nearest quarter turn and the offset from it.", "视角朝向最近的四分之一圈及其偏差。")},
         {tr("Rate", "帧率"), fmt("%.0f", fps)},

@@ -90,7 +90,7 @@ carries it.
 
 `bts_view_ghosts.h` adds ghost balls to the Game View's view block (`bts_view_header`, `BTS_VIEW_VERSION` 1) without
 changing `bts_proto.h`: the Compare workspace draws the reference's run and every compared record's ball as a
-ghost, the player ball's mesh, half transparent, its material colours multiplied by the record's route colour
+ghost, the player ball's mesh, translucent, lit in the record's route colour with its own texture faintly over it
 (docs/gui.md, "Compare workspace"). The core puts `bts_view_ghost_block` right after the view header, at
 `BTS_VIEW_GHOST_OFFSET`, and the picture slots after it; the slot offsets in the header say where they are, so an
 engine that does not know the block still finds its slots and draws no ghosts. The core writes up to

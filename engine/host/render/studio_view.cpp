@@ -124,9 +124,13 @@ uint64_t read_ghosts(std::vector<bts_view_ghost> &out) {
     return 0;
 }
 
-// The render-context callback: every ghost drawn with its ball type's mesh, tinted for that draw. Each mesh's picture
-// record is kept before its first ghost and written back after the last (BtsCkAccess::mesh_keep), since a draw with
-// other materials builds other render groups in it.
+// The render-context callback: every ghost drawn with its ball type's mesh in two passes. The colour pass has no
+// texture and the ghost's colour as the material's colours (lit, so the ball keeps its shape), mostly opaque; the
+// grain pass draws the ball's own textured materials faintly over it, so its type still shows. The materials are put
+// back after each ghost. Each mesh's picture record is kept before its first ghost and written back after the last
+// (BtsCkAccess::mesh_keep), since a draw with other materials builds other render groups in it.
+constexpr float kGhostColourAlpha = 0.6f, kGhostGrainAlpha = 0.25f;
+
 void draw_ghosts(CKRenderContext *dev, void *arg) {
     static const char *balls[] = {"Ball_Wood", "Ball_Stone", "Ball_Paper"};
     const auto &list = *static_cast<const std::vector<bts_view_ghost> *>(arg);
@@ -134,6 +138,7 @@ void draw_ghosts(CKRenderContext *dev, void *arg) {
     struct saved {
         CKMaterial *m;
         VxColor diffuse, ambient, emissive, specular;
+        CKTexture *texture;
         CKBOOL blend;
         VXBLEND_MODE src, dst;
     };
@@ -149,30 +154,43 @@ void draw_ghosts(CKRenderContext *dev, void *arg) {
             kept.emplace_back(mesh, bts_ss::bytes{});
             BtsCkAccess::mesh_keep(mesh, kept.back().second);
         }
-        const float r = float((gh.colour >> 16) & 0xFF) / 255.0f, g = float((gh.colour >> 8) & 0xFF) / 255.0f,
-                    b = float(gh.colour & 0xFF) / 255.0f;
+        const VxColor colour(float((gh.colour >> 16) & 0xFF) / 255.0f, float((gh.colour >> 8) & 0xFF) / 255.0f,
+                             float(gh.colour & 0xFF) / 255.0f, 1.0f);
         materials.clear();
-        for (int k = 0; k < mesh->GetMaterialCount(); ++k) {
-            CKMaterial *m = mesh->GetMaterial(k);
-            if (!m) continue;
-            materials.push_back({m, m->GetDiffuse(), m->GetAmbient(), m->GetEmissive(), m->GetSpecular(),
-                                 m->AlphaBlendEnabled(), m->GetSourceBlend(), m->GetDestBlend()});
-            // every colour of the material times the ghost's (a lit and a self-lit ball alike), half transparent
-            const auto tint = [&](VxColor c) { return VxColor(c.r * r, c.g * g, c.b * b, c.a); };
-            VxColor d = tint(m->GetDiffuse());
-            d.a = 0.5f;
-            m->SetDiffuse(d);
-            m->SetAmbient(tint(m->GetAmbient()));
-            m->SetEmissive(tint(m->GetEmissive()));
-            m->SetSpecular(tint(m->GetSpecular()));
+        for (int k = 0; k < mesh->GetMaterialCount(); ++k)
+            if (CKMaterial *m = mesh->GetMaterial(k))
+                materials.push_back({m, m->GetDiffuse(), m->GetAmbient(), m->GetEmissive(), m->GetSpecular(),
+                                     m->GetTexture(0), m->AlphaBlendEnabled(), m->GetSourceBlend(), m->GetDestBlend()});
+        const auto blend = [&](CKMaterial *m) {
             m->EnableAlphaBlend(TRUE);
             m->SetSourceBlend(VXBLEND_SRCALPHA);
             m->SetDestBlend(VXBLEND_INVSRCALPHA);
-        }
+        };
         VxMatrix world;
         world.SetIdentity();
         for (int row = 0; row < 4; ++row)
             for (int col = 0; col < 3; ++col) world[row][col] = gh.matrix[3 * row + col];
+        // the colour pass
+        for (const saved &m : materials) {
+            VxColor d = colour;
+            d.a = kGhostColourAlpha;
+            m.m->SetDiffuse(d);
+            m.m->SetAmbient(VxColor(colour.r * 0.5f, colour.g * 0.5f, colour.b * 0.5f, 1.0f));
+            m.m->SetEmissive(VxColor(colour.r * 0.4f, colour.g * 0.4f, colour.b * 0.4f, 1.0f));
+            m.m->SetTexture0(nullptr);
+            blend(m.m);
+        }
+        dev->SetWorldTransformationMatrix(world);
+        mesh->Render(dev, ball);
+        // the grain pass
+        for (const saved &m : materials) {
+            VxColor d = m.diffuse;
+            d.a = kGhostGrainAlpha;
+            m.m->SetDiffuse(d);
+            m.m->SetAmbient(m.ambient);
+            m.m->SetEmissive(m.emissive);
+            m.m->SetTexture0(m.texture);
+        }
         dev->SetWorldTransformationMatrix(world);
         mesh->Render(dev, ball);
         for (const saved &m : materials) {
@@ -180,6 +198,7 @@ void draw_ghosts(CKRenderContext *dev, void *arg) {
             m.m->SetAmbient(m.ambient);
             m.m->SetEmissive(m.emissive);
             m.m->SetSpecular(m.specular);
+            m.m->SetTexture0(m.texture);
             m.m->EnableAlphaBlend(m.blend);
             m.m->SetSourceBlend(m.src);
             m.m->SetDestBlend(m.dst);
@@ -191,7 +210,7 @@ void draw_ghosts(CKRenderContext *dev, void *arg) {
                  " could not be put back after the ghost balls were drawn");
 }
 
-// --view-ghost-test: 8 ghosts of every type at the player ball's matrix, in the Compare colours' range.
+// --view-ghost-test: 8 ghosts of every type at the player ball's matrix, one unit apart, in the Compare colours.
 std::vector<bts_view_ghost> test_ghosts(CKContext *ctx) {
     std::vector<bts_view_ghost> out;
     CK3dEntity *ball = nullptr;
@@ -204,7 +223,8 @@ std::vector<bts_view_ghost> test_ghosts(CKContext *ctx) {
     for (int i = 0; i < BTS_VIEW_GHOSTS; ++i) {
         bts_view_ghost g{};
         g.ball_type = uint32_t(1 + i % 3);
-        g.colour = 0x4aa8ffu ^ uint32_t(i * 0x203040);
+        static const uint32_t palette[] = {0x4aa8ff, 0x5ec962, 0xb083ff, 0xe8c34a, 0xff6b9a, 0x40d0c0};   // Compare's
+        g.colour = palette[i % 6];
         for (int row = 0; row < 4; ++row)
             for (int col = 0; col < 3; ++col) g.matrix[3 * row + col] = m[row][col] + (row == 3 && col == 0 ? float(i) : 0.0f);
         out.push_back(g);

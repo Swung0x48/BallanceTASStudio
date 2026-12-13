@@ -1,6 +1,7 @@
 // Force analysis (docs/gui.md, "Force analysis"; window ids force to force4): the current record's ball at the playhead, drawn as a wire frame turned as the ball is,
-// in one view the user turns (as the Game View sees it until then), with its contacts and the terms of its
-// acceleration in its last PSI as arrows from its centre. Up to kForceWindows of these windows, each with its own view.
+// in one view the user turns (as the Game View sees it until then), with its contacts, the terms of its
+// acceleration in its last PSI as arrows from its centre, and its rotation (the axis, an arrow as long as the spin,
+// and a ring showing which way it turns). Up to kForceWindows of these windows, each with its own view.
 #include "windows/windows.hpp"
 
 #include "app.hpp"
@@ -14,6 +15,7 @@
 #include <array>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <cmath>
 #include <cstdio>
 #include <set>
@@ -63,6 +65,9 @@ const Term kTerms[] = {
      "即使这一帧结束时球已经离开了接触面。"},
 };
 constexpr int kTermCount = int(std::size(kTerms));
+// The rotation: its colour, and the arrow's length per rad/s (7.5 rad/s, a ball rolling at 15 u/s, is 3.75 u).
+constexpr uint32_t kSpinColour = 0xff7ac8;
+constexpr double kSpinUnits = 0.5;
 
 double magnitude(const double a[3]) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
 // Below this the contact term is the rounding of the split (median 3e-5 u/s² in the air on the reference records).
@@ -122,6 +127,7 @@ constexpr float kZoomMin = 0.2f, kZoomMax = 8.0f;
 struct Pane {
     bool shown[kTermCount] = {true, true, true, true, true, true, true, true};
     float scale = 0.2f;  // arrow length in units per u/s² of acceleration (the ball's radius is 2 units)
+    bool spin = true;    // the rotation drawn
     // The view: as the Game View sees it (follow) until the user turns it; then fixed in the world (right, up: the
     // screen's directions in the world) until "Back to the game's view".
     bool follow = true;
@@ -285,7 +291,8 @@ void arrow(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float w) {
 void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char* label, uint32_t label_colour,
                const bts_level* data, const bts_trace_record& r, const bts_piece_view* const pieces[BTS_TRACE_CONTACTS],
                const std::vector<Tri>& others, const std::vector<Tri>& touched, const Mesh* mesh,
-               const double acc[kTermCount][3], const bool on[kTermCount], double units_per_acc) {
+               const double acc[kTermCount][3], const bool on[kTermCount], double units_per_acc, const double spin[3],
+               bool spin_on) {
     const float fs = ImGui::GetFontSize();
     dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), ui::col::rgb(ui::col::well));
     dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
@@ -372,6 +379,32 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
         const double k = units_per_acc;
         const V3 a{acc[t][0] * k, acc[t][1] * k, acc[t][2] * k};
         arrow(dl, v.at(V3{}), v.at(a), ui::col::rgb(kTerms[t].colour), id == "total" ? 2.5f : 1.8f);
+    }
+    // the rotation: the axis through the ball, faint; an arrow along the angular velocity as long as the spin; and a
+    // ring around the axis just outside the ball whose arrowhead shows which way the surface moves (the velocity
+    // omega x p of its points, so it reads right in the game's left-handed world)
+    const double rate = std::isnan(spin[0]) ? 0.0 : std::sqrt(spin[0] * spin[0] + spin[1] * spin[1] + spin[2] * spin[2]);
+    if (spin_on && rate > 0.05) {
+        const V3 axis{spin[0] / rate, spin[1] / rate, spin[2] / rate};
+        const ImU32 col = ui::col::rgb(kSpinColour), faint = ui::col::rgb(kSpinColour, 110);
+        dl->AddLine(v.at(V3{-axis.x * 2.8, -axis.y * 2.8, -axis.z * 2.8}), v.at(V3{axis.x * 2.8, axis.y * 2.8, axis.z * 2.8}),
+                    faint, 1.2f);
+        arrow(dl, v.at(V3{}), v.at(V3{spin[0] * kSpinUnits, spin[1] * kSpinUnits, spin[2] * kSpinUnits}), col, 2.2f);
+        V3 e1, e2;  // plane_axes gives e2 = axis x e1: along the ring, omega x p points the way the angle grows
+        const float n[3] = {float(axis.x), float(axis.y), float(axis.z)};
+        if (plane_axes(n, e1, e2)) {
+            const double radius = 2.5;
+            constexpr int kSteps = 40;
+            ImVec2 pts[kSteps + 1];
+            for (int k = 0; k <= kSteps; ++k) {
+                const double a = 1.6 * std::numbers::pi * k / kSteps;
+                pts[k] = v.at(V3{(e1.x * std::cos(a) + e2.x * std::sin(a)) * radius,
+                                 (e1.y * std::cos(a) + e2.y * std::sin(a)) * radius,
+                                 (e1.z * std::cos(a) + e2.z * std::sin(a)) * radius});
+            }
+            dl->AddPolyline(pts, kSteps + 1, col, 1.6f);
+            arrow(dl, pts[kSteps - 3], pts[kSteps], col, 1.6f);
+        }
     }
     // contact points on top of everything, in their kind's colour; what they touch is named once per kind under the
     // title, so points close together do not hide each other's names
@@ -473,6 +506,7 @@ struct Subject {
     bts_record_id record = 0;  // the level data and the ball's mesh are this record's
     bts_trace_record r{};
     double acc[kTermCount][3];
+    double spin[3];            // the angular velocity, world axes, rad/s (the core's spin.x/y/z; NaN unknown)
     std::string name;          // the Compare workspace's views: the record's name (empty: the Edit window)
     uint32_t colour = ui::col::dim;
     bool ball = false;         // a ball with physics at this frame
@@ -511,6 +545,24 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         ImGui::PopStyleColor(2);
         ui::tip(tr(kTerms[t].tip_en, kTerms[t].tip_zh));
         ImGui::PopID();
+    }
+    {   // the rotation, in the next cell of the grid
+        const double* w = lead->spin;
+        const double size = std::isnan(w[0]) ? std::nan("") : std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+        char text[96];
+        if (compare || std::isnan(size)) std::snprintf(text, sizeof text, "%s%s", tr("Spin", "旋转"), compare ? "" : " –");
+        else std::snprintf(text, sizeof text, "%s %.1f rad/s", tr("Spin", "旋转"), size);
+        if (kTermCount % columns) ImGui::SameLine(left + cell * float(kTermCount % columns));
+        ImGui::PushStyleColor(ImGuiCol_CheckMark, ui::col::vec(kSpinColour));
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(std::isnan(size) && !compare ? ui::col::faint : kSpinColour));
+        ImGui::Checkbox(text, &pane.spin);
+        ImGui::PopStyleColor(2);
+        ui::tip(tr("The ball's rotation: the faint line is its axis; the arrow points along the angular velocity and is "
+                   "0.5 u long per rad/s (radians per physics second; a ball rolling straight ahead has it pointing to "
+                   "the right of the travel); the ring's arrowhead shows which way the ball's surface turns. A wood or "
+                   "stone ball rolling without slipping turns at its speed / 2.",
+                   "球的旋转：淡色的线是转轴；箭头沿角速度方向，每 rad/s（弧度每物理秒）画 0.5 u 长（直着向前滚时指向"
+                   "前进方向的右侧）；圆环上的箭头表示球面朝哪个方向转。木球或石球不打滑地滚动时，转速等于速度 / 2。"));
     }
     ImGui::SetNextItemWidth(fs * 13);
     ImGui::SliderFloat("##arrow_scale", &pane.scale, 0.01f, 0.8f, tr("Arrows: 1 u/s² is %.2f u long", "箭头：1 u/s² 画成 %.2f u 长"),
@@ -578,6 +630,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         for (const Subject& s : subs) {
             int c = 0;
             for (int t = 0; t < kTermCount; ++t) c += s.ball && drawn_term(s.acc, pane.shown, t);
+            c += s.ball && pane.spin && !std::isnan(s.spin[0]);
             lines = std::max(lines, c);
         }
     const float line_h = ImGui::GetTextLineHeight(), list_h = lines ? line_h * float(lines) + fs * 0.4f : 0.0f;
@@ -637,7 +690,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         std::vector<Tri> others, touched;
         near_meshes(data, s.r, std::hypot(one.x, one.y) / 2.0 / view.s + 2.0, others, touched);
         draw_view(dl, p0, one, view, label.c_str(), s.name.empty() ? ui::col::dim : s.colour, data, s.r, pieces, others,
-                  touched, meshes[size_t(k)], s.acc, pane.shown, pane.scale);
+                  touched, meshes[size_t(k)], s.acc, pane.shown, pane.scale, s.spin, pane.spin);
         if (compare) {  // the sizes under the view, the name left and the value right
             float y = p0.y + one.y + fs * 0.3f;
             for (int t = 0; t < kTermCount; ++t) {
@@ -649,6 +702,15 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                 dl->AddText(ui::font_mono(), fs, ImVec2(p0.x + one.x - ui::font_mono()->CalcTextSizeA(fs, FLT_MAX, 0, value).x - fs * 0.3f, y),
                             col, value);
                 y += line_h;
+            }
+            if (pane.spin && !std::isnan(s.spin[0])) {
+                char value[32];
+                std::snprintf(value, sizeof value, "%.1f",
+                              std::sqrt(s.spin[0] * s.spin[0] + s.spin[1] * s.spin[1] + s.spin[2] * s.spin[2]));
+                const ImU32 col = ui::col::rgb(kSpinColour);
+                dl->AddText(ImVec2(p0.x + fs * 0.3f, y), col, tr("Spin rad/s", "旋转 rad/s"));
+                dl->AddText(ui::font_mono(), fs, ImVec2(p0.x + one.x - ui::font_mono()->CalcTextSizeA(fs, FLT_MAX, 0, value).x - fs * 0.3f, y),
+                            col, value);
             }
         }
     }
@@ -682,6 +744,7 @@ Subject edit_subject(App& app) {
             const std::string name = std::string("acc.") + kTerms[t].id + "." + "xyz"[c];
             s.acc[t][c] = o.value(name.c_str());
         }
+    for (int c = 0; c < 3; ++c) s.spin[c] = o.value((std::string("spin.") + "xyz"[c]).c_str());
     return s;
 }
 
@@ -709,6 +772,11 @@ std::vector<Subject> compare_subjects(App& app) {
                 if (have) bts_trace_channel(t, name.c_str(), f, 1, &v);
                 s.acc[term][c] = v;
             }
+        for (int c = 0; c < 3; ++c) {
+            double v = std::numeric_limits<double>::quiet_NaN();
+            if (have) bts_trace_channel(t, (std::string("spin.") + "xyz"[c]).c_str(), f, 1, &v);
+            s.spin[c] = v;
+        }
         out.push_back(std::move(s));
     }
     return out;

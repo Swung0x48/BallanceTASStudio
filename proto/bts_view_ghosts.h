@@ -1,7 +1,7 @@
 /* Ballance TAS Studio: the ghost balls of a Game View (docs/engine.md 11.5, docs/gui.md "Compare workspace").
  *
  * The Compare workspace's Game View draws the reference's own run and every compared record's ball as a ghost: the
- * player ball's mesh, half transparent, its material colours multiplied by the record's route colour, at the pose
+ * player ball's mesh, translucent, lit in the record's route colour with its own texture faintly over it, at the pose
  * the record has at the Compare playhead. The core writes the ghosts into this block; the render engine draws them
  * into the picture of the frame it shows from a render callback, with no object made or moved (the materials are put
  * back after each draw), so ghosts change nothing a trace or a snapshot holds.
@@ -36,7 +36,7 @@ extern "C" {
 
 typedef struct bts_view_ghost {
     uint32_t ball_type;          /* bts_ball_type; 0: none (an empty place) */
-    uint32_t colour;             /* 0xRRGGBB: the ball's material colours are multiplied by it */
+    uint32_t colour;             /* 0xRRGGBB: the colour the ghost is lit in */
     float matrix[12];            /* the ball's world matrix as bts_trace_record.ball_matrix: rows 0..3, columns 0..2 */
 } bts_view_ghost;                /* 56 bytes */
 

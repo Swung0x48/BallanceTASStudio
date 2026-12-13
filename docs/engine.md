@@ -1343,10 +1343,13 @@ block of the view block (`proto/bts_view_ghosts.h`, proto/README.md); an engine 
 - **Drawing.** Around each picture (a target frame, a pose, and the redraw below) the engine adds a render-context
   post-render callback (after the transparent objects, before the 2D sprites, so the HUD stays on top) and removes it
   after the render. For each ghost the callback takes the current mesh of the player ball of the ghost's type
-  (`Ball_Wood`, `Ball_Stone`, `Ball_Paper`, the hidden ones included), multiplies its materials' diffuse, ambient,
-  emissive and specular colours by the ghost's colour, sets the diffuse alpha to 0.5 with alpha blending
-  (source alpha, inverse source alpha), sets the ghost's matrix as the world transformation and renders the mesh, then
-  puts every material field back. No object is made, shown, hidden or moved. A mesh drawn with other materials builds
+  (`Ball_Wood`, `Ball_Stone`, `Ball_Paper`, the hidden ones included), sets the ghost's matrix as the world
+  transformation and renders the mesh twice with alpha blending (source alpha, inverse source alpha): a colour pass
+  with no texture, the ghost's colour as diffuse (alpha 0.6), half of it as ambient and 0.4 of it as emissive, so
+  the ball is lit in that colour and keeps its shape; then a grain pass with the materials' own colours and texture
+  at alpha 0.25, so the ball's pattern (its type) still shows. Then it puts every material field back. A first
+  build multiplied the materials' colours by the ghost's: over the brown wood texture and the orange sky the blue and
+  the green ghosts looked alike. No object is made, shown, hidden or moved. A mesh drawn with other materials builds
   other render groups and texture channels in it (and a hidden ball's mesh, never drawn, gets them for the first
   time), so the callback keeps each ghost mesh's picture record (the snapshot's mesh record) before its first ghost
   and writes it back after the last, as a restore does (`BtsCkAccess::mesh_keep`, `mesh_put_back`); a record that

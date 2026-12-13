@@ -48,8 +48,8 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
   anchors (checkpoints, ball changes, the finish, frames you mark) where the faster one waits, so its wait shows what
   it gained. Several `.tas` files can be dropped or imported at once.
 - **Force analysis window**: the ball turned as it is (its mesh as a wire frame), in a view you turn (a view cube, a
-  drag), with the forces on it as arrows, the collision meshes around it and what its contacts touch; several can be
-  open.
+  drag), with the forces on it as arrows, its rotation (axis, rate and sense), the collision meshes around it and what
+  its contacts touch; several can be open. The dashboard shows the spin rate and the axis's direction too.
 - **Custom maps**: a record can run a custom map (`.nmo`) in a level's place; importing a `.tas` asks whether it is an
   original level or a custom map. A map file that went missing or changed is marked until it is chosen again.
 - **Snapshots** (on by default, a state every 2 s of game time; Settings or `--snapshots`): after an edit the

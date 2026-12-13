@@ -1,6 +1,6 @@
 // Compare workspace: one picture. The reference's own run is drawn by a render view (bts_view) at the frame it shows at
 // the Compare playhead, and every compared record's ball as a ghost in it (bts_view_set_ghosts): half transparent,
-// tinted by the record's colour, at the pose its trace has at the frame it shows (no interpolation). A record of
+// lit in the record's colour, at the pose its trace has at the frame it shows (no interpolation). A record of
 // another level or map has no ghost. The view closes when the window is not drawn (its render engines go).
 #include "windows/windows.hpp"
 
