@@ -546,7 +546,7 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_ParticleSystems_RT/Par
 index a383497..11844bb 100644
 --- a/submodule/Ballanced/Source/BuildingBlocks/TT_ParticleSystems_RT/ParticleManager.cpp
 +++ b/submodule/Ballanced/Source/BuildingBlocks/TT_ParticleSystems_RT/ParticleManager.cpp
-@@ -748,3 +748,186 @@ void ParticleAttributeCallback(int AttribType, CKBOOL Set, CKBeObject *obj, void
+@@ -748,3 +748,200 @@ void ParticleAttributeCallback(int AttribType, CKBOOL Set, CKBeObject *obj, void
          }
      }
  }
@@ -627,6 +627,18 @@ index a383497..11844bb 100644
 +    return (int)((at - base) / sizeof(Particle));
 +}
 +
++// A particle with its padding (the 4 bytes before prev and the tail, on 64-bit targets) set to zero: a copy of the
++// struct need not carry them (clang copies member by member), so the bytes of a state would otherwise hold whatever
++// the stack or the pool held, and a restore in another process would not read back the same bytes.
++static void BtsZeroParticlePadding(Particle &p)
++{
++    char *b = (char *)&p;
++    const size_t life_end = offsetof(Particle, m_Life) + sizeof(p.m_Life);
++    memset(b + life_end, 0, offsetof(Particle, prev) - life_end);
++    const size_t tail = offsetof(Particle, prevpos) + sizeof(p.prevpos);
++    memset(b + tail, 0, sizeof(Particle) - tail);
++}
++
 +// The emitter as bytes: the object without its addresses, its pool with the links as indices, its impacts with their
 +// objects by id. False for an emitter of an unknown class. The CK objects the subclasses point at (CurveEmitter's
 +// m_Curve, ObjectEmitter's m_Shape) stay in the object's bytes as addresses: the engine's savestates live in this
@@ -654,7 +666,9 @@ index a383497..11844bb 100644
 +    Particle *base = BtsPoolBase(em);
 +    for (int i = 0; i < pool; ++i)
 +    {
-+        Particle p = base[i];
++        Particle p;
++        memcpy(&p, &base[i], sizeof(p));
++        BtsZeroParticlePadding(p);
 +        const int prev = BtsIndexOf(em, p.prev), next = BtsIndexOf(em, p.next);
 +        p.prev = NULL;
 +        p.next = NULL;
@@ -713,7 +727,7 @@ index a383497..11844bb 100644
 +        memcpy(&next, in + at, 4), at += 4;
 +        p.prev = prev >= 0 ? base + prev : NULL;
 +        p.next = next >= 0 ? base + next : NULL;
-+        base[i] = p;
++        memcpy(&base[i], &p, sizeof(p));  // the padding too (zero, as saved)
 +    }
 +    int heads[2];
 +    memcpy(heads, in + at, sizeof(heads)), at += sizeof(heads);

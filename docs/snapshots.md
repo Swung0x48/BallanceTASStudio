@@ -398,7 +398,7 @@ physics, E final raw write, H host). Spike: whether the spike carried it in its 
 | 29 | Object flags (`m_ObjectFlags`) | `CKObject` | raw | E | spike part o; API calls of phases T to P touch them | yes |
 | 30 | Null input manager: keys, previous keys, toggled | `BallanceMMOServer/sim/null_managers.cpp` (private, anonymous namespace) | accessor functions the access patch adds | C8 | Key Event blocks read edges; the host writes only the keys | **no** |
 | 31 | Sound: each `CKWaveSound`'s `m_State` (paused bit included), `m_CurrentTime`, `m_FadeTime`, `m_FinalGain`, positions and data counters; each null source's playing flag and position; the minion list `CKSoundManager::m_Minions` (original source, time stamp, the duplicated source's state) | `CK2/include/CKWaveSound.h:201-219`, `CKSoundManager.h:298` (protected), `null_managers.cpp` | raw for the wave sounds; the null manager's accessors read and write its sources and, as a subclass, `m_Minions`: at restore every live minion is released and the stored list rebuilt by duplicating the original source and writing the stored source state | C8 | Wave Player reads `IsPaused` to choose its outputs and runs in P_Modul MF scripts, Levelinit_build and Ball_LightningSphere (review); a null source's `playing` never clears unless stopped (`null_managers.cpp`, `Play`), so minions are never released by `ProcessMinions` (`CKSoundManager.cpp:93-102`); the minion time stamp is `GetAbsoluteTime` = `m_PlayTime`, deterministic, so it is compared. No ball effect shown (**assumption**) | **no** |
-| 32a | Particle emitters: scalars and particle pools (list links stored as indices) | `TT_ParticleSystems_RT/ParticleEmitter.*`, `GeneralParticleSystem.cpp` | handler, every flavour (about half of a state: 1.10 MB of HS12's 2.37 MB). The CK objects the subclasses point at (`CurveEmitter::m_Curve`, `ObjectEmitter::m_Shape`) are copied as addresses: an object alive at a state is alive at the same address at the restore (the object-set check), so the address names the same object | C6 | emission draws `rand()` in the behaviour function, not the render callback (`ParticleEmitter.cpp` `AddParticles` uses `rand` / `RANDNUM`), so an emitter left live changes the number of draws and with it every later `rand` consumer | **no** |
+| 32a | Particle emitters: scalars and particle pools (list links stored as indices) | `TT_ParticleSystems_RT/ParticleEmitter.*`, `GeneralParticleSystem.cpp` | handler, every flavour (about half of a state: 1.10 MB of HS12's 2.37 MB). The CK objects the subclasses point at (`CurveEmitter::m_Curve`, `ObjectEmitter::m_Shape`) are copied as addresses: an object alive at a state is alive at the same address at the restore (the object-set check), so the address names the same object | C6 | emission draws `rand()` in the behaviour function, not the render callback (`ParticleEmitter.cpp` `AddParticles` uses `rand` / `RANDNUM`), so an emitter left live changes the number of draws and with it every later `rand` consumer. Each particle is copied whole with its padding set to zero (the 4 bytes before `prev` and the 4 at the end on 64-bit targets): a struct copy need not carry padding, and under clang it does not (2026-12-13, below) | **no** |
 | 32b | TT Simple Shadow: its struct (material id, texture id, zoom, floors) and its material | `TT_Gravity_RT/Behaviors/SimpleShadow.cpp` | handler: struct by value; when the live struct is not the one of s, `CKM_BEHAVIORRESET` (which removes the floor channels, destroys the material and frees the struct), then a new struct with the stored values and a material made as the block makes it and moved to its old id (5.4) at C2, the struct at C6; floor mesh channels in the render flavour | T1, C2, C6 | the block makes "TT_SimpleShadow Material" each time its input 0 fires (the spike saw it born in 8 windows, e.g. HS12 8800:8950) | **no** |
 | 32c | PhysicsCollDetection: the listener's last hit time `m_Time` and its attached body | `physics_RT/Behaviors/PhysicsCollisionDetection.cpp` | handler: `m_Time`; where the attachment differs, the handler makes the listener again (a body taken away and made again takes its listener with it) | C6, P2 | `m_Time` gates the hit outputs; the spike's 7950 dump differed in hit-sound parameters | **no** |
 | 32d | PhysicsContinuousContact: each body's `PhysicsContactData` (delays, group outputs) | `PhysicsContinuousContact.cpp`, `PhysicsContact.*` | handler | C6 | as 32c; drives sounds only (**assumption**, BallanceMMO's IVP snapshot design) | **no** |
@@ -2147,6 +2147,23 @@ state replays and makes the poser); each harness has its own snapshot folder; `c
 
 Every picture EXACT, with no mismatch against the session's trace. The 1.3 to 1.5 s of an open with a pack is the
 render engine's start and load and the restore.
+
+### Fix: particle padding (2026-12-13)
+
+On macOS, with two or more records of a level open, a record opened again restored its snapshot in a new engine and
+lost it: "the world after the restore differs from the state in particles: block 42341 pool 60, particle 28 byte 140
+of 152" (HS01_4741_1_29_696 at 24 817; HS01_4740_1_30_344 at 25 345, particle 0), the record's snapshots then off.
+Byte 140 of a stored particle is the 4-byte tail padding of `Particle` (144 bytes on 64-bit targets, the stored 152
+with its two link indices). `BtsEmitterSave` took each particle with `Particle p = base[i]`, which Apple clang copies
+member by member, so the stored padding was whatever the stack held ("Colo" in one capture), and the load's
+`base[i] = p` did not write it either; the verify after a restore reads the particles again and found other bytes.
+MSVC copies the whole struct, which hid it on Windows. Patch 0009 now copies each particle with `memcpy`, sets its two
+padding gaps to zero (`BtsZeroParticlePadding`, from `offsetof`) when it saves, and writes it back with `memcpy` when it
+loads, so a state's bytes no longer depend on memory. The build ids change (Windows store5: x64soft c41edc64, render
+32cb2eb7, x86p2002 329180a9; macOS: x64soft f69306fa, render 07f81060). Checked: the macOS GUI with the fixed engines,
+three HS01 records in one store over three runs of the program: every reopened record continued from its snapshot
+(put back in 127-136 ms) with the same results and TraceHash as from frame 0; the Windows x64soft engine's traces of
+all 37 reference records byte-equal to store4's.
 
 ## Review points not taken
 
