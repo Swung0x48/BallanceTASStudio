@@ -589,10 +589,17 @@ frame). The current record's playhead follows the axis.
   The columns fill the window when it is wide enough, else each keeps a dashboard's width and the table scrolls.
 - **Force analysis** (`gui/windows/force_analysis.cpp`): a view per record side by side (the reference first), each
   at the frame the record shows, drawn as the Edit window's (the ball's wire frame, the collision meshes, the contacts,
-  the arrows), titled with the record's name in its colour. The views share one turn and zoom (a drag on any of
-  them, the wheel, the view cube in the last one's corner; following, they look as the first record's game camera),
-  one legend that switches the terms and the spin, and one arrow scale; each lists its terms' sizes and its spin
-  rate under it.
+  the arrows), titled with the record's name in its colour, with one legend that switches the terms and the spin and
+  one arrow scale; each lists its terms' sizes and its spin rate under it. **Turn together** (on at first): the
+  views share one turn and zoom (a drag on any of them, the wheel, the view cube in the last one's corner;
+  following, they look as the first record's game camera). Off: each view keeps its own turn and zoom, starting
+  from the shared one (a drag or the wheel on a view changes that view; the view cube and the Zoom slider act on the
+  view clicked last, and the cube sits in its corner; a view that follows looks as its own record's game camera);
+  on again, every view takes the direction and zoom of the view clicked last. Back to the game's view sets every
+  view back. A right click on a view: Back to the game's view (that view), Turn the other views to this one, and
+  Turn to the view of (a submenu of the other records); turned to another view's direction, a view stays fixed in
+  the world (the other records' cameras differ) and keeps its zoom. With Turn together on, the last two are
+  disabled.
 - **Timeline**: the Fold pauses check box above it, the shared ruler (seconds of game time; the mode at its left, the
   anchors' tags; a press scrubs the axis), then a block per record: its name in its colour, events and key lanes, each
   frame as wide as its delta. Where a record waits, its lanes are hatched with how long. The anchors are lines across
@@ -688,7 +695,9 @@ playhead moves and the game camera turns:
 
 **Another Force analysis window** opens one more, docked beside it, with a view, terms and arrow scale of its own:
 Force analysis 2, 3 and 4 (window ids `force2` to `force4`, also in the View menu; closed at the start and after Reset
-layout). The view draws:
+layout). A right click on a view gives Back to the game's view and Turn to the view of, a submenu of the other open
+Force analysis windows: the view takes that window's direction (its zoom stays), and follows the game camera when
+that window does. The view draws:
 
 - the ball's mesh from the level blob (`BALL` class, by the ball's name) as a wire frame turned by `ball_matrix`
   (row vectors: world = local x M); the paper ball collides as the hull of that mesh, the wood and stone balls as a

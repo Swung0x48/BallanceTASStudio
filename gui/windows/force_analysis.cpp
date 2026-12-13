@@ -123,17 +123,25 @@ struct V3 {
 // The view's zoom: 1 draws 7 units from the centre to the nearest edge.
 constexpr float kZoomMin = 0.2f, kZoomMax = 8.0f;
 
-// One Force analysis window's own settings and view.
+// A view's direction and zoom: as the Game View sees it (follow) until the user turns it; then fixed in the world
+// (right, up: the screen's directions in the world) until "Back to the game's view".
+struct Look {
+    bool follow = true;
+    V3 right{1, 0, 0}, up{0, 1, 0};
+    float zoom = 1.0f;
+};
+
+// One Force analysis window's own settings and view. The Compare window's views turn together (linked, one look)
+// or each on its own (its record's look, by name, made from the shared one when the views are unlinked).
 struct Pane {
     bool shown[kTermCount] = {true, true, true, true, true, true, true, true};
     float scale = 0.2f;  // arrow length in units per u/s² of acceleration (the ball's radius is 2 units)
     bool spin = true;    // the rotation drawn
-    // The view: as the Game View sees it (follow) until the user turns it; then fixed in the world (right, up: the
-    // screen's directions in the world) until "Back to the game's view".
-    bool follow = true;
-    V3 right{1, 0, 0}, up{0, 1, 0};
-    float zoom = 1.0f;
-    bool dragging = false;  // the view's own drag (not the cube's) goes on
+    Look look;
+    bool linked = true;
+    std::map<std::string, Look> own;
+    int active = 0;         // the Compare view last clicked: the zoom slider's and the view cube's when unlinked
+    bool dragging = false;  // a view's own drag (not the cube's) goes on
 };
 
 
@@ -454,7 +462,7 @@ V3 unit(const V3& a) {
 
 // A drag turns the view as a turntable: about the world's up by dx, then about the screen's right by dy; never past
 // looking straight down or up (the screen's up would point down).
-void turn(Pane& p, float dx, float dy) {
+void turn(Look& p, float dx, float dy) {
     const double a = dx * 0.01, b = dy * 0.01;
     auto yaw = [&](const V3& v) {
         return V3{v.x * std::cos(a) + v.z * std::sin(a), v.y, -v.x * std::sin(a) + v.z * std::cos(a)};
@@ -469,7 +477,7 @@ void turn(Pane& p, float dx, float dy) {
 
 // The view as ImGuizmo's view matrix (left-handed, as its LookAt makes it: columns right, up, forward; the camera
 // length units back from the ball), and back.
-void to_matrix(const Pane& p, float length, float m[16]) {
+void to_matrix(const Look& p, float length, float m[16]) {
     const V3 r = p.right, u = p.up, f = cross(p.right, p.up), eye{-f.x * length, -f.y * length, -f.z * length};
     const V3 axes[3] = {r, u, f};
     for (int c = 0; c < 3; ++c) {
@@ -480,7 +488,7 @@ void to_matrix(const Pane& p, float length, float m[16]) {
     }
     m[3] = m[7] = m[11] = 0, m[15] = 1;
 }
-void from_matrix(const float m[16], Pane& p) {
+void from_matrix(const float m[16], Look& p) {
     p.right = unit(V3{m[0], m[4], m[8]});
     p.up = unit(V3{m[1], m[5], m[9]});
 }
@@ -512,11 +520,61 @@ struct Subject {
     bool ball = false;         // a ball with physics at this frame
 };
 
+// One view turned to another's direction (its zoom stays): fixed in the world, unless both show the same record's
+// frame and the other follows the game camera (the Edit windows), when it follows too.
+void turn_to(Look& to, const Look& from, bool same_record) {
+    to.follow = same_record && from.follow;
+    to.right = from.right, to.up = from.up;
+}
+
+// A view's right-click menu: back to the game's view; in the Compare window (unlinked) this view to another record's
+// direction or the others to this one's; in an Edit window, to another open Force analysis window's direction.
+void view_menu(Pane& pane, Look& look, const std::vector<Subject>& subs, int k, bool compare, bool apart, int index) {
+    if (!ImGui::BeginPopupContextItem("##view_menu")) return;
+    if (ImGui::MenuItem(tr("Back to the game's view", "回到游戏视角"), nullptr, false, !(look.follow && look.zoom == 1.0f)))
+        look = Look{};
+    const char* to_label = tr("Turn to the view of", "转到这个视图的视角");
+    if (compare) {
+        const auto own = [&](size_t j) -> Look& { return pane.own.try_emplace(subs[j].name, pane.look).first->second; };
+        if (ImGui::MenuItem(tr("Turn the other views to this one", "其他视图转到这个视角"), nullptr, false, apart))
+            for (size_t j = 0; j < subs.size(); ++j)
+                if (int(j) != k) turn_to(own(j), look, false);
+        if (ImGui::BeginMenu(to_label, apart)) {
+            for (size_t j = 0; j < subs.size(); ++j)
+                if (int(j) != k && ImGui::MenuItem(subs[j].name.c_str())) turn_to(look, own(j), false);
+            ImGui::EndMenu();
+        }
+        if (!apart && subs.size() > 1)
+            ImGui::TextDisabled("%s", tr("The views turn together (Turn together).", "视图正在联动旋转（联动旋转）。"));
+    } else {
+        bool any = false;
+        for (int j = 0; j < win::kForceWindows; ++j) any = any || (j != index && shell::window_open(win::force_window_id(j)));
+        if (ImGui::BeginMenu(to_label, any)) {
+            for (int j = 0; j < win::kForceWindows; ++j) {
+                if (j == index || !shell::window_open(win::force_window_id(j))) continue;
+                const std::string name = j == 0 ? std::string(tr("Force analysis", "受力分析"))
+                                                : std::string(tr("Force analysis", "受力分析")) + " " + std::to_string(j + 1);
+                if (ImGui::MenuItem(name.c_str())) turn_to(look, g.panes[j].look, true);
+            }
+            ImGui::EndMenu();
+        }
+    }
+    ImGui::EndPopup();
+}
+
 // The views of one window: the Edit window's one subject, or the Compare window's records side by side (the
-// reference first), all turned and zoomed together by the pane. compare: no other window to open, and each view
-// lists its terms' sizes (the legend only switches them).
+// reference first), turned and zoomed together by the pane or, unlinked, each on its own. compare: no other window to
+// open, and each view lists its terms' sizes (the legend only switches them).
 void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool compare, int index) {
     const float fs = ImGui::GetFontSize();
+    const int n = int(subs.size());
+    const bool apart = compare && !pane.linked && n > 1;  // each view its own look
+    pane.active = std::clamp(pane.active, 0, std::max(0, n - 1));
+    const auto look_of = [&](int k) -> Look& {
+        if (!apart) return pane.look;
+        auto [it, made] = pane.own.try_emplace(subs[size_t(k)].name, pane.look);
+        return it->second;
+    };
     const Subject* lead = nullptr;  // the first with a ball: the legend's values, the status, the view to follow
     for (const Subject& s : subs)
         if (s.ball && !lead) lead = &s;
@@ -591,11 +649,34 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                          : !meshes[size_t(lead - subs.data())] ? tr("No mesh of the ball from this engine: only the arrows are drawn.",
                                                                    "这个引擎没有提供球的模型：只画箭头。")
                                                                : "";
-    ImGui::BeginDisabled(pane.follow && pane.zoom == 1.0f);
-    if (ImGui::Button(tr("Back to the game's view", "回到游戏视角"))) pane.follow = true, pane.zoom = 1.0f;
+    bool all_back = true;
+    for (int k = 0; k < (apart ? n : 1); ++k) all_back = all_back && look_of(k).follow && look_of(k).zoom == 1.0f;
+    ImGui::BeginDisabled(all_back);
+    if (ImGui::Button(tr("Back to the game's view", "回到游戏视角")))
+        for (int k = 0; k < (apart ? n : 1); ++k) look_of(k) = Look{};
     ImGui::EndDisabled();
-    ui::tip(tr("The view follows the Game View again (the game camera's direction), at the first zoom.",
-               "视图重新跟随游戏画面（游戏摄像机的方向），缩放复原。"));
+    ui::tip(compare ? tr("Every view follows its record's game camera again (linked: the first record's), at the first "
+                         "zoom. A right click on a view does it for that view alone.",
+                         "每个视图重新跟随各自记录的游戏摄像机（联动时跟随第一条记录的），缩放复原。在某个视图上右键可以只复原它。")
+                    : tr("The view follows the Game View again (the game camera's direction), at the first zoom.",
+                         "视图重新跟随游戏画面（游戏摄像机的方向），缩放复原。"));
+    if (compare) {
+        const char* label = tr("Turn together", "联动旋转");
+        same_line_if_fits(ImGui::GetFrameHeight() + ImGui::CalcTextSize(label).x + fs);
+        bool linked = pane.linked;
+        if (ImGui::Checkbox(label, &linked)) {
+            if (linked) pane.look = look_of(pane.active);  // they all take the view used last
+            pane.own.clear();
+            pane.linked = linked;
+        }
+        ui::tip(tr("On: the views turn and zoom together. Off: each view turns and zooms on its own (starting where they "
+                   "are), with the view cube and the zoom on the view clicked last; a right click on a view turns it to "
+                   "another's direction, or the others to its. Turned on again, all take the direction of the view "
+                   "clicked last.",
+                   "打开：所有视图一起旋转和缩放。关闭：每个视图各自旋转和缩放（从当前的视角开始），视角立方体和缩放作用于"
+                   "最后点击的视图；在视图上右键可以把它转到另一个视图的视角，或把其他视图转到它的视角。重新打开时，所有视图"
+                   "都转到最后点击的那个视图的视角。"));
+    }
     if (!compare) {
         const char* another = tr("Another Force analysis window", "再开一个受力分析窗口");
         same_line_if_fits(button_width(another));
@@ -612,7 +693,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     (void)index;
     same_line_if_fits(fs * 9);
     ImGui::SetNextItemWidth(fs * 9);
-    ImGui::SliderFloat("##zoom", &pane.zoom, kZoomMin, kZoomMax, tr("Zoom %.2fx", "缩放 %.2fx"),
+    ImGui::SliderFloat("##zoom", &look_of(pane.active).zoom, kZoomMin, kZoomMax, tr("Zoom %.2fx", "缩放 %.2fx"),
                        ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
     ui::tip(tr("How large the view draws the ball; the wheel over the view does the same. At 1x the nearest edge is 7 u "
                "from the ball's centre.",
@@ -622,7 +703,6 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     // The views side by side, each turned by dragging and zoomed by the wheel; ImGuizmo's view cube in the last one's
     // corner. They share the pane, so they turn together; following, they look as the first record's game camera.
     const ImVec2 size = ImGui::GetContentRegionAvail();
-    const int n = int(subs.size());
     const float gap = n > 1 ? fs * 0.4f : 0.0f;
     // The Compare views list their terms' sizes under them, one a line (the legend above only switches them).
     int lines = 0;
@@ -637,12 +717,17 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     const ImVec2 one((size.x - gap * float(n - 1)) / float(n), size.y - list_h);
     if (one.x < fs * 4 || one.y < fs * 4) return;
     const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const ImVec2 last(origin.x + (one.x + gap) * float(n - 1), origin.y);
+    // the view cube: in the last view, or unlinked in the view clicked last (it turns that one)
+    const int cube_view = apart ? pane.active : n - 1;
+    const ImVec2 last(origin.x + (one.x + gap) * float(cube_view), origin.y);
     const float side = std::min(fs * 6.0f, std::min(one.x, one.y) * 0.35f);
     const ImVec2 cube(last.x + one.x - side - fs * 0.3f, last.y + fs * 0.3f);
     // the cube takes the clicks on it: the views' own drag is off there (not while a drag goes on)
     const bool on_cube = ImGui::IsMouseHoveringRect(cube, ImVec2(cube.x + side, cube.y + side)) && !pane.dragging;
-    if (pane.follow) front_axes(lead->r, pane.right, pane.up);
+    // following: linked, as the first record's game camera; unlinked, each as its own record's
+    for (int k = 0; k < (apart ? n : 1); ++k)
+        if (Look& l = look_of(k); l.follow && (apart ? subs[size_t(k)].ball : true))
+            front_axes(apart ? subs[size_t(k)].r : lead->r, l.right, l.up);
     const ImGuiIO& io = ImGui::GetIO();
     bool dragging = false;
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -650,25 +735,33 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         const Subject& s = subs[size_t(k)];
         const ImVec2 p0(origin.x + (one.x + gap) * float(k), origin.y);
         ImGui::SetCursorScreenPos(p0);
+        Look& look = look_of(k);
         ImGui::PushID(k);
         if (on_cube) ImGui::BeginDisabled();
-        ImGui::InvisibleButton("##view", one);
+        ImGui::InvisibleButton("##view", one, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
         if (on_cube) ImGui::EndDisabled();
-        ImGui::PopID();
-        if (ImGui::IsItemActive()) {
+        if (ImGui::IsItemActivated()) pane.active = k;
+        if (ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             dragging = true;
             if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) {
-                pane.follow = false;
-                turn(pane, io.MouseDelta.x, io.MouseDelta.y);
+                look.follow = false;
+                turn(look, io.MouseDelta.x, io.MouseDelta.y);
             }
         }
         if (ImGui::IsItemHovered() && io.MouseWheel != 0)
-            pane.zoom = std::clamp(pane.zoom * std::pow(1.15f, io.MouseWheel), kZoomMin, kZoomMax);
-        ui::tip(tr("Drag to turn the view, the wheel to zoom; the cube's faces, edges and corners turn it to look that "
-                   "way.",
-                   "拖动旋转视角，滚轮缩放；点击右上角立方体的面、棱或角，转到从那个方向看。"));
+            look.zoom = std::clamp(look.zoom * std::pow(1.15f, io.MouseWheel), kZoomMin, kZoomMax);
+        ui::tip(compare ? tr("Drag to turn the view, the wheel to zoom; the cube's faces, edges and corners turn it to look "
+                             "that way. Right click: turn this view to another's direction, or the others to this one's.",
+                             "拖动旋转视角，滚轮缩放；点击立方体的面、棱或角，转到从那个方向看。右键：把这个视图转到另一个"
+                             "视图的视角，或把其他视图转到这个视角。")
+                        : tr("Drag to turn the view, the wheel to zoom; the cube's faces, edges and corners turn it to look "
+                             "that way. Right click: turn it to another Force analysis window's direction.",
+                             "拖动旋转视角，滚轮缩放；点击右上角立方体的面、棱或角，转到从那个方向看。右键：转到另一个受力"
+                             "分析窗口的视角。"));
+        view_menu(pane, look, subs, k, compare, apart, index);
+        ImGui::PopID();
         const std::string label = !s.name.empty() ? s.name
-                                  : pane.follow ? tr("As the Game View", "同游戏画面") : tr("Turned by you", "自由视角");
+                                  : look.follow ? tr("As the Game View", "同游戏画面") : tr("Turned by you", "自由视角");
         if (!s.ball) {  // no ball at its frame (before the level starts, or after it ends)
             dl->AddRectFilled(p0, ImVec2(p0.x + one.x, p0.y + one.y), ui::col::rgb(ui::col::well));
             dl->AddText(ImVec2(p0.x + fs * 0.4f, p0.y + fs * 0.3f), ui::col::rgb(s.colour), label.c_str());
@@ -678,8 +771,8 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         }
         View view;
         view.c = ImVec2(p0.x + one.x / 2, p0.y + one.y / 2);
-        view.s = std::min(one.x, one.y) / 2.0 / 7.0 * pane.zoom;  // 7 units from the centre to the nearest edge at zoom 1
-        view.right = pane.right, view.up = pane.up;
+        view.s = std::min(one.x, one.y) / 2.0 / 7.0 * look.zoom;  // 7 units from the centre to the nearest edge at zoom 1
+        view.right = look.right, view.up = look.up;
         // the contacts' collision pieces, from the session (a piece may come after the record that names it)
         bts_piece_view piece_store[BTS_TRACE_CONTACTS];
         const bts_piece_view* pieces[BTS_TRACE_CONTACTS] = {};
@@ -718,16 +811,17 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     ImGui::SetCursorScreenPos(origin);
     ImGui::Dummy(size);
 
-    // ImGuizmo's view cube, over the last view: a click on a face, edge or corner turns to look that way (it eases
-    // there over a few frames); a drag on it turns the view too
+    // ImGuizmo's view cube, over the last view (unlinked: the view clicked last): a click on a face, edge or corner
+    // turns to look that way (it eases there over a few frames); a drag on it turns the view too
+    Look& turned = look_of(cube_view);
     float m[16], before[16];
-    to_matrix(pane, 8.0f, m);
+    to_matrix(turned, 8.0f, m);
     std::copy(m, m + 16, before);
     ImGuizmo::SetDrawlist(dl);
     ImGuizmo::ViewManipulate(m, 8.0f, cube, ImVec2(side, side), 0);
     if (!std::equal(m, m + 16, before)) {
-        pane.follow = false;
-        from_matrix(m, pane);
+        turned.follow = false;
+        from_matrix(m, turned);
         g.moved_frame = ImGui::GetFrameCount();
     }
 }
