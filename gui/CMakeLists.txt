@@ -39,7 +39,7 @@ add_executable(btstudio-gui
         windows/frame_inspector.cpp
         windows/game_view.cpp
         windows/map.cpp
-        windows/ball.cpp
+        windows/force_analysis.cpp
         windows/dashboard.cpp
         windows/compare.cpp
         windows/compare_dashboard.cpp

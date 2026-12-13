@@ -15,17 +15,17 @@ void timeline(App& app);
 void frame_inspector(App& app);
 void game_view(App& app);
 void map(App& app);
-// The ball at the playhead as a turned wire frame in a view the user turns, with the terms of its acceleration as
-// arrows (the Force analysis window). Up to kBallWindows of them, each with its own view: ball, ball2, ball3, ball4
-// (ids ball_window_id).
-constexpr int kBallWindows = 4;
-void ball(App& app);
-void ball2(App& app);
-void ball3(App& app);
-void ball4(App& app);
-const char* ball_window_id(int n);
+// Force analysis: the ball at the playhead as a turned wire frame in a view the user turns, with the terms of its
+// acceleration as arrows. Up to kForceWindows of these windows, each with its own view: force, force2, force3, force4
+// (ids force_window_id).
+constexpr int kForceWindows = 4;
+void force_analysis(App& app);
+void force_analysis2(App& app);
+void force_analysis3(App& app);
+void force_analysis4(App& app);
+const char* force_window_id(int n);
 // A view cube turned a view in this UI frame or the last: it eases over several frames, so keep drawing.
-bool ball_moving();
+bool force_moving();
 void dashboard(App& app);
 void compare(App& app);
 // The Compare workspace (docs/gui.md, "Compare workspace"): every window shows the reference and the compared records

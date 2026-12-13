@@ -1,6 +1,6 @@
-// Force analysis (docs/gui.md, "Force analysis"; window ids ball to ball4): the current record's ball at the playhead, drawn as a wire frame turned as the ball is,
+// Force analysis (docs/gui.md, "Force analysis"; window ids force to force4): the current record's ball at the playhead, drawn as a wire frame turned as the ball is,
 // in one view the user turns (as the Game View sees it until then), with its contacts and the terms of its
-// acceleration in its last PSI as arrows from its centre. Up to kBallWindows of these windows, each with its own view.
+// acceleration in its last PSI as arrows from its centre. Up to kForceWindows of these windows, each with its own view.
 #include "windows/windows.hpp"
 
 #include "app.hpp"
@@ -130,7 +130,7 @@ struct Pane {
 
 
 struct State {
-    Pane panes[win::kBallWindows];
+    Pane panes[win::kForceWindows];
     Mesh mesh;
     Partners partners;
     int moved_frame = -1;  // the UI frame in which a view cube last turned a view (it eases over several frames)
@@ -451,7 +451,7 @@ void same_line_if_fits(float width, float spacing = -1.0f) {
 }
 float button_width(const char* label) { return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2; }
 
-void ball_window(App& app, int index) {
+void force_window(App& app, int index) {
     Pane& pane = g.panes[index];
     const Reading& o = app.reading();
     const float fs = ImGui::GetFontSize();
@@ -519,11 +519,11 @@ void ball_window(App& app, int index) {
     const char* another = tr("Another Force analysis window", "再开一个受力分析窗口");
     same_line_if_fits(button_width(another));
     int next = -1;
-    for (int k = win::kBallWindows - 1; k > 0; --k)
-        if (!shell::window_open(win::ball_window_id(k))) next = k;
+    for (int k = win::kForceWindows - 1; k > 0; --k)
+        if (!shell::window_open(win::force_window_id(k))) next = k;
     ImGui::BeginDisabled(next < 0);
     if (ImGui::Button(another))
-        shell::open_window_beside(app, win::ball_window_id(next), ImGui::GetWindowDockID());
+        shell::open_window_beside(app, win::force_window_id(next), ImGui::GetWindowDockID());
     ImGui::EndDisabled();
     ui::tip(tr("Opens one more Force analysis window, docked beside this one, with a view of its own (at most 4).",
                "再打开一个受力分析窗口，停靠在这个窗口旁边，有自己的视角（最多 4 个）。"));
@@ -592,13 +592,13 @@ void ball_window(App& app, int index) {
 
 }  // namespace
 
-const char* win::ball_window_id(int n) {
-    static const char* const ids[kBallWindows] = {"ball", "ball2", "ball3", "ball4"};
-    return ids[std::clamp(n, 0, kBallWindows - 1)];
+const char* win::force_window_id(int n) {
+    static const char* const ids[kForceWindows] = {"force", "force2", "force3", "force4"};
+    return ids[std::clamp(n, 0, kForceWindows - 1)];
 }
-bool win::ball_moving() { return g.moved_frame >= ImGui::GetFrameCount() - 1; }
+bool win::force_moving() { return g.moved_frame >= ImGui::GetFrameCount() - 1; }
 
-void win::ball(App& app) { ball_window(app, 0); }
-void win::ball2(App& app) { ball_window(app, 1); }
-void win::ball3(App& app) { ball_window(app, 2); }
-void win::ball4(App& app) { ball_window(app, 3); }
+void win::force_analysis(App& app) { force_window(app, 0); }
+void win::force_analysis2(App& app) { force_window(app, 1); }
+void win::force_analysis3(App& app) { force_window(app, 2); }
+void win::force_analysis4(App& app) { force_window(app, 3); }

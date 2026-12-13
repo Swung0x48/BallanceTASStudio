@@ -651,8 +651,7 @@ reference's level and map. Playing a custom map in the original game is refused.
 
 ### Force analysis
 
-The Force analysis window (`gui/windows/ball.cpp`, window id `ball`, a tab beside the Map; called Ball before
-2026-12-12) shows the current record's ball at the playhead in one
+The Force analysis window (`gui/windows/force_analysis.cpp`, window id `force`, a tab beside the Map) shows the current record's ball at the playhead in one
 view, 7 units from the centre to the nearest edge at the first zoom, without perspective. At first, and again after
 **Back to the game's view**, the view looks as the Game View does (title "As the Game View"): along `camera_dir`, the
 game camera's direction of view, which looks down on the ball (the camera's horizontal right to the right, the
@@ -669,7 +668,7 @@ playhead moves and the game camera turns:
 - the world's axes, small, in the bottom left corner, in the cube's colours, show which way the view looks.
 
 **Another Force analysis window** opens one more, docked beside it, with a view, terms and arrow scale of its own:
-Force analysis 2, 3 and 4 (window ids `ball2` to `ball4`, also in the View menu; closed at the start and after Reset
+Force analysis 2, 3 and 4 (window ids `force2` to `force4`, also in the View menu; closed at the start and after Reset
 layout). The view draws:
 
 - the ball's mesh from the level blob (`BALL` class, by the ball's name) as a wire frame turned by `ball_matrix`
