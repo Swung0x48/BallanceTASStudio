@@ -23,6 +23,7 @@ struct Window {
     bool compare = false;  // a window of the Compare workspace (else of the Edit workspace)
     bool visible = false;  // drawn last UI frame (open, its workspace shown, and its tab in front)
     bool floating = false; // not in a dock node last UI frame
+    bool asked = false;    // opened by open_window (a menu, --focus) since the last reset: a first layout keeps it open
 };
 std::vector<Window>& windows();
 // Opens it and brings it to the front, its workspace shown ("wizard": the setup wizard).
@@ -71,7 +72,7 @@ void reset_layout();                   // lays both workspaces out again with th
 void dock_space(App& app);             // the shown workspace's dock space (laid out first when due)
 void before_window(Window& w);         // before a window's Begin: a preset's place for it, a floating window's limits
 void after_window(Window& w);
-void focus_taken(const std::string& id);  // a window was focused: the preset no longer picks its node's front tab          // inside it, after Begin: whether it floats; kept inside the main window
+void focus_taken(const std::string& id);  // a window was focused: its tab in front, the preset no longer picks there          // inside it, after Begin: whether it floats; kept inside the main window
 
 // The welcome guide (guide.cpp): what the windows are for, the layout presets, a tour of the windows.
 void open_guide(App& app);

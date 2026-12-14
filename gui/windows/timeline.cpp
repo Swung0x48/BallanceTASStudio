@@ -242,7 +242,8 @@ float text_w(float size, const char* text) { return ui::font_ui()->CalcTextSizeA
 // Returns its right edge.
 float tag(ImDrawList* dl, float x, float y0, float y1, const char* text, uint32_t bg, float alpha = 1.0f,
           float max_w = 1e9f) {
-    float size = ImGui::GetFontSize() * 0.85f, pad = size * 0.4f;
+    // (in a low row the text gets smaller with the box)
+    float size = std::min(ImGui::GetFontSize() * 0.85f, std::max(1.0f, y1 - y0 - 5)), pad = size * 0.4f;
     float w = text_w(size, text) + pad * 2, h = std::min(y1 - y0 - 2, size + 3);
     float y = (y0 + y1 - h) * 0.5f;
     bool cut = w > max_w;
@@ -538,18 +539,20 @@ void header(App& app, const Geo& G, const Data& d) {
     ui::tip(tr("A drag inserts or removes frames: every key and every later frame shifts.",
                "拖动插入或删除帧：所有按键和之后的帧一起移动。"));
     ImGui::PopStyleVar();
-    ImGui::SameLine(0, em * 0.85f);
+    // The controls wrap in a narrow window; the range and zoom go at the right end of the last line when they fit
+    // there at their widest, else they are left out (the ruler shows the range).
+    ui::same_line_if_fits(ImGui::GetFrameHeight() + ui::label_width(tr("Snap", "吸附")), em * 0.85f);
     ImGui::Checkbox(tr("Snap", "吸附"), &S().snap);
     ui::tip(tr("Overwrite drags snap to the playhead, markers, events, other keys' clip edges and, zoomed in, the "
                "frames that run a PSI. Hold Alt to drag freely.",
                "覆盖拖动吸附到播放头、标记、事件、其他按键的片段边沿，放大时还吸附到执行 PSI 的帧。按住 Alt 自由拖动。"));
-    ImGui::SameLine(0, em * 0.85f);
+    ui::same_line_if_fits(ui::button_width(tr("Key paint", "键盘绘制")), em * 0.85f);
     if (ui::toggle_button(tr("Key paint", "键盘绘制"), S().paint_armed)) S().paint_armed = !S().paint_armed;
     ui::tip(tr("While on and the Timeline has focus, the arrow keys, Shift and Space you hold are written into every "
                "frame the playhead moves onto (play, or step with the frame keys). One undo step per playback.",
                "开启后，当时间轴有焦点时，按住的方向键、Shift 和空格会写入播放头经过的每一帧（播放或逐帧）。"
                "每次播放为一个撤销步骤。"));
-    ImGui::SameLine(0, em * 0.5f);
+    ui::same_line_if_fits(ui::button_width(tr("Razor", "剃刀")), em * 0.5f);
     if (ui::toggle_button(tr("Razor", "剃刀"), S().razor)) S().razor = !S().razor;
     ui::tip(tr("C: a click on a clip splits it at the frame boundary nearest the mouse into two clips that move and "
                "change apart (the keys stay held across the split); with Shift every key's clip there is split. V or "
@@ -564,11 +567,20 @@ void header(App& app, const Geo& G, const Data& d) {
                                      ui::frames(int64_t(G.first)).c_str(), ui::frames(int64_t(last)).c_str(), G.zoom);
     else std::snprintf(range, sizeof range, tr("frames %s – %s · zoom %.3g frames/px", "帧 %s – %s · 缩放 %.3g 帧/像素"),
                        ui::frames(int64_t(G.first)).c_str(), ui::frames(int64_t(last)).c_str(), 1.0 / G.zoom);
+    char widest[160];
+    // (the zoom at its widest: three digits, or a power of ten when the whole record is past 999 frames a pixel)
+    const char* zoom_w = double(d.n) / std::max(1.0, double(G.x1 - G.x0)) >= 999 ? "8.88e+03" : "888";
+    std::snprintf(widest, sizeof widest, tr("frames %s – %s · zoom %s frames/px", "帧 %s – %s · 缩放 %s 帧/像素"),
+                  ui::frames(d.n).c_str(), ui::frames(d.n).c_str(), zoom_w);
     ui::push_mono();
-    float w = ImGui::CalcTextSize(range).x;
+    float w = ImGui::CalcTextSize(range).x, room_w = ImGui::CalcTextSize(widest).x;
     ImGui::SameLine();
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(em * 0.5f, ImGui::GetContentRegionAvail().x - w));
-    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", range);
+    if (ImGui::GetContentRegionAvail().x >= room_w + em * 0.5f) {
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(em * 0.5f, ImGui::GetContentRegionAvail().x - w));
+        ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", range);
+    } else {
+        ImGui::NewLine();
+    }
     ui::pop_font();
 }
 
@@ -1191,6 +1203,15 @@ void draw_ruler(ImDrawList* dl, const Geo& G, const Data& d) {
     }
 }
 
+// The label column: as wide as its longest name in this language and font (the names start 1.6 em in), at least
+// 6 em, so a wider system font (macOS) does not run a name into the tracks.
+float label_column(float em) {
+    float w = text_w(em, "▸ Q · Esc · Enter");
+    for (const char* name : {tr("Markers", "标记"), tr("Events", "事件"), tr("Rate", "速率")}) w = std::max(w, text_w(em, name));
+    for (const KeyDef& k : kKeyDefs) w = std::max(w, text_w(em, tr(k.en, k.zh)));
+    return std::max(em * 6.0f, em * 1.6f + w + em * 0.6f);
+}
+
 void draw_label(ImDrawList* dl, const Geo& G, const Row& r) {
     // a row lower than the font (the Compare workspace's blocks) gets a smaller label
     const float full = ImGui::GetFontSize(), em = std::min(full, (r.y1 - r.y0) * 0.95f);
@@ -1512,7 +1533,7 @@ void win::timeline(App& app) {
     Geo G;
     ImVec2 origin = ImGui::GetCursorScreenPos();
     G.left = origin.x;
-    G.x0 = origin.x + em * 8.5f;
+    G.x0 = origin.x + label_column(em);
     G.x1 = origin.x + std::max(avail.x, em * 12);
     G.first = S().first;
     G.span = double(d.n);
@@ -1536,7 +1557,9 @@ void win::timeline(App& app) {
     const std::vector<int64_t>* held = held_states(app, d);
     float states_h = held ? std::round(em * 0.4f) : 0, states_gap = held ? std::round(em * 0.2f) : 0;
     float ruler_h = em * 1.35f, bar_h = em * 0.75f;
-    float row_h = std::clamp((avail.y - states_h - states_gap - ruler_h - bar_h - 6) / float(rows.size()), em * 1.15f, em * 1.85f);
+    // the rows share the window's height, down to a readable size (the labels shrink with them); below that the window
+    // scrolls (the wheel over the names on the left)
+    float row_h = std::clamp((avail.y - states_h - states_gap - ruler_h - bar_h - 6) / float(rows.size()), em * 1.0f, em * 1.85f);
     G.states_y0 = top.y;
     G.states_y1 = top.y + states_h;
     G.ruler_y0 = G.states_y1 + states_gap;
@@ -1552,6 +1575,10 @@ void win::timeline(App& app) {
     ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelX);
     bool hovered = ImGui::IsItemHovered();
     bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    if (hovered && ImGui::GetIO().MousePos.x < G.x0 && ImGui::GetIO().MouseWheel != 0 && ImGui::GetScrollMaxY() > 0) {
+        ImGui::SetScrollY(ImGui::GetScrollY() - ImGui::GetIO().MouseWheel * em * 4);
+        hovered = false;  // the wheel scrolled the rows, it does not zoom
+    }
 
     // Keep the playhead in view when it moves (playback, stepping, another window seeking).
     if (app.frame != S().last_playhead && S().drag.kind != Gesture::scrub) {
@@ -1769,7 +1796,7 @@ void win::compare_timeline(App& app) {
     // The shared geometry: x range, view (in axis steps), ruler and scroll bar.
     Geo base;
     base.left = top.x;
-    base.x0 = top.x + em * 8.5f;
+    base.x0 = top.x + label_column(em);
     base.x1 = top.x + std::max(avail.x, em * 12);
     base.span = std::max(L.length, 1.0);
     // a frame is about 1000/264 units of the game-time axis: the same closest zoom in pixels per frame

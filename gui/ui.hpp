@@ -80,6 +80,13 @@ bool cjk();
 // node. The focus stays nowhere instead.
 void close_modal();
 
+// A row of controls that wraps: the next item goes on this line when `width` fits before the window's right edge,
+// else it starts the next line. Decided from widths alone (a template text's, never a changing value's), so a row
+// does not jump as values change.
+void same_line_if_fits(float width, float spacing = -1.0f);
+float button_width(const char* label);   // a button's width with its frame padding
+float label_width(const char* label);    // a text label's width plus the item spacing after it
+
 // A small coloured label ("EXACT", "POSED", ...).
 void badge(const char* text, uint32_t fg, uint32_t bg);
 // Dim help text that wraps.

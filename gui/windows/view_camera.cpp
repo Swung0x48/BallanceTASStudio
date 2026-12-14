@@ -70,11 +70,31 @@ bts_view_camera win::to_view_camera(const ViewCamera& c, const bts_trace_record*
     return v;
 }
 
+namespace {
+const char* const kModeEn[] = {"Game camera", "90° turns", "Orbit", "Free camera"};
+const char* const kModeZh[] = {"游戏摄像机", "90° 转向", "环绕", "自由摄像机"};
+
+// The combo as wide as its longest choice in this language and font.
+float combo_width() {
+    float w = 0;
+    for (int m = 0; m < 4; ++m) w = std::max(w, ImGui::CalcTextSize(tr(kModeEn[m], kModeZh[m])).x);
+    return w + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2;
+}
+}  // namespace
+
+float win::view_camera_controls_width(const ViewCamera& c) {
+    const float fs = ImGui::GetFontSize();
+    float w = combo_width();
+    if (c.mode == ViewCamera::turn90) w += fs * 0.45f + ui::button_width("⟲") + ui::button_width("⟳");
+    else if (c.mode == ViewCamera::free) w += fs * 0.3f + ImGui::GetFrameHeight() + ui::label_width(tr("Follow", "跟随"));
+    return w;
+}
+
 void win::view_camera_controls(ViewCamera& c, const bts_trace_record* r) {
     const float fs = ImGui::GetFontSize();
-    static const char* const en[] = {"Game camera", "90° turns", "Orbit", "Free camera"};
-    static const char* const zh[] = {"游戏摄像机", "90° 转向", "环绕", "自由摄像机"};
-    ImGui::SetNextItemWidth(fs * 8.5f);
+    const char* const* en = kModeEn;
+    const char* const* zh = kModeZh;
+    ImGui::SetNextItemWidth(combo_width());
     if (ImGui::BeginCombo("##view_camera", tr(en[c.mode], zh[c.mode]))) {
         for (int m = 0; m < 4; ++m)
             if (ImGui::Selectable(tr(en[m], zh[m]), c.mode == m) && c.mode != m) {

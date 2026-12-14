@@ -393,7 +393,7 @@ void header(App& app) {
                    "精确：渲染引擎模拟并绘制了这一帧。预览：引擎重放期间，在另一帧的关卡状态上按轨迹放置球和视角；"
                    "移动物体、HUD 和特效属于那一帧。其他帧：在这一帧的画面到达之前显示上一张画面。"));
     if (!original && have && (g.flags & BTS_VIEW_MISMATCH)) {
-        ImGui::SameLine();
+        ui::same_line_if_fits(ui::button_width(tr("DIFFERS FROM TRACE", "与轨迹不符")));
         ui::badge(tr("DIFFERS FROM TRACE", "与轨迹不符"), ui::col::error, ui::col::error_bg);
         char t[256];
         std::snprintf(t, sizeof t, tr("The render run differs from the session's trace at frame %lld (%s).",
@@ -402,15 +402,18 @@ void header(App& app) {
         ui::tip(t);
     }
     if (original && app.retail().st.prefix_difference >= 0) {
-        ImGui::SameLine();
+        ui::same_line_if_fits(ui::button_width(tr("DID NOT REPEAT", "未重复")));
         ui::badge(tr("DID NOT REPEAT", "未重复"), ui::col::warn, ui::col::warn_bg);
         ui::tip(tr("A new game of this record played the frames before the playhead again and differed from the earlier "
                    "run (the status line names the frame). The original game is not always single-valued.",
                    "这个记录新的一局重放了播放头之前的帧，与之前的运行不同（状态行给出帧号）。原版游戏并不总是只有一种结果。"));
     }
-    ImGui::SameLine();
+    // The controls wrap to more lines in a narrow window; each combo as wide as its longest choice.
+    const float arrow = ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2;
     const char* names[] = {tr("Headless render", "无头渲染"), tr("Original game", "原版游戏")};
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.5f);
+    const float source_w = std::max(ImGui::CalcTextSize(names[0]).x, ImGui::CalcTextSize(names[1]).x) + arrow;
+    ui::same_line_if_fits(source_w);
+    ImGui::SetNextItemWidth(source_w);
     if (ImGui::BeginCombo("##source", names[original ? 1 : 0])) {
         if (ImGui::Selectable(names[0], !original)) app.set_original_game(false);
         // Offered everywhere: off Windows the view gives the core's answer (supported on Windows only).
@@ -420,9 +423,10 @@ void header(App& app) {
     ui::tip(tr("The picture's source: the headless render engine, or the original game (your game copy with the mod "
                "BTStudioIO, started hidden and muted).",
                "画面来源：无头渲染引擎，或原版游戏（你的原版游戏目录加 BTStudioIO 模组，隐藏并静音启动）。"));
-    ImGui::SameLine();
     std::string size = view_size();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
+    const float size_w = ImGui::CalcTextSize("0000x0000").x + arrow;
+    ui::same_line_if_fits(size_w);
+    ImGui::SetNextItemWidth(size_w);
     if (ImGui::BeginCombo("##size", size.c_str())) {
         for (const char* k : kViewSizes)
             if (ImGui::Selectable(k, size == k) && size != k)
@@ -431,17 +435,23 @@ void header(App& app) {
     }
     ui::tip(tr("Picture size (4:3, the game's shape).", "画面尺寸（4:3，即游戏的画面比例）。"));
     if (!original) {
-        ImGui::SameLine();
+        ui::same_line_if_fits(win::view_camera_controls_width(g.camera));
         bts_trace_record r{};
         win::view_camera_controls(g.camera, frame_record(app, r) ? &r : nullptr);
     }
     char rate[64];
     if (app.display_rate() > 0) std::snprintf(rate, sizeof rate, tr("Display ≤ %d fps", "显示 ≤ %d fps"), app.display_rate());
     else std::snprintf(rate, sizeof rate, "%s", tr("Display every picture", "显示每一张画面"));
+    // The display rate at the right end of the last line, or left out where it does not fit (it would take a line
+    // from the picture; Settings has it).
     ImGui::SameLine();
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(rate).x));
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", rate);
+    if (ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize(rate).x + ImGui::GetFontSize()) {
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(rate).x);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", rate);
+    } else {
+        ImGui::NewLine();
+    }
 }
 
 // The lines on the render engine's or the game's state, with their colours.

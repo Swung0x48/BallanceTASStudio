@@ -150,6 +150,7 @@ struct Pane {
     std::map<std::string, Look> own;
     int active = 0;         // the Compare view last clicked: the zoom slider's and the view cube's when unlinked
     bool dragging = false;  // a view's own drag (not the cube's) goes on
+    float controls_h = 0;   // the controls' height when last drawn whole (the window's width decides it)
 };
 
 
@@ -545,11 +546,8 @@ void from_matrix(const float m[16], Look& p) {
 }
 
 // The next item on this line when its width fits, else on the next line (a wide font, a narrow window).
-void same_line_if_fits(float width, float spacing = -1.0f) {
-    ImGui::SameLine(0, spacing);
-    if (ImGui::GetContentRegionAvail().x < width) ImGui::NewLine();
-}
-float button_width(const char* label) { return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2; }
+using ui::button_width;
+using ui::same_line_if_fits;
 
 // The terms a view draws as arrows (and the Compare views list): shown, known, and the contact term either whole or
 // as support and friction, as the split allows.
@@ -643,6 +641,10 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     double axis[3];
     const double* along = along_axis(pane.along, pane.heading, pane.tilt, axis) ? axis : nullptr;
 
+    // The controls: the legend, the direction, the arrows' length, then the view's buttons. They flow along the lines
+    // the window's width allows; in a window too low for them and a view (from their height at this width) they go
+    // into a popup behind one button, so the views keep their room.
+    const auto terms_controls = [&] {
     // The legend: a chip per term and one for the spin, each a swatch (filled while its arrow shows), the name and,
     // in the Edit window, the value in a fixed-width slot; the chips flow along the lines the window's width allows.
     // Their widths come from the names and a fixed value slot alone, so nothing moves as the values change.
@@ -727,6 +729,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     ui::tip(tr("How long the arrows are drawn, in the views' own units (the ball's radius is 2 u); the values do not "
                "change. The values are in u/s², per physics second (as the speed).",
                "箭头画多长，用和视图相同的长度单位（球的半径是 2 u）；不改变数值。数值的单位是 u/s²，按物理秒计（和速度一样）。"));
+    };
     // The view's buttons (on as many lines as the window needs), then one status line, always there (empty when there
     // is nothing to say), so the view does not move when it changes.
     std::vector<const Mesh*> meshes(subs.size(), nullptr);
@@ -744,6 +747,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                          : !meshes[size_t(lead - subs.data())] ? tr("No mesh of the ball from this engine: only the arrows are drawn.",
                                                                    "这个引擎没有提供球的模型：只画箭头。")
                                                                : "";
+    const auto view_controls = [&] {
     bool all_back = true;
     for (int k = 0; k < (apart ? n : 1); ++k) {
         const Look& l = look_of(k);
@@ -796,6 +800,25 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     ui::tip(tr("How large the view draws the ball; the wheel over the view does the same. At 1x the nearest edge is 7 u "
                "from the ball's centre.",
                "视图把球画多大；在视图上滚动滚轮也一样。1x 时球心到最近的边是 7 u。"));
+    };
+    const float controls_top = ImGui::GetCursorPosY();
+    const bool compact = pane.controls_h > 0 && ImGui::GetContentRegionAvail().y < pane.controls_h + fs * 10;
+    if (compact) {
+        const char* more = tr("Terms and options…", "力项与选项…");
+        if (ImGui::Button(more)) ImGui::OpenPopup("##fa_controls");
+        ui::tip(tr("The window is too low for the controls and the views: here they are.",
+                   "窗口太矮，放不下这些控件和视图：控件都在这里。"));
+        ImGui::SetNextWindowSize(ImVec2(std::min(fs * 30, ImGui::GetMainViewport()->WorkSize.x - fs * 2), 0));
+        if (ImGui::BeginPopup("##fa_controls")) {
+            terms_controls();
+            view_controls();
+            ImGui::EndPopup();
+        }
+    } else {
+        terms_controls();
+        view_controls();
+        pane.controls_h = ImGui::GetCursorPosY() - controls_top;
+    }
     ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", status);
 
     // The views side by side, each turned by dragging and zoomed by the wheel; ImGuizmo's view cube in the last one's
@@ -811,7 +834,11 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         for (int t = 0; t < kTermCount; ++t) lines += pane.shown[t];
         lines += pane.spin;
     }
-    const float line_h = ImGui::GetTextLineHeight(), list_h = lines ? line_h * float(lines) + fs * 0.4f : 0.0f;
+    // (left out when it would leave the views less than 8 em: the legend's popup and the tooltips still give them)
+    const float line_h = ImGui::GetTextLineHeight();
+    float list_h = lines ? line_h * float(lines) + fs * 0.4f : 0.0f;
+    const bool list = list_h > 0 && size.y - list_h >= fs * 8;
+    if (!list) list_h = 0;
     const ImVec2 one((size.x - gap * float(n - 1)) / float(n), size.y - list_h);
     if (one.x < fs * 4 || one.y < fs * 4) return;
     const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -896,7 +923,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                     others, touched);
         draw_view(dl, p0, one, view, label.c_str(), s.name.empty() ? ui::col::dim : s.colour, data, s.r, pieces, others,
                   touched, meshes[size_t(k)], s.acc, pane.shown, pane.scale, s.spin, pane.spin, along);
-        if (compare) {  // the sizes under the view, the name left and the value right
+        if (compare && list) {  // the sizes under the view, the name left and the value right
             float y = p0.y + one.y + fs * 0.3f;
             const auto row = [&](const char* name, uint32_t colour, double v, bool sign) {
                 char value[32] = "–";

@@ -1237,14 +1237,38 @@ until they are asked for and then open as tabs in the node the preset gives them
 | Compact (`compact`) | two columns: the Game View with the Timeline under it; Dashboard (Map, Force analysis as tabs) over Frame Inspector beside them | the picture with the timelines under it; Dashboard, Map, Curves and Force analysis as tabs beside them |
 | Analysis (`analysis`) | the Game View over the Dashboard in a column; Map and Force analysis large beside them; Timeline and Frame Inspector below | Map and Force analysis large with the Dashboard beside them; the timelines and Curves below |
 
-- Floating windows (a preset's, or any window dragged out of its dock node) have a slightly see-through background,
-  are at least 12 × 7 font sizes, and stay inside the main window: when it gets smaller they move in, and shrink only
-  when they no longer fit. A preset's floating windows are placed in parts of the window, at least as large as their
-  content needs (in font sizes).
+- Floating windows (a preset's, or any window dragged out of its dock node) are at least 12 × 7 font sizes and stay
+  inside the main window: when it gets smaller they move in, and shrink only when they no longer fit. A preset's
+  floating windows are placed in parts of the window below the picture's header line, at least as large as their
+  content needs (in font sizes); they are placed again over the first frames, while the work area settles.
 - A preset brings its main tabs to the front by selecting them in their tab bars for the first frames (a focus picks
   a tab only while its window keeps the focus); a `--focus` or a click in that node ends that. When the "Opening the
   project" note, the setup wizard or the welcome guide closes, no window keeps the focus (ImGui would give it back to
   the last window to appear, the Log, and bring its tab to the front).
+
+### Window sizes
+
+Every window fits its content to the room it has; the rules depend on the window's size and on template widths
+(the record's last frame, the widest badge, a combo's longest choice), never on a value of this frame, so nothing
+jumps as the playhead or a run moves. `ui::same_line_if_fits` is the wrapping row.
+
+| Window | When it is narrow or low |
+|---|---|
+| Game View | the header's controls wrap to more lines; each combo is as wide as its longest choice; the display rate is left out where it does not fit |
+| Timeline | the header's controls wrap; the range and zoom show only where they fit at their widest; the label column is as wide as its longest name (at least 6 em); the rows share the height down to 1 em (the tags' text shrinks with them), below that the window scrolls (the wheel over the names) |
+| Frame Inspector | Copy all goes to its own line; the label column is as wide as its labels; the number fields give way to their units; Shift, Space, Q, Esc and Enter go under the arrows; the field names' column is at most 45 % of the width |
+| Dashboard | the frame and time go to their own line, then lose the time (a tile has it); tiles three, two or one to a row |
+| Compare Dashboard | side by side while each column has 14 em, else one under the other |
+| Map | the fit keeps the level clear of the legend at the bottom (measured at its largest for this colouring and these layers) |
+| Force analysis | in a window too low for the controls and a view, the controls go into one Terms and options… popup; the Compare views leave out their term list below 8 em |
+| Curves | tiles six, three, two or one to a row (at least 9 em each) |
+| Records, Log | the buttons wrap; the Log's filter gives way first |
+| Settings | the label column is at most 40 % of the width (at least 6 em); labels wrap |
+
+The UI font is drawn at Segoe UI's em size for its line height: Helvetica (macOS) fills its whole line with its em,
+so at one font size its letters were a third larger than on Windows and overflowed the widths made for Segoe UI. Each
+UI font (and the symbol and CJK fonts merged into it) is scaled to that proportion from its own 'head' and 'hhea'
+tables; one within 3 % of it (Segoe UI, Microsoft YaHei) is left as it is.
 
 ### Welcome guide
 

@@ -27,8 +27,8 @@ struct Float {
     float min_w, min_h;
 };
 struct Placed {
-    std::string id;
-    ImVec2 pos, size;
+    Float f;
+    int frames;  // placed again for this many more frames: the work area settles (the toolbar's room) a frame late
 };
 std::vector<Placed> g_place_next;
 // The tabs to bring to the front in their dock nodes once their tab bars exist, and the frames left to try.
@@ -169,13 +169,13 @@ const std::vector<PresetDef>& defs() {
           {{"map", 0.0f, 0.0f, 0.20f, 0.34f, 14, 10},
            {"dashboard", 0.79f, 0.0f, 0.21f, 0.50f, 17, 12},
            {"frame_inspector", 0.79f, 0.515f, 0.21f, 0.485f, 17, 10},
-           {"timeline", 0.0f, 0.70f, 0.78f, 0.30f, 30, 10}}},
+           {"timeline", 0.0f, 0.66f, 0.78f, 0.34f, 30, 15}}},
          {picture_compare,
           {"cmp_views", "cmp_map", "cmp_dashboard", "cmp_timeline"},
           {"cmp_views"},
           {{"cmp_map", 0.0f, 0.0f, 0.22f, 0.36f, 14, 10},
            {"cmp_dashboard", 0.77f, 0.0f, 0.23f, 0.64f, 18, 12},
-           {"cmp_timeline", 0.0f, 0.68f, 0.76f, 0.32f, 30, 10}}}},
+           {"cmp_timeline", 0.0f, 0.64f, 0.76f, 0.36f, 30, 15}}}},
         {{"compact", "Compact", "紧凑",
           "Two columns for a smaller screen: the picture with the timeline under it, and the other windows as tabs "
           "beside them.",
@@ -209,22 +209,22 @@ bool listed(const std::vector<const char*>& ids, const char* id) {
     return false;
 }
 
-// Lays the shown workspace out with the chosen preset.
-void build(App& app, ImGuiID dock_id, ImGuiViewport* vp, bool compare) {
+// Lays the shown workspace out with the chosen preset. reset: asked for (a preset chosen, Reset layout), so exactly the
+// preset's windows are open; else the workspace's first layout, which keeps the windows asked for before it open.
+void build(App& app, ImGuiID dock_id, ImGuiViewport* vp, bool compare, bool reset) {
     const PresetDef& def = defs()[size_t(g_preset)];
     const Part& part = compare ? def.compare : def.edit;
     begin_build(dock_id, vp);
     part.build(dock_id);
     ImGui::DockBuilderFinish(dock_id);
     for (Window& w : windows())
-        if (w.compare == compare) w.open = listed(part.open, w.id);
-    const float em = ImGui::GetFontSize(), m = em * 0.4f;
-    const ImVec2 at = vp->WorkPos, size = vp->WorkSize;
+        if (w.compare == compare) {
+            w.open = listed(part.open, w.id) || (w.asked && !reset);
+            w.asked = false;
+        }
     for (const Float& f : part.floats) {
-        ImVec2 s(std::max(f.w * size.x - m * 2, f.min_w * em), std::max(f.h * size.y - m * 2, f.min_h * em));
-        s.x = std::min(s.x, size.x), s.y = std::min(s.y, size.y);
-        ImVec2 p(at.x + std::clamp(f.x * size.x + m, 0.0f, size.x - s.x), at.y + std::clamp(f.y * size.y + m, 0.0f, size.y - s.y));
-        g_place_next.push_back({f.id, p, s});
+        std::erase_if(g_place_next, [&](const Placed& q) { return std::strcmp(q.f.id, f.id) == 0; });
+        g_place_next.push_back({f, 3});
     }
     g_front.assign(part.front.begin(), part.front.end());
     g_front_frames = 10;
@@ -237,8 +237,13 @@ void build(App& app, ImGuiID dock_id, ImGuiViewport* vp, bool compare) {
 void select_front_tabs() {
     if (g_front.empty()) return;
     for (const std::string& id : g_front)
-        if (ImGuiWindow* w = ImGui::FindWindowByName(("###" + id).c_str()); w && w->DockNode && w->DockNode->TabBar)
+        if (ImGuiWindow* w = ImGui::FindWindowByName(("###" + id).c_str()); w && w->DockNode && w->DockNode->TabBar) {
             w->DockNode->TabBar->NextSelectedTabId = w->DockNode->SelectedTabId = w->TabId;
+            // A window that appears takes the focus, and a tab bar shows the focused window's tab: the last of a
+            // workspace's windows to appear would win (its Log). Not while it is the one chosen.
+            ImGuiWindow* nav = GImGui->NavWindow ? GImGui->NavWindow->RootWindow : nullptr;
+            if (nav && nav != w && nav->DockNode == w->DockNode) ImGui::SetWindowFocus(nullptr);
+        }
     if (--g_front_frames <= 0) g_front.clear();
 }
 
@@ -279,7 +284,7 @@ void dock_space(App& app) {
     const bool compare = app.workspace == App::Workspace::compare;
     ImGuiID dock_id = ImGui::GetID(compare ? "btstudio-dock-compare" : "btstudio-dock");
     if (g_rebuild[compare] || !ImGui::DockBuilderGetNode(dock_id)) {
-        build(app, dock_id, vp, compare);
+        build(app, dock_id, vp, compare, g_rebuild[compare]);
         g_rebuild[compare] = false;
     }
     select_front_tabs();
@@ -289,6 +294,9 @@ void dock_space(App& app) {
 void focus_taken(const std::string& id) {
     ImGuiWindow* focused = ImGui::FindWindowByName(("###" + id).c_str());
     const ImGuiID node = focused ? focused->DockId : 0;
+    // Its tab in front whatever happens to the focus next (a modal that closes clears it).
+    if (focused && focused->DockNode && focused->DockNode->TabBar)
+        focused->DockNode->TabBar->NextSelectedTabId = focused->DockNode->SelectedTabId = focused->TabId;
     std::erase_if(g_front, [&](const std::string& f) {
         if (f == id) return true;
         ImGuiWindow* w = ImGui::FindWindowByName(("###" + f).c_str());
@@ -299,19 +307,24 @@ void focus_taken(const std::string& id) {
 void before_window(Window& w) {
     const float em = ImGui::GetFontSize();
     for (auto it = g_place_next.begin(); it != g_place_next.end(); ++it)
-        if (it->id == w.id) {
-            ImGui::SetNextWindowPos(it->pos, ImGuiCond_Always);  // also takes it out of a dock node
-            ImGui::SetNextWindowSize(it->size, ImGuiCond_Always);
-            g_place_next.erase(it);
+        if (std::strcmp(it->f.id, w.id) == 0) {
+            // Below the picture's tab and header line, which the floating windows would hide.
+            const ImGuiViewport* vp = ImGui::GetMainViewport();
+            const Float& f = it->f;
+            const float m = em * 0.4f, top = ImGui::GetFrameHeight() * 2 + em;
+            const ImVec2 at(vp->WorkPos.x, vp->WorkPos.y + top), size(vp->WorkSize.x, vp->WorkSize.y - top);
+            ImVec2 s(std::max(f.w * size.x - m * 2, f.min_w * em), std::max(f.h * size.y - m * 2, f.min_h * em));
+            s.x = std::min(s.x, size.x), s.y = std::min(s.y, size.y);
+            const ImVec2 p(at.x + std::clamp(f.x * size.x + m, 0.0f, size.x - s.x),
+                           at.y + std::clamp(f.y * size.y + m, 0.0f, size.y - s.y));
+            ImGui::SetNextWindowPos(p, ImGuiCond_Always);  // also takes it out of a dock node
+            ImGui::SetNextWindowSize(s, ImGuiCond_Always);
+            if (--it->frames <= 0) g_place_next.erase(it);
             w.floating = true;
             break;
         }
-    // A floating window: a floor on its size (so its content keeps a usable shape) and a background a little see-through
-    // over the picture.
-    if (w.floating) {
-        ImGui::SetNextWindowSizeConstraints(ImVec2(em * 12, em * 7), ImVec2(FLT_MAX, FLT_MAX));
-        ImGui::SetNextWindowBgAlpha(0.94f);
-    }
+    // A floating window: a floor on its size, so its content keeps a usable shape.
+    if (w.floating) ImGui::SetNextWindowSizeConstraints(ImVec2(em * 12, em * 7), ImVec2(FLT_MAX, FLT_MAX));
 }
 
 void after_window(Window& w) {

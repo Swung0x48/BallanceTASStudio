@@ -578,7 +578,8 @@ void tiles(const std::vector<Row>& rows, const Segments& seg) {
     const Line& l = g.lines[0];
     float em = ImGui::GetFontSize(), gap = ImGui::GetStyle().ItemSpacing.x;
     float avail = ImGui::GetContentRegionAvail().x;
-    int per_row = avail >= 6 * em * 9 ? 6 : 3, placed = 0;
+    // six to a row, or three, two or one: each at least 9 em (a value at 1.45 times the font)
+    int per_row = avail >= 6 * em * 9 ? 6 : avail >= 3 * em * 9 ? 3 : avail >= 2 * em * 9 ? 2 : 1, placed = 0;
     ImVec2 size((avail - gap * float(per_row - 1)) / float(per_row),
                 ImGui::GetTextLineHeightWithSpacing() * 2 + em * 1.45f + ImGui::GetStyle().WindowPadding.y * 2);
     auto next = [&] {

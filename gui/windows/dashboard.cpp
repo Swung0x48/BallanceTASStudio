@@ -240,7 +240,17 @@ void header(App& app, const Gauges& o) {
                "过期：这一帧模拟之后记录又改了，正在或即将重新模拟。"));
     std::string right = std::string(tr("frame ", "帧 ")) + ui::frames(o.frame) + " · " +
                         (o.have ? ui::seconds(o.r.game_time_ms) : "–");
-    ImGui::SameLine();
+    // Right-aligned after the badge, or on a line of its own when the record's last frame and time would not fit
+    // there (decided from the record and the width, not from the playhead, so the line does not jump).
+    ui::push_mono();
+    const float widest = ImGui::CalcTextSize((std::string(tr("frame ", "帧 ")) + ui::frames(cur.frames) + " · " +
+                                              ui::seconds(cur.game_time_ms)).c_str()).x;
+    ui::pop_font();
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float badge = ImGui::CalcTextSize(tr("NOT SIMULATED", "未模拟")).x + st.FramePadding.x * 2;
+    const float line = ImGui::GetWindowWidth() - st.WindowPadding.x * 2 - st.ScrollbarSize;
+    if (badge + st.ItemSpacing.x + widest <= line) ImGui::SameLine();
+    else if (widest > line) right = std::string(tr("frame ", "帧 ")) + ui::frames(o.frame);  // the time is a tile below
     ui::push_mono();
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
                          std::max(0.0f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(right.c_str()).x));
@@ -382,7 +392,7 @@ uint32_t blend(uint32_t from, uint32_t to, double t) {
 void tiles(const std::vector<Tile>& list) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float fs = ImGui::GetFontSize(), gap = fs * 0.45f, w = ImGui::GetContentRegionAvail().x;
-    int cols = w >= fs * 19.0f ? 3 : 2;
+    int cols = w >= fs * 19.0f ? 3 : w >= fs * 9.0f ? 2 : 1;
     float tw = (w - gap * float(cols - 1)) / float(cols), th = fs * 2.75f, pad = fs * 0.45f;
     ImVec2 p = ImGui::GetCursorScreenPos();
     for (size_t i = 0; i < list.size(); ++i) {
@@ -597,17 +607,22 @@ void win::compare_dashboard(App& app) {
         return;
     }
     const align::Layout& L = axis.layout;
-    const int cols = int(axis.records.size());
+    const int records = int(axis.records.size());
     const float fs = ImGui::GetFontSize();
-    if (!ImGui::BeginTable("##cmp_dash", cols, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit |
-                                                    ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY))
+    // Side by side while each column has a dashboard's width (14 em), else one under the other: a narrow window
+    // scrolls down, not sideways.
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const bool stacked = records > 1 && (avail - fs * float(records)) / float(records) < fs * 14.0f;
+    const int cols = stacked ? 1 : records;
+    if (!ImGui::BeginTable("##cmp_dash", cols, (stacked ? ImGuiTableFlags_BordersInnerH : ImGuiTableFlags_BordersInnerV) |
+                                                   ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY))
         return;
-    // the columns fill the window when it is wide, else each keeps a dashboard's width and the table scrolls
-    const float width = std::max(fs * 16.0f, (ImGui::GetContentRegionAvail().x - fs * float(cols)) / float(cols));
+    const float width = stacked ? avail - ImGui::GetStyle().ScrollbarSize : (avail - fs * float(cols)) / float(cols);
     for (int k = 0; k < cols; ++k)
         ImGui::TableSetupColumn(("##c" + std::to_string(k)).c_str(), ImGuiTableColumnFlags_WidthFixed, width);
-    ImGui::TableNextRow();
-    for (int k = 0; k < cols; ++k) {
+    if (!stacked) ImGui::TableNextRow();
+    for (int k = 0; k < records; ++k) {
+        if (stacked) ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::PushID(k);
         const TraceRef id = axis.records[size_t(k)];

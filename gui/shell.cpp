@@ -888,7 +888,7 @@ std::vector<Window>& windows() {
         {"force3", "Force analysis 3", "受力分析 3", win::force_analysis3, kPicture, false},
         {"force4", "Force analysis 4", "受力分析 4", win::force_analysis4, kPicture, false},
         {"dashboard", "Dashboard", "仪表盘", win::dashboard, 0, true},
-        {"timeline", "Timeline", "时间轴", win::timeline, kPicture, true},
+        {"timeline", "Timeline", "时间轴", win::timeline, ImGuiWindowFlags_NoScrollWithMouse, true},
         {"frame_inspector", "Frame Inspector", "帧检查器", win::frame_inspector, 0, true},
         {"records", "Records", "记录", win::records, 0, true},
         {"log", "Log", "日志", win::log, 0, true},
@@ -926,7 +926,7 @@ void open_window(App& app, const char* id) {
     if (std::strcmp(id, "wizard") == 0) return app.wizard.open(app);
     for (Window& w : windows())
         if (std::strcmp(w.id, id) == 0) {
-            w.open = true;
+            w.open = w.asked = true;
             app.workspace = w.compare ? App::Workspace::compare : App::Workspace::edit;
         }
     app.focus.push_back(id);

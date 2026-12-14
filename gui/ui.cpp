@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 
 namespace ui {
@@ -45,9 +46,39 @@ const FontFile* load_first(std::initializer_list<const char*> names) {
     return nullptr;
 }
 
-ImFont* add(const FontFile* f, float size, ImFont* merge_into) {
+// A font's em as a part of its line height (the 'hhea' ascent minus descent, which ImGui sizes to the font size), read
+// from the first face's 'head' and 'hhea' tables; 0 when they cannot be read.
+float em_part(const FontFile* f) {
+    const auto* d = static_cast<const unsigned char*>(f->data);
+    const size_t n = f->size;
+    auto u16 = [&](size_t at) { return at + 2 <= n ? unsigned(d[at] << 8 | d[at + 1]) : 0u; };
+    auto u32 = [&](size_t at) { return at + 4 <= n ? (size_t(u16(at)) << 16) | u16(at + 2) : size_t(0); };
+    size_t face = 0;
+    if (n >= 16 && std::memcmp(d, "ttcf", 4) == 0) face = u32(12);  // a collection: its first face, as ImGui loads
+    size_t head = 0, hhea = 0;
+    for (unsigned i = 0, tables = u16(face + 4); i < tables; ++i) {
+        const size_t r = face + 12 + 16 * size_t(i);
+        if (r + 16 > n) return 0;
+        if (std::memcmp(d + r, "head", 4) == 0) head = u32(r + 8);
+        if (std::memcmp(d + r, "hhea", 4) == 0) hhea = u32(r + 8);
+    }
+    if (!head || !hhea) return 0;
+    const float upm = float(u16(head + 18));
+    const float ascent = float(int16_t(u16(hhea + 4))), descent = float(int16_t(u16(hhea + 6)));
+    return upm > 0 && ascent - descent > 0 ? upm / (ascent - descent) : 0.0f;
+}
+
+// The UI font's em as a part of its line: Segoe UI's (2048 / (2210 + 514)), the font the layouts were made with.
+// Helvetica's em is its whole line, so at one font size its letters are a third larger and overflow every width made
+// for Segoe UI; each UI font (and what is merged into it) is drawn at Segoe UI's proportion instead.
+constexpr float kUiEm = 0.7518f;
+
+ImFont* add(const FontFile* f, float size, ImFont* merge_into, float em = 0.0f) {
     if (!f) return nullptr;
     ImFontConfig cfg;
+    // (a font within 3 % of it is left as it is: Windows' fonts draw as they always did)
+    if (const float part = em > 0 ? em_part(f) : 0.0f; part > 0 && std::fabs(em / part - 1.0f) > 0.03f)
+        cfg.ExtraSizeScale = em / part;
     cfg.FontDataOwnedByAtlas = false;
     cfg.MergeMode = merge_into != nullptr;
     cfg.DstFont = merge_into;
@@ -189,9 +220,9 @@ void setup(float scale) {
                                        "/usr/share/fonts/noto/NotoSansMono-Regular.ttf"});
 #endif
     ImGuiIO& io = ImGui::GetIO();
-    g_ui = add(ui, s.FontSizeBase, nullptr);
+    g_ui = add(ui, s.FontSizeBase, nullptr, kUiEm);
     if (!g_ui) g_ui = io.Fonts->AddFontDefaultVector();
-    add(sym, 0, g_ui);
+    add(sym, 0, g_ui, kUiEm);
     g_mono = add(mono, s.FontSizeBase, nullptr);
     if (g_mono) add(sym, 0, g_mono);
     io.FontDefault = g_ui;
@@ -227,7 +258,7 @@ bool load_cjk() {
                                       "/usr/share/fonts/wqy-zenhei-fonts/wqy-zenhei.ttc"});
 #endif
     if (!cjk) return false;
-    add(cjk, 0, g_ui);
+    add(cjk, 0, g_ui, kUiEm);
     if (g_mono) add(cjk, 0, g_mono);
     g_cjk_loaded = true;
     return true;
@@ -360,6 +391,15 @@ std::string colour_hex(uint32_t rgb) {
     std::snprintf(buf, sizeof buf, "#%06x", rgb & 0xFFFFFF);
     return buf;
 }
+
+void same_line_if_fits(float width, float spacing) {
+    ImGui::SameLine(0, spacing);
+    if (ImGui::GetContentRegionAvail().x < width) ImGui::NewLine();
+}
+
+float button_width(const char* label) { return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2; }
+
+float label_width(const char* label) { return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().ItemSpacing.x; }
 
 void close_modal() {
     ImGui::CloseCurrentPopup();

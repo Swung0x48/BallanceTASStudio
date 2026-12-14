@@ -4,6 +4,7 @@
 #include "app.hpp"
 #include "ui.hpp"
 
+#include <algorithm>
 #include <string>
 
 using ui::tr;
@@ -35,16 +36,22 @@ uint32_t level_colour(int level) {
 
 void win::log(App& app) {
     const char* levels[] = {tr("Debug", "调试"), tr("Info", "信息"), tr("Warnings", "警告"), tr("Errors", "错误")};
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+    // One row that wraps in a narrow window; the filter gives way first (down to 6 em).
+    const float em = ImGui::GetFontSize();
+    ImGui::SetNextItemWidth(em * 8.0f);
     ImGui::Combo("##level", &g.min_level, levels, 4);
+    const float rest = ImGui::GetStyle().ItemSpacing.x * 3 + ImGui::GetFrameHeight() + ui::label_width(tr("Follow", "跟随")) +
+                       ui::button_width(tr("Copy", "复制")) + ui::button_width(tr("Clear", "清空"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 13.0f);
+    const float filter_w = std::clamp(ImGui::GetContentRegionAvail().x - rest, em * 6.0f, em * 13.0f);
+    if (ImGui::GetContentRegionAvail().x < filter_w) ImGui::NewLine();
+    ImGui::SetNextItemWidth(filter_w);
     g.filter.DrawWithHint("##filter", tr("filter", "过滤"));
-    ImGui::SameLine();
+    ui::same_line_if_fits(ImGui::GetFrameHeight() + ui::label_width(tr("Follow", "跟随")));
     ImGui::Checkbox(tr("Follow", "跟随"), &g.follow);
-    ImGui::SameLine();
+    ui::same_line_if_fits(ui::button_width(tr("Copy", "复制")));
     bool copy = ImGui::Button(tr("Copy", "复制"));
-    ImGui::SameLine();
+    ui::same_line_if_fits(ui::button_width(tr("Clear", "清空")));
     if (ImGui::Button(tr("Clear", "清空"))) app.log.clear(), g.seen = 0;
 
     // The lines shown, as indices into the log.

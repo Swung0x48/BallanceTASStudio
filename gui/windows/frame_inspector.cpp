@@ -177,10 +177,15 @@ void key_toggle(App& app, const bts_frame& fr, uint32_t bit, const char* label, 
     ImGui::PopID();
 }
 
-// The keys of the frame: the arrows as the keyboard's inverted T, then Shift, Space, Q, Esc and Enter.
+// The keys of the frame: the arrows as the keyboard's inverted T, then Shift, Space, Q, Esc and Enter beside them,
+// or under them when the column is too narrow for both (decided from the column's width alone).
 void key_editor(App& app, const bts_frame& fr) {
     float h = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x * 0.4f;
     ImVec2 sq(h * 1.2f, h);
+    auto wide = [&](const char* s) { return ImVec2(ImGui::CalcTextSize(s).x + h * 0.8f, h); };
+    const float arrows = sq.x * 3 + gap * 2;
+    const float others = std::max(wide("Shift").x + wide("Space").x + gap, wide("Q").x + wide("Esc").x + wide("Enter").x + gap * 2);
+    const bool beside = arrows + h * 0.5f + others <= ImGui::GetContentRegionAvail().x;
     ImVec2 p = ImGui::GetCursorPos();
     ImGui::SetCursorPos(ImVec2(p.x + sq.x + gap, p.y));
     key_toggle(app, fr, BTS_KEY_UP, nullptr, ui::Icon::up, sq);
@@ -190,8 +195,8 @@ void key_editor(App& app, const bts_frame& fr) {
     key_toggle(app, fr, BTS_KEY_DOWN, nullptr, ui::Icon::down, sq);
     ImGui::SameLine(0, gap);
     key_toggle(app, fr, BTS_KEY_RIGHT, nullptr, ui::Icon::right, sq);
-    float x = p.x + (sq.x + gap) * 3 + h * 0.5f;
-    auto wide = [&](const char* s) { return ImVec2(ImGui::CalcTextSize(s).x + h * 0.8f, h); };
+    float x = beside ? p.x + arrows + h * 0.5f : p.x;
+    if (!beside) p.y += (h + gap) * 2 + gap;
     ImGui::SetCursorPos(ImVec2(x, p.y));
     key_toggle(app, fr, BTS_KEY_SHIFT, "Shift", ui::Icon::up, wide("Shift"));
     ImGui::SameLine(0, gap);
@@ -211,9 +216,11 @@ void key_editor(App& app, const bts_frame& fr) {
 // A number field committed when it loses focus after an edit, to the frame it was opened on (g.edit_frame): one edit,
 // one undo step. Returns true on that commit, with the value in *out.
 bool number_field(const char* id, bool& active, double& value, double current, const char* format, int64_t frame,
-                  double* out) {
+                  double* out, const char* unit) {
     if (!active) value = current;
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.5f);
+    // 7.5 em, less when the column leaves less room beside the unit
+    const float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(unit).x - ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetNextItemWidth(std::max(ImGui::GetFontSize() * 3.0f, std::min(ImGui::GetFontSize() * 7.5f, room)));
     ui::push_mono();
     ImGui::InputDouble(id, &value, 0, 0, format);
     ui::pop_font();
@@ -249,7 +256,7 @@ void timing_editor(App& app) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Delta", "帧间隔"));
     ImGui::TableNextColumn();
-    if (number_field("##delta", g.delta_active, g.delta, double(fr.delta_ms), "%.9g", app.frame, &v)) {
+    if (number_field("##delta", g.delta_active, g.delta, double(fr.delta_ms), "%.9g", app.frame, &v, "ms")) {
         bts_frame nf = fr;
         nf.delta_ms = float(v);
         app.edited(bts_edit_set_frames(app.project, app.record, target, 1, &nf), "set delta");
@@ -263,7 +270,7 @@ void timing_editor(App& app) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Rate", "帧率"));
     ImGui::TableNextColumn();
-    if (number_field("##rate", g.rate_active, g.rate, std::round(fps * 1e4) / 1e4, "%.6g", app.frame, &v) && v > 0)
+    if (number_field("##rate", g.rate_active, g.rate, std::round(fps * 1e4) / 1e4, "%.6g", app.frame, &v, "fps") && v > 0)
         app.edited(bts_edit_set_rate(app.project, app.record, target, 1, v, BTS_RATE_KEEP_FRAMES, nullptr), "set rate");
     ImGui::SameLine();
     ImGui::TextColored(ui::col::vec(ui::col::dim), "fps");
@@ -286,7 +293,13 @@ void summary(App& app, const bts_frame& fr) {
     const Reading& o = app.reading();
     const bts_trace_record& r = o.r;
     if (!ImGui::BeginTable("##summary", 2, ImGuiTableFlags_SizingStretchProp)) return;
-    ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0f);
+    // The label column as wide as its longest label (in this language and font), at most 6 em.
+    float labels = 0;
+    for (const char* l : {tr("Delta", "帧间隔"), tr("Rate", "帧率"), tr("Keys", "按键"), tr("Game time", "游戏时间"),
+                          tr("Contact", "接触"), tr("Events", "事件"), tr("Flags", "标志"), tr("Ball", "球")})
+        labels = std::max(labels, ImGui::CalcTextSize(l).x);
+    ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed,
+                            std::min(ImGui::GetFontSize() * 6.0f, labels + ImGui::GetFontSize() * 0.8f));
     ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
     timing_editor(app);
     ImGui::TableNextRow();
@@ -337,7 +350,10 @@ void fields(App& app) {
         ImGuiTreeNodeFlags open = grp == time || grp == derived ? ImGuiTreeNodeFlags_DefaultOpen : 0;
         if (ImGui::CollapsingHeader(group_name(grp), open) &&
             ImGui::BeginTable("##fields", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
-            ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 8.5f);
+            // the names' column: 8.5 em, or 45 % of a narrow window (the names are cut, the values wrap)
+            ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed,
+                                    std::max(ImGui::GetFontSize() * 4.0f,
+                                             std::min(ImGui::GetFontSize() * 8.5f, ImGui::GetContentRegionAvail().x * 0.45f)));
             ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
             for (size_t i = 0; i < list.size(); ++i) {
                 const Row& row = list[i];
@@ -397,11 +413,19 @@ void win::frame_inspector(App& app) {
     if (!o.have) ui::badge(tr("NOT SIMULATED", "未模拟"), ui::col::dim, ui::col::field);
     else if (o.stale) ui::badge(tr("STALE", "过期"), ui::col::warn, ui::col::warn_bg);
     else ui::badge(tr("FRESH", "最新"), ui::col::ok, ui::col::ok_bg);
+    // Copy all at the right end of the line, or on the next line when the frame number of the record's last frame
+    // and the widest badge leave no room for it (so it does not move as the playhead or the state changes).
     const char* copy = tr("Copy all", "全部复制");
-    ImGui::SameLine();
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x -
-                                                                     ImGui::CalcTextSize(copy).x -
-                                                                     ImGui::GetStyle().FramePadding.x * 2));
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float copy_w = ImGui::CalcTextSize(copy).x + st.FramePadding.x * 2;
+    ui::push_mono(ImGui::GetStyle().FontSizeBase * 1.15f);
+    const float head = ImGui::CalcTextSize(("#" + ui::frames(std::max<int64_t>(0, cur.frames - 1))).c_str()).x;
+    ui::pop_font();
+    const float badge = ImGui::CalcTextSize(tr("NOT SIMULATED", "未模拟")).x + st.FramePadding.x * 2;
+    if (head + badge + copy_w + st.ItemSpacing.x * 2 <= ImGui::GetWindowWidth() - st.WindowPadding.x * 2) {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - copy_w));
+    }
     if (ImGui::Button(copy)) ImGui::SetClipboardText(all_text(app).c_str());
     ui::tip(tr("Copy every field of this frame as tab-separated text, at full precision.",
                "把这一帧的全部字段复制为制表符分隔的文本（完整精度）。"));

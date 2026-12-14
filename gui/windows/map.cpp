@@ -555,7 +555,15 @@ std::string number(float x, float span) {
 // The legend along the bottom of the map, as in the Main mockup: the colour scale, the symbols, and the stale note.
 using Named = std::vector<std::pair<std::string, ImU32>>;  // record names and their route colours
 
-void legend(ImDrawList* dl, ImRect area, const Route* coloured, const Named& solids, bool stale) {
+// Returns the height it takes at the bottom of the area (0: none). measure: only that, for the largest legend this
+// colouring and these layers can have (the stale note in, the scale's numbers at their widest), so that the fit that
+// keeps the level clear of it does not change while a run streams in.
+float legend(ImDrawList* dl, ImRect area, const Route* coloured, const Named& solids, bool stale, bool measure = false) {
+    // (measured with the stale note when that legend is not too large to draw, else without it)
+    if (measure && !stale) {
+        const float with = legend(dl, area, coloured, solids, true, true);
+        if (with > 0) return with;
+    }
     struct Item {
         Sym sym;
         ImU32 col;
@@ -603,6 +611,15 @@ void legend(ImDrawList* dl, ImRect area, const Route* coloured, const Named& sol
             lo_text = number(coloured->lo, span);
             hi_text = number(coloured->hi, span) + (c.unit[0] ? std::string(" ") + c.unit : "");
         }
+        if (measure) {
+            if (std::strcmp(c.channel, "dt") == 0) {
+                lo_text = std::string(tr("ahead ", "领先 ")) + "-000.00 s";
+                hi_text = std::string("+000.00") + tr(" s behind", " s 落后");
+            } else {
+                lo_text = "-0000.0";
+                hi_text = "-0000.0" + (c.unit[0] ? std::string(" ") + c.unit : "");
+            }
+        }
     }
     float gap = fs * 0.8f, sym_w = fs * 1.1f, pad = fs * 0.35f;
     const float lo_w = ImGui::CalcTextSize(lo_text.c_str()).x, hi_w = ImGui::CalcTextSize(hi_text.c_str()).x;
@@ -619,7 +636,8 @@ void legend(ImDrawList* dl, ImRect area, const Route* coloured, const Named& sol
         widest = std::max(widest, x - gap);
     }
     // No legend where it would bury the map (a small panel at a large interface scale).
-    if (!rows || float(rows) * line_h + pad * 2 > area.GetHeight() * 0.4f) return;
+    if (!rows || float(rows) * line_h + pad * 2 > area.GetHeight() * 0.4f) return 0;
+    if (measure) return float(rows) * line_h + pad * 2 + fs * 0.6f;
     ImVec2 box_min(area.Min.x + fs * 0.6f, area.Max.y - fs * 0.6f - float(rows) * line_h - pad * 2);
     ImVec2 box_max(box_min.x + widest + pad * 2, area.Max.y - fs * 0.6f);
     dl->AddRectFilled(box_min, box_max, ui::col::rgb(kBackground, 204), 4.0f);
@@ -647,6 +665,7 @@ void legend(ImDrawList* dl, ImRect area, const Route* coloured, const Named& sol
         }
         x += it.w + gap;
     }
+    return box_max.y - box_min.y + fs * 0.6f;
 }
 
 void centred_note(ImDrawList* dl, ImRect area, const std::string& text) {
@@ -924,10 +943,22 @@ static void draw_map(App& app) {
     // The view fits them, and follows them as they change (the level data arrives, the route grows, the window
     // resizes), until the user pans or zooms; a new level or the Fit button fits again.
     const bool have_bounds = lo.x <= hi.x;
-    ImVec4 fit(hi.x - lo.x, hi.y - lo.y, size.x, size.y);
+    // The legend's names (as drawn below: the axis' records in the Compare workspace, else the routes in one colour).
+    const Route* coloured = nullptr;
+    Named names;
+    for (const Route& r : S().routes)
+        if (!r.value.empty()) coloured = &r;
+        else if (!g_axis && r.id && !r.x.empty()) names.push_back({app.info(r.id).name, 0});
+    if (g_axis)
+        for (size_t k = 0; k < g_axis->records.size(); ++k)
+            if (!g_axis->records[k].game) names.push_back({app.trace_name(g_axis->records[k]), 0});
+    // The fit keeps the level clear of the legend along the bottom: it fits the rest of the canvas.
+    const float legend_h = have_bounds ? legend(dl, area, coloured, names, false, true) : 0.0f;
+    ImVec4 fit(hi.x - lo.x, hi.y - lo.y, size.x, size.y - legend_h);
     bool same = fit.x == S().fitted.x && fit.y == S().fitted.y && fit.z == S().fitted.z && fit.w == S().fitted.w;
     if (have_bounds && !S().moved && !same) {
-        fit_view(v, lo, hi, size);
+        fit_view(v, lo, hi, ImVec2(size.x, size.y - legend_h));
+        v.cz -= legend_h * 0.5 / v.s;  // the level's middle half the legend's height above the canvas' middle
         S().fitted = fit;
     }
 
@@ -1122,12 +1153,7 @@ static void draw_map(App& app) {
             if (!g_axis->records[k].game)
                 solids.push_back({app.trace_name(g_axis->records[k]), ui::col::rgb(compare_colour(k))});
     }
-    if (have_bounds) {
-        const Route* coloured = nullptr;
-        for (const Route& r : S().routes)
-            if (!r.value.empty()) coloured = &r;
-        legend(dl, area, coloured, solids, stale);
-    }
+    if (have_bounds) legend(dl, area, coloured, solids, stale);
     dl->PopClipRect();
 
     // Tooltips: the hovered frame, else the hovered object.

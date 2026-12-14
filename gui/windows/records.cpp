@@ -416,17 +416,18 @@ void popups(App& app) {
 void win::records(App& app) {
     if (ImGui::Button(tr("Import .tas…", "导入 .tas…")))
         app.dialog_open_many(App::Files::tas, [&app](const std::vector<std::string>& p) { app.request_imports(p); });
-    ImGui::SameLine();
+    ui::same_line_if_fits(ui::button_width(tr("New…", "新建…")));
     if (ImGui::Button(tr("New…", "新建…"))) g.create = true;
-    ImGui::SameLine();
+    ui::same_line_if_fits(ui::button_width(tr("Simulate all", "全部模拟")));
     ImGui::BeginDisabled(bts_project_record_count(app.project) == 0);
     if (ImGui::Button(tr("Simulate all", "全部模拟"))) app.simulate_all();
     ImGui::EndDisabled();
-    ImGui::SameLine();
     std::string backend = app.project_setting("backend");
+    char line[64];
+    std::snprintf(line, sizeof line, "%s %s", tr("Backend", "后端"), backend == "phys2002" ? "2002 DLL" : "x87-soft");
+    ui::same_line_if_fits(ImGui::CalcTextSize(line).x);
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s %s", tr("Backend", "后端"),
-                       backend == "phys2002" ? "2002 DLL" : "x87-soft");
+    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", line);
 
     int32_t n = bts_project_record_count(app.project);
     if (n == 0) {

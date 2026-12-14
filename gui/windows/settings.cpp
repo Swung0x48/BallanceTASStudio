@@ -155,6 +155,12 @@ void path_setting(App& app, const std::string& key, Path what, int kind = 0) {
     path_status(app, key, what, kind, value, !given.empty());  // an empty engine setting: the bundled engine instead
 }
 
+// The labels' column: 11.5 em, or 40 % of a narrow window (the labels wrap), at least 6 em.
+float label_column() {
+    const float em = ImGui::GetFontSize();
+    return std::max(em * 6.0f, std::min(em * 11.5f, ImGui::GetContentRegionAvail().x * 0.4f));
+}
+
 void row_label(const char* text) {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
@@ -218,7 +224,7 @@ void project_tab(App& app) {
 
     heading(tr("Game View", "游戏画面"));
     if (ImGui::BeginTable("view", 2, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
+        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, label_column());
         ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
         row_label(tr("Display rate", "显示速率"));
         auto rate_text = [](int r) {
@@ -442,7 +448,7 @@ void user_tab(App& app) {
     ImGui::Spacing();
 
     if (ImGui::BeginTable("user", 2, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
+        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, label_column());
         ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         row_label(tr("Ballance game folder (x87-soft)", "Ballance 游戏目录（x87-soft）"));
         path_setting(app, "game_root.x87soft", Path::game_folder, BTS_ENGINE_KIND_X87SOFT);
@@ -491,7 +497,7 @@ void user_tab(App& app) {
 
     heading(tr("Key bindings", "快捷键"));
     if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
-        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
+        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, label_column());
         ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("d", ImGuiTableColumnFlags_WidthFixed);
         // A binding is set by pressing it: a click on the row's button waits for the next key (with the modifiers held
@@ -561,7 +567,7 @@ void original_game_tab(App& app) {
     ImGui::Spacing();
     const std::string copy = user_setting("retail.copy"), mod = user_setting("retail.mod");
     if (ImGui::BeginTable("original", 2, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 11.5f);
+        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, label_column());
         ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         const ImGuiStyle& st = ImGui::GetStyle();
         const float browse = ImGui::CalcTextSize(tr("Browse…", "浏览…")).x + st.FramePadding.x * 2;

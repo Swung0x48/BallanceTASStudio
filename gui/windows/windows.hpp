@@ -59,6 +59,7 @@ struct ViewCamera {
 bts_view_camera to_view_camera(const ViewCamera& c, const bts_trace_record* r);
 // The mode combo and its buttons (90° turns) or Follow (free), on the current line.
 void view_camera_controls(ViewCamera& c, const bts_trace_record* r);
+float view_camera_controls_width(const ViewCamera& c);  // their width on one line, for a row that wraps
 // The picture box's input, as the box's item (in place of a Dummy of its size), and the corner's note on the camera.
 void view_camera_input(ViewCamera& c, ImVec2 p, ImVec2 size, const bts_trace_record* r);
 void compare_records_popup(App& app);  // the toolbar's Compared records…: the reference and the compared
