@@ -6,14 +6,14 @@ wizard or `btstudio settings`. `cmake --install` makes it (the install prefix is
 assembles and checks it, for the install and when called by hand.
 
 Published: v1.0 (2026-12-09), v1.1 and v1.1.1 (2026-12-10), v1.2.0 and v1.3.0 (2026-12-11) for Windows x64, and
-v1.4.0 (2026-12-12), v1.4.1 and v1.5.0 (2026-12-13) for Windows x64 and macOS on Apple silicon (the GitHub releases
-of the tags `v1.0`, `v1.1`, `v1.1.1`, `v1.2.0`, `v1.3.0`, `v1.4.0`, `v1.4.1` and `v1.5.0`). v1.1 holds the mod for the original game and the
+v1.4.0 (2026-12-12), v1.4.1, v1.5.0 and v1.5.1 (2026-12-13) for Windows x64 and macOS on Apple silicon (the GitHub
+releases of the tags `v1.0`, `v1.1`, `v1.1.1`, `v1.2.0`, `v1.3.0`, `v1.4.0`, `v1.4.1`, `v1.5.0` and `v1.5.1`). v1.1 holds the mod for the original game and the
 engines of the snapshot store; v1.1.1 and v1.2.0 have the same engines and mod (v1.1.1: the setup wizard's
 corrections; v1.2.0: the Compare workspace); v1.3.0 has new engines and a new mod (protocol 5: the ball's forces, the
 player balls' meshes and the contacts' collision pieces); v1.4.0 has the engines of custom maps (the host's `--map`)
 and the same mod; v1.4.1 has new engines (patch 0009's particle padding, which lost macOS restores in another
 engine) and the same mod; v1.5.0 has new engines (the Game View's ghost balls, `proto/bts_view_ghosts.h`) and the
-same mod. v1.3.0 also has a macOS package for Apple silicon,
+same mod; v1.5.1 has the same engines and mod (the Compare workspace's Force analysis views turned apart). v1.3.0 also has a macOS package for Apple silicon,
 added on 2026-12-12 and built from the tag `v1.3.0-macos` (`v1.3.0` with the macOS build changes; "macOS" below).
 See "Before publishing" below for what was settled and what stays open.
 
