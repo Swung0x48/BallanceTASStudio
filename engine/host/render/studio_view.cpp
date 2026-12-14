@@ -119,8 +119,9 @@ void publish(long long frame, uint32_t kind, int width, int height, const std::v
 // What a picture draws besides the world: the ghosts and the Game View's own camera (bts_view_ghosts.h).
 struct Extras {
     std::vector<bts_view_ghost> ghosts;
-    bool camera = false;
+    uint32_t camera = BTS_VIEW_CAMERA_GAME;
     float yaw = 0, pitch = 0, distance = 1;
+    float pos[3] = {};
 };
 
 uint64_t read_extras(Extras &out) {
@@ -131,8 +132,9 @@ uint64_t read_extras(Extras &out) {
         if (s1 & 1u) continue;
         const uint32_t n = std::min<uint32_t>(at(g_ghosts->count).load(), BTS_VIEW_GHOSTS);
         out.ghosts.assign(g_ghosts->ghosts, g_ghosts->ghosts + n);
-        out.camera = at(g_ghosts->camera).load() != 0;
+        out.camera = at(g_ghosts->camera).load();
         out.yaw = g_ghosts->yaw, out.pitch = g_ghosts->pitch, out.distance = g_ghosts->distance;
+        std::memcpy(out.pos, g_ghosts->pos, sizeof out.pos);
         const uint64_t serial = at(g_ghosts->serial).load();
         std::atomic_thread_fence(std::memory_order_acquire);
         if (at(g_ghosts->seq).load(std::memory_order_relaxed) == s1) return serial;
@@ -276,6 +278,21 @@ VxVector turn_about(const VxVector &v, const VxVector &axis, double a) {  // Rod
 void own_camera(CK3dEntity *vp) {
     const Extras &e = g_hook_extras;
     const VxMatrix &m = vp->GetWorldMatrix();
+    constexpr double kDeg = 3.14159265358979323846 / 180;
+    if (e.camera == BTS_VIEW_CAMERA_FREE) {  // placed: forward from yaw and pitch, right = up x forward (left-handed)
+        const double h = e.yaw * kDeg, p = std::clamp(double(e.pitch), -89.0, 89.0) * kDeg;
+        const VxVector z(float(std::sin(h) * std::cos(p)), float(-std::sin(p)), float(std::cos(h) * std::cos(p)));
+        VxVector x(z.z, 0.0f, -z.x);
+        x.Normalize();
+        const VxVector y(z.y * x.z - z.z * x.y, z.z * x.x - z.x * x.z, z.x * x.y - z.y * x.x);
+        VxMatrix out = m;
+        out[0][0] = x.x, out[0][1] = x.y, out[0][2] = x.z;
+        out[1][0] = y.x, out[1][1] = y.y, out[1][2] = y.z;
+        out[2][0] = z.x, out[2][1] = z.y, out[2][2] = z.z;
+        out[3][0] = e.pos[0], out[3][1] = e.pos[1], out[3][2] = e.pos[2];
+        vp->SetWorldMatrix(out, FALSE);
+        return;
+    }
     VxVector x(m[0][0], m[0][1], m[0][2]), y(m[1][0], m[1][1], m[1][2]), z(m[2][0], m[2][1], m[2][2]);
     const VxVector pos(m[3][0], m[3][1], m[3][2]);
     VxVector pivot = pos + z * 10.0f;  // without a ball: a point ahead
@@ -311,9 +328,10 @@ void own_camera(CK3dEntity *vp) {
 void render_with(CKRenderContext *rc, bool read, const Extras &extras) {
     void *arg = const_cast<std::vector<bts_view_ghost> *>(&extras.ghosts);
     if (!extras.ghosts.empty()) rc->AddPostRenderCallBack(draw_ghosts, arg, FALSE, FALSE);
-    if (extras.camera) g_hook_extras = extras, g_hook_ctx = rc->GetCKContext(), bts_viewpoint_hook = own_camera;
+    const bool own = extras.camera == BTS_VIEW_CAMERA_ORBIT || extras.camera == BTS_VIEW_CAMERA_FREE;
+    if (own) g_hook_extras = extras, g_hook_ctx = rc->GetCKContext(), bts_viewpoint_hook = own_camera;
     shared::render(rc, read);
-    if (extras.camera) {
+    if (own) {
         bts_viewpoint_hook = nullptr;
         // the viewpoint back on the camera, as Draw leaves it without the hook
         if (CKCamera *cam = rc->GetAttachedCamera(); cam && rc->GetViewpoint())
@@ -430,7 +448,8 @@ void after_tick(headless_engine &engine) {
         Extras extras;
         const uint64_t serial = g_view ? read_extras(extras) : 0;
         if (!g_view && o.ghost_test) extras.ghosts = test_ghosts(ctx);
-        if (!g_view && o.camera_test) extras.camera = true, extras.yaw = o.cam_yaw, extras.pitch = o.cam_pitch, extras.distance = o.cam_distance;
+        if (!g_view && o.camera_test)
+            extras.camera = BTS_VIEW_CAMERA_ORBIT, extras.yaw = o.cam_yaw, extras.pitch = o.cam_pitch, extras.distance = o.cam_distance;
         render_with(engine.render_context(), read, extras);
         if (read && g_view) g_drawn_frame = frame, g_drawn_serial = serial;
         if (read) {

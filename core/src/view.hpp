@@ -95,8 +95,8 @@ struct bts_view {
     // The ghost balls drawn into the pictures from now on (at most BTS_VIEW_GHOSTS; none: an empty list). A picture
     // is the exact one of a frame only when it was drawn with the ghosts set now.
     void set_ghosts(const std::vector<bts_view_ghost>& ghosts);
-    // The Game View's own camera (bts_view_set_camera): off, the game's camera.
-    void set_camera(bool on, float yaw, float pitch, float distance);
+    // The Game View's own camera (bts_view_set_camera, checked there).
+    void set_camera(const bts_view_camera& camera);
     void poll(bts_session* session, bts_view_status* out);
     const std::vector<bts_trace_record>& records() const;
     void engines(std::vector<bts_engine_state>& out);  // bts_view_engines
@@ -185,10 +185,7 @@ private:
 
     std::map<int64_t, std::shared_ptr<bts::ViewPicture>> cache_;  // exact pictures of the current version
     std::vector<bts_view_ghost> ghosts_;  // set_ghosts
-    struct ViewCamera {
-        bool on = false;
-        float yaw = 0, pitch = 0, distance = 1;
-    } camera_;                            // set_camera
+    bts_view_camera camera_{};            // set_camera
     uint64_t ghost_serial_ = 0;           // their serial (0: none)
     uint64_t end_serial_ = 0;             // the ghosts the replay to end_ was made for
     uint64_t replay_serial_ = ~0ull;      // the ghosts an ended run was last replayed for

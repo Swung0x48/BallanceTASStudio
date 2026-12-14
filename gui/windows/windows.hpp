@@ -43,15 +43,24 @@ void compare_views_close();  // its render engines, when the window is not drawn
 // and its state in one line.
 bool compare_views_settled(App& app);
 std::string compare_views_report();
-// The Game View's own camera (bts_view_set_camera): the game camera's place turned about the ball and zoomed.
+// The Game View's own camera (gui/windows/view_camera.cpp, bts_view_set_camera): the game's camera, its 90-degree
+// turns, an orbit about the ball, or a free camera. Only the picture changes.
 struct ViewCamera {
-    bool on = false;
-    float yaw = 0, pitch = 0, distance = 1;
+    enum Mode { game, turn90, orbit, free } mode = game;
+    int quarter = 0;                         // turn90: quarter turns to the right (0..3)
+    float drag = 0;                          // turn90: the sideways drag not turned yet, pixels
+    float yaw = 0, pitch = 0, distance = 1;  // orbit
+    float free_yaw = 0, free_pitch = 0;      // free: where it looks (0 = +z, 90 = +x; degrees below the horizontal)
+    float pos[3] = {};                       // free: its place in the world while it does not follow
+    float offset[3] = {};                    // free: its place relative to the ball while it follows
+    bool follow = true, placed = false;
 };
-// The picture box's input for it, as the box's item (in place of a Dummy of its size): a drag turns the camera about
-// the ball, the wheel zooms, a double-click or the corner button goes back to the game's camera; the corner says how
-// it is turned while it is on.
-void view_camera_input(ViewCamera& c, ImVec2 p, ImVec2 size);
+// What the view is asked for (r: the trace's record of the frame shown, for the ball; may be null).
+bts_view_camera to_view_camera(const ViewCamera& c, const bts_trace_record* r);
+// The mode combo and its buttons (90° turns) or Follow (free), on the current line.
+void view_camera_controls(ViewCamera& c, const bts_trace_record* r);
+// The picture box's input, as the box's item (in place of a Dummy of its size), and the corner's note on the camera.
+void view_camera_input(ViewCamera& c, ImVec2 p, ImVec2 size, const bts_trace_record* r);
 void compare_records_popup(App& app);  // the toolbar's Compared records…: the reference and the compared
 void records(App& app);
 void settings(App& app);

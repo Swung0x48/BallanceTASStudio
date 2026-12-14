@@ -609,9 +609,8 @@ void bts_view::set_ghosts(const std::vector<bts_view_ghost>& ghosts) {
     extras_changed();
 }
 
-void bts_view::set_camera(bool on, float yaw, float pitch, float distance) {
-    const ViewCamera c = on ? ViewCamera{true, yaw, pitch, distance} : ViewCamera{};
-    if (c.on == camera_.on && c.yaw == camera_.yaw && c.pitch == camera_.pitch && c.distance == camera_.distance) return;
+void bts_view::set_camera(const bts_view_camera& c) {
+    if (std::memcmp(&c, &camera_, sizeof c) == 0) return;  // (no padding: seven 4-byte fields)
     camera_ = c;
     extras_changed();
 }
@@ -619,12 +618,9 @@ void bts_view::set_camera(bool on, float yaw, float pitch, float distance) {
 // The ghosts or the camera changed: their serial (0: no ghost and the game's camera), written to every engine.
 void bts_view::extras_changed() {
     uint64_t serial = 0;
-    if (!ghosts_.empty() || camera_.on) {
+    if (!ghosts_.empty() || camera_.mode != BTS_CAMERA_GAME) {
         serial = hash_mix(input_hash_start(), ghosts_.data(), ghosts_.size() * sizeof(bts_view_ghost));
-        if (camera_.on) {
-            const float c[3] = {camera_.yaw, camera_.pitch, camera_.distance};
-            serial = hash_mix(serial, c, sizeof c);
-        }
+        if (camera_.mode != BTS_CAMERA_GAME) serial = hash_mix(serial, &camera_, sizeof camera_);
         if (!serial) serial = 1;
     }
     ghost_serial_ = serial;
@@ -638,8 +634,9 @@ void bts_view::write_ghosts(ViewProc& p) {
     at(gb->seq).fetch_add(1, std::memory_order_acq_rel);  // odd: being written
     gb->count = static_cast<uint32_t>(ghosts_.size());
     if (!ghosts_.empty()) std::memcpy(gb->ghosts, ghosts_.data(), ghosts_.size() * sizeof(bts_view_ghost));
-    gb->camera = camera_.on ? 1u : 0u;
+    gb->camera = static_cast<uint32_t>(camera_.mode);
     gb->yaw = camera_.yaw, gb->pitch = camera_.pitch, gb->distance = camera_.distance;
+    std::memcpy(gb->pos, camera_.pos, sizeof gb->pos);
     gb->serial = ghost_serial_;
     at(gb->seq).fetch_add(1, std::memory_order_release);
 }

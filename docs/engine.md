@@ -1337,11 +1337,14 @@ animation): playback, which draws every target, and a seek, which draws one fram
 ### 11.6 The Game View's own camera (2026-12-14)
 
 The Game View can draw its pictures from a camera of its own (`bts_view_set_camera`; docs/gui.md "The Game View's
-picture source"): the game camera's place turned about the ball by a yaw (degrees about the world's up) and a pitch
-(degrees about the camera's right, cut where the view would look more than 80° down or up), its distance to the ball
-scaled (0.2 to 8); the view's axes turn with it, so the ball stays where the game camera had it in the picture. The
-core writes it into the ghost block (version 2, `proto/bts_view_ghosts.h`) and hashes it into the serial with the
-ghosts, so a change draws the target again (in place while the engine waits there, 11.5).
+picture source"). ORBIT: the game camera's place turned about the ball by a yaw (degrees about the world's up) and a
+pitch (degrees about the camera's right, cut where the view would look more than 80° down or up), its distance to
+the ball scaled (0.2 to 8); the view's axes turn with it, so the ball stays where the game camera had it in the
+picture (the GUI's 90° turns are ORBIT at quarter turns). FREE: a camera at a world position looking along a heading
+(0 = +z, 90 = +x) and a pitch below the horizontal, no roll (right = up x forward, left-handed); the GUI moves the
+position with the ball while it follows. The core writes it into the ghost block (version 2,
+`proto/bts_view_ghosts.h`) and hashes it into the serial with the ghosts, so a change draws the target again (in place
+while the engine waits there, 11.5).
 
 - **Render patch 0002** (`engine/patches/render/0002-viewpoint-hook.diff`): `CKRenderedScene::Draw` puts the render
   context's viewpoint (its root entity) on the attached camera and builds the frustum and the view from it; the patch

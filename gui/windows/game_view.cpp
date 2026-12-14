@@ -48,6 +48,14 @@ struct State {
     win::ViewCamera camera;   // the Game View's own camera (headless pictures)
 } g;
 
+// The current record's trace record at the playhead, for the own camera (the ball's place, the game camera's).
+bool frame_record(App& app, bts_trace_record& r) {
+    bts_trace* t = app.trace(app.record);
+    bts_trace_info ti{};
+    return t && bts_trace_info_get(t, &ti) == BTS_OK && app.frame >= 0 && app.frame < ti.frames &&
+           bts_trace_frame(t, app.frame, &r) == BTS_OK;
+}
+
 std::string user_setting(const char* key) {
     const char* v = nullptr;
     return bts_settings_get(key, &v) == BTS_OK && v ? v : "";
@@ -113,7 +121,11 @@ void update_view(App& app) {
     if (!g.view) return;
     // The engines restarted and the view's settings are still what it opened with: it stays, and keeps them from here.
     g.root = root, g.shared = shared, g.engines_started = app.engine_generation();
-    bts_view_set_camera(g.view, g.camera.on, g.camera.yaw, g.camera.pitch, g.camera.distance);
+    {
+        bts_trace_record r{};
+        const bts_view_camera cam = win::to_view_camera(g.camera, frame_record(app, r) ? &r : nullptr);
+        bts_view_set_camera(g.view, &cam);
+    }
     if (app.record) bts_view_set_target(g.view, app.project, app.record, app.frame, app.playing ? BTS_VIEW_FOLLOW : 0);
     g.st.struct_size = sizeof g.st;
     double seek_ms = g.st.last_seek_ms;
@@ -418,6 +430,11 @@ void header(App& app) {
         ImGui::EndCombo();
     }
     ui::tip(tr("Picture size (4:3, the game's shape).", "画面尺寸（4:3，即游戏的画面比例）。"));
+    if (!original) {
+        ImGui::SameLine();
+        bts_trace_record r{};
+        win::view_camera_controls(g.camera, frame_record(app, r) ? &r : nullptr);
+    }
     char rate[64];
     if (app.display_rate() > 0) std::snprintf(rate, sizeof rate, tr("Display ≤ %d fps", "显示 ≤ %d fps"), app.display_rate());
     else std::snprintf(rate, sizeof rate, "%s", tr("Display every picture", "显示每一张画面"));
@@ -637,55 +654,15 @@ void picture_area(App& app, ImVec2 size) {
         dl->AddText(mono, fs, ImVec2(p.x + pad, p.y + pad * 0.8f), ui::col::rgb(ui::col::bright), left);
         dl->AddText(mono, fs, ImVec2(p.x + size.x - rw - pad, p.y + pad * 0.8f), ui::col::rgb(ui::col::bright), right);
     }
-    if (have && !original) win::view_camera_input(g.camera, p, size);
-    else ImGui::Dummy(size);
+    if (have && !original) {
+        bts_trace_record fr{};
+        win::view_camera_input(g.camera, p, size, frame_record(app, fr) ? &fr : nullptr);
+    } else {
+        ImGui::Dummy(size);
+    }
 }
 
-}  // namespace
 
-void win::view_camera_input(ViewCamera& c, ImVec2 p, ImVec2 size) {
-    const float fs = ImGui::GetFontSize();
-    ImGui::SetCursorScreenPos(p);
-    ImGui::SetNextItemAllowOverlap();
-    ImGui::InvisibleButton("##view_camera", size);
-    const ImGuiIO& io = ImGui::GetIO();
-    if (ImGui::IsItemActive() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
-        c.on = true;
-        c.yaw += io.MouseDelta.x * 0.4f;
-        c.pitch = std::clamp(c.pitch + io.MouseDelta.y * 0.4f, -80.0f, 80.0f);
-        if (c.yaw > 180) c.yaw -= 360;
-        if (c.yaw < -180) c.yaw += 360;
-    }
-    if (ImGui::IsItemHovered() && io.MouseWheel != 0) {
-        c.on = true;
-        c.distance = std::clamp(c.distance * std::pow(0.9f, io.MouseWheel), 0.2f, 8.0f);
-    }
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) c = ViewCamera{};
-    if (ImGui::IsItemHovered() && !ImGui::IsItemActive())
-        ui::tip(tr("Drag to turn the camera about the ball, the wheel to zoom, double-click for the game's camera. Only "
-                   "the picture changes: the game's camera, the trace and the results stay as they are.",
-                   "拖动让摄像机绕着球旋转，滚轮缩放，双击回到游戏摄像机。只改变画面：游戏自己的摄像机、轨迹和成绩都不变。"));
-    const ImVec2 after = ImGui::GetCursorScreenPos();
-    if (c.on) {  // the corner: how it is turned, and the way back
-        char t[96];
-        std::snprintf(t, sizeof t, tr("Own camera · %+.0f° %+.0f° · %.2fx", "自由视角 · %+.0f° %+.0f° · %.2fx"), c.yaw, c.pitch,
-                      c.distance);
-        const char* back = tr("Game camera", "游戏摄像机");
-        const ImGuiStyle& st = ImGui::GetStyle();
-        const float bw = ImGui::CalcTextSize(back).x + st.FramePadding.x * 2, tw = ImGui::CalcTextSize(t).x;
-        const ImVec2 at(p.x + size.x - bw - fs * 0.5f, p.y + size.y - ImGui::GetFrameHeight() - fs * 0.5f);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(ImVec2(at.x - tw - fs * 0.9f, at.y - fs * 0.1f), ImVec2(at.x - fs * 0.2f, at.y + ImGui::GetFrameHeight() + fs * 0.1f),
-                          ui::col::rgb(ui::col::app_bg, 190), 3.0f);
-        dl->AddText(ImVec2(at.x - tw - fs * 0.55f, at.y + st.FramePadding.y), ui::col::rgb(ui::col::soft), t);
-        ImGui::SetCursorScreenPos(at);
-        if (ImGui::Button(back)) c = ViewCamera{};
-        ui::tip(tr("Back to the game's camera (or double-click the picture).", "回到游戏摄像机（也可以双击画面）。"));
-    }
-    ImGui::SetCursorScreenPos(after);
-}
-
-namespace {
 
 void controls(App& app) {
     bts_record_info cur = app.current();

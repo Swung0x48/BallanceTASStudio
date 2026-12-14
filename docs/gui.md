@@ -289,15 +289,23 @@ playing) and polls; neither call waits, and the main loop does not sleep while t
   on the other's. A script's `picture` line waits for that check only while the record has a trace that can reach the
   frame: with no session (the project's backend is not set up) or after a failed run it takes the picture as it is,
   flagged UNCHECKED.
-- **Own camera** (`win::view_camera_input`, `bts_view_set_camera`; docs/engine.md 11.6): a drag on the picture turns
-  the camera about the ball (0.4° a pixel; across about the world's up, up and down about the camera's right, cut
-  short of 80° down or up), the wheel moves it nearer or farther (0.2 to 8 times the game camera's distance), and a
-  double-click or the "Game camera" button in the picture's corner goes back to the game's camera; while it is on the
-  corner says how it is turned ("Own camera · +52° -16° · 1.37x"). It is the game camera's place turned about the
-  ball, so it follows the ball while playing and seeking. Only the picture changes: the game's camera, the trace and
-  the results stay as they are, and the picture stays EXACT (the engine draws the frame again from the new place;
-  while it waits at the frame, at once). The headless source only (the original game draws with its own camera);
-  the Compare workspace's picture has its own. The camera is not saved.
+- **Camera** (`gui/windows/view_camera.cpp`, `bts_view_set_camera`; docs/engine.md 11.6): a combo in the header (the
+  Compare workspace: a line above its picture) chooses where the picture is seen from. Only the picture changes: the
+  game's camera, the keys' meaning, the run, the trace and the results stay as they are, and the picture stays EXACT
+  (the engine draws the frame again from the new place; while it waits at the frame, at once).
+  - **Game camera**: the game's own.
+  - **90° turns**: the game's camera turned about the ball in quarter turns, as the game turns it: the ⟲ / ⟳ buttons,
+    or a sideways drag of 4 em on the picture.
+  - **Orbit**: a drag turns the camera about the ball (0.4° a pixel; across about the world's up, up and down about
+    the camera's right, cut short of 80° down or up), the wheel moves it nearer or farther (0.2 to 8 times the game
+    camera's distance). A drag or the wheel in Game camera mode starts it.
+  - **Free camera**: starts where the game's camera is (the trace's `camera_pos` and `camera_dir`); a drag looks
+    around (0.25° a pixel), a right or middle drag (or Shift and a drag) moves it sideways and up (the scale: its
+    distance to the ball over the picture's width), the wheel moves it forward and back (12 % of that distance a
+    notch). **Follow** (on at first) keeps its place relative to the ball as the ball moves; off, it stays where it is.
+  A double-click on the picture goes back to the game camera; the picture's corner says how the camera is set
+  ("Orbit · +52° -16° · 1.37x", "90° turns · 90°", "Free camera · following"). The headless source only (the original
+  game draws with its own camera); the Compare workspace's picture has its own. The camera is not saved.
 - While the x87-soft setup has no Ballance game folder that passes the check (`App::setup()`), the view is not
   opened at all: a bundled render engine would start and fail for want of a game folder. The picture area says
   "Not set up" with the same two buttons (Settings on the game folder row).
@@ -696,8 +704,11 @@ screen's up up; level along `camera_yaw` when a frame has no camera direction), 
 as in the game's picture. The user turns it (title "Turned by you"), and it then stays fixed in the world while the
 playhead moves and the game camera turns:
 
-- a drag on the view turns it as a turntable: across about the world's up, up and down about the screen's right, never
-  past looking straight down or up; the wheel over the view, or the Zoom slider above it, zooms (0.2 to 8 times; at
+- a drag on the view turns it as a turntable about the view's centre: across about the world's up, up and down about
+  the screen's right, never past looking straight down or up; a right or middle drag (or Shift and a drag) moves the
+  view (the point under the mouse stays under it; the centre is then a world point off the ball's centre, and the
+  collision meshes reach that much farther); Back to the game's view centres it on the ball again; a right click
+  without a drag opens the view's menu; the wheel over the view, or the Zoom slider above it, zooms (0.2 to 8 times; at
   1 the nearest edge is 7 units from the centre); Back to the game's view also sets the zoom back to 1;
 - ImGuizmo's view cube in the top right corner (`third_party/ImGuizmo`, MIT; x red, y green, z blue): a click on a
   face, an edge or a corner turns the view to look from there, easing over some frames; a drag on the cube turns the

@@ -976,12 +976,23 @@ BTS_API bts_status bts_view_set_ghosts(bts_view* v, const bts_ghost* ghosts, int
         v->set_ghosts(list);
     });
 }
-BTS_API bts_status bts_view_set_camera(bts_view* v, int32_t on, float yaw, float pitch, float distance) {
+BTS_API bts_status bts_view_set_camera(bts_view* v, const bts_view_camera* c) {
     return guard([&] {
         need(v, "view");
-        if (on && !(std::isfinite(yaw) && std::isfinite(pitch) && distance >= 0.2f && distance <= 8.0f))
-            fail(BTS_E_ARG, "camera: yaw and pitch finite, distance 0.2 to 8");
-        v->set_camera(on != 0, yaw, pitch, distance);
+        bts_view_camera cam{};
+        if (c) cam = *c;
+        if (cam.mode < BTS_CAMERA_GAME || cam.mode > BTS_CAMERA_FREE) fail(BTS_E_ARG, "camera: unknown mode");
+        if (cam.mode != BTS_CAMERA_GAME && !(std::isfinite(cam.yaw) && std::isfinite(cam.pitch)))
+            fail(BTS_E_ARG, "camera: yaw and pitch must be finite");
+        if (cam.mode == BTS_CAMERA_ORBIT && !(cam.distance >= 0.2f && cam.distance <= 8.0f))
+            fail(BTS_E_ARG, "camera: distance 0.2 to 8");
+        if (cam.mode == BTS_CAMERA_FREE &&
+            !(std::isfinite(cam.pos[0]) && std::isfinite(cam.pos[1]) && std::isfinite(cam.pos[2]) && std::fabs(cam.pitch) <= 89.0f))
+            fail(BTS_E_ARG, "camera: a finite position and a pitch within 89 degrees");
+        if (cam.mode == BTS_CAMERA_GAME) cam = bts_view_camera{};
+        if (cam.mode != BTS_CAMERA_ORBIT) cam.distance = 1;
+        if (cam.mode != BTS_CAMERA_FREE) cam.pos[0] = cam.pos[1] = cam.pos[2] = 0;
+        v->set_camera(cam);
     });
 }
 BTS_API bts_status bts_view_poll(bts_view* v, bts_session* s, bts_view_status* out) {

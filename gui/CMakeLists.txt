@@ -38,6 +38,7 @@ add_executable(btstudio-gui
         windows/timeline.cpp
         windows/frame_inspector.cpp
         windows/game_view.cpp
+        windows/view_camera.cpp
         windows/map.cpp
         windows/force_analysis.cpp
         windows/dashboard.cpp

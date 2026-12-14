@@ -882,12 +882,23 @@ typedef struct bts_ghost {
  * render engine draws it at once when it waits at that frame; else a restore or a replay). Call it before
  * bts_view_set_target for the frame the ghosts belong to. */
 BTS_API bts_status bts_view_set_ghosts(bts_view* view, const bts_ghost* ghosts, int32_t count);
-/* The Game View's own camera: on != 0, the pictures are seen from the game camera's place turned about the ball by
- * yaw (degrees about the world's up; + turns the view to the right) and pitch (degrees; + looks down more steeply,
- * clamped by the engine short of straight down or up), at distance times the game camera's distance to the ball
- * (0.2 to 8). The game's own camera does not move: traces and snapshots are as without. on == 0: the game's camera.
- * As with the ghosts, a change draws the target again. */
-BTS_API bts_status bts_view_set_camera(bts_view* view, int32_t on, float yaw, float pitch, float distance);
+/* The Game View's own camera. The game's own camera never moves for it: traces and snapshots are as without. As with
+ * the ghosts, a change draws the target again. */
+enum bts_view_camera_mode {
+    BTS_CAMERA_GAME = 0,   /* the game's camera */
+    BTS_CAMERA_ORBIT = 1,  /* the game camera's place turned about the ball by yaw (degrees about the world's up; + turns
+                              the view to the right) and pitch (degrees; + looks down more steeply; the engine cuts it
+                              short of 80 degrees down or up), at distance times the game camera's distance (0.2 to 8) */
+    BTS_CAMERA_FREE = 2    /* a camera at pos looking along yaw (degrees, 0 = +z, 90 = +x) and pitch (degrees below the
+                              horizontal, -89 to 89); distance unused */
+};
+typedef struct bts_view_camera {
+    int32_t mode;          /* bts_view_camera_mode */
+    float yaw, pitch, distance;
+    float pos[3];          /* world, FREE */
+} bts_view_camera;
+/* camera NULL: the game's camera. */
+BTS_API bts_status bts_view_set_camera(bts_view* view, const bts_view_camera* camera);
 /* The trace records the view's render engine has played of the current record version (record i = frame i): the
  * current run's, and, when that run continued from a snapshot, the records before its state and those of earlier
  * runs past it that it has not played again yet. Valid until the next poll or set_target. */

@@ -75,7 +75,15 @@ void update(App& app, Panel& p, bts_record_id record, int64_t frame, const std::
     p.drawn_frame = ImGui::GetFrameCount();
     if (!p.view) return;
     bts_view_set_ghosts(p.view, ghosts.data(), static_cast<int32_t>(ghosts.size()));
-    bts_view_set_camera(p.view, p.camera.on, p.camera.yaw, p.camera.pitch, p.camera.distance);
+    {
+        bts_trace_record r{};
+        const bts_trace* t = app.trace_of(app.compare_axis().records[0]);
+        bts_trace_info ti{};
+        const bool have = t && bts_trace_info_get(t, &ti) == BTS_OK && frame >= 0 && frame < ti.frames &&
+                          bts_trace_frame(t, frame, &r) == BTS_OK;
+        const bts_view_camera cam = win::to_view_camera(p.camera, have ? &r : nullptr);
+        bts_view_set_camera(p.view, &cam);
+    }
     bts_view_set_target(p.view, app.project, record, frame, app.playing ? BTS_VIEW_FOLLOW : 0);
     p.st.struct_size = sizeof p.st;
     if (bts_view_poll(p.view, app.session, &p.st) != BTS_OK) p.error = bts_last_error();
@@ -168,8 +176,16 @@ void draw(App& app, Panel& p, ImVec2 size) {
     if (id.game)
         dl->AddText(ImVec2(at.x + fs * 0.5f, at.y + size.y - fs * 1.6f), ui::col::rgb(ui::col::dim),
                     tr("the headless picture of the record (its original game trace is compared)", "记录的无头画面（对比的是它的原版游戏轨迹）"));
-    if (p.texture && p.serial != ~0ull) win::view_camera_input(p.camera, at, size);
-    else ImGui::Dummy(size);
+    if (p.texture && p.serial != ~0ull) {
+        bts_trace_record r{};
+        const bts_trace* t = app.trace_of(id);
+        bts_trace_info ti{};
+        const bool have = t && bts_trace_info_get(t, &ti) == BTS_OK && frame >= 0 && frame < ti.frames &&
+                          bts_trace_frame(t, frame, &r) == BTS_OK;
+        win::view_camera_input(p.camera, at, size, have ? &r : nullptr);
+    } else {
+        ImGui::Dummy(size);
+    }
 }
 
 }  // namespace
@@ -182,6 +198,16 @@ void win::compare_views(App& app) {
                     "list's menu).",
                     "请先选择参考记录和对比记录（工具栏的“对比记录…”，或“记录”列表的右键菜单）。"));
         return;
+    }
+    {   // the picture's camera: a line above it
+        const TraceRef id = axis.records[0];
+        const int64_t frame = axis.layout.frame_at(0, app.compare_t);
+        bts_trace_record r{};
+        const bts_trace* t = app.trace_of(id);
+        bts_trace_info ti{};
+        const bool have = t && bts_trace_info_get(t, &ti) == BTS_OK && frame >= 0 && frame < ti.frames &&
+                          bts_trace_frame(t, frame, &r) == BTS_OK;
+        win::view_camera_controls(g_panel.camera, have ? &r : nullptr);
     }
     ImVec2 avail = ImGui::GetContentRegionAvail();
     // 4:3 at most

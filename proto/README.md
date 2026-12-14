@@ -107,4 +107,4 @@ the sizes in C).
 | Ghost version | Change |
 |---|---|
 | 1 | First version. |
-| 2 | The Game View's own camera: `camera`, `yaw`, `pitch`, `distance` after the ghosts (the block 512 bytes), hashed into `serial` with the ghosts. |
+| 2 | The Game View's own camera: `camera` (GAME, ORBIT, FREE), `yaw`, `pitch`, `distance`, `pos` after the ghosts (the block 528 bytes), hashed into `serial` with the ghosts. |

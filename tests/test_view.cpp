@@ -733,12 +733,22 @@ TEST_CASE("view: the own camera set for an engine without it leaves its pictures
     ViewHarness h;
     h.until([&] { return bts_session_busy(h.s) == 0; });
     h.exact(400);
-    REQUIRE_OK(bts_view_set_camera(h.v, 1, 30.0f, 10.0f, 1.5f));
+    bts_view_camera c{BTS_CAMERA_ORBIT, 30.0f, 10.0f, 1.5f, {0, 0, 0}};
+    REQUIRE_OK(bts_view_set_camera(h.v, &c));
     h.exact(400);
     h.exact(600);
-    REQUIRE_OK(bts_view_set_camera(h.v, 0, 0, 0, 1));
+    bts_view_camera f{BTS_CAMERA_FREE, 90.0f, 20.0f, 1.0f, {1.0f, 2.0f, 3.0f}};
+    REQUIRE_OK(bts_view_set_camera(h.v, &f));
+    h.exact(500);
+    REQUIRE_OK(bts_view_set_camera(h.v, nullptr));
     h.exact(200);
-    CHECK(bts_view_set_camera(h.v, 1, 0, 0, 20.0f) == BTS_E_ARG);
-    CHECK(bts_view_set_camera(h.v, 1, std::nanf(""), 0, 1) == BTS_E_ARG);
+    c.distance = 20.0f;
+    CHECK(bts_view_set_camera(h.v, &c) == BTS_E_ARG);
+    c.distance = 1.0f, c.yaw = std::nanf("");
+    CHECK(bts_view_set_camera(h.v, &c) == BTS_E_ARG);
+    f.pitch = 95.0f;
+    CHECK(bts_view_set_camera(h.v, &f) == BTS_E_ARG);
+    c.mode = 7;
+    CHECK(bts_view_set_camera(h.v, &c) == BTS_E_ARG);
     h.checked();
 }
