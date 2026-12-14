@@ -347,6 +347,10 @@ void open_guide(App& app) {
 bool guide_open() { return g_open || g_step >= 0; }
 
 void draw_guide(App& app) {
+    // Not over another modal (the "Opening the project" note, an import dialog): two root modals would take turns.
+    if (g_open && !ImGui::IsPopupOpen("###guide") &&
+        (app.opening() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)))
+        return;
     if (g_open) welcome(app);
     else if (g_step >= 0) tour(app);
 }

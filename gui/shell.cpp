@@ -61,6 +61,8 @@ void ini_line(ImGuiContext*, ImGuiSettingsHandler* h, void*, const char* line) {
         app.recent.push_back(value);
     } else if (key == "Preset") {
         choose_preset(preset_index(value));
+    } else if (float w = 0, h = 0; key == "View" && std::sscanf(value.c_str(), "%f,%f", &w, &h) == 2 && w > 0 && h > 0) {
+        set_view_size(ImVec2(w, h));
     } else if (key == "Open") {
         for (Window& w : windows()) w.open = (("," + value + ",").find(std::string(",") + w.id + ",") != std::string::npos);
     }
@@ -74,6 +76,7 @@ void ini_write(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
         if (w.open) open += std::string(open.empty() ? "" : ",") + w.id;
     out->appendf("Open=%s\n", open.c_str());
     out->appendf("Preset=%s\n", presets()[size_t(preset())].id);
+    if (view_size().x > 0) out->appendf("View=%.0f,%.0f\n", view_size().x, view_size().y);
     for (const std::string& r : app.recent) out->appendf("Recent=%s\n", r.c_str());
     out->append("\n");
 }

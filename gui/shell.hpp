@@ -72,6 +72,8 @@ void reset_layout();                   // lays both workspaces out again with th
 void dock_space(App& app);             // the shown workspace's dock space (laid out first when due)
 void before_window(Window& w);         // before a window's Begin: a preset's place for it, a floating window's limits
 void after_window(Window& w);
+ImVec2 view_size();                    // the main window's size, kept in the layout file for the floating windows
+void set_view_size(ImVec2 size);
 void focus_taken(const std::string& id);  // a window was focused: its tab in front, the preset no longer picks there          // inside it, after Begin: whether it floats; kept inside the main window
 
 // The welcome guide (guide.cpp): what the windows are for, the layout presets, a tour of the windows.

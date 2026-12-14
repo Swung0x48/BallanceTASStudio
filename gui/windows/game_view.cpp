@@ -377,6 +377,13 @@ std::vector<Line> original_lines(App& app) {
 void header(App& app) {
     const bool have = g.texture && g.serial != ~0ull;
     const bool original = app.original_game();
+    // The state badge in a slot as wide as its widest label, so the controls after it keep their place (and their
+    // line) as the state changes with every seek.
+    const float slot_x = ImGui::GetCursorPosX();
+    float slot = 0;
+    for (const char* l : {tr("NO PICTURE", "无画面"), tr("OTHER FRAME", "其他帧"), tr("EXACT", "精确"), tr("PREVIEW", "预览")})
+        slot = std::max(slot, ImGui::CalcTextSize(l).x + ImGui::GetFontSize() * 0.86f);
+    ImGui::BeginGroup();
     if (!have) ui::badge(tr("NO PICTURE", "无画面"), ui::col::dim, ui::col::field);
     else if (g.flags & BTS_VIEW_OLD) ui::badge(tr("OTHER FRAME", "其他帧"), ui::col::dim, ui::col::field);
     else if (g.flags & BTS_VIEW_EXACT) ui::badge(tr("EXACT", "精确"), ui::col::ok, ui::col::ok_bg);
@@ -392,6 +399,9 @@ void header(App& app) {
                    "that frame's. Other frame: the last picture, until this frame's arrives.",
                    "精确：渲染引擎模拟并绘制了这一帧。预览：引擎重放期间，在另一帧的关卡状态上按轨迹放置球和视角；"
                    "移动物体、HUD 和特效属于那一帧。其他帧：在这一帧的画面到达之前显示上一张画面。"));
+    ImGui::SameLine(0, 0);
+    ImGui::Dummy(ImVec2(std::max(0.0f, slot_x + slot - ImGui::GetCursorPosX()), ImGui::GetFrameHeight()));
+    ImGui::EndGroup();
     if (!original && have && (g.flags & BTS_VIEW_MISMATCH)) {
         ui::same_line_if_fits(ui::button_width(tr("DIFFERS FROM TRACE", "与轨迹不符")));
         ui::badge(tr("DIFFERS FROM TRACE", "与轨迹不符"), ui::col::error, ui::col::error_bg);

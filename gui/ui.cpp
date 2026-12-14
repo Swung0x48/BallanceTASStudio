@@ -402,8 +402,15 @@ float button_width(const char* label) { return ImGui::CalcTextSize(label, nullpt
 float label_width(const char* label) { return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().ItemSpacing.x; }
 
 void close_modal() {
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* back = g.BeginPopupStack.Size > 0 ? g.OpenPopupStack[g.BeginPopupStack.Size - 1].RestoreNavWindow : nullptr;
     ImGui::CloseCurrentPopup();
-    ImGui::SetWindowFocus(nullptr);
+    // ImGui gives the focus back to `back`, or with none to the top-most window. Kept when that is a window in view;
+    // dropped when it is a tab behind another (at the start: the last window to appear, the Log) or there is none.
+    ImGuiWindow* root = back ? back->RootWindow : nullptr;
+    const bool hidden_tab = root && root->DockNode && root->DockNode->TabBar &&
+                            root->DockNode->TabBar->SelectedTabId != root->TabId;
+    if (!root || hidden_tab) ImGui::SetWindowFocus(nullptr);
 }
 
 void badge(const char* text, uint32_t fg, uint32_t bg) {

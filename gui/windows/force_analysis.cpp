@@ -150,7 +150,8 @@ struct Pane {
     std::map<std::string, Look> own;
     int active = 0;         // the Compare view last clicked: the zoom slider's and the view cube's when unlinked
     bool dragging = false;  // a view's own drag (not the cube's) goes on
-    float controls_h = 0;   // the controls' height when last drawn whole (the window's width decides it)
+    float controls_h = 0;   // the controls' height when last drawn whole, at the width controls_w
+    float controls_w = 0;
 };
 
 
@@ -622,6 +623,7 @@ void view_menu(Pane& pane, Look& look, const std::vector<Subject>& subs, int k, 
 // open, and each view lists its terms' sizes (the legend only switches them).
 void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool compare, int index) {
     const float fs = ImGui::GetFontSize();
+    const ImGuiID dock_here = ImGui::GetWindowDockID();  // (read here: the controls may be drawn in a popup)
     const int n = int(subs.size());
     const bool apart = compare && !pane.linked && n > 1;  // each view its own look
     pane.active = std::clamp(pane.active, 0, std::max(0, n - 1));
@@ -786,8 +788,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         for (int k = win::kForceWindows - 1; k > 0; --k)
             if (!shell::window_open(win::force_window_id(k))) next = k;
         ImGui::BeginDisabled(next < 0);
-        if (ImGui::Button(another))
-            shell::open_window_beside(app, win::force_window_id(next), ImGui::GetWindowDockID());
+        if (ImGui::Button(another)) shell::open_window_beside(app, win::force_window_id(next), dock_here);
         ImGui::EndDisabled();
         ui::tip(tr("Opens one more Force analysis window, docked beside this one, with a view of its own (at most 4).",
                    "再打开一个受力分析窗口，停靠在这个窗口旁边，有自己的视角（最多 4 个）。"));
@@ -802,6 +803,8 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                "视图把球画多大；在视图上滚动滚轮也一样。1x 时球心到最近的边是 7 u。"));
     };
     const float controls_top = ImGui::GetCursorPosY();
+    // (measured again once the width changes: the controls then take another number of lines)
+    if (pane.controls_w != ImGui::GetContentRegionAvail().x) pane.controls_h = 0;
     const bool compact = pane.controls_h > 0 && ImGui::GetContentRegionAvail().y < pane.controls_h + fs * 10;
     if (compact) {
         const char* more = tr("Terms and options…", "力项与选项…");
@@ -815,6 +818,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
             ImGui::EndPopup();
         }
     } else {
+        pane.controls_w = ImGui::GetContentRegionAvail().x;
         terms_controls();
         view_controls();
         pane.controls_h = ImGui::GetCursorPosY() - controls_top;

@@ -31,6 +31,9 @@ struct Placed {
     int frames;  // placed again for this many more frames: the work area settles (the toolbar's room) a frame late
 };
 std::vector<Placed> g_place_next;
+// The main window's size last frame (from the layout file at the start), and how much it grew or shrank this frame:
+// the floating windows keep their places and sizes in parts of it.
+ImVec2 g_view_size(0, 0), g_view_scale(1, 1);
 // The tabs to bring to the front in their dock nodes once their tab bars exist, and the frames left to try.
 std::vector<std::string> g_front;
 int g_front_frames = 0;
@@ -90,7 +93,7 @@ void compact_edit(ImGuiID d) {
     ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.50f, &lower, &upper);
     for (const char* id : {"game_view", "settings", "accuracy"}) dock(id, game);
     for (const char* id : {"timeline", "records", "log", "engines"}) dock(id, timeline);
-    for (const char* id : {"dashboard", "map", "force"}) dock(id, upper);  // the first docked is the tab in front
+    for (const char* id : {"dashboard", "map", "force"}) dock(id, upper);
     dock("frame_inspector", lower);
 }
 
@@ -281,6 +284,10 @@ void reset_layout() { g_rebuild[0] = g_rebuild[1] = true; }
 // Each workspace has a dock space of its own: its layout stays as the user left it while the other is shown.
 void dock_space(App& app) {
     ImGuiViewport* vp = ImGui::GetMainViewport();
+    g_view_scale = ImVec2(1, 1);
+    if (g_view_size.x > 0 && g_view_size.y > 0 && (vp->Size.x != g_view_size.x || vp->Size.y != g_view_size.y))
+        g_view_scale = ImVec2(vp->Size.x / g_view_size.x, vp->Size.y / g_view_size.y);
+    g_view_size = vp->Size;
     const bool compare = app.workspace == App::Workspace::compare;
     ImGuiID dock_id = ImGui::GetID(compare ? "btstudio-dock-compare" : "btstudio-dock");
     if (g_rebuild[compare] || !ImGui::DockBuilderGetNode(dock_id)) {
@@ -290,6 +297,9 @@ void dock_space(App& app) {
     select_front_tabs();
     ImGui::DockSpaceOverViewport(dock_id, vp, ImGuiDockNodeFlags_None);
 }
+
+ImVec2 view_size() { return g_view_size; }
+void set_view_size(ImVec2 size) { g_view_size = size; }
 
 void focus_taken(const std::string& id) {
     ImGuiWindow* focused = ImGui::FindWindowByName(("###" + id).c_str());
@@ -306,6 +316,7 @@ void focus_taken(const std::string& id) {
 
 void before_window(Window& w) {
     const float em = ImGui::GetFontSize();
+    bool placed = false;
     for (auto it = g_place_next.begin(); it != g_place_next.end(); ++it)
         if (std::strcmp(it->f.id, w.id) == 0) {
             // Below the picture's tab and header line, which the floating windows would hide.
@@ -321,8 +332,28 @@ void before_window(Window& w) {
             ImGui::SetNextWindowSize(s, ImGuiCond_Always);
             if (--it->frames <= 0) g_place_next.erase(it);
             w.floating = true;
+            placed = true;
             break;
         }
+    // When the main window changed size (this frame, or since the layout file was written), a floating window keeps
+    // its place and size in parts of it, so the floating windows of a large window do not pile up in a small one.
+    // Its place is taken before Begin, which would first push a window past the edge back in.
+    if (!placed && (g_view_scale.x != 1 || g_view_scale.y != 1)) {
+        const ImGuiID id = ImHashStr(("###" + std::string(w.id)).c_str());
+        ImVec2 p, s;
+        bool floating = false;
+        if (ImGuiWindow* win = ImGui::FindWindowByID(id)) {
+            floating = !win->DockIsActive && win->DockId == 0, p = win->Pos, s = win->SizeFull;
+        } else if (ImGuiWindowSettings* set = ImGui::FindWindowSettingsByID(id)) {
+            floating = set->DockId == 0, p = ImVec2(set->Pos.x, set->Pos.y), s = ImVec2(set->Size.x, set->Size.y);
+        }
+        if (floating && s.x > 0 && s.y > 0) {
+            const ImGuiViewport* vp = ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (p.x - vp->Pos.x) * g_view_scale.x, vp->Pos.y + (p.y - vp->Pos.y) * g_view_scale.y));
+            ImGui::SetNextWindowSize(ImVec2(std::max(em * 12, s.x * g_view_scale.x), std::max(em * 7, s.y * g_view_scale.y)));
+            w.floating = true;
+        }
+    }
     // A floating window: a floor on its size, so its content keeps a usable shape.
     if (w.floating) ImGui::SetNextWindowSizeConstraints(ImVec2(em * 12, em * 7), ImVec2(FLT_MAX, FLT_MAX));
 }
@@ -330,11 +361,12 @@ void before_window(Window& w) {
 void after_window(Window& w) {
     w.floating = !ImGui::IsWindowDocked();
     if (!w.floating) return;
-    // Kept inside the main window when that gets smaller: moved in, and made smaller only when it no longer fits.
+    // Kept inside the main window: moved in, and made smaller only when it no longer fits.
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 lo = vp->WorkPos, hi(vp->WorkPos.x + vp->WorkSize.x, vp->WorkPos.y + vp->WorkSize.y);
     ImVec2 p = ImGui::GetWindowPos(), s = ImGui::GetWindowSize();
     const ImVec2 s0 = s, p0 = p;
+
     s.x = std::min(s.x, hi.x - lo.x), s.y = std::min(s.y, hi.y - lo.y);
     p.x = std::clamp(p.x, lo.x, hi.x - s.x), p.y = std::clamp(p.y, lo.y, hi.y - s.y);
     if (s.x != s0.x || s.y != s0.y) ImGui::SetWindowSize(s);

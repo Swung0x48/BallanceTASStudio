@@ -77,7 +77,7 @@ bool cjk();
 
 // CloseCurrentPopup for a modal that may have opened at the start: ImGui gives the focus back to the window that had
 // it, there the last window to appear, which brings a tab of no one's choosing (the Log) to the front of its dock
-// node. The focus stays nowhere instead.
+// node. The focus stays nowhere instead when that window is a tab behind another, or when none had it.
 void close_modal();
 
 // A row of controls that wraps: the next item goes on this line when `width` fits before the window's right edge,
