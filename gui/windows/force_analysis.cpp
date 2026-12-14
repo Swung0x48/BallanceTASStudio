@@ -634,42 +634,52 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     double axis[3];
     const double* along = along_axis(pane.along, pane.heading, pane.tilt, axis) ? axis : nullptr;
 
-    // The legend: every term always, in a grid of fixed cells, so nothing moves as the values change from frame to
-    // frame (the views below keep their place and size); a click shows or hides a term's arrow.
-    const float cell = fs * 10.5f, left = ImGui::GetCursorPosX();
-    const int columns = std::max(1, int(ImGui::GetContentRegionAvail().x / cell));
+    // The legend: a chip per term and one for the spin, each a swatch (filled while its arrow shows), the name and,
+    // in the Edit window, the value in a fixed-width slot; the chips flow along the lines the window's width allows.
+    // Their widths come from the names and a fixed value slot alone, so nothing moves as the values change.
+    const float sw = fs * 0.62f, pad = fs * 0.35f, value_w = compare ? 0.0f : ui::font_mono()->CalcTextSizeA(fs, 1e9f, 0, "-000.0").x;
+    const auto chip = [&](int id, const char* name, uint32_t colour, bool& on, bool faint, const char* value,
+                          const char* tip_en, const char* tip_zh) {
+        const float name_w = ImGui::CalcTextSize(name).x;
+        const float w = pad + sw + pad * 0.8f + name_w + (compare ? 0.0f : pad + value_w) + pad, h = ImGui::GetFrameHeight();
+        if (id > 0) same_line_if_fits(w, fs * 0.25f);
+        ImGui::PushID(id);
+        if (ImGui::InvisibleButton("##chip", ImVec2(w, h))) on = !on;
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::PopID();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        if (hovered) dl->AddRectFilled(a, b, ui::col::rgb(ui::col::field), 4.0f);
+        const float cy = (a.y + b.y) * 0.5f;
+        const ImVec2 s0(a.x + pad, cy - sw * 0.5f), s1(a.x + pad + sw, cy + sw * 0.5f);
+        if (on) dl->AddRectFilled(s0, s1, ui::col::rgb(colour), 2.0f);
+        else dl->AddRect(s0, s1, ui::col::rgb(colour, 160), 2.0f, 1.5f);
+        const uint32_t text_colour = !on ? ui::col::faint : faint ? ui::col::dim : colour;
+        dl->AddText(ImVec2(s1.x + pad * 0.8f, cy - fs * 0.5f), ui::col::rgb(text_colour), name);
+        if (!compare)
+            dl->AddText(ui::font_mono(), fs, ImVec2(b.x - pad - ui::font_mono()->CalcTextSizeA(fs, 1e9f, 0, value).x, cy - fs * 0.5f),
+                        ui::col::rgb(text_colour), value);
+        if (hovered) ui::tip(tr(tip_en, tip_zh));
+    };
     for (int t = 0; t < kTermCount; ++t) {
         const double* a = acc[t];
         const bool none = !compare && (std::isnan(a[0]) || (std::string(kTerms[t].id) == "contact" && magnitude(a) < kNothing));
-        char text[96];
-        if (compare) std::snprintf(text, sizeof text, "%s", tr(kTerms[t].en, kTerms[t].zh));
-        else if (none) std::snprintf(text, sizeof text, "%s –", tr(kTerms[t].en, kTerms[t].zh));
-        else std::snprintf(text, sizeof text, along ? "%s %+.1f" : "%s %.1f", tr(kTerms[t].en, kTerms[t].zh), term_value(a, along));
-        if (t % columns) ImGui::SameLine(left + cell * float(t % columns));
-        ImGui::PushID(t);
-        ImGui::PushStyleColor(ImGuiCol_CheckMark, ui::col::vec(kTerms[t].colour));
-        ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(none ? ui::col::faint : kTerms[t].colour));
-        ImGui::Checkbox(text, &pane.shown[t]);
-        ImGui::PopStyleColor(2);
-        ui::tip(tr(kTerms[t].tip_en, kTerms[t].tip_zh));
-        ImGui::PopID();
+        char value[32] = "–";
+        if (!compare && !none) std::snprintf(value, sizeof value, along ? "%+.1f" : "%.1f", term_value(a, along));
+        chip(t, tr(kTerms[t].en, kTerms[t].zh), kTerms[t].colour, pane.shown[t], none, value, kTerms[t].tip_en, kTerms[t].tip_zh);
     }
-    {   // the rotation, in the next cell of the grid
+    {
         const double* w = lead->spin;
         const double size = std::isnan(w[0]) ? std::nan("") : std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
-        char text[96];
-        if (compare || std::isnan(size)) std::snprintf(text, sizeof text, "%s%s", tr("Spin", "旋转"), compare ? "" : " –");
-        else std::snprintf(text, sizeof text, "%s %.1f rad/s", tr("Spin", "旋转"), size);
-        if (kTermCount % columns) ImGui::SameLine(left + cell * float(kTermCount % columns));
-        ImGui::PushStyleColor(ImGuiCol_CheckMark, ui::col::vec(kSpinColour));
-        ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(std::isnan(size) && !compare ? ui::col::faint : kSpinColour));
-        ImGui::Checkbox(text, &pane.spin);
-        ImGui::PopStyleColor(2);
-        ui::tip(tr("The ball's rotation: the faint line is its axis; the bright bar along it is as long as the spin, 0.5 u "
-                   "each side of the centre per rad/s (radians per physics second); the ring's arrowhead shows which "
-                   "way the ball's surface turns. A wood or stone ball rolling without slipping turns at its speed / 2.",
-                   "球的旋转：淡色的线是转轴；沿转轴的亮色线段长度表示转速，每 rad/s（弧度每物理秒）在球心两侧各画 "
-                   "0.5 u；圆环上的箭头表示球面朝哪个方向转。木球或石球不打滑地滚动时，转速等于速度 / 2。"));
+        char value[32] = "–";
+        if (!compare && !std::isnan(size)) std::snprintf(value, sizeof value, "%.1f", size);
+        chip(kTermCount, tr("Spin", "旋转"), kSpinColour, pane.spin, std::isnan(size), value,
+             "The ball's rotation in rad/s (radians per physics second): the faint line is its axis; the bright bar along it "
+             "is as long as the spin, 0.5 u each side of the centre per rad/s; the ring's arrowhead shows which way the "
+             "ball's surface turns. A wood or stone ball rolling without slipping turns at its speed / 2. A click shows or "
+             "hides them.",
+             "球的旋转，单位 rad/s（弧度每物理秒）：淡色的线是转轴；沿转轴的亮色线段长度表示转速，每 rad/s 在球心两侧"
+             "各画 0.5 u；圆环上的箭头表示球面朝哪个方向转。木球或石球不打滑地滚动时，转速等于速度 / 2。点击显示或隐藏。");
     }
     // Which direction the terms are shown in: whole, or along x, y, z or an axis of the user's.
     {
@@ -701,16 +711,13 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                        "轴比水平面高（+）或低（-）多少度；±90° 是竖直向上或向下。"));
         }
     }
+    same_line_if_fits(fs * 13, fs);
     ImGui::SetNextItemWidth(fs * 13);
     ImGui::SliderFloat("##arrow_scale", &pane.scale, 0.01f, 0.8f, tr("Arrows: 1 u/s² is %.2f u long", "箭头：1 u/s² 画成 %.2f u 长"),
                        ImGuiSliderFlags_Logarithmic);
     ui::tip(tr("How long the arrows are drawn, in the views' own units (the ball's radius is 2 u); the values do not "
-               "change.",
-               "箭头画多长，用和视图相同的长度单位（球的半径是 2 u）；不改变数值。"));
-    const char* units = tr("u/s², physics seconds", "单位 u/s²，按物理秒计");
-    same_line_if_fits(ImGui::CalcTextSize(units).x, fs);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", units);
+               "change. The values are in u/s², per physics second (as the speed).",
+               "箭头画多长，用和视图相同的长度单位（球的半径是 2 u）；不改变数值。数值的单位是 u/s²，按物理秒计（和速度一样）。"));
     // The view's buttons (on as many lines as the window needs), then one status line, always there (empty when there
     // is nothing to say), so the view does not move when it changes.
     std::vector<const Mesh*> meshes(subs.size(), nullptr);

@@ -728,8 +728,11 @@ that window does. The view draws:
   (the velocity ω × p of its points, so the sense reads right in the game's left-handed world). Nothing is drawn
   below 0.05 rad/s.
 
-The legend above the view lists each term with its size in u/s² (physics seconds, as the speed), and Spin with its
-rate in rad/s; a click shows or hides its arrow (Spin: the axis, the bar and the ring).
+The legend above the view is a row of chips that wraps to the window's width: per term a swatch (filled while its
+arrow shows), the name and, in the Edit window, its size in u/s² (physics seconds, as the speed) in a fixed-width
+slot, and Spin with its rate in rad/s; a click shows or hides the arrow (Spin: the axis, the bar and the ring). The
+chips' widths come from the names and the fixed slot alone, so the layout does not move as the values change. The
+arrow-length slider follows the direction choice on its line when there is room.
 
 **Direction** (All, x, y (up), z, Custom) chooses what the terms show. All: each term whole, its arrow and its size.
 An axis: each term's component along it, the size times the cosine of the angle between them (the dot product with
