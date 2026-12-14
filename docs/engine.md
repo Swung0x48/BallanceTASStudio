@@ -1334,6 +1334,28 @@ against every frame or every third frame drawn, frame 5000 identical in all thre
 The pictures therefore depend very slightly on which earlier frames were drawn (render-spike 5.2's per-`Render()`
 animation): playback, which draws every target, and a seek, which draws one frame, can differ by a pixel.
 
+### 11.6 The Game View's own camera (2026-12-14)
+
+The Game View can draw its pictures from a camera of its own (`bts_view_set_camera`; docs/gui.md "The Game View's
+picture source"): the game camera's place turned about the ball by a yaw (degrees about the world's up) and a pitch
+(degrees about the camera's right, cut where the view would look more than 80° down or up), its distance to the ball
+scaled (0.2 to 8); the view's axes turn with it, so the ball stays where the game camera had it in the picture. The
+core writes it into the ghost block (version 2, `proto/bts_view_ghosts.h`) and hashes it into the serial with the
+ghosts, so a change draws the target again (in place while the engine waits there, 11.5).
+
+- **Render patch 0002** (`engine/patches/render/0002-viewpoint-hook.diff`): `CKRenderedScene::Draw` puts the render
+  context's viewpoint (its root entity) on the attached camera and builds the frustum and the view from it; the patch
+  calls `bts_viewpoint_hook(viewpoint)` there, when set, before both. The render host sets the hook around one
+  `Render()` only and puts the viewpoint back on the camera after it (`SetWorldMatrix(camera world, FALSE)`, as Draw
+  does), so the camera entity, its target and everything the game or a trace reads stay as they are. The ball is the
+  visible `Ball_*` entity (without one, a point 10 units ahead of the camera).
+- Drawing from elsewhere can make the render keep other drawing state (objects drawn for the first time build their
+  render groups, the transparent list differs), which is picture-only state of the same kind any turn of the game
+  camera gives; no run depends on it.
+- **Check (`--view-camera-test YAW,PITCH,DISTANCE`).** In batch mode every frame drawn is seen from that camera. The 37
+  reference records with `--render 640x480 --view-draw-every 5 --view-ghost-test --view-camera-test 70,30,2.5` gave
+  `trace.bin`, `level.bin` and `events.bin` byte-equal to the x64soft engine's on 37/37.
+
 ### 11.5 Ghost balls (2026-12-13)
 
 The Compare workspace shows one picture: the reference's run, with every compared record's ball drawn into it as a

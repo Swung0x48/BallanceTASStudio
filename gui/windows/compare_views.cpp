@@ -29,6 +29,7 @@ struct Panel {
     uint64_t serial = ~0ull;
     uint32_t flags = 0;
     int64_t shown = -1;
+    win::ViewCamera camera;  // the picture's own camera
     int64_t want = -1;     // the frame asked for last
     int drawn_frame = -1;  // the ImGui frame it was last drawn in
 
@@ -74,6 +75,7 @@ void update(App& app, Panel& p, bts_record_id record, int64_t frame, const std::
     p.drawn_frame = ImGui::GetFrameCount();
     if (!p.view) return;
     bts_view_set_ghosts(p.view, ghosts.data(), static_cast<int32_t>(ghosts.size()));
+    bts_view_set_camera(p.view, p.camera.on, p.camera.yaw, p.camera.pitch, p.camera.distance);
     bts_view_set_target(p.view, app.project, record, frame, app.playing ? BTS_VIEW_FOLLOW : 0);
     p.st.struct_size = sizeof p.st;
     if (bts_view_poll(p.view, app.session, &p.st) != BTS_OK) p.error = bts_last_error();
@@ -166,7 +168,8 @@ void draw(App& app, Panel& p, ImVec2 size) {
     if (id.game)
         dl->AddText(ImVec2(at.x + fs * 0.5f, at.y + size.y - fs * 1.6f), ui::col::rgb(ui::col::dim),
                     tr("the headless picture of the record (its original game trace is compared)", "记录的无头画面（对比的是它的原版游戏轨迹）"));
-    ImGui::Dummy(size);
+    if (p.texture && p.serial != ~0ull) win::view_camera_input(p.camera, at, size);
+    else ImGui::Dummy(size);
 }
 
 }  // namespace

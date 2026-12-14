@@ -604,17 +604,33 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
 
 void bts_view::set_ghosts(const std::vector<bts_view_ghost>& ghosts) {
     const size_t n = std::min(ghosts.size(), size_t(BTS_VIEW_GHOSTS));
+    if (ghosts_.size() == n && (n == 0 || std::memcmp(ghosts_.data(), ghosts.data(), n * sizeof(bts_view_ghost)) == 0)) return;
+    ghosts_.assign(ghosts.begin(), ghosts.begin() + static_cast<std::ptrdiff_t>(n));
+    extras_changed();
+}
+
+void bts_view::set_camera(bool on, float yaw, float pitch, float distance) {
+    const ViewCamera c = on ? ViewCamera{true, yaw, pitch, distance} : ViewCamera{};
+    if (c.on == camera_.on && c.yaw == camera_.yaw && c.pitch == camera_.pitch && c.distance == camera_.distance) return;
+    camera_ = c;
+    extras_changed();
+}
+
+// The ghosts or the camera changed: their serial (0: no ghost and the game's camera), written to every engine.
+void bts_view::extras_changed() {
     uint64_t serial = 0;
-    if (n) {
-        serial = hash_mix(input_hash_start(), ghosts.data(), n * sizeof(bts_view_ghost));
+    if (!ghosts_.empty() || camera_.on) {
+        serial = hash_mix(input_hash_start(), ghosts_.data(), ghosts_.size() * sizeof(bts_view_ghost));
+        if (camera_.on) {
+            const float c[3] = {camera_.yaw, camera_.pitch, camera_.distance};
+            serial = hash_mix(serial, c, sizeof c);
+        }
         if (!serial) serial = 1;
     }
-    if (serial == ghost_serial_) return;
-    ghosts_.assign(ghosts.begin(), ghosts.begin() + static_cast<std::ptrdiff_t>(n));
     ghost_serial_ = serial;
     for (ViewProc* p : {exact_.get(), poser_.get(), spare_.get()})
         if (p) write_ghosts(*p);
-    preview_.reset();  // posed with the ghosts before
+    preview_.reset();  // posed with the ghosts or the camera before
 }
 
 void bts_view::write_ghosts(ViewProc& p) {
@@ -622,6 +638,8 @@ void bts_view::write_ghosts(ViewProc& p) {
     at(gb->seq).fetch_add(1, std::memory_order_acq_rel);  // odd: being written
     gb->count = static_cast<uint32_t>(ghosts_.size());
     if (!ghosts_.empty()) std::memcpy(gb->ghosts, ghosts_.data(), ghosts_.size() * sizeof(bts_view_ghost));
+    gb->camera = camera_.on ? 1u : 0u;
+    gb->yaw = camera_.yaw, gb->pitch = camera_.pitch, gb->distance = camera_.distance;
     gb->serial = ghost_serial_;
     at(gb->seq).fetch_add(1, std::memory_order_release);
 }

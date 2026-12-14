@@ -1,0 +1,30 @@
+Ballance TAS Studio, render patch 0002: a hook that moves the viewpoint of one draw (the Game View's own camera,
+docs/engine.md 11.6).
+
+Why: CKRenderedScene::Draw puts the render context's viewpoint (its root entity) on the attached camera and builds the
+frustum and the view from it. The hook, when the host sets it around a Render(), moves that viewpoint before both, so the
+picture is seen from elsewhere while the camera entity, its target and everything the game reads stay as they are. The
+host puts the viewpoint back on the camera after the draw.
+
+diff --git a/submodule/Ballanced/Source/RenderEngine/src/CKRenderedScene.cpp b/submodule/Ballanced/Source/RenderEngine/src/CKRenderedScene.cpp
+index 7856287..1122db6 100644
+--- a/submodule/Ballanced/Source/RenderEngine/src/CKRenderedScene.cpp
++++ b/submodule/Ballanced/Source/RenderEngine/src/CKRenderedScene.cpp
+@@ -1,5 +1,8 @@
+ #include "CKRenderedScene.h"
+ 
++// Ballance TAS Studio: set by the render host around a draw (engine/host/render/studio_view.cpp), else null.
++void (*bts_viewpoint_hook)(CK3dEntity *viewpoint) = nullptr;
++
+ #include "CKDebugLogger.h"
+ #include "CKRenderSettings.h"
+ #include "CKRenderPerfStats.h"
+@@ -242,6 +245,8 @@ CKERROR CKRenderedScene::Draw(CK_RENDER_FLAGS Flags) {
+         } else {
+             rc->UpdateProjection(FALSE);
+         }
++        // Ballance TAS Studio: the Game View's own camera moves the viewpoint of this draw only
++        if (bts_viewpoint_hook) bts_viewpoint_hook((CK3dEntity *) rootEntity);
+ 
+         // Build view frustum
+         const float aspectRatio = (float)rc->m_ViewportData.ViewWidth /

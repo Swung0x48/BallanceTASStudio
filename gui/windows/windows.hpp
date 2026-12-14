@@ -3,6 +3,7 @@
 #pragma once
 
 #include <btstudio/btstudio.h>
+#include <imgui.h>
 
 #include <string>
 #include <vector>
@@ -42,6 +43,15 @@ void compare_views_close();  // its render engines, when the window is not drawn
 // and its state in one line.
 bool compare_views_settled(App& app);
 std::string compare_views_report();
+// The Game View's own camera (bts_view_set_camera): the game camera's place turned about the ball and zoomed.
+struct ViewCamera {
+    bool on = false;
+    float yaw = 0, pitch = 0, distance = 1;
+};
+// The picture box's input for it, as the box's item (in place of a Dummy of its size): a drag turns the camera about
+// the ball, the wheel zooms, a double-click or the corner button goes back to the game's camera; the corner says how
+// it is turned while it is on.
+void view_camera_input(ViewCamera& c, ImVec2 p, ImVec2 size);
 void compare_records_popup(App& app);  // the toolbar's Compared records…: the reference and the compared
 void records(App& app);
 void settings(App& app);

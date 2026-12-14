@@ -3,6 +3,7 @@
 // the render engine (docs/snapshots.md 11), and every way a restore can fail ends in a replay from the load.
 #include "common.hpp"
 
+#include <cmath>
 #include <algorithm>
 #include <chrono>
 #include <functional>
@@ -724,5 +725,20 @@ TEST_CASE("view: ghosts set for an engine without them leave its pictures exact"
     REQUIRE_OK(bts_view_set_ghosts(h.v, nullptr, 0));
     h.exact(300);
     CHECK(bts_view_set_ghosts(h.v, nullptr, 2) == BTS_E_ARG);
+    h.checked();
+}
+
+// The own camera with an engine that does not read the ghost block: pictures stay exact; bad values are refused.
+TEST_CASE("view: the own camera set for an engine without it leaves its pictures exact") {
+    ViewHarness h;
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(400);
+    REQUIRE_OK(bts_view_set_camera(h.v, 1, 30.0f, 10.0f, 1.5f));
+    h.exact(400);
+    h.exact(600);
+    REQUIRE_OK(bts_view_set_camera(h.v, 0, 0, 0, 1));
+    h.exact(200);
+    CHECK(bts_view_set_camera(h.v, 1, 0, 0, 20.0f) == BTS_E_ARG);
+    CHECK(bts_view_set_camera(h.v, 1, std::nanf(""), 0, 1) == BTS_E_ARG);
     h.checked();
 }

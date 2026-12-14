@@ -289,6 +289,15 @@ playing) and polls; neither call waits, and the main loop does not sleep while t
   on the other's. A script's `picture` line waits for that check only while the record has a trace that can reach the
   frame: with no session (the project's backend is not set up) or after a failed run it takes the picture as it is,
   flagged UNCHECKED.
+- **Own camera** (`win::view_camera_input`, `bts_view_set_camera`; docs/engine.md 11.6): a drag on the picture turns
+  the camera about the ball (0.4° a pixel; across about the world's up, up and down about the camera's right, cut
+  short of 80° down or up), the wheel moves it nearer or farther (0.2 to 8 times the game camera's distance), and a
+  double-click or the "Game camera" button in the picture's corner goes back to the game's camera; while it is on the
+  corner says how it is turned ("Own camera · +52° -16° · 1.37x"). It is the game camera's place turned about the
+  ball, so it follows the ball while playing and seeking. Only the picture changes: the game's camera, the trace and
+  the results stay as they are, and the picture stays EXACT (the engine draws the frame again from the new place;
+  while it waits at the frame, at once). The headless source only (the original game draws with its own camera);
+  the Compare workspace's picture has its own. The camera is not saved.
 - While the x87-soft setup has no Ballance game folder that passes the check (`App::setup()`), the view is not
   opened at all: a bundled render engine would start and fail for want of a game folder. The picture area says
   "Not set up" with the same two buttons (Settings on the game folder row).

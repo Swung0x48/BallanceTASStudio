@@ -11,6 +11,8 @@
 //   --view-draw-every N      batch mode, a diagnostic: also draw (without reading back) every N-th frame
 //   --view-ghost-test        batch mode, a diagnostic: every frame drawn has 8 ghosts at the player ball (a check that
 //                            ghosts leave the world as it is)
+//   --view-camera-test Y,P,D batch mode, a diagnostic: every frame drawn is seen from the Game View's own camera (yaw,
+//                            pitch in degrees, distance factor; a check that it leaves the world as it is)
 //
 // A process told to pose (BTS_VIEW_MODE_POSE) stops simulating at its next tick and serves pose requests: the ball
 // and the in-game camera set from a trace record, rendered and read back. It never simulates again (posing writes the
@@ -22,6 +24,10 @@
 // puts the materials back: the world, a trace and a snapshot are the same with ghosts as without. While a run waits
 // for input, or between runs, at the frame it last played and that frame is the target, a change of the ghosts draws
 // that frame again.
+//
+// The Game View's own camera (the ghost block's version 2): when it is on, the picture is drawn from the game camera's
+// place turned about the ball, through render patch 0002's viewpoint hook (own_camera, render_with); the camera entity
+// itself is not touched.
 
 #include "studio_render.h"
 #include "studio_host.h"
@@ -56,6 +62,8 @@ struct options {
     std::set<long long> frames;
     long long draw_every = 0;
     bool ghost_test = false;
+    bool camera_test = false;  // --view-camera-test YAW,PITCH,DISTANCE
+    float cam_yaw = 0, cam_pitch = 0, cam_distance = 1;
     std::filesystem::path dir;
 } o;
 
@@ -108,19 +116,28 @@ void publish(long long frame, uint32_t kind, int width, int height, const std::v
 // ---- Ghost balls ---------------------------------------------------------------------------------------------------
 
 // The ghosts the core wrote, read under the block's seqlock; their serial (0: none or no block).
-uint64_t read_ghosts(std::vector<bts_view_ghost> &out) {
-    out.clear();
+// What a picture draws besides the world: the ghosts and the Game View's own camera (bts_view_ghosts.h).
+struct Extras {
+    std::vector<bts_view_ghost> ghosts;
+    bool camera = false;
+    float yaw = 0, pitch = 0, distance = 1;
+};
+
+uint64_t read_extras(Extras &out) {
+    out = Extras{};
     if (!g_ghosts) return 0;
     for (int spin = 0; spin < 4096; ++spin) {
         const uint64_t s1 = at(g_ghosts->seq).load(std::memory_order_acquire);
         if (s1 & 1u) continue;
         const uint32_t n = std::min<uint32_t>(at(g_ghosts->count).load(), BTS_VIEW_GHOSTS);
-        out.assign(g_ghosts->ghosts, g_ghosts->ghosts + n);
+        out.ghosts.assign(g_ghosts->ghosts, g_ghosts->ghosts + n);
+        out.camera = at(g_ghosts->camera).load() != 0;
+        out.yaw = g_ghosts->yaw, out.pitch = g_ghosts->pitch, out.distance = g_ghosts->distance;
         const uint64_t serial = at(g_ghosts->serial).load();
         std::atomic_thread_fence(std::memory_order_acquire);
         if (at(g_ghosts->seq).load(std::memory_order_relaxed) == s1) return serial;
     }
-    out.clear();
+    out = Extras{};
     return 0;
 }
 
@@ -232,12 +249,77 @@ std::vector<bts_view_ghost> test_ghosts(CKContext *ctx) {
     return out;
 }
 
-// shared::render with the ghosts drawn into it.
-void render_with(CKRenderContext *rc, bool read, const std::vector<bts_view_ghost> &ghosts) {
-    void *arg = const_cast<std::vector<bts_view_ghost> *>(&ghosts);
-    if (!ghosts.empty()) rc->AddPostRenderCallBack(draw_ghosts, arg, FALSE, FALSE);
+// ---- The Game View's own camera -----------------------------------------------------------------------------------
+// Render patch 0002's hook: CKRenderedScene::Draw calls it, when set, right after it puts the viewpoint (the render
+// context's root entity) on the attached camera, and builds the frustum and the view from what it leaves there. The
+// camera entity, its target and everything the game reads stay as they are; render_with puts the viewpoint back on
+// the camera after the draw, as a draw without the hook leaves it.
+}  // namespace
+extern void (*bts_viewpoint_hook)(CK3dEntity *viewpoint);
+namespace {
+
+Extras g_hook_extras;
+CKContext *g_hook_ctx = nullptr;
+
+VxVector turn_about(const VxVector &v, const VxVector &axis, double a) {  // Rodrigues, axis a unit vector
+    const double c = std::cos(a), s = std::sin(a);
+    const VxVector k = axis;
+    const double d = double(k.x) * v.x + double(k.y) * v.y + double(k.z) * v.z;
+    const VxVector x(float(k.y * v.z - k.z * v.y), float(k.z * v.x - k.x * v.z), float(k.x * v.y - k.y * v.x));
+    return VxVector(float(v.x * c + x.x * s + k.x * d * (1 - c)), float(v.y * c + x.y * s + k.y * d * (1 - c)),
+                    float(v.z * c + x.z * s + k.z * d * (1 - c)));
+}
+
+// The game camera's place turned about the ball: yaw about the world's up, then pitch about the turned camera's
+// right (a pitch that would look past 80° down or up is cut there), the distance to the ball scaled; the view's axes
+// turn with it, so the ball stays where the game camera had it in the picture.
+void own_camera(CK3dEntity *vp) {
+    const Extras &e = g_hook_extras;
+    const VxMatrix &m = vp->GetWorldMatrix();
+    VxVector x(m[0][0], m[0][1], m[0][2]), y(m[1][0], m[1][1], m[1][2]), z(m[2][0], m[2][1], m[2][2]);
+    const VxVector pos(m[3][0], m[3][1], m[3][2]);
+    VxVector pivot = pos + z * 10.0f;  // without a ball: a point ahead
+    for (const char *name : {"Ball_Wood", "Ball_Stone", "Ball_Paper"})
+        if (auto *b = static_cast<CK3dEntity *>(
+                g_hook_ctx->GetObjectByNameAndParentClass(const_cast<char *>(name), CKCID_3DENTITY, nullptr));
+            b && b->IsVisible()) {
+            const VxMatrix &bm = b->GetWorldMatrix();
+            pivot = VxVector(bm[3][0], bm[3][1], bm[3][2]);
+        }
+    VxVector v = pos - pivot;
+    const VxVector up(0, 1, 0);
+    const double yaw = e.yaw * 3.14159265358979323846 / 180, pitch = e.pitch * 3.14159265358979323846 / 180;
+    v = turn_about(v, up, yaw), x = turn_about(x, up, yaw), y = turn_about(y, up, yaw), z = turn_about(z, up, yaw);
+    double p = pitch;
+    for (int i = 0; i < 12; ++i) {  // cut short of 80° down or up
+        const VxVector zz = turn_about(z, x, p);
+        if (std::fabs(zz.y) <= 0.985f) break;
+        p *= 0.5;
+    }
+    v = turn_about(v, x, p), y = turn_about(y, x, p), z = turn_about(z, x, p);
+    v = v * e.distance;
+    const VxVector at = pivot + v;
+    VxMatrix out = m;
+    out[0][0] = x.x, out[0][1] = x.y, out[0][2] = x.z;
+    out[1][0] = y.x, out[1][1] = y.y, out[1][2] = y.z;
+    out[2][0] = z.x, out[2][1] = z.y, out[2][2] = z.z;
+    out[3][0] = at.x, out[3][1] = at.y, out[3][2] = at.z;
+    vp->SetWorldMatrix(out, FALSE);
+}
+
+// shared::render with the ghosts drawn into it, seen from the Game View's own camera when it is on.
+void render_with(CKRenderContext *rc, bool read, const Extras &extras) {
+    void *arg = const_cast<std::vector<bts_view_ghost> *>(&extras.ghosts);
+    if (!extras.ghosts.empty()) rc->AddPostRenderCallBack(draw_ghosts, arg, FALSE, FALSE);
+    if (extras.camera) g_hook_extras = extras, g_hook_ctx = rc->GetCKContext(), bts_viewpoint_hook = own_camera;
     shared::render(rc, read);
-    if (!ghosts.empty()) rc->RemovePostRenderCallBack(draw_ghosts, arg);
+    if (extras.camera) {
+        bts_viewpoint_hook = nullptr;
+        // the viewpoint back on the camera, as Draw leaves it without the hook
+        if (CKCamera *cam = rc->GetAttachedCamera(); cam && rc->GetViewpoint())
+            rc->GetViewpoint()->SetWorldMatrix(cam->GetWorldMatrix(), FALSE);
+    }
+    if (!extras.ghosts.empty()) rc->RemovePostRenderCallBack(draw_ghosts, arg);
 }
 
 // Ball and in-game camera from a trace record (render-spike 7, 9 recommendation 10). The camera's right and up axes
@@ -311,9 +393,9 @@ void pose(CKContext *ctx, const bts_trace_record &r) {
         std::memcpy(&r, &g_view->pose_record, sizeof r);
         const auto t0 = clock_type::now();
         pose(ctx, r);
-        std::vector<bts_view_ghost> ghosts;
-        const uint64_t serial = read_ghosts(ghosts);
-        render_with(rc, true, ghosts);
+        Extras extras;
+        const uint64_t serial = read_extras(extras);
+        render_with(rc, true, extras);
         int w = 0, h = 0;
         if (!shared::take_shot(w, h, rgba)) fail("the read-back of a posed frame failed");
         publish(r.frame, BTS_VIEW_PIC_POSED, w, h, rgba,
@@ -345,10 +427,11 @@ void after_tick(headless_engine &engine) {
         shared::look_at(ctx);
     } else {
         const auto t0 = clock_type::now();
-        std::vector<bts_view_ghost> ghosts;
-        const uint64_t serial = g_view ? read_ghosts(ghosts) : 0;
-        if (!g_view && o.ghost_test) ghosts = test_ghosts(ctx);
-        render_with(engine.render_context(), read, ghosts);
+        Extras extras;
+        const uint64_t serial = g_view ? read_extras(extras) : 0;
+        if (!g_view && o.ghost_test) extras.ghosts = test_ghosts(ctx);
+        if (!g_view && o.camera_test) extras.camera = true, extras.yaw = o.cam_yaw, extras.pitch = o.cam_pitch, extras.distance = o.cam_distance;
+        render_with(engine.render_context(), read, extras);
         if (read && g_view) g_drawn_frame = frame, g_drawn_serial = serial;
         if (read) {
             std::vector<unsigned char> rgba;
@@ -380,11 +463,11 @@ void waiting() {
         return;
     const long long frame = static_cast<long long>(at(g_view->engine_frame).load(std::memory_order_acquire));
     if (frame < 0 || at(g_view->target).load(std::memory_order_acquire) != frame) return;
-    std::vector<bts_view_ghost> ghosts;
-    const uint64_t serial = read_ghosts(ghosts);
+    Extras extras;
+    const uint64_t serial = read_extras(extras);
     if (frame == g_drawn_frame && serial == g_drawn_serial) return;
     const auto t0 = clock_type::now();
-    render_with(g_engine->render_context(), true, ghosts);
+    render_with(g_engine->render_context(), true, extras);
     std::vector<unsigned char> rgba;
     int w = 0, h = 0;
     if (!shared::take_shot(w, h, rgba)) fail("the read-back of frame " + std::to_string(frame) + " failed");
@@ -416,6 +499,8 @@ bool studio_view_take_options(std::vector<char *> &args) {
         else if (a == "--view-frames" && has) ok = parse_list(args[++i], o.frames);
         else if (a == "--view-draw-every" && has) o.draw_every = std::atoll(args[++i]);
         else if (a == "--view-ghost-test") o.ghost_test = true;
+        else if (a == "--view-camera-test" && has)
+            ok = std::sscanf(args[++i], "%f,%f,%f", &o.cam_yaw, &o.cam_pitch, &o.cam_distance) == 3, o.camera_test = true;
         else rest.push_back(args[i]);
         if (!ok) {
             std::fprintf(stderr, "render: bad value for %s\n", std::string(a).c_str());

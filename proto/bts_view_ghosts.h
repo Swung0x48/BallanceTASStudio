@@ -11,9 +11,13 @@
  * there: the engine draws no ghosts. Its own header, apart from bts_proto.h, so the mod for the original game
  * (whose build id hashes bts_proto.h) is not touched.
  *
+ * Version 2 adds the Game View's own camera (camera, yaw, pitch, distance): the picture is seen from a point that
+ * orbits the ball, turned from the game camera's place, while the game's camera itself does not move (render patch
+ * 0002's viewpoint hook; docs/engine.md 11.6).
+ *
  * Protocol:
- *  - core: seq odd while it writes ghosts, count and serial; even again after. serial names the ghosts as written
- *    (a hash of count and ghosts; 0: none): the same frame with other ghosts is another picture.
+ *  - core: seq odd while it writes ghosts, count, the camera and serial; even again after. serial names what it wrote
+ *    (a hash of the ghosts and the camera; 0: no ghost and the game's camera): another serial is another picture.
  *  - engine: draws the ghosts read under an even, unchanged seq. Before it publishes a picture into slot i it writes
  *    the serial it drew with into slot_serial[i]. While it waits (for input during a run, or for the next message
  *    after one) with the target at its last played frame and the serial changed since it drew that frame, it draws
@@ -29,7 +33,7 @@ extern "C" {
 #endif
 
 #define BTS_VIEW_GHOST_MAGIC 0x54534847u /* "GHST" */
-#define BTS_VIEW_GHOST_VERSION 1u
+#define BTS_VIEW_GHOST_VERSION 2u
 #define BTS_VIEW_GHOSTS 8                 /* ghosts at most */
 /* The block's offset in the view block: the header's size rounded up to 64 bytes. */
 #define BTS_VIEW_GHOST_OFFSET ((sizeof(bts_view_header) + 63u) & ~(size_t)63u)
@@ -48,13 +52,18 @@ typedef struct bts_view_ghost_block {
     uint32_t count;              /* core: ghosts in use, at most BTS_VIEW_GHOSTS */
     uint32_t engine_reads;       /* engine: 1 once it reads this block (an engine that does not leaves it 0) */
     bts_view_ghost ghosts[BTS_VIEW_GHOSTS];
+    /* The Game View's own camera (camera != 0): the game camera's place turned about the ball by yaw (degrees, about
+     * the world's up; + turns the view to the right, as the force analysis view's drag) and pitch (degrees, + looks down
+     * more steeply), its distance to the ball times distance; the view direction turns with it. 0: the game's camera. */
+    uint32_t camera;
+    float yaw, pitch, distance;
     uint64_t slot_serial[BTS_VIEW_SLOTS];  /* engine: the serial each slot's picture was drawn with */
-} bts_view_ghost_block;          /* 496 bytes */
+} bts_view_ghost_block;          /* 512 bytes */
 
 #ifdef __cplusplus
 } /* extern "C" */
 static_assert(sizeof(bts_view_ghost) == 56, "bts_view_ghost");
-static_assert(sizeof(bts_view_ghost_block) == 496, "bts_view_ghost_block");
+static_assert(sizeof(bts_view_ghost_block) == 512, "bts_view_ghost_block");
 #endif
 
 #endif

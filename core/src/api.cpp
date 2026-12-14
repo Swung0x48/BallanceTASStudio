@@ -976,6 +976,14 @@ BTS_API bts_status bts_view_set_ghosts(bts_view* v, const bts_ghost* ghosts, int
         v->set_ghosts(list);
     });
 }
+BTS_API bts_status bts_view_set_camera(bts_view* v, int32_t on, float yaw, float pitch, float distance) {
+    return guard([&] {
+        need(v, "view");
+        if (on && !(std::isfinite(yaw) && std::isfinite(pitch) && distance >= 0.2f && distance <= 8.0f))
+            fail(BTS_E_ARG, "camera: yaw and pitch finite, distance 0.2 to 8");
+        v->set_camera(on != 0, yaw, pitch, distance);
+    });
+}
 BTS_API bts_status bts_view_poll(bts_view* v, bts_session* s, bts_view_status* out) {
     return guard([&] {
         need(v, "view"), need(out, "out");
