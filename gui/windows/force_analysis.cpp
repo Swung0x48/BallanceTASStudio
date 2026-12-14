@@ -705,14 +705,14 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     const ImVec2 size = ImGui::GetContentRegionAvail();
     const float gap = n > 1 ? fs * 0.4f : 0.0f;
     // The Compare views list their terms' sizes under them, one a line (the legend above only switches them).
+    // A row for every switched-on term and the spin, whether the frame has a value or not ("–"), so the rows and the
+    // views above them keep their place from frame to frame (the contact term splits only with one contact, and a
+    // frame of two PSIs has no damping or contact).
     int lines = 0;
-    if (compare)
-        for (const Subject& s : subs) {
-            int c = 0;
-            for (int t = 0; t < kTermCount; ++t) c += s.ball && drawn_term(s.acc, pane.shown, t);
-            c += s.ball && pane.spin && !std::isnan(s.spin[0]);
-            lines = std::max(lines, c);
-        }
+    if (compare) {
+        for (int t = 0; t < kTermCount; ++t) lines += pane.shown[t];
+        lines += pane.spin;
+    }
     const float line_h = ImGui::GetTextLineHeight(), list_h = lines ? line_h * float(lines) + fs * 0.4f : 0.0f;
     const ImVec2 one((size.x - gap * float(n - 1)) / float(n), size.y - list_h);
     if (one.x < fs * 4 || one.y < fs * 4) return;
@@ -786,25 +786,23 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                   touched, meshes[size_t(k)], s.acc, pane.shown, pane.scale, s.spin, pane.spin);
         if (compare) {  // the sizes under the view, the name left and the value right
             float y = p0.y + one.y + fs * 0.3f;
-            for (int t = 0; t < kTermCount; ++t) {
-                if (!drawn_term(s.acc, pane.shown, t)) continue;
-                char value[32];
-                std::snprintf(value, sizeof value, "%.1f", magnitude(s.acc[t]));
-                const ImU32 col = ui::col::rgb(kTerms[t].colour);
-                dl->AddText(ImVec2(p0.x + fs * 0.3f, y), col, tr(kTerms[t].en, kTerms[t].zh));
+            const auto row = [&](const char* name, uint32_t colour, double v) {
+                char value[32] = "–";
+                if (!std::isnan(v)) std::snprintf(value, sizeof value, "%.1f", v);
+                const ImU32 col = ui::col::rgb(std::isnan(v) ? ui::col::faint : colour);
+                dl->AddText(ImVec2(p0.x + fs * 0.3f, y), col, name);
                 dl->AddText(ui::font_mono(), fs, ImVec2(p0.x + one.x - ui::font_mono()->CalcTextSizeA(fs, FLT_MAX, 0, value).x - fs * 0.3f, y),
                             col, value);
                 y += line_h;
-            }
-            if (pane.spin && !std::isnan(s.spin[0])) {
-                char value[32];
-                std::snprintf(value, sizeof value, "%.1f",
-                              std::sqrt(s.spin[0] * s.spin[0] + s.spin[1] * s.spin[1] + s.spin[2] * s.spin[2]));
-                const ImU32 col = ui::col::rgb(kSpinColour);
-                dl->AddText(ImVec2(p0.x + fs * 0.3f, y), col, tr("Spin rad/s", "旋转 rad/s"));
-                dl->AddText(ui::font_mono(), fs, ImVec2(p0.x + one.x - ui::font_mono()->CalcTextSizeA(fs, FLT_MAX, 0, value).x - fs * 0.3f, y),
-                            col, value);
-            }
+            };
+            for (int t = 0; t < kTermCount; ++t)
+                if (pane.shown[t])
+                    row(tr(kTerms[t].en, kTerms[t].zh), kTerms[t].colour,
+                        drawn_term(s.acc, pane.shown, t) ? magnitude(s.acc[t]) : std::nan(""));
+            if (pane.spin)
+                row(tr("Spin rad/s", "旋转 rad/s"), kSpinColour,
+                    std::isnan(s.spin[0]) ? std::nan("")
+                                          : std::sqrt(s.spin[0] * s.spin[0] + s.spin[1] * s.spin[1] + s.spin[2] * s.spin[2]));
         }
     }
     pane.dragging = dragging;

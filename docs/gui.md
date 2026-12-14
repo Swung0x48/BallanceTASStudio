@@ -590,7 +590,9 @@ frame). The current record's playhead follows the axis.
 - **Force analysis** (`gui/windows/force_analysis.cpp`): a view per record side by side (the reference first), each
   at the frame the record shows, drawn as the Edit window's (the ball's wire frame, the collision meshes, the contacts,
   the arrows), titled with the record's name in its colour, with one legend that switches the terms and the spin and
-  one arrow scale; each lists its terms' sizes and its spin rate under it. **Turn together** (on at first): the
+  one arrow scale; each lists its terms' sizes and its spin rate under it, a row for every switched-on term whether
+  the frame has it or not ("–", faint: support and friction without a single contact, the contact term with one,
+  damping and contacts on a frame of two PSIs), so the rows and the views keep their place from frame to frame. **Turn together** (on at first): the
   views share one turn and zoom (a drag on any of them, the wheel, the view cube in the last one's corner;
   following, they look as the first record's game camera). Off: each view keeps its own turn and zoom, starting
   from the shared one (a drag or the wheel on a view changes that view; the view cube and the Zoom slider act on the
