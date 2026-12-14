@@ -39,7 +39,8 @@ const char* kUsage =
     "  --frames N           frames rendered before the capture (default 3)\n"
     "  --size WxH           window size in pixels (default 1600x1000)\n"
     "  --scale S            display scale of the capture (default 1)\n"
-    "  --layout default|FILE  the default layout (default) or a layout ini to load\n"
+    "  --layout PRESET|FILE a layout preset (standard, picture, compact, analysis; default standard) or a layout\n"
+    "                       ini to load\n"
     "  --focus ID[,ID...]   open these windows and bring them to the front (timeline, map, records, ...)\n"
     "  --frame K            move the playhead to frame K before the capture\n"
     "  --save-layout FILE   also write the layout ini there (load it again with --layout FILE)\n"
@@ -51,7 +52,7 @@ const char* kUsage =
     "  --engine-arg ARG     one more argument on every simulation engine's command line (repeat it for more)\n";
 
 struct Args {
-    std::string file, screenshot, layout = "default", save_layout, config_dir, engine, game_root, focus, lang, input;
+    std::string file, screenshot, layout = "standard", save_layout, config_dir, engine, game_root, focus, lang, input;
     std::string render_engine;
     std::vector<std::string> engine_args;
     int level = 0, frames = 3, width = 1600, height = 1000, ask_level = -1;
@@ -227,6 +228,10 @@ bool script_step(Script& s, App& app) {
         s.probe = true;
     } else if (w == "wizard") {
         app.wizard.open(app);
+    } else if (w == "guide") {
+        shell::open_guide(app);
+    } else if (w == "layout" && shell::preset_index(arg) >= 0) {
+        shell::apply_preset(shell::preset_index(arg));
     } else if (w == "sleep") {
         s.until_ns = SDL_GetTicksNS() + uint64_t(std::max(0, std::atoi(arg))) * 1000000ull;
     } else if (w == "drop") {
@@ -359,13 +364,17 @@ int main(int argc, char** argv) {
         ini = dir + "/gui-layout.ini";
         io.IniFilename = ini.c_str();
     }
+    // No layout file yet: the first start (or the layout was deleted). The welcome guide opens once the setup wizard,
+    // if any, has closed.
+    const bool first_start = !ini.empty() && !SDL_GetPathInfo(ini.c_str(), nullptr);
 
     auto app = std::make_unique<App>(AppOptions{window, a.engine, a.game_root, a.render_engine, a.engine_args,
                                                     a.ask_level < 0 ? !shot : a.ask_level != 0});
     if (!init_error.empty()) app->log_line(3, init_error);
     if (!a.lang.empty()) app->chinese = a.lang == "zh";
     shell::install(*app);
-    if (a.layout != "default") ImGui::LoadIniSettingsFromDisk(a.layout.c_str());
+    if (const int p = shell::preset_index(a.layout); p >= 0) shell::choose_preset(p);
+    else ImGui::LoadIniSettingsFromDisk(a.layout.c_str());
     float applied = scale * app->ui_scale;  // the display's scale and the user's (Settings)
     ui::setup(applied);
     // The language can change from the menu or Settings; fonts change only between frames.
@@ -400,6 +409,7 @@ int main(int argc, char** argv) {
     } else {
         open_file();
     }
+    if (first_start) shell::open_guide(*app);
     for (size_t start = 0; start < a.focus.size();) {
         size_t comma = a.focus.find(',', start);
         if (comma == std::string::npos) comma = a.focus.size();

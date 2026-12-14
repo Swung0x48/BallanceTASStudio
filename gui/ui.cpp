@@ -1,5 +1,7 @@
 #include "ui.hpp"
 
+#include <imgui_internal.h>
+
 #include "app.hpp"
 
 #include <SDL3/SDL.h>
@@ -357,6 +359,11 @@ std::string colour_hex(uint32_t rgb) {
     char buf[8];
     std::snprintf(buf, sizeof buf, "#%06x", rgb & 0xFFFFFF);
     return buf;
+}
+
+void close_modal() {
+    ImGui::CloseCurrentPopup();
+    ImGui::SetWindowFocus(nullptr);
 }
 
 void badge(const char* text, uint32_t fg, uint32_t bg) {

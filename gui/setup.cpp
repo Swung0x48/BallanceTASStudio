@@ -1312,7 +1312,7 @@ void Wizard::draw(App& app) {
     if (ok && action == none && !moved && !ImGui::IsAnyItemActive() && game_copy_.asked() == GameCopy::Action::none &&
         (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
         action = next;
-    if (action == leave || (action == next && last)) ImGui::CloseCurrentPopup();
+    if (action == leave || (action == next && last)) ui::close_modal();
     ImGui::EndPopup();
     if (action == leave) close(app);
     else if (action == back) go(app, -1);

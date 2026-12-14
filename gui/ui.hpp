@@ -75,6 +75,11 @@ void set_scale(float scale);
 bool set_chinese(bool on);
 bool cjk();
 
+// CloseCurrentPopup for a modal that may have opened at the start: ImGui gives the focus back to the window that had
+// it, there the last window to appear, which brings a tab of no one's choosing (the Log) to the front of its dock
+// node. The focus stays nowhere instead.
+void close_modal();
+
 // A small coloured label ("EXACT", "POSED", ...).
 void badge(const char* text, uint32_t fg, uint32_t bg);
 // Dim help text that wraps.

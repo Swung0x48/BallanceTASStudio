@@ -32,6 +32,8 @@ add_executable(btstudio-gui
         app.cpp
         setup.cpp
         shell.cpp
+        layouts.cpp
+        guide.cpp
         ui.cpp
         reading.cpp
         gl.cpp

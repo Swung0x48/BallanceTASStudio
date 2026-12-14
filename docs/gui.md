@@ -33,12 +33,13 @@ The user settings (engine per backend, the render engine `engine.render`, Ballan
 size, language, key bindings, the Game View picture size `view.size`) are set in the setup wizard, the Settings window
 and the Game View and stored by the core (`bts_settings_*`). An empty engine setting means the engine bundled beside
 the core library (docs/core.md, "Engines and setup"). The Game View display rate is the project setting `view.display_rate`. The dock
-layout, the open windows and the recent files are kept in `gui-layout.ini` beside the core's settings file.
+layout, the open windows, the chosen layout preset and the recent files are kept in `gui-layout.ini` beside the core's
+settings file. With no such file (the first start) the welcome guide opens, after the setup wizard if that opens.
 
 ### Screenshot mode (the smoke check)
 
 ```
-btstudio-gui [FILE] --screenshot OUT.png [--frames N] [--size WxH] [--scale S] [--layout default|FILE.ini]
+btstudio-gui [FILE] --screenshot OUT.png [--frames N] [--size WxH] [--scale S] [--layout PRESET|FILE.ini]
              [--save-layout FILE] [--focus ID[,ID...]] [--frame K] [--timeout S] [--config-dir DIR]
              [--engine EXE --game-root DIR] [--input SCRIPT]
 ```
@@ -48,8 +49,9 @@ GUI draws into an off-screen framebuffer. It waits until no run is running or du
 300 s), moves the playhead to `--frame`, renders `--frames` more frames after the seek (default 3; at least two after
 an `--input` script, whose last click lands a frame later), writes the PNG, prints the log to stderr and exits (0 on
 success). With the original game as the Game View's source the capture also waits for the game (see "Game View: the
-original game", "Screenshots"). It never reads or writes the user's layout file; `--layout FILE.ini` loads a
-saved layout instead of the default one, and `--save-layout FILE` writes the layout at the capture. `--focus` opens
+original game", "Screenshots"). It never reads or writes the user's layout file, and never opens the welcome guide by itself; `--layout PRESET`
+lays the windows out with a preset (`standard`, the default, `picture`, `compact` or `analysis`; "Layout presets"
+below) and `--layout FILE.ini` loads a saved layout, and `--save-layout FILE` writes the layout at the capture. `--focus` opens
 windows by id and brings their tabs to the front, one per frame, before the capture. The capture is at display scale
 1 unless `--scale S` (0.5 to 4) is given; the size stays `--size` pixels.
 
@@ -88,6 +90,8 @@ its last line. Coordinates are window pixels (the capture's pixels). Lines:
 | `sleep MS` | keep drawing frames for MS milliseconds of wall time (`wait N` counts frames, which in a screenshot run are not a time) |
 | `probe` | wait until no game folder check (the wizard's, Settings') and no engine probe of the wizard is running |
 | `wizard` | open the setup wizard (as Help → Setup wizard…; `--focus wizard` does the same at start) |
+| `guide` | open the welcome guide (as Help → Welcome and layouts…; `--focus guide` does the same at start) |
+| `layout PRESET` | lay both workspaces out with a preset, as View → Layout does |
 | `# ...` | a comment |
 
 ImGui spreads a press and a release given on one line over two frames, so `click` works. A menu opens only after
@@ -107,7 +111,9 @@ btstudio-gui <reference dir>/SR01_1_14_457_264/record.tas --engine <engine> --ga
 | `gui/main.cpp` | arguments, SDL window, GL context, ImGui and ImPlot set-up, the main loop, `--screenshot` |
 | `gui/app.hpp`, `app.cpp` | `App`: the project, the session, the current record and playhead, the shared view state, the log, actions, the setup state |
 | `gui/setup.hpp`, `setup.cpp` | the setup wizard, the game folder check off the UI thread (`setup::FolderCheck`) and the engine probe (`setup::Probe`) it shares with Settings, and the original game's game copy (`setup::GameCopy`: the copy check, the mod's install and removal; `setup::game_copy_view`, drawn by the wizard's page and Settings → Original game) |
-| `gui/shell.hpp`, `shell.cpp` | menu bar, toolbar, dock space and default layout, shortcuts, the import / unsaved / about dialogs, the window list |
+| `gui/shell.hpp`, `shell.cpp` | menu bar, toolbar, shortcuts, the import / unsaved / about dialogs, the window list |
+| `gui/layouts.cpp` | the layout presets: both workspaces' dock spaces, the windows they open, the floating windows' places |
+| `gui/guide.cpp` | the welcome guide and the tour of the windows |
 | `gui/ui.hpp`, `ui.cpp` | the mockups' colours, fonts, `tr()`, the names of balls, contacts and events, number formats, badges, vector icons, toggle buttons, the transport buttons |
 | `gui/reading.hpp`, `reading.cpp` | the playhead's frame as the Dashboard and the Frame Inspector read it (`App::reading()`), and the GUI's PSI phase rule |
 | `gui/verify.hpp` | how the GUI reads the verify of the original game's trace (the verdict, the frame of a difference, the known late point, the stale rule), without ImGui, so `tests/test_game_trace.cpp` checks it |
@@ -554,7 +560,7 @@ the same frame, and the Frame Inspector's header and editors show the frame its 
 
 Edit and Compare are workspaces (the toolbar's Edit and Compare; `App::workspace`). The program always starts in
 Edit. Each has its own windows in its own dock space, so each keeps its layout while the other is shown; the
-View menu lists the shown workspace's windows and Reset layout resets that one. Original game is the Edit workspace
+View menu lists the shown workspace's windows, and View → Layout → Reset layout lays both out again. Original game is the Edit workspace
 with the Game View on the original game. The Compare workspace's windows: Game View (`cmp_views`), Map (`cmp_map`),
 Curves (`compare`, the window below), Force analysis (`cmp_force`), Dashboard (`cmp_dashboard`), Timeline
 (`cmp_timeline`), and its own Records and Log tabs. The Edit workspace's Game View keeps its render engine while hidden.
@@ -1217,12 +1223,36 @@ exit is waited for by its future, so an install is never left half done.
 game runs (the refusal was shown with the fake player running), the Linux page in a screenshot (the Linux build and
 its tests ran), the 1280 × 800 size. Checks: "Checks of the original game's set-up" below.
 
-## Default layout and toolbar
+## Layout presets and toolbar
 
-The Main mockup: Game View (with Settings and Accuracy as tabs), Map and Dashboard on top; Timeline (with Records,
-Log and Engines as tabs) and Frame Inspector below. View → Reset layout restores it. Settings, Accuracy and Engines
-are closed until they are asked for. The Compare workspace's layout: the picture, the map (Curves and Force analysis
-as tabs) and the dashboard on top, the timelines below (Records and Log as tabs).
+View → Layout offers four presets; each lays out both workspaces and says which windows are open (`gui/layouts.cpp`,
+one table entry per preset and workspace). The chosen one is kept in the layout file (`Preset=`), and View → Layout →
+Reset layout goes back to it (both workspaces, each when it is next shown). Settings, Accuracy and Engines are closed
+until they are asked for and then open as tabs in the node the preset gives them.
+
+| Preset | Edit workspace | Compare workspace |
+|---|---|---|
+| Standard (`standard`, the Main mockup) | Game View (Settings, Accuracy as tabs), Map (Force analysis as a tab) and Dashboard on top; Timeline (Records, Log, Engines as tabs) and Frame Inspector below | the picture, the map (Curves and Force analysis as tabs) and the dashboard on top, the timelines below (Records and Log as tabs) |
+| Big picture (`picture`) | the Game View fills the window; Map (top left), Dashboard (top right), Frame Inspector (below it) and Timeline (along the bottom) float over it | the picture fills the window; Map, Dashboard and Timeline float over it |
+| Compact (`compact`) | two columns: the Game View with the Timeline under it; Dashboard (Map, Force analysis as tabs) over Frame Inspector beside them | the picture with the timelines under it; Dashboard, Map, Curves and Force analysis as tabs beside them |
+| Analysis (`analysis`) | the Game View over the Dashboard in a column; Map and Force analysis large beside them; Timeline and Frame Inspector below | Map and Force analysis large with the Dashboard beside them; the timelines and Curves below |
+
+- Floating windows (a preset's, or any window dragged out of its dock node) have a slightly see-through background,
+  are at least 12 × 7 font sizes, and stay inside the main window: when it gets smaller they move in, and shrink only
+  when they no longer fit. A preset's floating windows are placed in parts of the window, at least as large as their
+  content needs (in font sizes).
+- A preset brings its main tabs to the front by selecting them in their tab bars for the first frames (a focus picks
+  a tab only while its window keeps the focus); a `--focus` or a click in that node ends that. When the "Opening the
+  project" note, the setup wizard or the welcome guide closes, no window keeps the focus (ImGui would give it back to
+  the last window to appear, the Log, and bring its tab to the front).
+
+### Welcome guide
+
+`gui/guide.cpp`. On the first start (no layout file) it opens once the setup wizard, if any, has closed; Help →
+Welcome and layouts… opens it again. It says what the main windows are for and shows the presets as pictures (four,
+two or one to a row, as the width allows); a click lays the windows out with that one at once. Show me around starts a
+tour: a shade over everything but one window (the toolbar, Game View, Timeline, Frame Inspector, Dashboard, Map, the
+menu bar), each brought to the front, with a note beside it (Back, Next, Skip; the arrow keys and Esc work too).
 
 - The toolbar's Edit and Compare show those workspaces ("Compare workspace" above); in the Compare workspace the
   toolbar has the Align switch and Anchors…. Original game makes the original game the Game View's source and shows

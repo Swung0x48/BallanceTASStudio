@@ -1,0 +1,331 @@
+// The layout presets: each lays out both workspaces' dock spaces, says which windows are open and places the floating
+// ones. The user picks one in View → Layout or in the welcome guide; "Reset layout" goes back to the chosen one.
+#include "shell.hpp"
+
+#include "ui.hpp"
+
+#include <imgui_internal.h>
+
+#include <algorithm>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using ui::tr;
+
+namespace shell {
+namespace {
+
+int g_preset = 0;                       // index into presets()
+bool g_rebuild[2] = {false, false};     // per workspace (edit, compare): lay it out again when next shown
+
+// A floating window's place, in parts of the dock area (x, y, w, h), and its smallest size in font sizes. Applied at
+// the window's next Begin.
+struct Float {
+    const char* id;
+    float x, y, w, h;
+    float min_w, min_h;
+};
+struct Placed {
+    std::string id;
+    ImVec2 pos, size;
+};
+std::vector<Placed> g_place_next;
+// The tabs to bring to the front in their dock nodes once their tab bars exist, and the frames left to try.
+std::vector<std::string> g_front;
+int g_front_frames = 0;
+
+void dock(const char* id, ImGuiID node) { ImGui::DockBuilderDockWindow((std::string("###") + id).c_str(), node); }
+
+ImGuiID begin_build(ImGuiID dock_id, ImGuiViewport* vp) {
+    ImGui::DockBuilderRemoveNode(dock_id);
+    ImGui::DockBuilderAddNode(dock_id, ImGuiDockNodeFlags_DockSpace);
+    ImGui::DockBuilderSetNodePos(dock_id, vp->WorkPos);
+    ImGui::DockBuilderSetNodeSize(dock_id, vp->WorkSize);
+    return dock_id;
+}
+
+// ---- Standard: the picture, the map and the dashboard above; the timeline and the frame inspector below.
+
+void standard_edit(ImGuiID d) {
+    ImGuiID top, bottom, game, rest, dash, map, inspector, timeline;
+    ImGui::DockBuilderSplitNode(d, ImGuiDir_Down, 0.36f, &bottom, &top);
+    ImGui::DockBuilderSplitNode(top, ImGuiDir_Left, 0.55f, &game, &rest);
+    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.42f, &dash, &map);
+    ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Right, 0.23f, &inspector, &timeline);
+    for (const char* id : {"game_view", "settings", "accuracy"}) dock(id, game);
+    for (const char* id : {"map", "force"}) dock(id, map);
+    dock("dashboard", dash);
+    for (const char* id : {"timeline", "records", "log", "engines"}) dock(id, timeline);
+    dock("frame_inspector", inspector);
+}
+
+void standard_compare(ImGuiID d) {
+    ImGuiID top, bottom, views, rest, dash, map;
+    ImGui::DockBuilderSplitNode(d, ImGuiDir_Down, 0.42f, &bottom, &top);
+    ImGui::DockBuilderSplitNode(top, ImGuiDir_Left, 0.46f, &views, &rest);
+    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.40f, &dash, &map);
+    dock("cmp_views", views);
+    for (const char* id : {"cmp_map", "compare", "cmp_force"}) dock(id, map);
+    dock("cmp_dashboard", dash);
+    for (const char* id : {"cmp_timeline", "cmp_records", "cmp_log"}) dock(id, bottom);
+}
+
+// ---- Big picture: the picture fills the window; the others float over it.
+
+void picture_edit(ImGuiID d) {
+    for (const char* id : {"game_view", "settings", "accuracy", "engines", "records", "log", "map", "force"}) dock(id, d);
+}
+
+void picture_compare(ImGuiID d) {
+    for (const char* id : {"cmp_views", "cmp_map", "compare", "cmp_force", "cmp_records", "cmp_log"}) dock(id, d);
+}
+
+// ---- Compact: two columns, for a laptop's screen: the picture with the timeline under it, and one tab stack beside.
+
+void compact_edit(ImGuiID d) {
+    ImGuiID left, right, game, timeline, upper, lower;
+    ImGui::DockBuilderSplitNode(d, ImGuiDir_Right, 0.30f, &right, &left);
+    ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.40f, &timeline, &game);
+    ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.50f, &lower, &upper);
+    for (const char* id : {"game_view", "settings", "accuracy"}) dock(id, game);
+    for (const char* id : {"timeline", "records", "log", "engines"}) dock(id, timeline);
+    for (const char* id : {"dashboard", "map", "force"}) dock(id, upper);  // the first docked is the tab in front
+    dock("frame_inspector", lower);
+}
+
+void compact_compare(ImGuiID d) {
+    ImGuiID left, right, views, timeline;
+    ImGui::DockBuilderSplitNode(d, ImGuiDir_Right, 0.32f, &right, &left);
+    ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.45f, &timeline, &views);
+    dock("cmp_views", views);
+    for (const char* id : {"cmp_timeline", "cmp_records", "cmp_log"}) dock(id, timeline);
+    for (const char* id : {"cmp_dashboard", "cmp_map", "compare", "cmp_force"}) dock(id, right);
+}
+
+// ---- Analysis: the map and the force analysis large, the picture and the dashboard in a column beside.
+
+void analysis_edit(ImGuiID d) {
+    ImGuiID top, bottom, side, rest, game, dash, map, force, inspector, timeline;
+    ImGui::DockBuilderSplitNode(d, ImGuiDir_Down, 0.34f, &bottom, &top);
+    ImGui::DockBuilderSplitNode(top, ImGuiDir_Left, 0.30f, &side, &rest);
+    ImGui::DockBuilderSplitNode(side, ImGuiDir_Down, 0.48f, &dash, &game);
+    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.50f, &force, &map);
+    ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Right, 0.23f, &inspector, &timeline);
+    for (const char* id : {"game_view", "settings", "accuracy"}) dock(id, game);
+    dock("dashboard", dash);
+    dock("map", map);
+    dock("force", force);
+    for (const char* id : {"timeline", "records", "log", "engines"}) dock(id, timeline);
+    dock("frame_inspector", inspector);
+}
+
+void analysis_compare(ImGuiID d) {
+    ImGuiID top, bottom, rest, dash, map, force, curves, timeline;
+    ImGui::DockBuilderSplitNode(d, ImGuiDir_Down, 0.40f, &bottom, &top);
+    ImGui::DockBuilderSplitNode(top, ImGuiDir_Right, 0.22f, &dash, &rest);
+    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.50f, &force, &map);
+    ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Right, 0.45f, &curves, &timeline);
+    for (const char* id : {"cmp_map", "cmp_views"}) dock(id, map);
+    dock("cmp_force", force);
+    dock("cmp_dashboard", dash);
+    dock("compare", curves);
+    for (const char* id : {"cmp_timeline", "cmp_records", "cmp_log"}) dock(id, timeline);
+}
+
+// One preset's per-workspace part: the dock layout, the windows open (the workspace's others closed), the tabs
+// brought to the front, and the floating windows' places.
+struct Part {
+    void (*build)(ImGuiID);
+    std::vector<const char*> open;
+    std::vector<const char*> front;
+    std::vector<Float> floats;
+};
+struct PresetDef {
+    Preset p;
+    Part edit, compare;
+};
+
+const std::vector<PresetDef>& defs() {
+    static const std::vector<PresetDef> list = {
+        {{"standard", "Standard", "标准",
+          "The picture, the map and the dashboard above; the timeline and the frame inspector below.",
+          "上方是画面、地图和仪表盘；下方是时间轴和帧检查器。"},
+         {standard_edit,
+          {"game_view", "map", "force", "dashboard", "timeline", "frame_inspector", "records", "log"},
+          {"game_view", "map", "timeline"},
+          {}},
+         {standard_compare,
+          {"cmp_views", "cmp_map", "cmp_force", "compare", "cmp_dashboard", "cmp_timeline", "cmp_records", "cmp_log"},
+          {"cmp_map", "cmp_timeline"},
+          {}}},
+        {{"picture", "Big picture", "大画面",
+          "The picture fills the window; the timeline, the dashboard, the frame inspector and the map float over it. "
+          "Drag a floating window by its title to move it, or onto an edge to dock it.",
+          "画面占满窗口；时间轴、仪表盘、帧检查器和地图作为浮窗叠在画面上。拖动浮窗的标题栏可以移动它，拖到边缘可以停靠。"},
+         {picture_edit,
+          {"game_view", "map", "dashboard", "timeline", "frame_inspector"},
+          {"game_view"},
+          {{"map", 0.0f, 0.0f, 0.20f, 0.34f, 14, 10},
+           {"dashboard", 0.79f, 0.0f, 0.21f, 0.50f, 17, 12},
+           {"frame_inspector", 0.79f, 0.515f, 0.21f, 0.485f, 17, 10},
+           {"timeline", 0.0f, 0.70f, 0.78f, 0.30f, 30, 10}}},
+         {picture_compare,
+          {"cmp_views", "cmp_map", "cmp_dashboard", "cmp_timeline"},
+          {"cmp_views"},
+          {{"cmp_map", 0.0f, 0.0f, 0.22f, 0.36f, 14, 10},
+           {"cmp_dashboard", 0.77f, 0.0f, 0.23f, 0.64f, 18, 12},
+           {"cmp_timeline", 0.0f, 0.68f, 0.76f, 0.32f, 30, 10}}}},
+        {{"compact", "Compact", "紧凑",
+          "Two columns for a smaller screen: the picture with the timeline under it, and the other windows as tabs "
+          "beside them.",
+          "适合较小屏幕的两栏布局：画面和下面的时间轴，旁边是其他窗口的标签页。"},
+         {compact_edit,
+          {"game_view", "map", "force", "dashboard", "timeline", "frame_inspector", "records", "log"},
+          {"game_view", "dashboard", "timeline"},
+          {}},
+         {compact_compare,
+          {"cmp_views", "cmp_map", "cmp_force", "compare", "cmp_dashboard", "cmp_timeline", "cmp_records", "cmp_log"},
+          {"cmp_views", "cmp_map", "cmp_timeline"},
+          {}}},
+        {{"analysis", "Analysis", "分析",
+          "The map and the force analysis large side by side, with the picture and the dashboard in a column.",
+          "地图和受力分析并排放大，画面和仪表盘在一侧排成一列。"},
+         {analysis_edit,
+          {"game_view", "map", "force", "dashboard", "timeline", "frame_inspector", "records", "log"},
+          {"game_view", "map", "force", "timeline"},
+          {}},
+         {analysis_compare,
+          {"cmp_views", "cmp_map", "cmp_force", "compare", "cmp_dashboard", "cmp_timeline", "cmp_records", "cmp_log"},
+          {"cmp_map", "cmp_force", "cmp_timeline"},
+          {}}},
+    };
+    return list;
+}
+
+bool listed(const std::vector<const char*>& ids, const char* id) {
+    for (const char* i : ids)
+        if (std::strcmp(i, id) == 0) return true;
+    return false;
+}
+
+// Lays the shown workspace out with the chosen preset.
+void build(App& app, ImGuiID dock_id, ImGuiViewport* vp, bool compare) {
+    const PresetDef& def = defs()[size_t(g_preset)];
+    const Part& part = compare ? def.compare : def.edit;
+    begin_build(dock_id, vp);
+    part.build(dock_id);
+    ImGui::DockBuilderFinish(dock_id);
+    for (Window& w : windows())
+        if (w.compare == compare) w.open = listed(part.open, w.id);
+    const float em = ImGui::GetFontSize(), m = em * 0.4f;
+    const ImVec2 at = vp->WorkPos, size = vp->WorkSize;
+    for (const Float& f : part.floats) {
+        ImVec2 s(std::max(f.w * size.x - m * 2, f.min_w * em), std::max(f.h * size.y - m * 2, f.min_h * em));
+        s.x = std::min(s.x, size.x), s.y = std::min(s.y, size.y);
+        ImVec2 p(at.x + std::clamp(f.x * size.x + m, 0.0f, size.x - s.x), at.y + std::clamp(f.y * size.y + m, 0.0f, size.y - s.y));
+        g_place_next.push_back({f.id, p, s});
+    }
+    g_front.assign(part.front.begin(), part.front.end());
+    g_front_frames = 10;
+    (void)app;
+}
+
+// A focus picks a tab only while its window keeps the focus, and a tab bar selects a tab that joins it late, so the
+// preset's front tabs are selected in their tab bars directly, every frame for the first few; a focus request (a
+// --focus, a click on a menu) in a node ends its preset tab's turn (focus_taken).
+void select_front_tabs() {
+    if (g_front.empty()) return;
+    for (const std::string& id : g_front)
+        if (ImGuiWindow* w = ImGui::FindWindowByName(("###" + id).c_str()); w && w->DockNode && w->DockNode->TabBar)
+            w->DockNode->TabBar->NextSelectedTabId = w->DockNode->SelectedTabId = w->TabId;
+    if (--g_front_frames <= 0) g_front.clear();
+}
+
+}  // namespace
+
+const std::vector<Preset>& presets() {
+    static std::vector<Preset> list = [] {
+        std::vector<Preset> out;
+        for (const PresetDef& d : defs()) out.push_back(d.p);
+        return out;
+    }();
+    return list;
+}
+
+int preset() { return g_preset; }
+
+int preset_index(const std::string& id) {
+    for (size_t i = 0; i < defs().size(); ++i)
+        if (id == defs()[i].p.id) return int(i);
+    return -1;
+}
+
+void apply_preset(int index) {
+    if (index < 0 || index >= int(defs().size())) return;
+    g_preset = index;
+    reset_layout();
+}
+
+void choose_preset(int index) {
+    if (index >= 0 && index < int(defs().size())) g_preset = index;
+}
+
+void reset_layout() { g_rebuild[0] = g_rebuild[1] = true; }
+
+// Each workspace has a dock space of its own: its layout stays as the user left it while the other is shown.
+void dock_space(App& app) {
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const bool compare = app.workspace == App::Workspace::compare;
+    ImGuiID dock_id = ImGui::GetID(compare ? "btstudio-dock-compare" : "btstudio-dock");
+    if (g_rebuild[compare] || !ImGui::DockBuilderGetNode(dock_id)) {
+        build(app, dock_id, vp, compare);
+        g_rebuild[compare] = false;
+    }
+    select_front_tabs();
+    ImGui::DockSpaceOverViewport(dock_id, vp, ImGuiDockNodeFlags_None);
+}
+
+void focus_taken(const std::string& id) {
+    ImGuiWindow* focused = ImGui::FindWindowByName(("###" + id).c_str());
+    const ImGuiID node = focused ? focused->DockId : 0;
+    std::erase_if(g_front, [&](const std::string& f) {
+        if (f == id) return true;
+        ImGuiWindow* w = ImGui::FindWindowByName(("###" + f).c_str());
+        return node && w && w->DockId == node;
+    });
+}
+
+void before_window(Window& w) {
+    const float em = ImGui::GetFontSize();
+    for (auto it = g_place_next.begin(); it != g_place_next.end(); ++it)
+        if (it->id == w.id) {
+            ImGui::SetNextWindowPos(it->pos, ImGuiCond_Always);  // also takes it out of a dock node
+            ImGui::SetNextWindowSize(it->size, ImGuiCond_Always);
+            g_place_next.erase(it);
+            w.floating = true;
+            break;
+        }
+    // A floating window: a floor on its size (so its content keeps a usable shape) and a background a little see-through
+    // over the picture.
+    if (w.floating) {
+        ImGui::SetNextWindowSizeConstraints(ImVec2(em * 12, em * 7), ImVec2(FLT_MAX, FLT_MAX));
+        ImGui::SetNextWindowBgAlpha(0.94f);
+    }
+}
+
+void after_window(Window& w) {
+    w.floating = !ImGui::IsWindowDocked();
+    if (!w.floating) return;
+    // Kept inside the main window when that gets smaller: moved in, and made smaller only when it no longer fits.
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 lo = vp->WorkPos, hi(vp->WorkPos.x + vp->WorkSize.x, vp->WorkPos.y + vp->WorkSize.y);
+    ImVec2 p = ImGui::GetWindowPos(), s = ImGui::GetWindowSize();
+    const ImVec2 s0 = s, p0 = p;
+    s.x = std::min(s.x, hi.x - lo.x), s.y = std::min(s.y, hi.y - lo.y);
+    p.x = std::clamp(p.x, lo.x, hi.x - s.x), p.y = std::clamp(p.y, lo.y, hi.y - s.y);
+    if (s.x != s0.x || s.y != s0.y) ImGui::SetWindowSize(s);
+    if (p.x != p0.x || p.y != p0.y) ImGui::SetWindowPos(p);
+}
+
+}  // namespace shell

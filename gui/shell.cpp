@@ -33,7 +33,6 @@ void redo(App& app) {
     app.redo();
 }
 
-bool g_reset_layout = false;
 bool g_about = false;
 bool g_status_in_menu = false;  // the toolbar has no room for the run status: the menu bar shows it
 #ifndef NDEBUG
@@ -45,75 +44,6 @@ constexpr ImGuiWindowFlags kPicture = ImGuiWindowFlags_NoScrollbar | ImGuiWindow
 
 // The dialogs' buttons: one width, wide enough for the longest label.
 ImVec2 button_size() { return ImVec2(ImGui::GetFontSize() * 7, 0); }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Layout
-
-// The Main mockup: Game View, Map and Dashboard on top; Timeline and Frame Inspector below. The other windows are
-// tabs: Settings beside the Game View, Force analysis beside the Map, Records and Log beside the Timeline.
-void build_default_layout(ImGuiID dock, ImGuiViewport* vp) {
-    ImGui::DockBuilderRemoveNode(dock);
-    ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
-    ImGui::DockBuilderSetNodePos(dock, vp->WorkPos);
-    ImGui::DockBuilderSetNodeSize(dock, vp->WorkSize);
-    ImGuiID top, bottom, game, rest, map, dash, timeline, inspector;
-    ImGui::DockBuilderSplitNode(dock, ImGuiDir_Down, 0.36f, &bottom, &top);
-    ImGui::DockBuilderSplitNode(top, ImGuiDir_Left, 0.55f, &game, &rest);
-    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.42f, &dash, &map);
-    ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Right, 0.23f, &inspector, &timeline);
-    ImGui::DockBuilderDockWindow("###game_view", game);
-    ImGui::DockBuilderDockWindow("###settings", game);
-    ImGui::DockBuilderDockWindow("###accuracy", game);
-    ImGui::DockBuilderDockWindow("###map", map);
-    ImGui::DockBuilderDockWindow("###force", map);
-    ImGui::DockBuilderDockWindow("###dashboard", dash);
-    ImGui::DockBuilderDockWindow("###timeline", timeline);
-    ImGui::DockBuilderDockWindow("###frame_inspector", inspector);
-    ImGui::DockBuilderDockWindow("###records", timeline);
-    ImGui::DockBuilderDockWindow("###log", timeline);
-    ImGui::DockBuilderDockWindow("###engines", timeline);
-    ImGui::DockBuilderFinish(dock);
-}
-
-// The Compare workspace: the two pictures, the map with the curves beside it and the dashboard on top; the timelines
-// below, with the records and the log as tabs.
-void build_compare_layout(ImGuiID dock, ImGuiViewport* vp) {
-    ImGui::DockBuilderRemoveNode(dock);
-    ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
-    ImGui::DockBuilderSetNodePos(dock, vp->WorkPos);
-    ImGui::DockBuilderSetNodeSize(dock, vp->WorkSize);
-    ImGuiID top, bottom, views, rest, map, dash;
-    ImGui::DockBuilderSplitNode(dock, ImGuiDir_Down, 0.42f, &bottom, &top);
-    ImGui::DockBuilderSplitNode(top, ImGuiDir_Left, 0.46f, &views, &rest);
-    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.40f, &dash, &map);
-    ImGui::DockBuilderDockWindow("###cmp_views", views);
-    ImGui::DockBuilderDockWindow("###cmp_map", map);
-    ImGui::DockBuilderDockWindow("###compare", map);
-    ImGui::DockBuilderDockWindow("###cmp_force", map);
-    ImGui::DockBuilderDockWindow("###cmp_dashboard", dash);
-    ImGui::DockBuilderDockWindow("###cmp_timeline", bottom);
-    ImGui::DockBuilderDockWindow("###cmp_records", bottom);
-    ImGui::DockBuilderDockWindow("###cmp_log", bottom);
-    ImGui::DockBuilderFinish(dock);
-}
-
-// Each workspace has a dock space of its own: its layout stays as the user left it while the other is shown.
-void dock_space(App& app) {
-    ImGuiViewport* vp = ImGui::GetMainViewport();
-    const bool compare = app.workspace == App::Workspace::compare;
-    ImGuiID dock = ImGui::GetID(compare ? "btstudio-dock-compare" : "btstudio-dock");
-    if (g_reset_layout || !ImGui::DockBuilderGetNode(dock)) {
-        compare ? build_compare_layout(dock, vp) : build_default_layout(dock, vp);
-        if (g_reset_layout)
-            for (Window& w : windows())
-                if (w.compare == compare) w.open = w.reset_open;
-        // The tabs in front once the windows exist (the next frame); requests made before (--focus) come after.
-        if (compare) app.focus.insert(app.focus.begin(), {"cmp_map", "cmp_timeline"});
-        else app.focus.insert(app.focus.begin(), {"game_view", "timeline"});
-        g_reset_layout = false;
-    }
-    ImGui::DockSpaceOverViewport(dock, vp, ImGuiDockNodeFlags_None);
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // GUI preferences in the layout ini: [BTStudio][Prefs]
@@ -129,6 +59,8 @@ void ini_line(ImGuiContext*, ImGuiSettingsHandler* h, void*, const char* line) {
     std::string key(line, eq), value(eq + 1);
     if (key == "Recent" && !value.empty()) {
         app.recent.push_back(value);
+    } else if (key == "Preset") {
+        choose_preset(preset_index(value));
     } else if (key == "Open") {
         for (Window& w : windows()) w.open = (("," + value + ",").find(std::string(",") + w.id + ",") != std::string::npos);
     }
@@ -141,6 +73,7 @@ void ini_write(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
     for (const Window& w : windows())
         if (w.open) open += std::string(open.empty() ? "" : ",") + w.id;
     out->appendf("Open=%s\n", open.c_str());
+    out->appendf("Preset=%s\n", presets()[size_t(preset())].id);
     for (const std::string& r : app.recent) out->appendf("Recent=%s\n", r.c_str());
     out->append("\n");
 }
@@ -242,7 +175,17 @@ void menu_bar(App& app) {
         for (Window& w : windows())
             if (w.compare == (app.workspace == App::Workspace::compare)) ImGui::MenuItem(tr(w.en, w.zh), nullptr, &w.open);
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("Reset layout", "重置布局"))) reset_layout();
+        if (ImGui::BeginMenu(tr("Layout", "布局"))) {
+            for (size_t i = 0; i < presets().size(); ++i) {
+                const Preset& p = presets()[i];
+                if (ImGui::MenuItem(tr(p.en, p.zh), nullptr, int(i) == preset())) apply_preset(int(i));
+                ui::tip(tr(p.tip_en, p.tip_zh));
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem(tr("Reset layout", "重置布局"))) reset_layout();
+            ui::tip(tr("Back to the chosen layout: its windows, in their places.", "回到所选布局：它的窗口和位置。"));
+            ImGui::EndMenu();
+        }
         if (ImGui::BeginMenu(tr("Language", "语言"))) {
             bool zh = app.chinese;
             if (ImGui::MenuItem("English", nullptr, !zh)) app.chinese = false;
@@ -277,6 +220,7 @@ void menu_bar(App& app) {
     if (ImGui::BeginMenu(tr("Help", "帮助"))) {
         if (ImGui::MenuItem(tr("Setup wizard…", "设置向导…"))) app.wizard.open(app);
         if (ImGui::MenuItem(tr("Settings…", "设置…"))) open_settings(app);
+        if (ImGui::MenuItem(tr("Welcome and layouts…", "欢迎与布局…"))) open_guide(app);
         ImGui::Separator();
         if (ImGui::MenuItem(tr("About", "关于"))) g_about = true;
 #ifndef NDEBUG
@@ -879,7 +823,7 @@ void dialogs(App& app) {
         ImGui::Text("%s  %s", spin[(ImGui::GetFrameCount() / 8) % 4],
                     tr("Opening the project: the previous engines stop and the records' snapshots are prepared…",
                        "正在打开工程：停止之前的引擎，准备记录的快照…"));
-        if (!app.opening()) ImGui::CloseCurrentPopup();
+        if (!app.opening()) ui::close_modal();
         ImGui::EndPopup();
     }
 
@@ -940,17 +884,17 @@ std::vector<Window>& windows() {
         {"game_view", "Game View", "游戏画面", win::game_view, kPicture, true},
         {"map", "Map", "地图", win::map, kPicture, true},
         {"force", "Force analysis", "受力分析", win::force_analysis, kPicture, true},
-        {"force2", "Force analysis 2", "受力分析 2", win::force_analysis2, kPicture, false, false, false},
-        {"force3", "Force analysis 3", "受力分析 3", win::force_analysis3, kPicture, false, false, false},
-        {"force4", "Force analysis 4", "受力分析 4", win::force_analysis4, kPicture, false, false, false},
+        {"force2", "Force analysis 2", "受力分析 2", win::force_analysis2, kPicture, false},
+        {"force3", "Force analysis 3", "受力分析 3", win::force_analysis3, kPicture, false},
+        {"force4", "Force analysis 4", "受力分析 4", win::force_analysis4, kPicture, false},
         {"dashboard", "Dashboard", "仪表盘", win::dashboard, 0, true},
         {"timeline", "Timeline", "时间轴", win::timeline, kPicture, true},
         {"frame_inspector", "Frame Inspector", "帧检查器", win::frame_inspector, 0, true},
         {"records", "Records", "记录", win::records, 0, true},
         {"log", "Log", "日志", win::log, 0, true},
-        {"engines", "Engines", "引擎", win::engines, 0, false, false, false},
-        {"settings", "Settings", "设置", win::settings, 0, false, false, false},
-        {"accuracy", "Accuracy", "精确度", win::accuracy, 0, false, false, false},
+        {"engines", "Engines", "引擎", win::engines, 0, false},
+        {"settings", "Settings", "设置", win::settings, 0, false},
+        {"accuracy", "Accuracy", "精确度", win::accuracy, 0, false},
         // the Compare workspace
         {"cmp_views", "Game View", "游戏画面", win::compare_views, kPicture, true, true},
         {"cmp_map", "Map", "地图", win::compare_map, kPicture, true, true},
@@ -1095,8 +1039,6 @@ void install(App& app) {
     ImGui::AddSettingsHandler(&h);
 }
 
-void reset_layout() { g_reset_layout = true; }
-
 void draw(App& app) {
     shortcuts(app);
     menu_bar(app);
@@ -1115,7 +1057,9 @@ void draw(App& app) {
                 g_dock_next.erase(it);
                 break;
             }
+        before_window(w);
         w.visible = ImGui::Begin(title.c_str(), &w.open, w.flags);
+        after_window(w);
         if (w.visible) w.draw(app);
         ImGui::End();
     }
@@ -1131,12 +1075,17 @@ void draw(App& app) {
         }
     // After the windows, so that a window opened this frame exists. One a frame: only the last focus of a frame picks
     // the front tab of its dock node. Not while the wizard is up: a focus would take the keys from its modal.
-    if (!app.focus.empty() && !app.wizard.is_open()) {
+    if (!app.focus.empty() && (app.focus.front() == "guide" || app.focus.front().empty())) {
+        if (!app.focus.front().empty()) open_guide(app);
+        app.focus.erase(app.focus.begin());
+    } else if (!app.focus.empty() && !app.wizard.is_open()) {
         ImGui::SetWindowFocus(("###" + app.focus.front()).c_str());
+        focus_taken(app.focus.front());
         app.focus.erase(app.focus.begin());
     }
     dialogs(app);
     app.wizard.draw(app);
+    if (!app.wizard.is_open()) draw_guide(app);
 #ifndef NDEBUG
     if (g_imgui_demo) ImGui::ShowDemoWindow(&g_imgui_demo);
     if (g_implot_demo) ImPlot::ShowDemoWindow(&g_implot_demo);
