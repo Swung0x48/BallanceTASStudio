@@ -87,6 +87,8 @@ struct State {
     bool more_keys = false;      // Q, Esc and Enter as their own tracks
     bool snap = true;
     bool paint_armed = false, paint_group = false;
+    bool razor = false;          // the razor: a click on a clip splits it at the nearest frame boundary
+    int64_t menu_split = -1;     // the context menu's frame boundary (for Split here)
     int64_t paint_last = -1;
     Drag drag;
     // context menu
@@ -270,6 +272,7 @@ void dashed_vline(ImDrawList* dl, float x, float y0, float y1, ImU32 colour) {
 
 // Calls fn(a, b, item) for every clip in view, item null for a merged span: below a pixel per frame, clips closer
 // than a pixel join into one span and the walk jumps over the clips a span covers, so the cost follows the pixels.
+// From a pixel per frame on no clips join, so the two clips of a split stay two.
 template <class Fn>
 void visible_clips(const bts_clip* clips, int64_t n, const Geo& G, Fn fn) {
     const bts_clip* end = clips + n;
@@ -280,7 +283,7 @@ void visible_clips(const bts_clip* clips, int64_t n, const Geo& G, Fn fn) {
     int64_t items = 0;
     while (it != end && double(it->first) < last) {
         float a = G.x(double(it->first)), b = std::max(G.x(double(it->first + it->count)), a + 1.0f);
-        if (items && a <= sb + 1.0f) {
+        if (items && G.zoom < 1.0 && a <= sb + 1.0f) {
             sb = std::max(sb, b);
             ++items;
         } else {
@@ -482,6 +485,42 @@ void drag_limits(Drag& d, const Data& data, int mode) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Clip splits (the razor)
+
+// The frame boundary nearest px: frame f's left edge, between f - 1 and f.
+int64_t boundary_at(const Geo& G, float px) {
+    const int64_t f = G.frame(px);
+    return std::fabs(px - G.x(double(f))) <= std::fabs(G.x(double(f + 1)) - px) ? f : f + 1;
+}
+
+// Whether a clip of `key` can be split at boundary f: both frames hold the key and no split is there yet.
+bool splittable(const Data& d, int key, int64_t f) {
+    if (f <= 0 || f >= d.n) return false;
+    const uint32_t bit = 1u << key;
+    if (!(d.frames[f - 1].keys & bit) || !(d.frames[f].keys & bit)) return false;
+    const bts_clip* c = ending_after(d.clips[key], d.clip_n[key], double(f));
+    return !(c != d.clips[key] + d.clip_n[key] && c->first == f);  // a clip already starts there
+}
+
+// Whether the clip of `key` that starts at f follows another one with no gap (a split at f).
+bool split_at(const Data& d, int key, int64_t f) {
+    return f > 0 && f < d.n && (d.frames[f - 1].keys & (1u << key)) && (d.frames[f].keys & (1u << key));
+}
+
+// The razor's click: the clip of `key` split at f, or (all) every key's clip that holds f - 1 and f, as one undo step.
+void split_clips(App& app, const Data& d, const std::vector<Row>& rows, int key, int64_t f, bool all) {
+    if (!all) {
+        if (splittable(d, key, f)) app.edited(bts_edit_split(app.project, app.record, key, f, 1), "split clip");
+        return;
+    }
+    if (!app.check(bts_edit_begin(app.project, tr("split clips", "切开片段")), "edit")) return;
+    for (const Row& r : rows)
+        if (r.lane == Lane::key && (1u << r.key & BTS_KEYS_EDITABLE) && splittable(d, r.key, f))
+            bts_edit_split(app.project, app.record, r.key, f, 1);
+    app.edited(bts_edit_end(app.project), "split clips");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Header: drag mode, snap, key paint and the visible range
 
 void header(App& app, const Geo& G, const Data& d) {
@@ -510,6 +549,13 @@ void header(App& app, const Geo& G, const Data& d) {
                "frame the playhead moves onto (play, or step with the frame keys). One undo step per playback.",
                "开启后，当时间轴有焦点时，按住的方向键、Shift 和空格会写入播放头经过的每一帧（播放或逐帧）。"
                "每次播放为一个撤销步骤。"));
+    ImGui::SameLine(0, em * 0.5f);
+    if (ui::toggle_button(tr("Razor", "剃刀"), S().razor)) S().razor = !S().razor;
+    ui::tip(tr("C: a click on a clip splits it at the frame boundary nearest the mouse into two clips that move and "
+               "change apart (the keys stay held across the split); with Shift every key's clip there is split. V or "
+               "Esc goes back to the arrow. A clip's right-click menu joins split clips again.",
+               "C：点击片段，在离鼠标最近的帧边界把它切成两个片段，之后可以分别移动和修改（切口处按键仍然连续按住）；"
+               "按住 Shift 会切开那一帧上所有按键的片段。V 或 Esc 回到普通指针。片段的右键菜单可以把切开的片段重新合并。"));
 
     if (d.n == 0) return;  // no record: no range to show
     char range[160];
@@ -630,6 +676,30 @@ void mouse(App& app, Geo& G, const std::vector<Row>& rows, Data& d, bool hovered
         dr.kind = Gesture::cancelled;
         d = load(app);
         return;
+    }
+
+    // The razor: a line where a click would split (Shift: across every key lane that can be split there).
+    if (S().razor && hovered && h.zone == Hit::lane && rows[size_t(h.row)].lane == Lane::key && d.n > 0 &&
+        dr.kind == Gesture::none) {
+        const int64_t f = boundary_at(G, m.x);
+        const float x = G.x(double(f));
+        ImDrawList* fg = ImGui::GetForegroundDrawList();  // over the clips, which are drawn after this
+        fg->PushClipRect(ImVec2(G.x0, rows.front().y0), ImVec2(G.x1, rows.back().y1), true);
+        for (const Row& r : rows) {
+            const bool here = &r == &rows[size_t(h.row)];
+            if (r.lane != Lane::key || !(here || io.KeyShift) || !(1u << r.key & BTS_KEYS_EDITABLE)) continue;
+            const bool can = splittable(d, r.key, f);
+            fg->AddLine(ImVec2(x, r.y0), ImVec2(x, r.y1), ui::col::rgb(can ? ui::col::bright : ui::col::faint), can ? 2.0f : 1.0f);
+        }
+        fg->PopClipRect();
+        ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            split_clips(app, d, rows, rows[size_t(h.row)].key, f, io.KeyShift);
+            dr = Drag{};
+            dr.kind = Gesture::cancelled;
+            d = load(app);
+            return;
+        }
     }
 
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && d.n > 0) {
@@ -831,6 +901,16 @@ void context_menu(App& app, const Data& d, Geo& G) {
         if (ImGui::MenuItem(tr("Release clip", "松开片段")))
             app.edited(bts_edit_set_keys(app.project, app.record, S().menu_clip.first, S().menu_clip.count, 1u << S().menu_key, 0),
                        "release clip");
+        const int key = S().menu_key;
+        const int64_t f = S().menu_split, start = S().menu_clip.first, end = S().menu_clip.first + S().menu_clip.count;
+        const bool editable = (1u << key & BTS_KEYS_EDITABLE) != 0;
+        const std::string split_label = tr("Split here", "在这里切开") + std::string(" (") + ui::frames(f) + ")";
+        if (ImGui::MenuItem(split_label.c_str(), "C", false, editable && f > start && f < end && splittable(d, key, f)))
+            app.edited(bts_edit_split(app.project, app.record, key, f, 1), "split clip");
+        if (ImGui::MenuItem(tr("Join with the clip before", "与前一个片段合并"), nullptr, false, editable && split_at(d, key, start)))
+            app.edited(bts_edit_split(app.project, app.record, key, start, 0), "join clips");
+        if (ImGui::MenuItem(tr("Join with the clip after", "与后一个片段合并"), nullptr, false, editable && split_at(d, key, end)))
+            app.edited(bts_edit_split(app.project, app.record, key, end, 0), "join clips");
         ImGui::Separator();
     }
     bool has = !sel.empty();
@@ -1040,7 +1120,12 @@ void keyboard(App& app, Data& d, Geo& G, bool focused) {
         if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_A)) app.selection = {0, d.n, BTS_TRACK_ALL};
         if (ImGui::Shortcut(ImGuiKey_M)) toggle_marker(app, d, app.frame);
         if (ImGui::Shortcut(ImGuiKey_F)) has ? zoom_to(G, sel.first, sel.count) : zoom_to(G, 0, d.n);
-        if (S().drag.kind == Gesture::none && ImGui::Shortcut(ImGuiKey_Escape)) app.selection = {};
+        if (ImGui::Shortcut(ImGuiKey_C)) S().razor = !S().razor;
+        if (ImGui::Shortcut(ImGuiKey_V)) S().razor = false;
+        if (S().drag.kind == Gesture::none && ImGui::Shortcut(ImGuiKey_Escape)) {
+            if (S().razor) S().razor = false;
+            else app.selection = {};
+        }
         d = load(app);
     }
 
@@ -1154,6 +1239,11 @@ void draw_key_lane(ImDrawList* dl, const Geo& G, const Data& d, const Row& r, co
                 return;
             }
             bool picked = sel_track && c->first >= sel.first && c->first + c->count <= sel.first + sel.count;
+            // the two clips of a split: a gap of a pixel each side of the split, so they read as two
+            const bool split_before = c->first > 0 && (d.frames[c->first - 1].keys >> key & 1u);
+            const bool split_after = c->first + c->count < d.n && (d.frames[c->first + c->count].keys >> key & 1u);
+            if (split_before) a += 1.0f;
+            if (split_after) b -= 1.0f;
             dl->AddRectFilled(ImVec2(a, ya), ImVec2(b, yb), ui::col::rgb(colour), 3.0f);
             if (picked) dl->AddRect(ImVec2(a, ya), ImVec2(b, yb), IM_COL32_WHITE, 3.0f, 1.5f);
             std::string n = ui::frames(c->count);
@@ -1371,7 +1461,9 @@ void tooltip(const std::vector<Row>& rows, const Data& d, const Hit& h) {
                       ui::frames(h.clip->first + h.clip->count - 1).c_str(), ui::frames(h.clip->count).c_str(),
                       ui::seconds(game_ms(d, h.clip->first, h.clip->count)).c_str());
         ImGui::SetTooltip("%s%s", buf,
-                          h.edge >= 0 ? tr("\nDrag to move this edge", "\n拖动以移动这个边沿") : tr("\nDrag to move the clip", "\n拖动以移动片段"));
+                          S().razor     ? tr("\nClick to split it here (Shift: every key)", "\n点击在这里切开（Shift：所有按键）")
+                          : h.edge >= 0 ? tr("\nDrag to move this edge", "\n拖动以移动这个边沿")
+                                        : tr("\nDrag to move the clip", "\n拖动以移动片段"));
     } else if (r.lane == Lane::rate) {
         if (const bts_rate_run* run = run_at(d, h.frame)) {
             std::snprintf(buf, sizeof buf, tr("%s · %.7g ms · frames %s – %s", "%s · %.7g 毫秒 · 帧 %s – %s"),
@@ -1479,6 +1571,7 @@ void win::timeline(App& app) {
         S().menu_frame = h.frame, S().menu_key = -1, S().menu_marker = h.marker ? h.marker->id : 0;
         if (h.zone == Hit::lane && rows[size_t(h.row)].lane == Lane::key && h.clip)
             S().menu_key = rows[size_t(h.row)].key, S().menu_clip = *h.clip;
+        S().menu_split = boundary_at(G, ImGui::GetIO().MousePos.x);
         ImGui::OpenPopup("##timeline_menu");
     }
 
@@ -1744,8 +1837,16 @@ void win::compare_timeline(App& app) {
     const bool on_ruler = m.y >= base.ruler_y0 && m.y < base.ruler_y1 && m.x >= base.x0 && m.x < base.x1;
     if (hovered && on_ruler && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) g_cui.scrubbing = true;
     if (g_cui.scrubbing) {
-        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) g_cui.scrubbing = false;
-        else app.compare_seek(step_at(std::clamp(m.x, base.x0, base.x1 - 1)));
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            g_cui.scrubbing = false;
+        } else {
+            // frame by frame: the start of the current record's frame under the mouse (the reference's when the
+            // current record is not on the axis), unless the record waits there for the others
+            double t = step_at(std::clamp(m.x, base.x0, base.x1 - 1));
+            const size_t k = size_t(std::max(app.compare_axis().index_of(app.record), 0));
+            if (k < L.frames.size() && L.frames[k] > 0 && !L.waits(k, t)) t = L.pos_of(k, L.frame_at(k, t));
+            app.compare_seek(t);
+        }
     }
     // the used anchors and where they are on the axis: the start of the segment after each
     std::vector<std::pair<const align::Anchor*, double>> used;
@@ -1797,6 +1898,7 @@ void win::compare_timeline(App& app) {
         if (hovered && in_cur && !on_ruler && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && h.zone == Hit::lane && cur->d.n > 0) {
             S().menu_frame = h.frame, S().menu_key = -1, S().menu_marker = 0;
             if (cur->rows[size_t(h.row)].lane == Lane::key && h.clip) S().menu_key = cur->rows[size_t(h.row)].key, S().menu_clip = *h.clip;
+            S().menu_split = boundary_at(cur->G, ImGui::GetIO().MousePos.x);
             ImGui::OpenPopup("##timeline_menu");
         }
         base.first = cur->G.first, base.zoom = cur->G.zoom;

@@ -729,7 +729,15 @@ that window does. The view draws:
   below 0.05 rad/s.
 
 The legend above the view lists each term with its size in u/s² (physics seconds, as the speed), and Spin with its
-rate in rad/s; a click shows or hides its arrow (Spin: the axis, the arrow and the ring). Notes say when the
+rate in rad/s; a click shows or hides its arrow (Spin: the axis, the bar and the ring).
+
+**Direction** (All, x, y (up), z, Custom) chooses what the terms show. All: each term whole, its arrow and its size.
+An axis: each term's component along it, the size times the cosine of the angle between them (the dot product with
+the axis's unit vector), signed, + along the axis and - against it, in the legend and the Compare lists; the arrows
+lie on the axis, drawn through the ball as a faint line with "+" at its positive end, the terms a few pixels apart
+across it so arrows on one line stay apart. Custom: two sliders, heading (0° = +z, 90° = +x, as the dashboard's
+Heading) and tilt (above the horizontal, ±90° straight up or down). The spin is not affected. Each window has its
+own direction. Notes say when the
 engine has no forces (the 2002 engine: the total only) or the frame ran two or more PSIs (no damping or contact).
 
 ### Map
@@ -767,7 +775,8 @@ The Timeline (`gui/windows/timeline.cpp`, design 7, 13) is the record as a non-l
 mockup: a ruler, then the Markers, Events and Rate lanes and the key tracks Up, Down, Left, Right, Shift and Space.
 Q, Esc and Enter share one thin row until its label is clicked, which gives each its own track.
 
-- **Lanes.** A key track draws each run of held frames as a clip, with its length in frames when it fits. The Rate lane
+- **Lanes.** A key track draws each run of held frames as a clip, with its length in frames when it fits; a run split
+  by the razor is two clips, a pixel apart each side of the split. The Rate lane
   shows runs of equal delta, labelled as in the toolbar ("264 fps · 2x · 2 frames/PSI", or "264" when short), and
   marks the first 6 frames after a rate change, where the 2002 delta smoothing settles (design 7.2). A run whose PSI
   ratio is not whole is labelled in orange, and runs narrower than 3 px join into one hatched span. Events come from
@@ -793,7 +802,8 @@ Q, Esc and Enter share one thin row until its label is clicked, which gives each
   list comes from `bts_session_snapshot_frames`, fetched again only when the session, the record, its version or
   the states held (`bts_session_snapshots`: count, first, last) change; the bar is at most four rectangles (its
   background and three runs of one colour) plus the marks in view.
-- **Speed.** Only the frames in view are drawn. Below one pixel a frame, clips closer than a pixel join into one span,
+- **Speed.** Only the frames in view are drawn. Below one pixel a frame, clips closer than a pixel join into one span
+  (a split's two clips too),
   and the walk skips the clips that span covers (a binary search), so the cost follows the pixels, not the clips. On a
   66 000-frame record the window takes 0.05–0.6 ms a frame at every zoom (2.6 ms the worst single frame), measured with
   `--input`.
@@ -801,12 +811,24 @@ Q, Esc and Enter share one thin row until its label is clicked, which gives each
   - The wheel zooms at the cursor (from the whole record to 48 px a frame). Shift+wheel, a horizontal wheel, the
     middle button or the scroll bar under the lanes scroll the view.
   - Ruler: press or drag to scrub. This only moves the playhead over the cached trace and never waits for an engine.
+    In the Compare workspace the scrub steps from frame to frame of the current record (the reference when it is not
+    on the axis): the playhead goes to the start of the frame under the mouse, except where the record waits.
     Shift+drag on the ruler selects frames on every track.
   - Key tracks: drag a clip to move it (`bts_edit_move_run`), or one of its ends to trim (`bts_edit_move_edge`), in the
     header's drag mode (overwrite or ripple). Drag empty cells to select frames × tracks; a selection that includes
     the Markers or Events lane covers every track. A plain click moves the playhead and clears the selection. Shift
     extends the selection, Ctrl+drag paints one key on or off, and a double-click toggles the key at that frame.
   - Clips narrower than 4 px are not grabbed; zoom in to drag them.
+  - **Razor** (the header button, or C; V or Esc goes back): the frame boundary nearest the mouse is marked on the key
+    track under it (bright where a split is possible: both frames hold the key and there is no split yet), and a
+    click splits the clip there (`bts_edit_split`, one undo step); with Shift the mark runs across every key track
+    and a click splits every key's clip held across that boundary (one undo step). The two clips then move and trim
+    apart: a drag of one moves it alone (overwrite: it stays a clip of its own where it lands, split from a clip it
+    touches; ripple: as any clip), and a drag of the split itself rolls it inside the run (overwrite) or grows and
+    shrinks the clip before it (ripple). The keys stay held across a split, so a split changes no run. A clip's
+    context menu has Split here (at the boundary nearest the right click) and Join with the clip before / after.
+    The splits are saved in the project ("cuts") and follow every edit; one goes when the key is no longer held on
+    both sides, or when the frames around it are removed or their rate changes.
   - Markers: drag a marker to move it, click it to seek, double-click it to rename it, or double-click empty space to
     add one.
   - Labels: click a track's label to select the whole track.
@@ -828,8 +850,8 @@ Q, Esc and Enter share one thin row until its label is clicked, which gives each
   Ripple drags do not snap, because they shift the very things they would snap to.
 - **Keys** (the Timeline focused): Ctrl+C, Ctrl+X, Ctrl+V (paste over at the playhead), Ctrl+Shift+V (paste
   inserting), Delete (release the selected keys, or delete the frames when every track is selected), Shift+Delete
-  (delete the frames), Ctrl+A, M (add or remove a marker at the playhead), F (zoom to the selection or the record), and
-  Esc. A paste whose rate differs from the target asks whether to keep frames or game time (`BTS_RATE_ASK`).
+  (delete the frames), Ctrl+A, M (add or remove a marker at the playhead), F (zoom to the selection or the record), C
+  (the razor on or off), V (the razor off), and Esc (the razor off, else the selection cleared). A paste whose rate differs from the target asks whether to keep frames or game time (`BTS_RATE_ASK`).
 - **Key paint** (the header button, off by default). While it is on and the Timeline has focus, each frame the playhead
   moves onto, by playing or stepping, takes the state of the arrow keys, Shift and Space: held or released. One
   playback is one undo step. Q, Esc and Enter are not painted. The shell's step and play shortcuts want their exact

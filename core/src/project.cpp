@@ -102,15 +102,21 @@ float rate_delta(double rate) {
 // Records
 
 void Record::build_tracks() const {
-    if (tracks_version == version && !clips.empty()) return;
+    if (tracks_version == version && tracks_cuts == cuts_version && !clips.empty()) return;
     clips.assign(32, {});
     rate_runs.clear();
     int64_t n = static_cast<int64_t>(frames.size());
     for (int b = 0; b < 32; ++b) {
         auto& out = clips[b];
+        auto cut = cuts.find(b);
+        const std::set<int64_t>* splits = cut != cuts.end() ? &cut->second : nullptr;
         int64_t start = -1;
         for (int64_t i = 0; i <= n; ++i) {
             bool held = i < n && (frames[i].keys >> b & 1u);
+            if (held && start >= 0 && splits && splits->count(i)) {  // a split: one clip ends, the next starts here
+                out.push_back({start, i - start});
+                start = i;
+            }
             if (held && start < 0) start = i;
             if (!held && start >= 0) {
                 out.push_back({start, i - start});
@@ -125,6 +131,7 @@ void Record::build_tracks() const {
         i = j;
     }
     tracks_version = version;
+    tracks_cuts = cuts_version;
 }
 
 double Record::game_time_ms() const {
@@ -405,6 +412,13 @@ void Project::apply(const Change& c, bool forward) {
             int64_t n = static_cast<int64_t>(r.frames.size());
             for (auto* l : listeners) l->record_changed(c.record, 0, n, n);
         }
+    } else if (c.kind == Change::CutSet) {
+        Record& r = record(c.record);
+        const auto& to = forward ? c.cuts_after : c.cuts_before;
+        if (to.empty()) r.cuts.erase(c.cut_key);
+        else r.cuts[c.cut_key] = to;
+        ++r.cuts_version;
+        dirty = true;
     } else if (c.kind == Change::MapMarkSet) {
         const auto& target = forward ? c.mark_after : c.mark_before;
         auto it = std::find_if(map_marks.begin(), map_marks.end(),
@@ -434,8 +448,62 @@ void Project::apply(const Change& c, bool forward) {
 }
 
 void Project::execute(const std::string& label, std::vector<Change> changes) {
+    std::vector<CutEdit> edits = std::move(cut_edits_);
+    cut_edits_.clear();
     if (changes.empty()) return;
+    // The clip splits of the records whose frames change, before the change.
+    std::map<int32_t, std::map<int32_t, std::set<int64_t>>> before;
+    for (const auto& c : changes)
+        if (c.kind == Change::Splice) before.try_emplace(c.record, record(c.record).cuts);
+    for (const auto& e : edits) before.try_emplace(e.record, record(e.record).cuts);
     for (const auto& c : changes) apply(c, true);
+    // The splits follow the frames: shifted by each splice (one inside frames removed or replaced by another count
+    // goes), changed as the edit asks, and kept only between two frames that hold the key.
+    for (auto& [rec, old] : before) {
+        std::map<int32_t, std::set<int64_t>> now = old;
+        for (const auto& c : changes) {
+            if (c.kind != Change::Splice || c.record != rec) continue;
+            const int64_t removed = static_cast<int64_t>(c.removed.size()), inserted = static_cast<int64_t>(c.inserted.size());
+            for (auto& [key, set] : now) {
+                std::set<int64_t> next;
+                for (int64_t f : set) {
+                    if (removed == 0) next.insert(f >= c.at ? f + inserted : f);  // frames inserted before f move it
+                    else if (f <= c.at) next.insert(f);
+                    else if (f >= c.at + removed) next.insert(f + inserted - removed);
+                    else if (removed == inserted) next.insert(f);
+                }
+                set = std::move(next);
+            }
+        }
+        for (const auto& e : edits) {
+            if (e.record != rec) continue;
+            auto& set = now[e.key];
+            set.erase(set.lower_bound(e.lo), set.upper_bound(e.hi));
+            set.insert(e.add.begin(), e.add.end());
+        }
+        const Record& r = record(rec);
+        const int64_t n = static_cast<int64_t>(r.frames.size());
+        std::set<int32_t> keys;
+        for (const auto& [key, set] : old) keys.insert(key);
+        for (const auto& [key, set] : now) keys.insert(key);
+        for (int32_t key : keys) {
+            std::set<int64_t> kept;
+            if (auto it = now.find(key); it != now.end())
+                for (int64_t f : it->second)
+                    if (f > 0 && f < n && key_held(r.frames[f - 1], key) && key_held(r.frames[f], key)) kept.insert(f);
+            auto o = old.find(key);
+            const std::set<int64_t> was = o != old.end() ? o->second : std::set<int64_t>{};
+            if (kept == was) continue;  // (a splice does not touch the record's splits: they are still `was`)
+            Change c;
+            c.kind = Change::CutSet;
+            c.record = rec;
+            c.cut_key = key;
+            c.cuts_before = was;
+            c.cuts_after = kept;
+            apply(c, true);
+            changes.push_back(std::move(c));
+        }
+    }
     if (group_) {
         for (auto& c : changes) group_->changes.push_back(std::move(c));
         return;
@@ -608,10 +676,11 @@ void Project::move_run(int32_t rec, int32_t key, int64_t s, int64_t d, int32_t m
     check_key(key);
     Record& r = record(rec);
     int64_t n = static_cast<int64_t>(r.frames.size());
-    if (s < 0 || s >= n || !key_held(r.frames[s], key) || (s > 0 && key_held(r.frames[s - 1], key)))
+    // a clip starts where the key goes down or at a split, and ends where it goes up or at the next split
+    if (s < 0 || s >= n || !key_held(r.frames[s], key) || (s > 0 && key_held(r.frames[s - 1], key) && !r.is_cut(key, s)))
         fail(BTS_E_NOT_FOUND, "no clip of key " + std::to_string(key) + " starts at frame " + std::to_string(s));
-    int64_t e = s;
-    while (e < n && key_held(r.frames[e], key)) ++e;
+    int64_t e = s + 1;
+    while (e < n && key_held(r.frames[e], key) && !r.is_cut(key, e)) ++e;
     uint32_t bit = 1u << key;
     std::vector<Change> ch;
     if (d == 0) return;
@@ -622,6 +691,9 @@ void Project::move_run(int32_t rec, int32_t key, int64_t s, int64_t d, int32_t m
         for (int64_t i = s; i < e; ++i) seg[static_cast<size_t>(i - lo)].keys &= ~bit;
         for (int64_t i = s + d; i < e + d; ++i) seg[static_cast<size_t>(i - lo)].keys |= bit;
         push_splice(ch, rec, lo, hi - lo, std::move(seg));
+        // the clip stays a clip of its own where it lands: no split inside it, one at each end (kept where the key
+        // is held on both sides)
+        cut_edits_.push_back({rec, key, lo, hi, {s + d, e + d}});
     } else if (mode == BTS_MOVE_RIPPLE) {
         if (d > 0) {
             check_grow(n, d);
@@ -646,12 +718,30 @@ void Project::move_edge(int32_t rec, int32_t key, int64_t e, int64_t d, int32_t 
     int64_t n = static_cast<int64_t>(r.frames.size());
     // Outside the record the key counts as released, so a clip touching the start or the end has an edge there.
     auto held = [&](int64_t i) { return i >= 0 && i < n && key_held(r.frames[i], key); };
-    if (e < 0 || e > n || held(e - 1) == held(e))
+    const bool split = held(e - 1) && held(e) && r.is_cut(key, e);  // between two clips of a split run
+    if (e < 0 || e > n || (held(e - 1) == held(e) && !split))
         fail(BTS_E_NOT_FOUND, "key " + std::to_string(key) + " has no edge at frame " + std::to_string(e));
     if (d == 0) return;
     uint32_t bit = 1u << key;
-    bool left = held(e - 1);  // the state before the edge; the state after it is !left
+    bool left = held(e - 1);  // the state before the edge; the state after it is !left (a split: held on both)
     std::vector<Change> ch;
+    if (split && mode == BTS_MOVE_OVERWRITE) {
+        // a rolling edit: the split moves inside the held run, between the splits next to it; the frames stay
+        int64_t a = e - 1, b = e + 1;
+        while (a > 0 && held(a - 1) && !r.is_cut(key, a)) --a;
+        while (b < n && held(b) && !r.is_cut(key, b)) ++b;
+        if (e + d <= a || e + d >= b) fail(BTS_E_RANGE, "the split would leave the clips it is between");
+        Change c;
+        c.kind = Change::CutSet;
+        c.record = rec;
+        c.cut_key = key;
+        c.cuts_before = r.cuts.at(key);
+        c.cuts_after = c.cuts_before;
+        c.cuts_after.erase(e);
+        c.cuts_after.insert(e + d);
+        execute("move split", {std::move(c)});
+        return;
+    }
     if (mode == BTS_MOVE_OVERWRITE) {
         if (d < -e || d > n - e) fail(BTS_E_RANGE, "the edge would leave the record");
         int64_t lo = std::min(e, e + d), hi = std::max(e, e + d);
@@ -673,6 +763,29 @@ void Project::move_edge(int32_t rec, int32_t key, int64_t e, int64_t d, int32_t 
         fail(BTS_E_ARG, "unknown move mode");
     }
     execute("move edge", std::move(ch));
+}
+
+void Project::split_clip(int32_t rec, int32_t key, int64_t frame, bool split) {
+    check_key(key);
+    Record& r = record(rec);
+    const int64_t n = static_cast<int64_t>(r.frames.size());
+    const bool inside = frame > 0 && frame < n && key_held(r.frames[frame - 1], key) && key_held(r.frames[frame], key);
+    const bool there = r.is_cut(key, frame);
+    if (split && !inside)
+        fail(BTS_E_NOT_FOUND, "key " + std::to_string(key) + " is not held on both frames " + std::to_string(frame - 1) +
+                                  " and " + std::to_string(frame));
+    if (!split && !there)
+        fail(BTS_E_NOT_FOUND, "key " + std::to_string(key) + " has no split at frame " + std::to_string(frame));
+    if (split && there) return;
+    Change c;
+    c.kind = Change::CutSet;
+    c.record = rec;
+    c.cut_key = key;
+    if (there || r.cuts.count(key)) c.cuts_before = r.cuts.at(key);
+    c.cuts_after = c.cuts_before;
+    if (split) c.cuts_after.insert(frame);
+    else c.cuts_after.erase(frame);
+    execute(split ? "split clip" : "join clips", {std::move(c)});
 }
 
 std::vector<bts_frame> resample(const std::vector<bts_frame>& seg, float new_delta, bts_rate_report* report) {
@@ -970,6 +1083,17 @@ std::unique_ptr<Project> Project::open(const fs::path& file) {
             r.map.hash = json_str(m, "sha256");
         }
         r.notes = json_str(v, "notes");
+        // Clip splits, [key, frame] pairs; one that is not between two frames holding the key (the .tas changed) goes.
+        size_t ci, cmax;
+        yyjson_val* cv;
+        yyjson_arr_foreach(yyjson_obj_get(v, "cuts"), ci, cmax, cv) {
+            if (!yyjson_is_arr(cv) || yyjson_arr_size(cv) != 2) fail(BTS_E_FORMAT, "record " + name + ": a cut is not [key, frame]");
+            const int64_t key = yyjson_get_sint(yyjson_arr_get(cv, 0)), f = yyjson_get_sint(yyjson_arr_get(cv, 1));
+            const int64_t n = static_cast<int64_t>(r.frames.size());
+            if (key >= 0 && key < 32 && f > 0 && f < n && key_held(r.frames[f - 1], int32_t(key)) &&
+                key_held(r.frames[f], int32_t(key)))
+                r.cuts[int32_t(key)].insert(f), ++r.cuts_version;  // (the clips may have been listed already)
+        }
         // A quirk the file leaves out keeps its default (files from before the quirks have none).
         size_t qi, qmax;
         yyjson_val *qk, *qv;
@@ -1139,6 +1263,15 @@ void Project::save(const fs::path* target) {
                 yyjson_mut_obj_add_int(doc, q, d.info.id, value);
         }
         yyjson_mut_obj_add_strcpy(doc, o, "notes", r->notes.c_str());
+        if (!r->cuts.empty()) {
+            yyjson_mut_val* cuts = yyjson_mut_obj_add_arr(doc, o, "cuts");
+            for (const auto& [key, set] : r->cuts)
+                for (int64_t f : set) {
+                    yyjson_mut_val* pair = yyjson_mut_arr_add_arr(doc, cuts);
+                    yyjson_mut_arr_add_int(doc, pair, key);
+                    yyjson_mut_arr_add_int(doc, pair, f);
+                }
+        }
     }
     yyjson_mut_val* mk = yyjson_mut_obj_add_arr(doc, root, "markers");
     for (const auto& m : markers) {

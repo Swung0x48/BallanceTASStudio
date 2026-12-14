@@ -643,6 +643,9 @@ BTS_API bts_status bts_edit_move_edge(bts_project* p, bts_record_id r, int32_t k
                                       int32_t mode) {
     return guard([&] { proj(p).move_edge(r, key, edge, delta, mode); });
 }
+BTS_API bts_status bts_edit_split(bts_project* p, bts_record_id r, int32_t key, int64_t frame, int32_t split) {
+    return guard([&] { proj(p).split_clip(r, key, frame, split != 0); });
+}
 BTS_API bts_status bts_edit_set_rate(bts_project* p, bts_record_id r, int64_t first, int64_t count, double rate,
                                      int32_t mode, bts_rate_report* report) {
     return guard([&] { proj(p).set_rate(r, first, count, rate, mode, report); });

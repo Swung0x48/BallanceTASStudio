@@ -5,6 +5,7 @@
 #include "quirks.hpp"
 
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 
@@ -29,6 +30,15 @@ struct Record {
     Quirks quirks;
     std::string notes;
     std::vector<bts_frame> frames;
+    // Where a key's held run is split into clips (the Timeline's razor): frame c splits it between c - 1 and c, both
+    // holding the key. Edits keep them with the frames (Project::execute); a split no longer between two held frames
+    // goes. Not part of `version` (no run depends on them); cuts_version is raised by every change.
+    std::map<int32_t, std::set<int64_t>> cuts;
+    uint64_t cuts_version = 0;
+    bool is_cut(int32_t key, int64_t frame) const {
+        auto it = cuts.find(key);
+        return it != cuts.end() && it->second.count(frame);
+    }
     uint64_t version = 1;  // raised by every change of the frames, the level, the ball order or a quirk
     bool modified = false;
 
@@ -41,7 +51,7 @@ struct Record {
     mutable fs::file_time_type map_seen_time{};
     int32_t check_map() const;
     // Derived tracks, rebuilt when version changes.
-    mutable uint64_t tracks_version = 0;
+    mutable uint64_t tracks_version = 0, tracks_cuts = 0;
     mutable std::vector<std::vector<bts_clip>> clips;  // per key bit (32)
     mutable std::vector<bts_rate_run> rate_runs;
     void build_tracks() const;
@@ -78,7 +88,7 @@ struct RecordProps {
 
 // One invertible primitive change. A command is a list of them; undo applies the inverses in reverse order.
 struct Change {
-    enum Kind { Splice, MarkerSet, QuirkSet, PropsSet, MapMarkSet } kind = Splice;
+    enum Kind { Splice, MarkerSet, QuirkSet, PropsSet, MapMarkSet, CutSet } kind = Splice;
     // Splice: frames [at, at + removed.size()) of `record` become `inserted`.
     int32_t record = 0;
     int64_t at = 0;
@@ -92,6 +102,9 @@ struct Change {
     RecordProps props_before, props_after;
     // MapMarkSet: the map mark `marker_id` goes from `mark_before` to `mark_after` (nullopt = absent).
     std::optional<MapMark> mark_before, mark_after;
+    // CutSet: the clip splits of `cut_key` in `record` go from `cuts_before` to `cuts_after`.
+    int32_t cut_key = 0;
+    std::set<int64_t> cuts_before, cuts_after;
 };
 
 struct Command {
@@ -155,6 +168,9 @@ public:
     void delete_frames(int32_t rec, int64_t first, int64_t count);
     void move_run(int32_t rec, int32_t key, int64_t run_start, int64_t delta, int32_t mode);
     void move_edge(int32_t rec, int32_t key, int64_t edge, int64_t delta, int32_t mode);
+    // Splits the clip of `key` holding frames frame - 1 and frame there (split), or joins the two clips a split at
+    // frame makes (!split): bts_edit_split.
+    void split_clip(int32_t rec, int32_t key, int64_t frame, bool split);
     void set_rate(int32_t rec, int64_t first, int64_t count, double rate, int32_t mode, bts_rate_report* report);
     // set_rate's report without the change (bts_edit_rate_report).
     void rate_report(int32_t rec, int64_t first, int64_t count, double rate, int32_t mode,
@@ -187,6 +203,14 @@ public:
     int32_t next_record_id = 1, next_marker_id = 1, next_map_mark_id = 1;
 
 private:
+    // Cut changes an edit asks for beyond what its splices imply (move_run's clip boundaries): after the frames
+    // change, splits in [lo, hi] go and those in `add` come, before execute() drops the ones no longer valid.
+    struct CutEdit {
+        int32_t record = 0, key = 0;
+        int64_t lo = 0, hi = -1;
+        std::vector<int64_t> add;
+    };
+    std::vector<CutEdit> cut_edits_;
     std::optional<Command> group_;
     int group_depth_ = 0;
 

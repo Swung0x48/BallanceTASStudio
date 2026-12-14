@@ -71,6 +71,10 @@ constexpr uint32_t kSpinColour = 0xff7ac8;
 constexpr double kSpinUnits = 0.5;
 
 double magnitude(const double a[3]) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
+
+// What the arrows and the values show: the terms whole (every direction), or each one's component along one axis,
+// its size times the cosine of its angle to the axis (signed: + along the axis, - against it).
+enum class Along { all, x, y, z, custom };
 // Below this the contact term is the rounding of the split (median 3e-5 u/s² in the air on the reference records).
 constexpr double kNothing = 0.2;
 
@@ -138,6 +142,8 @@ struct Pane {
     bool shown[kTermCount] = {true, true, true, true, true, true, true, true};
     float scale = 0.2f;  // arrow length in units per u/s² of acceleration (the ball's radius is 2 units)
     bool spin = true;    // the rotation drawn
+    Along along = Along::all;
+    float heading = 0, tilt = 0;  // the custom axis: its horizontal direction (0 = +z, 90 = +x) and angle above level, deg
     Look look;
     bool linked = true;
     std::map<std::string, Look> own;
@@ -292,6 +298,23 @@ void arrow(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float w) {
                           ImVec2(b.x - ux * h + uy * h * 0.5f, b.y - uy * h - ux * h * 0.5f), col);
 }
 
+// The axis a pane's terms are taken along (false: every direction, the terms whole).
+bool along_axis(Along along, float heading, float tilt, double u[3]) {
+    const double h = heading * std::numbers::pi / 180, t = tilt * std::numbers::pi / 180;
+    switch (along) {
+        case Along::x: u[0] = 1, u[1] = 0, u[2] = 0; return true;
+        case Along::y: u[0] = 0, u[1] = 1, u[2] = 0; return true;
+        case Along::z: u[0] = 0, u[1] = 0, u[2] = 1; return true;
+        case Along::custom: u[0] = std::sin(h) * std::cos(t), u[1] = std::sin(t), u[2] = std::cos(h) * std::cos(t); return true;
+        default: return false;
+    }
+}
+
+// A term's value as shown: its size, or its component along u (null: every direction).
+double term_value(const double a[3], const double* u) {
+    return u ? a[0] * u[0] + a[1] * u[1] + a[2] * u[2] : magnitude(a);
+}
+
 // One view: the collision meshes around the ball, the contacts, the wire frame, the collision sphere of the wood and
 // stone balls, the arrows. pieces: per stored contact, its collision piece (null where there is none); others,
 // touched: the collision meshes the view reaches, of the objects the ball does not touch and of those it does
@@ -301,7 +324,7 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
                const bts_level* data, const bts_trace_record& r, const bts_piece_view* const pieces[BTS_TRACE_CONTACTS],
                const std::vector<Tri>& others, const std::vector<Tri>& touched, const Mesh* mesh,
                const double acc[kTermCount][3], const bool on[kTermCount], double units_per_acc, const double spin[3],
-               bool spin_on) {
+               bool spin_on, const double* along) {
     const float fs = ImGui::GetFontSize();
     dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), ui::col::rgb(ui::col::well));
     dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
@@ -378,16 +401,38 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
         const ImU32 wire = ui::col::rgb(ui::col::text, 150);
         for (const auto& [a, b] : mesh->edges) dl->AddLine(pts[a], pts[b], wire, 1.0f);
     }
-    // the arrows: an acceleration of 1 u/s² is units_per_acc units long, drawn to the same scale as the ball
+    // the arrows: an acceleration of 1 u/s² is units_per_acc units long, drawn to the same scale as the ball. Along
+    // one axis: the axis through the ball, faint, and each term's component as an arrow along it, the terms side by
+    // side across it (a few pixels apart on the screen) so arrows on one line stay apart.
     const bool split = !std::isnan(acc[5][0]);  // support and friction known
+    ImVec2 side(0, 0);
+    if (along) {
+        const V3 u{along[0], along[1], along[2]};
+        const ImVec2 a = v.at(V3{-u.x * 6, -u.y * 6, -u.z * 6}), b = v.at(V3{u.x * 6, u.y * 6, u.z * 6});
+        dl->AddLine(a, b, ui::col::rgb(ui::col::dim, 120), 1.0f);
+        dl->AddText(ImVec2(b.x + 3, b.y - ImGui::GetFontSize() * 0.5f), ui::col::rgb(ui::col::dim), "+");
+        const float dx = b.x - a.x, dy = b.y - a.y, len = std::sqrt(dx * dx + dy * dy);
+        if (len > 1) side = ImVec2(-dy / len * 4.0f, dx / len * 4.0f);
+    }
+    int lane = 0;
     for (int t = kTermCount - 1; t >= 0; --t) {
         if (!on[t] || std::isnan(acc[t][0])) continue;
         const std::string id = kTerms[t].id;
         if ((id == "contact" && split) || ((id == "normal" || id == "friction") && !split)) continue;
         if (id == "contact" && magnitude(acc[t]) < kNothing) continue;
         const double k = units_per_acc;
-        const V3 a{acc[t][0] * k, acc[t][1] * k, acc[t][2] * k};
-        arrow(dl, v.at(V3{}), v.at(a), ui::col::rgb(kTerms[t].colour), id == "total" ? 2.5f : 1.8f);
+        V3 a{acc[t][0] * k, acc[t][1] * k, acc[t][2] * k};
+        ImVec2 off(0, 0);
+        if (along) {
+            const double c = term_value(acc[t], along) * k;
+            a = V3{along[0] * c, along[1] * c, along[2] * c};
+            const float o = float(lane - 3);
+            off = ImVec2(side.x * o, side.y * o);
+            ++lane;
+        }
+        const ImVec2 from = v.at(V3{}), to = v.at(a);
+        arrow(dl, ImVec2(from.x + off.x, from.y + off.y), ImVec2(to.x + off.x, to.y + off.y), ui::col::rgb(kTerms[t].colour),
+              id == "total" ? 2.5f : 1.8f);
     }
     // the rotation: the axis through the ball, faint; over it a bar along the axis, as long as the spin each side of
     // the centre and with no arrowhead (it is not a force); and a ring around the axis just outside the ball whose
@@ -586,6 +631,8 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         return;
     }
     const double(&acc)[kTermCount][3] = lead->acc;
+    double axis[3];
+    const double* along = along_axis(pane.along, pane.heading, pane.tilt, axis) ? axis : nullptr;
 
     // The legend: every term always, in a grid of fixed cells, so nothing moves as the values change from frame to
     // frame (the views below keep their place and size); a click shows or hides a term's arrow.
@@ -597,7 +644,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         char text[96];
         if (compare) std::snprintf(text, sizeof text, "%s", tr(kTerms[t].en, kTerms[t].zh));
         else if (none) std::snprintf(text, sizeof text, "%s –", tr(kTerms[t].en, kTerms[t].zh));
-        else std::snprintf(text, sizeof text, "%s %.1f", tr(kTerms[t].en, kTerms[t].zh), magnitude(a));
+        else std::snprintf(text, sizeof text, along ? "%s %+.1f" : "%s %.1f", tr(kTerms[t].en, kTerms[t].zh), term_value(a, along));
         if (t % columns) ImGui::SameLine(left + cell * float(t % columns));
         ImGui::PushID(t);
         ImGui::PushStyleColor(ImGuiCol_CheckMark, ui::col::vec(kTerms[t].colour));
@@ -623,6 +670,36 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                    "way the ball's surface turns. A wood or stone ball rolling without slipping turns at its speed / 2.",
                    "球的旋转：淡色的线是转轴；沿转轴的亮色线段长度表示转速，每 rad/s（弧度每物理秒）在球心两侧各画 "
                    "0.5 u；圆环上的箭头表示球面朝哪个方向转。木球或石球不打滑地滚动时，转速等于速度 / 2。"));
+    }
+    // Which direction the terms are shown in: whole, or along x, y, z or an axis of the user's.
+    {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Direction", "方向"));
+        ImGui::SameLine();
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(fs * 0.15f, 0));
+        static const char* const names_en[] = {"All", "x", "y (up)", "z", "Custom"};
+        static const char* const names_zh[] = {"全部", "x", "y（向上）", "z", "自定义"};
+        for (int i = 0; i < 5; ++i) {
+            if (i) ImGui::SameLine();
+            if (ui::toggle_button(tr(names_en[i], names_zh[i]), int(pane.along) == i, ui::Toggle::quiet)) pane.along = Along(i);
+        }
+        ImGui::PopStyleVar();
+        ui::tip(tr("All: every term whole, its arrow and its size. x, y, z or Custom: each term's component along that "
+                   "axis, its size times the cosine of its angle to the axis, + along the axis and - against it; the "
+                   "arrows lie along the axis (drawn through the ball, faint, + at its positive end), side by side.",
+                   "全部：每个力完整显示，箭头和大小。x、y、z 或自定义：每个力在这个轴上的分量，即大小乘以它和轴夹角的余弦，"
+                   "顺着轴为 +，逆着为 -；箭头都画在轴上（淡色线穿过球，+ 标在正方向一端），并排摆开。"));
+        if (pane.along == Along::custom) {
+            ImGui::SetNextItemWidth(fs * 10);
+            ImGui::SliderFloat("##along_heading", &pane.heading, 0.0f, 360.0f, tr("heading %.0f°", "水平方向 %.0f°"));
+            ui::tip(tr("The axis's horizontal direction, as the dashboard's Heading: 0° = +z, 90° = +x.",
+                       "轴的水平方向，和仪表盘的“朝向”一样：0° = +z，90° = +x。"));
+            same_line_if_fits(fs * 10);
+            ImGui::SetNextItemWidth(fs * 10);
+            ImGui::SliderFloat("##along_tilt", &pane.tilt, -90.0f, 90.0f, tr("tilt %+.0f°", "仰角 %+.0f°"));
+            ui::tip(tr("How far the axis points above (+) or below (-) the horizontal; ±90° is straight up or down.",
+                       "轴比水平面高（+）或低（-）多少度；±90° 是竖直向上或向下。"));
+        }
     }
     ImGui::SetNextItemWidth(fs * 13);
     ImGui::SliderFloat("##arrow_scale", &pane.scale, 0.01f, 0.8f, tr("Arrows: 1 u/s² is %.2f u long", "箭头：1 u/s² 画成 %.2f u 长"),
@@ -785,12 +862,12 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         std::vector<Tri> others, touched;
         near_meshes(data, s.r, std::hypot(one.x, one.y) / 2.0 / view.s + 2.0, others, touched);
         draw_view(dl, p0, one, view, label.c_str(), s.name.empty() ? ui::col::dim : s.colour, data, s.r, pieces, others,
-                  touched, meshes[size_t(k)], s.acc, pane.shown, pane.scale, s.spin, pane.spin);
+                  touched, meshes[size_t(k)], s.acc, pane.shown, pane.scale, s.spin, pane.spin, along);
         if (compare) {  // the sizes under the view, the name left and the value right
             float y = p0.y + one.y + fs * 0.3f;
-            const auto row = [&](const char* name, uint32_t colour, double v) {
+            const auto row = [&](const char* name, uint32_t colour, double v, bool sign) {
                 char value[32] = "–";
-                if (!std::isnan(v)) std::snprintf(value, sizeof value, "%.1f", v);
+                if (!std::isnan(v)) std::snprintf(value, sizeof value, sign ? "%+.1f" : "%.1f", v);
                 const ImU32 col = ui::col::rgb(std::isnan(v) ? ui::col::faint : colour);
                 dl->AddText(ImVec2(p0.x + fs * 0.3f, y), col, name);
                 dl->AddText(ui::font_mono(), fs, ImVec2(p0.x + one.x - ui::font_mono()->CalcTextSizeA(fs, FLT_MAX, 0, value).x - fs * 0.3f, y),
@@ -800,11 +877,12 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
             for (int t = 0; t < kTermCount; ++t)
                 if (pane.shown[t])
                     row(tr(kTerms[t].en, kTerms[t].zh), kTerms[t].colour,
-                        drawn_term(s.acc, pane.shown, t) ? magnitude(s.acc[t]) : std::nan(""));
+                        drawn_term(s.acc, pane.shown, t) ? term_value(s.acc[t], along) : std::nan(""), along != nullptr);
             if (pane.spin)
                 row(tr("Spin rad/s", "旋转 rad/s"), kSpinColour,
                     std::isnan(s.spin[0]) ? std::nan("")
-                                          : std::sqrt(s.spin[0] * s.spin[0] + s.spin[1] * s.spin[1] + s.spin[2] * s.spin[2]));
+                                          : std::sqrt(s.spin[0] * s.spin[0] + s.spin[1] * s.spin[1] + s.spin[2] * s.spin[2]),
+                    false);
         }
     }
     pane.dragging = dragging;

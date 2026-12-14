@@ -468,6 +468,15 @@ BTS_API bts_status bts_edit_move_run(bts_project* project, bts_record_id record,
  *          delta < 0 removes frames [edge + delta, edge). */
 BTS_API bts_status bts_edit_move_edge(bts_project* project, bts_record_id record, int32_t key, int64_t edge,
                                       int64_t delta, int32_t mode);
+/* Clip splits (the Timeline's razor). split != 0: the clip of `key` holding frames frame - 1 and frame is split
+ * there into two clips (BTS_E_NOT_FOUND unless both hold the key; a split already there changes nothing); split == 0:
+ * the split at frame goes and the two clips join (BTS_E_NOT_FOUND without one). bts_record_clips lists the clips of a
+ * split run apiece; bts_edit_move_run moves one of them alone, and bts_edit_move_edge at a split moves the split
+ * inside the run (overwrite) or grows / shrinks the clip before it (ripple). The splits follow the frames through
+ * every edit and the undo history, are saved with the project ("cuts"), and do not change a run (no record version). A
+ * split is dropped when an edit leaves it without the key held on both sides, or removes or resamples the frames
+ * around it. */
+BTS_API bts_status bts_edit_split(bts_project* project, bts_record_id record, int32_t key, int64_t frame, int32_t split);
 /* Sets the delta of [first, first + count) to bts_rate_delta(rate), which must be a positive, finite float
  * (BTS_E_ARG). report may be NULL. */
 BTS_API bts_status bts_edit_set_rate(bts_project* project, bts_record_id record, int64_t first, int64_t count,

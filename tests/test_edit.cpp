@@ -578,3 +578,75 @@ TEST_CASE("a custom map: set, saved beside the project, undone, and its file che
     CHECK(std::string(i.map_path).empty());
     bts_project_close(p);
 }
+
+TEST_CASE("clip splits: split, move one half, roll the split, ripple, undo, join, and the project file") {
+    bts_project* p = new_project();
+    bts_record_id r = 0;
+    REQUIRE_OK(bts_record_create(p, "s", 1, 100, 264, &r));
+    REQUIRE_OK(bts_edit_set_keys(p, r, 10, 30, BTS_KEY_UP, BTS_KEY_UP));  // up held on [10, 40)
+    const Snapshot s0 = snap(p, r);
+    const auto undo_steps = [&] {
+        int32_t u = 0, rd = 0;
+        const char *ul = "", *rl = "";
+        bts_edit_history(p, &u, &rd, &ul, &rl);
+        return u;
+    };
+    const int32_t steps0 = undo_steps();
+    CHECK(bts_edit_split(p, r, UP, 10, 1) == BTS_E_NOT_FOUND);  // frame 9 does not hold the key
+    CHECK(bts_edit_split(p, r, UP, 40, 1) == BTS_E_NOT_FOUND);
+    REQUIRE_OK(bts_edit_split(p, r, UP, 25, 1));
+    CHECK(clips(p, r, UP) == Clips{{10, 15}, {25, 15}});
+    CHECK(snap(p, r) == s0);  // the frames do not change
+    // the second clip alone moves right (overwrite): a gap opens, each stays a clip
+    REQUIRE_OK(bts_edit_move_run(p, r, UP, 25, 5, BTS_MOVE_OVERWRITE));
+    CHECK(clips(p, r, UP) == Clips{{10, 15}, {30, 15}});
+    // back left past where it was: it overwrites the end of the first clip and stays split from it
+    REQUIRE_OK(bts_edit_move_run(p, r, UP, 30, -10, BTS_MOVE_OVERWRITE));
+    CHECK(clips(p, r, UP) == Clips{{10, 10}, {20, 15}});
+    // the split rolls inside the run (overwrite edge), not past the clips beside it
+    REQUIRE_OK(bts_edit_move_edge(p, r, UP, 20, 3, BTS_MOVE_OVERWRITE));
+    CHECK(clips(p, r, UP) == Clips{{10, 13}, {23, 12}});
+    CHECK(bts_edit_move_edge(p, r, UP, 23, -13, BTS_MOVE_OVERWRITE) == BTS_E_RANGE);
+    // ripple at the split: the first clip grows by 4, the second follows
+    REQUIRE_OK(bts_edit_move_edge(p, r, UP, 23, 4, BTS_MOVE_RIPPLE));
+    CHECK(clips(p, r, UP) == Clips{{10, 17}, {27, 12}});
+    // frames inserted before both move the split with them; frames removed across it drop it
+    REQUIRE_OK(bts_edit_insert_frames(p, r, 0, 5, nullptr));
+    CHECK(clips(p, r, UP) == Clips{{15, 17}, {32, 12}});
+    const Snapshot s1 = snap(p, r);
+    REQUIRE_OK(bts_edit_delete_frames(p, r, 30, 4));
+    CHECK(clips(p, r, UP) == Clips{{15, 25}});
+    REQUIRE_OK(bts_edit_undo(p));
+    CHECK(clips(p, r, UP) == Clips{{15, 17}, {32, 12}});
+    CHECK(snap(p, r) == s1);
+    // join, and the join undone
+    CHECK(bts_edit_split(p, r, UP, 31, 0) == BTS_E_NOT_FOUND);
+    REQUIRE_OK(bts_edit_split(p, r, UP, 32, 0));
+    CHECK(clips(p, r, UP) == Clips{{15, 29}});
+    REQUIRE_OK(bts_edit_undo(p));
+    CHECK(clips(p, r, UP) == Clips{{15, 17}, {32, 12}});
+    // the project file keeps the split; a record version does not move for a split
+    bts_record_info before{};
+    REQUIRE_OK(bts_record_info_get(p, r, &before));
+    REQUIRE_OK(bts_edit_split(p, r, UP, 20, 1));
+    bts_record_info after{};
+    REQUIRE_OK(bts_record_info_get(p, r, &after));
+    CHECK(after.version == before.version);
+    const fs::path dir = test_dir() / "cuts";
+    fs::create_directories(dir);
+    const std::string file = (dir / "c.btsproj").string(), tas = (dir / "s.tas").string();
+    REQUIRE_OK(bts_record_export_tas(p, r, tas.c_str()));
+    REQUIRE_OK(bts_record_set(p, r, "tas", tas.c_str()));
+    REQUIRE_OK(bts_project_save(p, file.c_str()));
+    bts_project* q = nullptr;
+    REQUIRE_OK(bts_project_open(file.c_str(), &q));
+    bts_record_id rq = 0;
+    REQUIRE_OK(bts_record_find(q, "s", &rq));
+    CHECK(clips(q, rq, UP) == Clips{{15, 5}, {20, 12}, {32, 12}});
+    bts_project_close(q);
+    // undo every step since the keys were set: the frames and the clips are as then
+    while (undo_steps() > steps0) REQUIRE_OK(bts_edit_undo(p));
+    CHECK(clips(p, r, UP) == Clips{{10, 30}});
+    CHECK(snap(p, r) == s0);
+    bts_project_close(p);
+}

@@ -209,7 +209,7 @@ someone asks for it.
   "settings": { "backend": "x87soft", "default_rate": 264, "playback_speed": 1.0, "view": { "display_rate": 60 } },
   "records": [
     { "id": "main", "level": 1, "tas": "main.tas", "colour": "#e0a030",
-      "ball_order": "ckid", "notes": "" }
+      "ball_order": "ckid", "notes": "", "cuts": [[0, 5750]] }   // cuts: clip splits, [key bit, frame], optional
   ],
   "markers":  [ { "record": "main", "frame": 5120, "name": "spiral entry", "colour": "#40c0ff" } ],
   "map_marks": [ { "level": 1, "pos": [12.5, 3.0, -40.0], "name": "jump", "kind": "keypoint" } ],
