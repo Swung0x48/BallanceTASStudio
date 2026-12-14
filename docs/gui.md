@@ -722,9 +722,9 @@ that window does. The view draws:
   whole. The contact term is drawn when it is at least 0.2 u/s², so a bounce that ended inside the PSI shows. The
   arrows are drawn in the view's units: a slider sets how many units 1 u/s² is long (0.01 to 0.8, default 0.2, so
   gravity's 20 u/s² is 4 u, two ball radii);
-- the rotation, in pink (the core's `spin.x/y/z`, docs/core.md): the axis as a faint line through the ball, an arrow
-  from the centre along the angular velocity, 0.5 u per rad/s (a ball rolling at 15 u/s turns at 7.5 rad/s: 3.75 u),
-  and a ring around the axis 2.5 u from the centre whose arrowhead points the way the ball's surface moves there
+- the rotation, in pink (the core's `spin.x/y/z`, docs/core.md): the axis as a faint line through the ball, over it
+  a bar along the axis with no arrowhead (it is not a force), 0.5 u each side of the centre per rad/s (a ball rolling
+  at 15 u/s turns at 7.5 rad/s: 3.75 u each side), and a ring around the axis 2.5 u from the centre whose arrowhead points the way the ball's surface moves there
   (the velocity ω × p of its points, so the sense reads right in the game's left-handed world). Nothing is drawn
   below 0.05 rad/s.
 

@@ -1,6 +1,6 @@
 // Force analysis (docs/gui.md, "Force analysis"; window ids force to force4): the current record's ball at the playhead, drawn as a wire frame turned as the ball is,
 // in one view the user turns (as the Game View sees it until then), with its contacts, the terms of its
-// acceleration in its last PSI as arrows from its centre, and its rotation (the axis, an arrow as long as the spin,
+// acceleration in its last PSI as arrows from its centre, and its rotation (the axis, a bar along it as long as the spin,
 // and a ring showing which way it turns). Up to kForceWindows of these windows, each with its own view.
 #include "windows/windows.hpp"
 
@@ -65,7 +65,8 @@ const Term kTerms[] = {
      "即使这一帧结束时球已经离开了接触面。"},
 };
 constexpr int kTermCount = int(std::size(kTerms));
-// The rotation: its colour, and the arrow's length per rad/s (7.5 rad/s, a ball rolling at 15 u/s, is 3.75 u).
+// The rotation: its colour, and the axis bar's length each side of the centre per rad/s (7.5 rad/s, a ball rolling at
+// 15 u/s, is 3.75 u each side).
 constexpr uint32_t kSpinColour = 0xff7ac8;
 constexpr double kSpinUnits = 0.5;
 
@@ -388,16 +389,18 @@ void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char
         const V3 a{acc[t][0] * k, acc[t][1] * k, acc[t][2] * k};
         arrow(dl, v.at(V3{}), v.at(a), ui::col::rgb(kTerms[t].colour), id == "total" ? 2.5f : 1.8f);
     }
-    // the rotation: the axis through the ball, faint; an arrow along the angular velocity as long as the spin; and a
-    // ring around the axis just outside the ball whose arrowhead shows which way the surface moves (the velocity
-    // omega x p of its points, so it reads right in the game's left-handed world)
+    // the rotation: the axis through the ball, faint; over it a bar along the axis, as long as the spin each side of
+    // the centre and with no arrowhead (it is not a force); and a ring around the axis just outside the ball whose
+    // arrowhead shows which way the surface moves (the velocity omega x p of its points, so it reads right in the
+    // game's left-handed world)
     const double rate = std::isnan(spin[0]) ? 0.0 : std::sqrt(spin[0] * spin[0] + spin[1] * spin[1] + spin[2] * spin[2]);
     if (spin_on && rate > 0.05) {
         const V3 axis{spin[0] / rate, spin[1] / rate, spin[2] / rate};
         const ImU32 col = ui::col::rgb(kSpinColour), faint = ui::col::rgb(kSpinColour, 110);
         dl->AddLine(v.at(V3{-axis.x * 2.8, -axis.y * 2.8, -axis.z * 2.8}), v.at(V3{axis.x * 2.8, axis.y * 2.8, axis.z * 2.8}),
                     faint, 1.2f);
-        arrow(dl, v.at(V3{}), v.at(V3{spin[0] * kSpinUnits, spin[1] * kSpinUnits, spin[2] * kSpinUnits}), col, 2.2f);
+        const V3 half{spin[0] * kSpinUnits, spin[1] * kSpinUnits, spin[2] * kSpinUnits};
+        dl->AddLine(v.at(V3{-half.x, -half.y, -half.z}), v.at(half), col, 2.2f);
         V3 e1, e2;  // plane_axes gives e2 = axis x e1: along the ring, omega x p points the way the angle grows
         const float n[3] = {float(axis.x), float(axis.y), float(axis.z)};
         if (plane_axes(n, e1, e2)) {
@@ -615,12 +618,11 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(std::isnan(size) && !compare ? ui::col::faint : kSpinColour));
         ImGui::Checkbox(text, &pane.spin);
         ImGui::PopStyleColor(2);
-        ui::tip(tr("The ball's rotation: the faint line is its axis; the arrow points along the angular velocity and is "
-                   "0.5 u long per rad/s (radians per physics second; a ball rolling straight ahead has it pointing to "
-                   "the right of the travel); the ring's arrowhead shows which way the ball's surface turns. A wood or "
-                   "stone ball rolling without slipping turns at its speed / 2.",
-                   "球的旋转：淡色的线是转轴；箭头沿角速度方向，每 rad/s（弧度每物理秒）画 0.5 u 长（直着向前滚时指向"
-                   "前进方向的右侧）；圆环上的箭头表示球面朝哪个方向转。木球或石球不打滑地滚动时，转速等于速度 / 2。"));
+        ui::tip(tr("The ball's rotation: the faint line is its axis; the bright bar along it is as long as the spin, 0.5 u "
+                   "each side of the centre per rad/s (radians per physics second); the ring's arrowhead shows which "
+                   "way the ball's surface turns. A wood or stone ball rolling without slipping turns at its speed / 2.",
+                   "球的旋转：淡色的线是转轴；沿转轴的亮色线段长度表示转速，每 rad/s（弧度每物理秒）在球心两侧各画 "
+                   "0.5 u；圆环上的箭头表示球面朝哪个方向转。木球或石球不打滑地滚动时，转速等于速度 / 2。"));
     }
     ImGui::SetNextItemWidth(fs * 13);
     ImGui::SliderFloat("##arrow_scale", &pane.scale, 0.01f, 0.8f, tr("Arrows: 1 u/s² is %.2f u long", "箭头：1 u/s² 画成 %.2f u 长"),
