@@ -1509,6 +1509,22 @@ bool App::save(const std::string& path) {
     return true;
 }
 
+bool App::create_record(const std::string& name, int32_t level, int64_t frames, double rate, const std::string& map) {
+    bts_record_id id = 0;
+    if (!check(bts_record_create(project, name.c_str(), level, frames, rate, &id), "new record")) return false;
+    if (!map.empty() && !check(bts_record_set(project, id, "map", map.c_str()), "custom map")) {
+        bts_record_remove(project, id);
+        return false;
+    }
+    ++changes;
+    select_record(id);
+    bts_record_info i = info(id);
+    log_line(1, tr("new record ", "新记录 ") + std::string(i.name) + " (" + ui::frames(i.frames) + tr(" frames, ", " 帧，") +
+                    level_text(id) + ")");
+    simulate(id);
+    return true;
+}
+
 bool App::import_tas(const std::string& path, int32_t level, const std::string& map) {
     bts_record_id id = 0;
     if (!check(bts_record_import_tas(project, path.c_str(), level, &id), "import .tas")) return false;

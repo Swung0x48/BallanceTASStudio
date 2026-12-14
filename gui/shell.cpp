@@ -126,6 +126,8 @@ void menu_bar(App& app) {
     auto chord = [](const char* action) { return ImGui::GetKeyChordName(key_chord(action)); };
     if (ImGui::BeginMenu(tr("File", "文件"))) {
         if (ImGui::MenuItem(tr("New project", "新建工程"))) app.after_saving([&app] { app.new_project(); });
+        if (ImGui::MenuItem(tr("New .tas…", "新建 .tas…"), chord("new_record"))) app.new_record_asked = true;
+        ui::tip(tr("A new, empty record for a level, in this project.", "在当前工程里为某一关新建一个空白记录。"));
         if (ImGui::MenuItem(tr("Open…", "打开…"), chord("open")))
             app.after_saving([&app] { app.dialog_open(App::Files::project_or_tas, [&app](const std::string& p) { app.open(p); }); });
         if (ImGui::BeginMenu(tr("Open recent", "最近打开"), !app.recent.empty())) {
@@ -656,6 +658,7 @@ void shortcuts(App& app) {
     if (hit("open"))
         app.after_saving([&app] { app.dialog_open(App::Files::project_or_tas, [&app](const std::string& p) { app.open(p); }); });
     if (hit("save")) app.save();
+    if (hit("new_record")) app.new_record_asked = true;
     if (hit("reload")) app.request_reload();
     // While a text field is being edited, Ctrl+Z / Ctrl+Y are the field's own undo.
     if (!typing && hit("undo", true)) undo(app);
@@ -671,8 +674,150 @@ void shortcuts(App& app) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Dialogs
 
+// File → New .tas…: a level (or a custom map in a level's place), a name, the frame rate and the length; an empty
+// record (no keys) of that many frames.
+struct NewRecord {
+    int level = 1;
+    bool custom = false;
+    std::string map;
+    char name[128] = {};
+    bool named = false;   // the name was typed: it no longer follows the level
+    int rate = 0;         // fps; 0: the project's rate for new frames when the dialog opens
+    float seconds = 10;
+} g_new;
+
+void new_record_dialog(App& app, ImVec2 centre) {
+    if (app.new_record_asked && !ImGui::IsPopupOpen("###new_record")) {
+        ImGui::OpenPopup("###new_record");
+        g_new.rate = std::atoi(app.project_setting("default_rate").c_str());
+        if (std::find(std::begin(ui::kRates), std::end(ui::kRates), g_new.rate) == std::end(ui::kRates)) g_new.rate = 264;
+        g_new.named = false;
+    }
+    app.new_record_asked = false;
+    ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    const std::string title = std::string(tr("New .tas", "新建 .tas")) + "###new_record";
+    if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    const float em = ImGui::GetFontSize();
+    auto file_name = [](const std::string& p) {
+        const size_t cut = p.find_last_of("/\\");
+        std::string n = p.substr(cut == std::string::npos ? 0 : cut + 1);
+        const size_t dot = n.find_last_of('.');
+        return dot == std::string::npos ? n : n.substr(0, dot);
+    };
+    ImGui::PushTextWrapPos(em * 26);
+    ImGui::TextColored(ui::col::vec(ui::col::dim), "%s",
+                       tr("An empty record: every frame without keys, at one frame rate. Edit it on the Timeline. When the "
+                          "project is saved it is written as a .tas beside the project; File → Export .tas… writes it "
+                          "anywhere.",
+                          "一个空白记录：所有帧都没有按键，使用同一个帧率。在时间轴上编辑它。保存工程时，它会作为 .tas 写在工程"
+                          "旁边；“文件 → 导出 .tas…”可以把它写到任意位置。"));
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+
+    const float label_w = em * 6;
+    auto label = [&](const char* text) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", text);
+        ImGui::SameLine(label_w);
+    };
+    // The level: an original one, or a custom map in a level's place.
+    label(tr("Level", "关卡"));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.15f, 0));
+    if (ui::toggle_button(tr("Original level", "原版关卡"), !g_new.custom, ui::Toggle::segment)) g_new.custom = false;
+    ImGui::SameLine();
+    if (ui::toggle_button(tr("Custom map", "自制图"), g_new.custom, ui::Toggle::segment)) g_new.custom = true;
+    ImGui::PopStyleVar();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + label_w);
+    ImGui::BeginGroup();
+    if (!g_new.custom) {
+        // the thirteen levels as buttons, seven to a row
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.25f, em * 0.25f));
+        for (int l = 1; l <= 13; ++l) {
+            if ((l - 1) % 7) ImGui::SameLine();
+            char b[8];
+            std::snprintf(b, sizeof b, "%d", l);
+            ImGui::PushID(l);
+            if (ui::toggle_button(b, g_new.level == l, ui::Toggle::chip)) g_new.level = l;
+            ImGui::PopID();
+        }
+        ImGui::PopStyleVar();
+    } else {
+        const std::string shown = g_new.map.empty() ? tr("Choose the map…", "选择自制图…") : file_name(g_new.map);
+        ImGui::SetNextItemWidth(em * 12);
+        if (ImGui::BeginCombo("##new_map", shown.c_str())) {
+            std::vector<std::pair<std::string, int32_t>> known;  // the project's maps, with the level place they use
+            for (int32_t k = 0; k < bts_project_record_count(app.project); ++k) {
+                const bts_record_info ri = app.info(bts_project_record_at(app.project, k));
+                if (ri.map_path && *ri.map_path &&
+                    std::none_of(known.begin(), known.end(), [&](const auto& m) { return m.first == ri.map_path; }))
+                    known.push_back({ri.map_path, ri.level});
+            }
+            for (const auto& [path, slot] : known) {
+                if (ImGui::Selectable((file_name(path) + "##" + path).c_str(), path == g_new.map)) g_new.map = path, g_new.level = slot;
+                ui::tip(path.c_str());
+            }
+            if (!known.empty()) ImGui::Separator();
+            if (ImGui::Selectable(tr("Choose a file…", "选择文件…")))
+                app.dialog_open(App::Files::map, [](const std::string& path) { g_new.map = path; });
+            ImGui::EndCombo();
+        }
+        if (!g_new.map.empty()) ui::tip(g_new.map.c_str());
+        ImGui::SetNextItemWidth(em * 12);
+        ImGui::SliderInt("##new_slot", &g_new.level, 1, 13, tr("level %d's slot", "第 %d 关位置"));
+        ui::tip(tr("The level whose place the map takes: it decides the start ball, the sky, the music and the level "
+                   "bonus (100 x the level).",
+                   "自制图占用哪一关的位置：它决定开局的球、天空、音乐和关卡奖励分（100 × 关卡号）。"));
+    }
+    ImGui::EndGroup();
+
+    // The name follows the level (or the map) until one is typed.
+    if (!g_new.named) {
+        const std::string auto_name = g_new.custom && !g_new.map.empty() ? file_name(g_new.map)
+                                                                         : "level" + std::string(g_new.level < 10 ? "0" : "") +
+                                                                               std::to_string(g_new.level);
+        std::snprintf(g_new.name, sizeof g_new.name, "%s", auto_name.c_str());
+    }
+    label(tr("Name", "名称"));
+    ImGui::SetNextItemWidth(em * 12);
+    if (ImGui::InputText("##new_name", g_new.name, sizeof g_new.name)) g_new.named = true;
+
+    label(tr("Frame rate", "帧率"));
+    ImGui::SetNextItemWidth(em * 12);
+    if (ImGui::BeginCombo("##new_rate", ui::rate_label(g_new.rate).c_str())) {
+        for (int fps : ui::kRates)
+            if (ImGui::Selectable(ui::rate_label(fps).c_str(), g_new.rate == fps)) g_new.rate = fps;
+        ImGui::EndCombo();
+    }
+
+    label(tr("Length", "长度"));
+    ImGui::SetNextItemWidth(em * 7);
+    ImGui::InputFloat("##new_seconds", &g_new.seconds, 1.0f, 10.0f, "%.1f s");
+    g_new.seconds = std::clamp(g_new.seconds, 0.1f, 3600.0f);
+    const int64_t frames = std::max<int64_t>(1, int64_t(std::llround(double(g_new.seconds) * g_new.rate)));
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ui::col::vec(ui::col::dim), tr("= %s frames", "= %s 帧"), ui::frames(frames).c_str());
+    ui::tip(tr("Frames can be added or removed later on the Timeline.", "之后可以在时间轴上增加或删除帧。"));
+
+    ImGui::Spacing();
+    const bool ready = !g_new.custom || !g_new.map.empty();
+    ImGui::BeginDisabled(!ready);
+    const bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
+    if (ImGui::Button(tr("Create", "创建"), button_size()) || (ready && enter && !ImGui::IsAnyItemActive())) {
+        if (app.create_record(g_new.name, g_new.level, frames, double(g_new.rate), g_new.custom ? g_new.map : std::string()) &&
+            app.workspace == App::Workspace::edit)
+            open_window(app, "timeline");
+        ui::close_modal();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Cancel", "取消"), button_size()) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ui::close_modal();
+    ImGui::EndPopup();
+}
+
 void dialogs(App& app) {
     ImVec2 centre = ImGui::GetMainViewport()->GetCenter();
+    new_record_dialog(app, centre);
     if (!app.imports.empty() && !ImGui::IsPopupOpen("###import")) ImGui::OpenPopup("###import");
     ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     const bool many = app.imports.size() > 1;
@@ -964,6 +1109,7 @@ void setup_buttons(App& app, const std::string& row) {
 const std::vector<KeyAction>& key_actions() {
     static const std::vector<KeyAction> list = {
         {"open", "Open", "打开", "Ctrl+O"},
+        {"new_record", "New .tas", "新建 .tas", "Ctrl+N"},
         {"save", "Save", "保存", "Ctrl+S"},
         {"reload", "Reload project", "重新载入工程", "Ctrl+R"},
         {"undo", "Undo", "撤销", "Ctrl+Z"},

@@ -22,9 +22,6 @@ struct State {
     bts_record_id rename = 0;
     char name[128] = {};
     bts_record_id remove = 0;
-    bool create = false;
-    char new_name[128] = "new";
-    int new_level = 1, new_frames = 2640, new_rate = 264;
     bts_record_id picking = 0;  // the record whose colour the picker is changing, and the colour so far
     uint32_t picked = 0;
 } g;
@@ -386,29 +383,6 @@ void popups(App& app) {
         g.remove = 0;
     }
 
-    if (g.create) ImGui::OpenPopup("##create"), g.create = false;
-    if (ImGui::BeginPopup("##create")) {
-        ImGui::TextUnformatted(tr("New record (frames with no keys)", "新记录（无按键的帧）"));
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.5f);
-        ImGui::InputText(tr("Name", "名称"), g.new_name, sizeof g.new_name);
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.5f);
-        ImGui::SliderInt(tr("Level", "关卡"), &g.new_level, 1, 13);
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.5f);
-        ImGui::InputInt(tr("Frames", "帧数"), &g.new_frames, 132, 1320);
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.5f);
-        ImGui::InputInt(tr("Rate (fps)", "速率（fps）"), &g.new_rate, 66, 132);
-        if (ImGui::Button(tr("Create", "创建"))) {
-            bts_record_id id = 0;
-            if (app.check(bts_record_create(app.project, g.new_name, g.new_level, std::max(g.new_frames, 1),
-                                            double(g.new_rate), &id), "new record")) {
-                ++app.changes;
-                app.select_record(id);
-                app.simulate(id);
-            }
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
 }
 
 }  // namespace
@@ -417,7 +391,8 @@ void win::records(App& app) {
     if (ImGui::Button(tr("Import .tas…", "导入 .tas…")))
         app.dialog_open_many(App::Files::tas, [&app](const std::vector<std::string>& p) { app.request_imports(p); });
     ui::same_line_if_fits(ui::button_width(tr("New…", "新建…")));
-    if (ImGui::Button(tr("New…", "新建…"))) g.create = true;
+    if (ImGui::Button(tr("New…", "新建…"))) app.new_record_asked = true;
+    ui::tip(tr("A new, empty record for a level (File → New .tas…).", "为某一关新建一个空白记录（文件 → 新建 .tas…）。"));
     ui::same_line_if_fits(ui::button_width(tr("Simulate all", "全部模拟")));
     ImGui::BeginDisabled(bts_project_record_count(app.project) == 0);
     if (ImGui::Button(tr("Simulate all", "全部模拟"))) app.simulate_all();

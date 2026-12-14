@@ -280,6 +280,11 @@ struct App {
     bool disk_changed() const { return disk_changed_; }  // the file changed on disk since it was opened or saved here
     // into the current project (map: a custom map's .nmo, loaded into the level's slot), then simulate
     bool import_tas(const std::string& path, int32_t level, const std::string& map = {});
+    // A new record of `frames` frames at `rate` fps with no keys, for a level (map: a custom map loaded into that
+    // level's place); it becomes the current record and is simulated. It has no .tas file until the project is saved
+    // (beside the project) or it is exported.
+    bool create_record(const std::string& name, int32_t level, int64_t frames, double rate, const std::string& map = {});
+    bool new_record_asked = false;   // the shell's New .tas dialog is to open (File menu, Ctrl+N, Records' New…)
     // "level 3", or "custom map NAME (level 3's slot)" for a record with a custom map
     std::string level_text(bts_record_id id);
     // Imports .tas files into the current project. Each needs its level: one the file name tells (SR01..., HS05...,

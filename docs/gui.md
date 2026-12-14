@@ -1296,6 +1296,12 @@ window too low for the page its text and pictures scroll above the buttons.
   whole in a tooltip.
 - Changing the current record moves the playhead to frame 0 (the same frame number is another place in a record at
   another rate).
+- File → New .tas… (Ctrl+N, or Records → New…) makes an empty record (`App::create_record`, `bts_record_create`): an
+  original level from 13 buttons, or a custom map in a level's place (as the import dialog chooses it); a name that
+  follows the level (`level05`, or the map's name) until one is typed; the frame rate (the project's rate for new
+  frames to start with); the length in seconds, shown in frames. The record becomes the current one, is simulated and
+  the Timeline comes to the front. It has no .tas file until the project is saved (then beside the project) or it is
+  exported.
 - The Records window's level and colour and Settings' ball-ball contact order are record properties, which the core
   does not undo (`bts_record_set`); the level menu and the contact-order note say so. A colour is set once, when the
   colour picker's drag ends.
@@ -1420,7 +1426,7 @@ first runs); now the longest frame during a reload is about 0.1 s.
 
 Defaults, each changeable in Settings → User by clicking the key and pressing the new one, with its modifiers held (Esc
 cancels; while a row waits for its key no shortcut is carried out; a key bound to two actions is marked on both rows;
-stored as the user setting `key.<action>`): Open Ctrl+O, Save Ctrl+S, Reload project Ctrl+R,
+stored as the user setting `key.<action>`): Open Ctrl+O, New .tas Ctrl+N, Save Ctrl+S, Reload project Ctrl+R,
 Undo Ctrl+Z, Redo Ctrl+Y, Play / pause Space (and K as a second key), previous / next frame Comma / Period, to start /
 end Home / End, Simulate record F5. While the Timeline's key paint is on and the Timeline has focus, the arrow keys
 and Space are game keys: a shortcut bound to one of them does nothing then, so K plays and pauses there. Shift, Q,
