@@ -198,6 +198,16 @@ void menu_bar(App& app) {
             ImGui::EndMenu();
         }
         if (ImGui::MenuItem(tr("Save", "保存"), chord("save"))) app.save();
+        {
+            const std::string label = std::string(tr("Reload project", "重新载入工程")) +
+                                      (app.disk_changed() ? tr(" (changed on disk)", "（磁盘上已改动）") : "");
+            if (ImGui::MenuItem(label.c_str(), chord("reload"), false, app.can_reload())) app.request_reload();
+            ui::tip(tr("Opens the project again from its file, so changes made by another program (the CLI, an agent) "
+                       "show without a restart. The workspace, the current record and the playhead stay. With unsaved "
+                       "changes it asks first.",
+                       "从文件重新打开工程，这样其他程序（命令行、agent）做的改动不用重启就能看到。工作区、当前记录和"
+                       "播放头保持不变。有未保存的修改时会先询问。"));
+        }
         if (ImGui::MenuItem(tr("Save as…", "另存为…")))
             app.dialog_save(App::Files::project, "project.btsproj", [&app](const std::string& p) { app.save(p); });
         ImGui::Separator();
@@ -699,6 +709,7 @@ void shortcuts(App& app) {
     if (hit("open"))
         app.after_saving([&app] { app.dialog_open(App::Files::project_or_tas, [&app](const std::string& p) { app.open(p); }); });
     if (hit("save")) app.save();
+    if (hit("reload")) app.request_reload();
     // While a text field is being edited, Ctrl+Z / Ctrl+Y are the field's own undo.
     if (!typing && hit("undo", true)) undo(app);
     if (!typing && hit("redo", true)) redo(app);
@@ -858,6 +869,41 @@ void dialogs(App& app) {
         ImGui::EndPopup();
     }
 
+    // Reload with unsaved changes: the file on disk over the workspace, or the workspace saved over the file.
+    if (app.reload_asked && !ImGui::IsPopupOpen("###reload")) ImGui::OpenPopup("###reload");
+    ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    title = std::string(tr("Reload project", "重新载入工程")) + "###reload";
+    if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(tr("The project has unsaved changes. Which one do you keep?", "工程有未保存的修改。保留哪一边？"));
+        if (app.disk_changed())
+            ImGui::TextColored(ui::col::vec(ui::col::warn), "%s",
+                               tr("The file on disk has changed too since it was opened or saved here.",
+                                  "磁盘上的文件在这里打开或保存之后也被改动过。"));
+        ImGui::Spacing();
+        const ImVec2 wide(ImGui::GetFontSize() * 16, 0);
+        if (ImGui::Button(tr("Use the file on disk", "用磁盘上的文件"), wide)) {
+            app.reload_asked = false;
+            app.reload();
+            ImGui::CloseCurrentPopup();
+        }
+        ui::tip(tr("Opens the file again: the unsaved changes here are dropped (and the undo history with them).",
+                   "重新打开文件：这里未保存的修改会丢掉（撤销记录也一起清空）。"));
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Save the workspace to disk", "把工作区保存到磁盘"), wide)) {
+            app.reload_asked = false;
+            app.save();
+            ImGui::CloseCurrentPopup();
+        }
+        ui::tip(tr("Saves the project as it is here over the file: changes another program made to the file are lost.",
+                   "把这里的工程保存到文件，覆盖磁盘上的版本：其他程序对文件做的改动会丢失。"));
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Cancel", "取消"), button_size())) {
+            app.reload_asked = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
     if (g_about) ImGui::OpenPopup("###about"), g_about = false;
     ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     title = std::string(tr("About", "关于")) + "###about";
@@ -958,6 +1004,7 @@ const std::vector<KeyAction>& key_actions() {
     static const std::vector<KeyAction> list = {
         {"open", "Open", "打开", "Ctrl+O"},
         {"save", "Save", "保存", "Ctrl+S"},
+        {"reload", "Reload project", "重新载入工程", "Ctrl+R"},
         {"undo", "Undo", "撤销", "Ctrl+Z"},
         {"redo", "Redo", "重做", "Ctrl+Y"},
         {"play", "Play / pause", "播放 / 暂停", "Space"},

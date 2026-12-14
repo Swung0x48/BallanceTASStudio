@@ -1286,11 +1286,30 @@ Settings) the GUI shows nothing of it, and every line and status is as before.
 - **The Timeline** shows where an edit continues from a snapshot (its snapshot bar, "Timeline").
 - **The Game View** follows the same settings ("The Game View's picture source").
 
+## Reload project
+
+File → **Reload project** (Ctrl+R; `App::reload`) opens the project again from its file, so changes another program
+made to it (the CLI, an agent driving the CLI) show without a restart. It keeps the workspace, the current record
+(found again by name; the first record when it is gone) and the playhead, and the Compare playhead in the Compare
+workspace; the undo history starts again, and the records are simulated as after an open (continuing from their
+snapshots). It is disabled for a project that has never been saved.
+
+- About once a second the GUI compares the file's size and modification time with those it opened or saved
+  (`SDL_GetPathInfo`). When they differ the log says once "the project file changed on disk" and the menu item reads
+  "Reload project (changed on disk)" until the next open, save or reload.
+- With unsaved changes a question comes first, "Which one do you keep?" (with a warning line when the file changed
+  on disk as well): **Use the file on disk** reloads and drops the unsaved changes; **Save the workspace to disk**
+  saves the project as it is here over the file (what the other program wrote is lost) and reloads nothing; Cancel.
+- Checked with the hidden GUI on a project the CLI changed while it ran: the change noticed within a second, Ctrl+R
+  showing the new record with the current record and frame 5 000 kept; with an unsaved key edit the question,
+  then Use the file on disk (the edit gone, the CLI's record there) and Save the workspace to disk (the file holding
+  the workspace's records, the CLI's added record gone).
+
 ## Shortcuts
 
 Defaults, each changeable in Settings → User by clicking the key and pressing the new one, with its modifiers held (Esc
 cancels; while a row waits for its key no shortcut is carried out; a key bound to two actions is marked on both rows;
-stored as the user setting `key.<action>`): Open Ctrl+O, Save Ctrl+S,
+stored as the user setting `key.<action>`): Open Ctrl+O, Save Ctrl+S, Reload project Ctrl+R,
 Undo Ctrl+Z, Redo Ctrl+Y, Play / pause Space (and K as a second key), previous / next frame Comma / Period, to start /
 end Home / End, Simulate record F5. While the Timeline's key paint is on and the Timeline has focus, the arrow keys
 and Space are game keys: a shortcut bound to one of them does nothing then, so K plays and pauses there. Shift, Q,

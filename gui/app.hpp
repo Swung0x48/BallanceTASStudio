@@ -266,6 +266,14 @@ struct App {
     void new_project();
     bool open(const std::string& path, int32_t level = 0);  // .btsproj, or a .tas into a new project
     bool save(const std::string& path = "");                 // "" = the project's own path (asks if none)
+    // Reload: the project opened again from its file (another program, the CLI or an agent, may have changed it),
+    // keeping the workspace, the current record (by name) and the playhead. request_reload() asks first when the
+    // project has unsaved changes (reload_asked: the shell's question is open); reload() does it.
+    bool can_reload() const;
+    void request_reload();
+    bool reload();
+    bool reload_asked = false;
+    bool disk_changed() const { return disk_changed_; }  // the file changed on disk since it was opened or saved here
     // into the current project (map: a custom map's .nmo, loaded into the level's slot), then simulate
     bool import_tas(const std::string& path, int32_t level, const std::string& map = {});
     // "level 3", or "custom map NAME (level 3's slot)" for a record with a custom map
@@ -487,6 +495,12 @@ private:
         SnapshotRun run;
     };
     std::map<bts_record_id, SnapshotTrack> ss_;
+    // the project file as it was opened or saved here (SDL_GetPathInfo), checked about once a second by poll()
+    uint64_t disk_size_ = 0;
+    int64_t disk_time_ = 0;
+    bool disk_changed_ = false;
+    uint64_t disk_checked_ns_ = 0;
+    void note_disk();
     bool ss_on_ = false;
     void update_snapshots();        // poll(): the held states of the followed records
     int64_t hover_next_ = -1;

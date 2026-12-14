@@ -226,6 +226,16 @@ App::~App() {
 // Frame loop
 
 void App::poll() {
+    // The project file changed on disk (once a second; said once until the next open, save or reload).
+    if (const uint64_t now = SDL_GetTicksNS(); now - disk_checked_ns_ > 1000000000ull && can_reload() && !disk_changed_) {
+        disk_checked_ns_ = now;
+        SDL_PathInfo info{};
+        if (SDL_GetPathInfo(bts_project_path(project), &info) && (info.size != disk_size_ || info.modify_time != disk_time_)) {
+            disk_changed_ = true;
+            log_line(1, tr("the project file changed on disk: File → Reload project shows the changes",
+                           "工程文件在磁盘上被改动了：“文件 → 重新载入工程”可以看到这些改动"));
+        }
+    }
     std::vector<std::pair<int, std::vector<std::string>>> results;
     {
         std::lock_guard lock(g_dialog_mutex);
@@ -1327,6 +1337,7 @@ void App::after_open() {
     compare_reference_game = compare_other_game = false;
     compare_games.clear();
     refresh_setup();  // the project's backend may be another one
+    note_disk();
     ++changes;
 }
 
@@ -1353,6 +1364,40 @@ bool App::open(const std::string& path, int32_t level) {
     return true;
 }
 
+bool App::can_reload() const { return project && *bts_project_path(project); }
+
+void App::request_reload() {
+    if (!can_reload()) return;
+    if (bts_project_dirty(project)) reload_asked = true;
+    else reload();
+}
+
+bool App::reload() {
+    if (!can_reload()) return false;
+    const std::string path = bts_project_path(project);
+    // what to keep: the current record by name, the playhead, the Compare playhead (the workspace is the App's own)
+    const std::string name = current().id ? current().name : "";
+    const int64_t at = frame;
+    const double t = compare_t;
+    if (!open(path)) return false;
+    bts_record_id id = 0;
+    if (!name.empty() && bts_record_find(project, name.c_str(), &id) == BTS_OK && id) {
+        select_record(id);
+        seek(at);
+    }
+    if (workspace == Workspace::compare) compare_seek(t);
+    log_line(1, tr("reloaded ", "已重新载入 ") + path);
+    return true;
+}
+
+void App::note_disk() {
+    disk_changed_ = false;
+    disk_size_ = 0, disk_time_ = 0;
+    SDL_PathInfo info{};
+    if (project && *bts_project_path(project) && SDL_GetPathInfo(bts_project_path(project), &info))
+        disk_size_ = info.size, disk_time_ = info.modify_time;
+}
+
 bool App::save(const std::string& path) {
     std::string target = path.empty() ? bts_project_path(project) : path;
     if (target.empty()) {
@@ -1361,6 +1406,7 @@ bool App::save(const std::string& path) {
     }
     if (extension(target) != ".btsproj") target += ".btsproj";
     if (!check(bts_project_save(project, target.c_str()), "save project")) return false;
+    note_disk();
     add_recent(target);
     log_line(1, tr("saved ", "已保存 ") + target);
     return true;
