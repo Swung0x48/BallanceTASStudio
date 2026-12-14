@@ -1237,14 +1237,17 @@ until they are asked for and then open as tabs in the node the preset gives them
 | Compact (`compact`) | two columns: the Game View with the Timeline under it; Dashboard (Map, Force analysis as tabs) over Frame Inspector beside them | the picture with the timelines under it; Dashboard, Map, Curves and Force analysis as tabs beside them |
 | Analysis (`analysis`) | the Game View over the Dashboard in a column; Map and Force analysis large beside them; Timeline and Frame Inspector below | Map and Force analysis large with the Dashboard beside them; the timelines and Curves below |
 
-- Floating windows (a preset's, or any window dragged out of its dock node) are at least 12 × 7 font sizes and stay
-  inside the main window: when it gets smaller they move in, and shrink only when they no longer fit. A preset's
+- Floating windows (a preset's, or any window dragged out of its dock node) are at least 12 × 7 font sizes. When the
+  main window changes size they keep their places and sizes in parts of it (the layout file keeps the main window's
+  size, `View=`, so a layout saved in a large window opens in a small one the same way); they stay inside it, and
+  shrink only when they no longer fit. A preset's
   floating windows are placed in parts of the window below the picture's header line, at least as large as their
   content needs (in font sizes); they are placed again over the first frames, while the work area settles.
 - A preset brings its main tabs to the front by selecting them in their tab bars for the first frames (a focus picks
   a tab only while its window keeps the focus); a `--focus` or a click in that node ends that. When the "Opening the
-  project" note, the setup wizard or the welcome guide closes, no window keeps the focus (ImGui would give it back to
-  the last window to appear, the Log, and bring its tab to the front).
+  project" note, the setup wizard or the welcome guide closes, the focus goes back to the window that had it only when
+  that window's tab is in front (at the start ImGui would give it to the last window to appear, the Log, and bring its
+  tab forward); a reload keeps the Timeline's focus. The welcome guide waits while another modal is up.
 
 ### Window sizes
 
@@ -1254,7 +1257,7 @@ jumps as the playhead or a run moves. `ui::same_line_if_fits` is the wrapping ro
 
 | Window | When it is narrow or low |
 |---|---|
-| Game View | the header's controls wrap to more lines; each combo is as wide as its longest choice; the display rate is left out where it does not fit |
+| Game View | the state badge has a slot as wide as its widest label; the header's controls wrap to more lines; each combo is as wide as its longest choice; the display rate is left out where it does not fit |
 | Timeline | the header's controls wrap; the range and zoom show only where they fit at their widest; the label column is as wide as its longest name (at least 6 em); the rows share the height down to 1 em (the tags' text shrinks with them, to 0.7 em at least), below that the window scrolls (the wheel over the names) |
 | Frame Inspector | Copy all goes to its own line; the label column is as wide as its labels; the number fields give way to their units; Shift, Space, Q, Esc and Enter go under the arrows; the field names' column is at most 45 % of the width |
 | Dashboard | the frame and time go to their own line, then lose the time (a tile has it); tiles three, two or one to a row |
