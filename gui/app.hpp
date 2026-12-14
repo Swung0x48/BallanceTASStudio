@@ -273,6 +273,10 @@ struct App {
     void request_reload();
     bool reload();
     bool reload_asked = false;
+    // A project just opened (or reloaded): the old session is closed (its engines stop, its snapshots are packed) and
+    // the new one started with every record's run on a thread, so the UI keeps drawing; until then there is no
+    // session, and the shell shows a short "Opening the project…" note that holds input back.
+    bool opening() const { return opening_.valid(); }
     bool disk_changed() const { return disk_changed_; }  // the file changed on disk since it was opened or saved here
     // into the current project (map: a custom map's .nmo, loaded into the level's slot), then simulate
     bool import_tas(const std::string& path, int32_t level, const std::string& map = {});
@@ -584,6 +588,17 @@ private:
     Setup ready(const std::string& backend) const;
     bool open_session();
     void close_session();
+    bts_session* detach_session();  // as close_session, but the session is handed back to be closed elsewhere
+    // open(): the old session and project closed, then the new session opened with these runs, on a thread
+    struct Opening {
+        bts_session* session = nullptr;
+        std::string error;                                     // bts_session_open's, when it failed
+        std::vector<std::pair<bts_record_id, std::string>> failed;  // runs the session refused
+    };
+    std::future<Opening> opening_;
+    std::set<bts_record_id> opening_asked_;  // simulate() while opening: run once the session is there
+    void start_opening(bts_session* old_session, bts_project* old_project);
+    void finish_opening();                   // poll(): the thread is done
     void drop_comparisons(bool all);  // all, or those no window asked for in the last few seconds
     void handle(const bts_notice& n);
     void clamp_playhead();

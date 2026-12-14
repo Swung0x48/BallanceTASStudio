@@ -869,6 +869,20 @@ void dialogs(App& app) {
         ImGui::EndPopup();
     }
 
+    // While a project opens (the old session closing, the new one starting, on a thread): a note that holds input
+    // back, so nothing edits the project meanwhile; the UI keeps drawing.
+    if (app.opening() && !ImGui::IsPopupOpen("###opening")) ImGui::OpenPopup("###opening");
+    ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    title = std::string(tr("Opening the project", "正在打开工程")) + "###opening";
+    if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+        static const char* const spin[] = {"|", "/", "-", "\\"};
+        ImGui::Text("%s  %s", spin[(ImGui::GetFrameCount() / 8) % 4],
+                    tr("Opening the project: the previous engines stop and the records' snapshots are prepared…",
+                       "正在打开工程：停止之前的引擎，准备记录的快照…"));
+        if (!app.opening()) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
     // Reload with unsaved changes: the file on disk over the workspace, or the workspace saved over the file.
     if (app.reload_asked && !ImGui::IsPopupOpen("###reload")) ImGui::OpenPopup("###reload");
     ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));

@@ -214,6 +214,7 @@ App::App(AppOptions options) : opt_(std::move(options)) {
 }
 
 App::~App() {
+    if (opening_.valid()) session = opening_.get().session;
     close_retail();  // the games first: the handles read the project
     cancel_play_to_end();
     if (retail_closing_.valid()) retail_closing_.wait(), log_closed();
@@ -226,6 +227,7 @@ App::~App() {
 // Frame loop
 
 void App::poll() {
+    if (opening_.valid() && opening_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) finish_opening();
     // The project file changed on disk (once a second; said once until the next open, save or reload).
     if (const uint64_t now = SDL_GetTicksNS(); now - disk_checked_ns_ > 1000000000ull && can_reload() && !disk_changed_) {
         disk_checked_ns_ = now;
@@ -1065,6 +1067,10 @@ void App::simulate(bts_record_id id) {
                         tr(" is not set up (see the red line under the toolbar)", " 尚未设置完成（见工具栏下的红色提示）"));
         return;
     }
+    if (opening_.valid()) {  // the session comes with the opening: the run waits for it
+        opening_asked_.insert(id);
+        return;
+    }
     if (!open_session()) return;
     int32_t priority = id == record ? BTS_PRIORITY_EDITING
                        : id == compare_reference || id == compare_other ? BTS_PRIORITY_COMPARE
@@ -1159,7 +1165,7 @@ void App::engine_settings_changed() {
 
 bool App::blocked(bts_record_id id) const { return !run_setup_.ready && followed_.count(id); }
 
-bool App::busy() { return (session && bts_session_busy(session)) || end_record_; }
+bool App::busy() { return opening_.valid() || (session && bts_session_busy(session)) || end_record_; }
 
 void App::bind_overrides() {
     if (!override_backend_.empty() || (opt_.engine.empty() && opt_.game_root.empty())) return;
@@ -1311,14 +1317,17 @@ std::string App::status_tip() {
 // Files
 
 void App::new_project() {
+    if (opening_.valid()) finish_opening();  // (waits for the thread: a new project right after an open)
     close_retail();
     cancel_play_to_end();
     drop_game_runs(0);
-    close_session();
-    bts_project_close(project);
+    // the old session and project closed on a thread, as by open()
+    bts_session* old_session = detach_session();
+    bts_project* old_project = project;
     project = nullptr;
     bts_project_new(&project);
     after_open();
+    start_opening(old_session, old_project);
 }
 
 void App::after_open() {
@@ -1349,19 +1358,107 @@ bool App::open(const std::string& path, int32_t level) {
         request_import(path);
         return true;
     }
+    if (opening_.valid()) {
+        log_line(2, tr("the project is still being opened; try again in a moment", "工程还在打开中，请稍后再试"));
+        return false;
+    }
     bts_project* p = nullptr;
     if (!check(bts_project_open(path.c_str(), &p), "open project")) return false;
     close_retail();
     cancel_play_to_end();
     drop_game_runs(0);
-    close_session();
-    bts_project_close(project);
+    // The old session and project go on a thread (closing a session stops its engines and packs its snapshots,
+    // which can take seconds); the new session starts there after them, since it unpacks the same store.
+    bts_session* old_session = detach_session();
+    bts_project* old_project = project;
     project = p;
     after_open();
     add_recent(path);
     log_line(1, tr("opened ", "已打开 ") + path);
-    simulate_all();
+    start_opening(old_session, old_project);
     return true;
+}
+
+bts_session* App::detach_session() {
+    drop_comparisons(true);
+    bts_session* old = session;
+    session = nullptr;
+    ++engine_generation_;
+    engine_settings_wait_ = false;
+    engine_settings_problem_.clear();
+    run_start_.clear();
+    ss_.clear();
+    ss_on_ = false;
+    ++changes;
+    return old;
+}
+
+void App::start_opening(bts_session* old_session, bts_project* old_project) {
+    bind_overrides();
+    std::vector<std::pair<bts_record_id, int32_t>> runs;
+    if (run_setup_.ready)
+        for (int32_t i = 0; i < bts_project_record_count(project); ++i) {
+            const bts_record_id id = bts_project_record_at(project, i);
+            bts_record_info ri = info(id);
+            if (ri.level < 1) continue;  // simulate() says why, after the opening
+            followed_.insert(id);
+            runs.push_back({id, id == record ? BTS_PRIORITY_EDITING
+                                : id == compare_reference || id == compare_other ? BTS_PRIORITY_COMPARE
+                                                                                 : BTS_PRIORITY_BACKGROUND});
+        }
+    const std::string backend = this->backend();
+    const std::string engine = engine_override(backend), root = game_root_override(backend);
+    const std::vector<std::string> args = opt_.engine_args;
+    if (!runs.empty()) {
+        session_backend_ = backend;
+        session_settings_ = engine_settings(backend);
+        ss_on_ = snapshots_setting_on();  // the session reads the same setting (bts_session_options: 0 = the setting)
+        ss_.clear();
+    }
+    bts_project* p = project;
+    opening_ = std::async(std::launch::async, [=]() {
+        Opening out;
+        if (old_session) bts_session_close(old_session);
+        if (old_project) bts_project_close(old_project);
+        if (runs.empty()) return out;  // no run now: a session opens with the first simulate()
+        bts_session_options o{};
+        o.struct_size = sizeof o;
+        o.backend = backend == "phys2002" ? BTS_BACKEND_PHYS2002 : BTS_BACKEND_X87SOFT;
+        o.engine_path = engine.empty() ? nullptr : engine.c_str();
+        o.game_root = root.empty() ? nullptr : root.c_str();
+        std::vector<const char*> a;
+        for (const std::string& s : args) a.push_back(s.c_str());
+        o.engine_args = a.empty() ? nullptr : a.data();
+        o.engine_arg_count = static_cast<int32_t>(a.size());
+        if (bts_session_open(p, &o, &out.session) != BTS_OK) {
+            out.session = nullptr;
+            out.error = bts_last_error();
+            return out;
+        }
+        for (const auto& [id, priority] : runs)
+            if (bts_session_simulate(out.session, id, priority, 0) != BTS_OK) out.failed.push_back({id, bts_last_error()});
+        return out;
+    });
+}
+
+void App::finish_opening() {
+    Opening o = opening_.get();
+    if (o.session) {
+        session = o.session;
+        session_error.clear();
+        log_line(1, tr("starting engines, backend ", "正在启动引擎，后端 ") + session_backend_);
+    } else if (!o.error.empty()) {
+        session_error = o.error;
+        log_line(3, tr("cannot start the engines: ", "无法启动引擎：") + o.error);
+    }
+    for (const auto& [id, error] : o.failed) log_line(3, std::string(info(id).name) + ": simulate: " + error);
+    ++changes;
+    // the records the session did not run (no level, setup not ready) say why; those asked for meanwhile run now
+    for (int32_t i = 0; i < bts_project_record_count(project); ++i) {
+        const bts_record_id id = bts_project_record_at(project, i);
+        if (!followed_.count(id) || opening_asked_.count(id)) simulate(id);
+    }
+    opening_asked_.clear();
 }
 
 bool App::can_reload() const { return project && *bts_project_path(project); }

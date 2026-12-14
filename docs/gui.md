@@ -1294,6 +1294,14 @@ made to it (the CLI, an agent driving the CLI) show without a restart. It keeps 
 workspace; the undo history starts again, and the records are simulated as after an open (continuing from their
 snapshots). It is disabled for a project that has never been saved.
 
+Opening a project (Open, Reload, New, a `.tas` opened as a new project) does not hold the UI: the old session is
+closed (its engines stop and each record's snapshots are packed) and the new session is opened and every record's run
+started on a thread (`App::start_opening`; the new session waits for the old one, as both use the snapshot store).
+Meanwhile the project shows without a session and a small note, "Opening the project…", holds input back so nothing
+edits the project while the thread reads it; a run asked for meanwhile starts when the session is there. On three
+HS01 records a reload held the UI for about 1.3 s before (0.6 s closing the session, 0.6 s unpacking snapshots in the
+first runs); now the longest frame during a reload is about 0.1 s.
+
 - About once a second the GUI compares the file's size and modification time with those it opened or saved
   (`SDL_GetPathInfo`). When they differ the log says once "the project file changed on disk" and the menu item reads
   "Reload project (changed on disk)" until the next open, save or reload.
