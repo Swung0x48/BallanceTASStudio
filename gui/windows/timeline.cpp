@@ -242,9 +242,10 @@ float text_w(float size, const char* text) { return ui::font_ui()->CalcTextSizeA
 // Returns its right edge.
 float tag(ImDrawList* dl, float x, float y0, float y1, const char* text, uint32_t bg, float alpha = 1.0f,
           float max_w = 1e9f) {
-    // (in a low row the text gets smaller with the box)
-    float size = std::min(ImGui::GetFontSize() * 0.85f, std::max(1.0f, y1 - y0 - 5)), pad = size * 0.4f;
-    float w = text_w(size, text) + pad * 2, h = std::min(y1 - y0 - 2, size + 3);
+    // (in a low row the text gets smaller with the box, down to 0.7 em, and the box fills the row)
+    const float em = ImGui::GetFontSize();
+    float size = std::min(em * 0.85f, std::max(em * 0.7f, y1 - y0 - 1)), pad = size * 0.4f;
+    float w = text_w(size, text) + pad * 2, h = std::min(std::max(y1 - y0 - 2, size), size + 3);
     float y = (y0 + y1 - h) * 0.5f;
     bool cut = w > max_w;
     if (cut) w = max_w;

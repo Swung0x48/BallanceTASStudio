@@ -19,6 +19,7 @@ namespace shell {
 namespace {
 
 bool g_open = false;   // the welcome page
+float g_body_h = 0;    // the welcome page's text and cards, as tall as they were last frame (0: not drawn yet)
 int g_step = -1;       // the tour's step, -1: no tour
 int g_shown = -1;      // the step whose window was last brought to the front
 
@@ -126,6 +127,12 @@ void welcome(App& app) {
         if (!g_open) ImGui::SetWindowFocus(nullptr);  // closed with its X: no tab brought forward by the focus
         return;
     }
+    // The text and the cards scroll in a window too low for them; the buttons stay at the bottom.
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float footer = ImGui::GetFrameHeight() + st.ItemSpacing.y * 3 + 1;
+    const float room = vp->WorkSize.y - em * 2 - ImGui::GetFrameHeight() - st.WindowPadding.y * 2 - footer;
+    const float body = g_body_h > 0 ? std::min(g_body_h, room) : room;
+    ImGui::BeginChild("##guide_body", ImVec2(0, std::max(body, em * 6)));
 
     ImGui::PushTextWrapPos(0);
     ImGui::TextUnformatted(tr("Open a .tas file or a project (File → Open, or drop it on the window). The playhead is "
@@ -169,6 +176,8 @@ void welcome(App& app) {
         if (i % per_row) ImGui::SameLine();
         if (card(presets()[size_t(i)], i == preset(), cw)) apply_preset(i);
     }
+    g_body_h = ImGui::GetCursorPosY() + st.WindowPadding.y;
+    ImGui::EndChild();
 
     ImGui::Spacing();
     ImGui::Separator();

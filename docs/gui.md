@@ -1255,7 +1255,7 @@ jumps as the playhead or a run moves. `ui::same_line_if_fits` is the wrapping ro
 | Window | When it is narrow or low |
 |---|---|
 | Game View | the header's controls wrap to more lines; each combo is as wide as its longest choice; the display rate is left out where it does not fit |
-| Timeline | the header's controls wrap; the range and zoom show only where they fit at their widest; the label column is as wide as its longest name (at least 6 em); the rows share the height down to 1 em (the tags' text shrinks with them), below that the window scrolls (the wheel over the names) |
+| Timeline | the header's controls wrap; the range and zoom show only where they fit at their widest; the label column is as wide as its longest name (at least 6 em); the rows share the height down to 1 em (the tags' text shrinks with them, to 0.7 em at least), below that the window scrolls (the wheel over the names) |
 | Frame Inspector | Copy all goes to its own line; the label column is as wide as its labels; the number fields give way to their units; Shift, Space, Q, Esc and Enter go under the arrows; the field names' column is at most 45 % of the width |
 | Dashboard | the frame and time go to their own line, then lose the time (a tile has it); tiles three, two or one to a row |
 | Compare Dashboard | side by side while each column has 14 em, else one under the other |
@@ -1276,7 +1276,8 @@ tables; one within 3 % of it (Segoe UI, Microsoft YaHei) is left as it is.
 Welcome and layouts… opens it again. It says what the main windows are for and shows the presets as pictures (four,
 two or one to a row, as the width allows); a click lays the windows out with that one at once. Show me around starts a
 tour: a shade over everything but one window (the toolbar, Game View, Timeline, Frame Inspector, Dashboard, Map, the
-menu bar), each brought to the front, with a note beside it (Back, Next, Skip; the arrow keys and Esc work too).
+menu bar), each brought to the front, with a note beside it (Back, Next, Skip; the arrow keys and Esc work too). In a
+window too low for the page its text and pictures scroll above the buttons.
 
 - The toolbar's Edit and Compare show those workspaces ("Compare workspace" above); in the Compare workspace the
   toolbar has the Align switch and Anchors…. Original game makes the original game the Game View's source and shows
