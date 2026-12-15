@@ -1358,6 +1358,19 @@ while the engine waits there, 11.5).
 - **Check (`--view-camera-test YAW,PITCH,DISTANCE`).** In batch mode every frame drawn is seen from that camera. The 37
   reference records with `--render 640x480 --view-draw-every 5 --view-ghost-test --view-camera-test 70,30,2.5` gave
   `trace.bin`, `level.bin` and `events.bin` byte-equal to the x64soft engine's on 37/37.
+- **Why not a camera object (2026-12-15).** BML+'s TravelMode (and mods like it) makes a camera of its own
+  (`CreateObject(CKCID_CAMERA)`), attaches the viewpoint to it and back to `InGameCam` afterwards, leaving `InGameCam`
+  alone. The diagnostic `--view-camera-object` draws the own camera that way: one camera object made at the first such
+  draw, placed as the hook places the viewpoint, with the game camera's FOV, aspect and planes (the picture matches the
+  hook's). The 37 reference records with `--render 640x480 --view-draw-every 5 --view-camera-test 70,30,2.5
+  --view-camera-object` (the object made at frame 0) against the x64soft engine: the ball, the clocks, the forces, the
+  camera, every event, LevelFinish, the SR and its tail equal on 37/37 (GATE R and B pass), but `level.bin` and
+  `trace.bin` differ on 37/37: the level blob has one name more (`BtsViewCam`), so the contacts' `other` indices of the
+  names after it moved (equal on 37/37 when read as names), and on HS13_8484_4_17_833 two `P_Modul_25` bridge and hinge
+  pairs came out in the other order in the blob (the objects made after the camera got other CK ids). The world sees
+  the object: its ids, its names, the order of what is made after it. The hook makes nothing and keeps all three files
+  byte-equal, so the Game View keeps the hook. Not checked with the object: snapshots (a state taken with it restored
+  into an engine without it, or the reverse), and a camera made in the middle of a run.
 
 ### 11.5 Ghost balls (2026-12-13)
 

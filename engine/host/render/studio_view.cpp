@@ -64,6 +64,9 @@ struct options {
     bool ghost_test = false;
     bool camera_test = false;  // --view-camera-test YAW,PITCH,DISTANCE
     float cam_yaw = 0, cam_pitch = 0, cam_distance = 1;
+    // --view-camera-object (diagnostic): the own camera as a camera object of its own the viewpoint is attached to
+    // for a draw (BML+ TravelMode's way), instead of patch 0002's viewpoint hook, to see whether the object changes runs
+    bool camera_object = false;
     std::filesystem::path dir;
 } o;
 
@@ -324,11 +327,47 @@ void own_camera(CK3dEntity *vp) {
     vp->SetWorldMatrix(out, FALSE);
 }
 
+// --view-camera-object: one camera object, made at the first draw from an own camera (as TravelMode makes its
+// TravelCam), placed as own_camera places the viewpoint, with the game camera's lens; the viewpoint is attached to it
+// for the draw and back to the game camera after.
+CKCamera *g_object_camera = nullptr;
+
+void render_from_object(CKRenderContext *rc, bool read, const Extras &extras) {
+    CKCamera *game = rc->GetAttachedCamera();
+    CKContext *ctx = rc->GetCKContext();
+    if (!g_object_camera) {
+        g_object_camera = static_cast<CKCamera *>(ctx->CreateObject(CKCID_CAMERA, const_cast<char *>("BtsViewCam")));
+        std::fprintf(stderr, "render: view: camera object made (id %u)\n", unsigned(g_object_camera->GetID()));
+    }
+    if (!game) {
+        shared::render(rc, read);
+        return;
+    }
+    CKCamera *cam = g_object_camera;
+    cam->SetWorldMatrix(game->GetWorldMatrix());
+    int w = 0, h = 0;
+    game->GetAspectRatio(w, h);
+    cam->SetAspectRatio(w, h);
+    cam->SetFov(game->GetFov());
+    cam->SetFrontPlane(game->GetFrontPlane());
+    cam->SetBackPlane(game->GetBackPlane());
+    g_hook_extras = extras, g_hook_ctx = ctx;
+    own_camera(cam);
+    rc->AttachViewpointToCamera(cam);
+    shared::render(rc, read);
+    rc->AttachViewpointToCamera(game);
+}
+
 // shared::render with the ghosts drawn into it, seen from the Game View's own camera when it is on.
 void render_with(CKRenderContext *rc, bool read, const Extras &extras) {
     void *arg = const_cast<std::vector<bts_view_ghost> *>(&extras.ghosts);
     if (!extras.ghosts.empty()) rc->AddPostRenderCallBack(draw_ghosts, arg, FALSE, FALSE);
     const bool own = extras.camera == BTS_VIEW_CAMERA_ORBIT || extras.camera == BTS_VIEW_CAMERA_FREE;
+    if (own && o.camera_object) {
+        render_from_object(rc, read, extras);
+        if (!extras.ghosts.empty()) rc->RemovePostRenderCallBack(draw_ghosts, arg);
+        return;
+    }
     if (own) g_hook_extras = extras, g_hook_ctx = rc->GetCKContext(), bts_viewpoint_hook = own_camera;
     shared::render(rc, read);
     if (own) {
@@ -518,6 +557,7 @@ bool studio_view_take_options(std::vector<char *> &args) {
         else if (a == "--view-frames" && has) ok = parse_list(args[++i], o.frames);
         else if (a == "--view-draw-every" && has) o.draw_every = std::atoll(args[++i]);
         else if (a == "--view-ghost-test") o.ghost_test = true;
+        else if (a == "--view-camera-object") o.camera_object = true;
         else if (a == "--view-camera-test" && has)
             ok = std::sscanf(args[++i], "%f,%f,%f", &o.cam_yaw, &o.cam_pitch, &o.cam_distance) == 3, o.camera_test = true;
         else rest.push_back(args[i]);
