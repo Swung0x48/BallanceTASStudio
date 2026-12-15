@@ -337,6 +337,14 @@ starts from frame 0 again.
   down to 0 into the score; one second after the points and the lives are both 0 and last changed, the playback
   stops, the final board on screen (small score balls still in flight at the finish change the points before the
   board, so a pause alone is not the end). It stops at the copy's end anyway.
+- The clock past the finish (`App::tail_ms`) waits for the picture: it starts when the copy's view shows the finish
+  frame and runs at most `kTailLeadS` (0.25 s of game time) ahead of the picture shown (`App::tail_shown_ms`), so a
+  render engine that is starting or falls behind holds the playback instead of leaving the picture standing while
+  the time runs on (it then jumped to the board). With the Game View not shown (another tab in front, hidden at an
+  edge) the playback ends on the finish frame.
+- What the picture shows is the game's own: after the finish the game's camera stays where it was, the spaceship
+  rises slowly with the ball and the sky fades to dusk; the game waits 10 s of game time (levels 1-11) before the
+  board, unless Esc, Enter or Space is pressed (the copy presses nothing).
 - Any seek, step, edit, another record, or Play again ends it; its render engine closes then.
 - SR01_1_14_457_264 at 1x: stopped on the finish frame 20 586, the board from about +12 s, stopped at +16.1 s on
   "Score: 1552". HS01_4736_1_32_258: stopped on 23 429, stopped at +19.1 s on "Score: 4736" (its HS, 4496 + 240 in

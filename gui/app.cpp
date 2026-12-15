@@ -518,9 +518,15 @@ void App::advance(double dt) {
         play_ms_ += dt * 1000.0 * speed;
         while (frame < last && play_ms_ >= frames[frame + 1].delta_ms) play_ms_ -= frames[++frame].delta_ms;
     }
-    if (fin >= 0 && frame >= fin) {
+    if (fin >= 0 && frame >= fin && !game_view_shown) {
+        frame = fin;  // no picture to go on in: the playback ends on the finish
+        playing = false;
+    } else if (fin >= 0 && frame >= fin) {
         frame = fin;
-        tail_ms = std::max(tail_ms, 0.0) + (tail_ms < 0 ? 0.0 : dt * 1000.0 * speed);
+        // (at most kTailLeadS of game time ahead of the picture shown: the tail's engine sets the pace)
+        const double step = dt * 1000.0 * speed;
+        if (tail_ms < 0) tail_ms = 0;
+        else if (tail_shown_ms >= 0) tail_ms = std::min(tail_ms + step, std::max(tail_ms, tail_shown_ms + kTailLeadS * 1000.0));
     } else if (frame + 1 >= n) {
         playing = false;
     }

@@ -140,8 +140,12 @@ void tail_scan() {
     if (tl.last_change >= 0 && tl.points == 0 && tl.lives == 0 && n > tl.last_change + still) tl.done = true;
 }
 
+// The tail's picture is the one to show: past the end, once it has one at or after the record's last frame.
+bool tail_shows(const App& app) { return app.tail_ms >= 0 && tl.view && tl.st.rgba && tl.st.frame >= tl.base - 1; }
+
 // The tail's view at the frame the playback has reached past the end; the tally's end stops the playback.
 void tail_update(App& app) {
+    app.tail_shown_ms = -1;
     if (app.tail_ms < 0 || !g.view || !tail_copy(app, app.tail_finish())) return;
     const std::string key = g.exe + "|" + g.root + "|" + g.size;
     if (tl.view && key != tl.opened) bts_view_close(tl.view), tl.view = nullptr;
@@ -174,13 +178,12 @@ void tail_update(App& app) {
     tl.st.struct_size = sizeof tl.st;
     bts_view_poll(tl.view, nullptr, &tl.st);
     tail_scan();
+    if (tail_shows(app)) app.tail_shown_ms = double(tl.st.frame - (tl.base - 1)) * tl.delta;
     // over: the tally's end on screen, or the copy's end
     const int64_t still = int64_t(kTailStillS * 1000 / tl.delta);
     if (app.playing && ((tl.done && tl.st.frame >= tl.last_change + still) || target >= total - 1)) app.playing = false;
 }
 
-// The tail's picture is the one to show: past the end, once it has one at or after the record's last frame.
-bool tail_shows(const App& app) { return app.tail_ms >= 0 && tl.view && tl.st.rgba && tl.st.frame >= tl.base - 1; }
 
 // The current record's trace record at the playhead, for the own camera (the ball's place, the game camera's).
 bool frame_record(App& app, bts_trace_record& r) {

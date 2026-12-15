@@ -1231,6 +1231,7 @@ void draw(App& app) {
     for (const Window& w : windows())
         if (w.draw == win::game_view) {
             app.game_view_open = w.open;  // a closed Game View has no game (App::poll closes it)
+            app.game_view_shown = w.open && w.visible;
             if (!w.open) win::game_view_close();
             else if (!w.visible) win::game_view_hidden(app);
         }

@@ -54,6 +54,8 @@ struct TraceRef {
 
 // Playback speeds at or above this are "unlimited" (the playhead jumps to the newest frame ready).
 constexpr double kUnlimitedSpeed = 1000.0;
+// Play after the finish: how far the playback's clock may run ahead of the Game View's picture, s of game time.
+constexpr double kTailLeadS = 0.25;
 // The playback speeds offered (the toolbar, Settings).
 constexpr double kSpeeds[] = {0.25, 0.5, 1, 2, 4, 8, 16, kUnlimitedSpeed};
 
@@ -83,6 +85,10 @@ struct App {
     // time played past the finish (the playhead stays on it), -1 when not; any seek, step, edit or other record ends it.
     // The Game View stops it when the tally is over.
     double tail_ms = -1;
+    // The game time past the finish of the picture the Game View shows, -1: none yet. The clock above waits for it
+    // (an engine that starts or falls behind holds the playback instead of freezing the picture while time runs on).
+    double tail_shown_ms = -1;
+    bool game_view_shown = false;    // the Game View was drawn in the last UI frame (a tab in front, not hidden)
     int64_t tail_finish();           // the finish frame the playback goes on from now, -1: none (not finished, ...)
 
     // ---- View state the windows share (read and write freely) -------------------------------------------------------
