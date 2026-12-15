@@ -54,8 +54,8 @@ struct State {
 // While playback runs past the record's last frame (App::tail_ms), a second render view, opened with past_finish,
 // plays a copy of the record with frames without keys appended (the last delta), so the picture shows what the game
 // does after LevelFinish: its score tally. The copy lives in a project of its own; its render run starts from the
-// Game View's snapshots before the finish where they fit. The playback ends when the points and the lives have
-// changed after the finish and then stood still for a second (the tally is over), or at the copy's end.
+// Game View's snapshots before the finish where they fit. The playback ends a second after the board has counted the
+// points and the lives down to 0 (the tally is over), or at the copy's end.
 constexpr double kTailMaxS = 40;   // the most game time appended
 constexpr double kTailStillS = 1;  // the points and lives unchanged this long after a change: the tally is over
 
@@ -81,18 +81,20 @@ void tail_close() {
     tl = Tail{};
 }
 
-// The copy of the current record, made again when the record or its version changed. False when it cannot be made.
-bool tail_copy(App& app) {
+// The copy of the current record up to its finish frame, made again when the record, its version or the finish
+// changed. False when it cannot be made.
+bool tail_copy(App& app, int64_t fin) {
     const bts_record_info ri = app.current();
-    if (tl.project && tl.of == ri.id && tl.version == ri.version) return true;
+    if (tl.project && tl.of == ri.id && tl.version == ri.version && tl.base == fin + 1) return true;
     if (tl.view) bts_view_close(tl.view);
     if (tl.project) bts_project_close(tl.project);
     const std::string opened = tl.opened;
     tl = Tail{};
     tl.opened = opened;
     const bts_frame* frames = nullptr;
-    int64_t n = 0;
-    if (bts_record_frames(app.project, ri.id, &frames, &n) != BTS_OK || n == 0) return false;
+    int64_t all = 0;
+    if (bts_record_frames(app.project, ri.id, &frames, &all) != BTS_OK || fin < 0 || fin >= all) return false;
+    const int64_t n = fin + 1;  // the frames after the finish are not played: the game takes no input then
     tl.base = n;
     tl.delta = frames[n - 1].delta_ms > 0 ? double(frames[n - 1].delta_ms) : 1000.0 / 264;
     const int64_t extra = std::min<int64_t>(int64_t(kTailMaxS * 1000 / tl.delta), 16000);
@@ -132,13 +134,15 @@ void tail_scan() {
         }
         if (r.points != tl.points || r.lives != tl.lives) tl.points = r.points, tl.lives = r.lives, tl.last_change = tl.scanned;
     }
+    // (the board counts the points and then the lives down to 0 into the score; small score balls still in flight
+    // at the finish change the points before it, so a pause alone is not its end)
     const int64_t still = int64_t(kTailStillS * 1000 / tl.delta);
-    if (tl.last_change >= 0 && n > tl.last_change + still) tl.done = true;
+    if (tl.last_change >= 0 && tl.points == 0 && tl.lives == 0 && n > tl.last_change + still) tl.done = true;
 }
 
 // The tail's view at the frame the playback has reached past the end; the tally's end stops the playback.
 void tail_update(App& app) {
-    if (app.tail_ms < 0 || !g.view || !tail_copy(app)) return;
+    if (app.tail_ms < 0 || !g.view || !tail_copy(app, app.tail_finish())) return;
     const std::string key = g.exe + "|" + g.root + "|" + g.size;
     if (tl.view && key != tl.opened) bts_view_close(tl.view), tl.view = nullptr;
     if (!tl.view) {

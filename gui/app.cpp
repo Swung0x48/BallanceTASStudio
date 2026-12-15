@@ -506,27 +506,33 @@ void App::advance(double dt) {
         return;
     }
     double speed = playback_speed();
+    // The frames after LevelFinish are not played: the game takes no input then. Playback that reaches the finish
+    // goes on in the Game View with the score tally (the playhead stays on the finish), else it ends there.
+    const int64_t fin = speed < kUnlimitedSpeed ? tail_finish() : -1;
+    const int64_t last = fin >= 0 ? std::min(fin, n - 1) : n - 1;
     if (speed >= kUnlimitedSpeed) {
         bts_trace* t = trace(record);
         int64_t ready = t ? bts_trace_frames_ready(t) : 0;
         frame = std::clamp<int64_t>(std::max<int64_t>(ready - 1, frame), 0, n - 1);
     } else {
         play_ms_ += dt * 1000.0 * speed;
-        while (frame + 1 < n && play_ms_ >= frames[frame + 1].delta_ms) play_ms_ -= frames[++frame].delta_ms;
+        while (frame < last && play_ms_ >= frames[frame + 1].delta_ms) play_ms_ -= frames[++frame].delta_ms;
     }
-    if (frame + 1 >= n) {
-        // past the last frame: the score tally in the Game View, else the end
-        if (speed < kUnlimitedSpeed && can_tail()) tail_ms = std::max(tail_ms, 0.0) + (tail_ms < 0 ? 0.0 : dt * 1000.0 * speed);
-        else playing = false;
+    if (fin >= 0 && frame >= fin) {
+        frame = fin;
+        tail_ms = std::max(tail_ms, 0.0) + (tail_ms < 0 ? 0.0 : dt * 1000.0 * speed);
+    } else if (frame + 1 >= n) {
+        playing = false;
     }
 }
 
-bool App::can_tail() {
-    if (workspace != Workspace::edit || !game_view_open || original_game() || !record) return false;
+int64_t App::tail_finish() {
+    if (workspace != Workspace::edit || !game_view_open || original_game() || !record) return -1;
     bts_trace* t = trace(record);
     bts_trace_info ti{};
-    return t && bts_trace_info_get(t, &ti) == BTS_OK && ti.end_reason == BTS_END_FINISH && ti.state != BTS_TRACE_RUNNING &&
-           ti.version == current().version;
+    const bool finished = t && bts_trace_info_get(t, &ti) == BTS_OK && ti.end_reason == BTS_END_FINISH &&
+                          ti.state != BTS_TRACE_RUNNING && ti.version == current().version && ti.frames > 0;
+    return finished ? ti.frames - 1 : -1;  // the run stopped at the finish: its last record is the finish frame
 }
 
 void App::hover(int64_t f) { hover_next_ = f; }
@@ -1008,7 +1014,8 @@ void App::toggle_play() {
         return;
     }
     bool start = !playing && current().frames > 0;
-    if (start && frame + 1 >= current().frames) seek(0);
+    // at the end, or on the finish after its tally: from the start again
+    if (start && (frame + 1 >= current().frames || tail_ms >= 0)) seek(0);
     playing = start;
     play_ms_ = 0;
     tail_ms = -1;
