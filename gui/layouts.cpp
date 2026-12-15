@@ -367,7 +367,8 @@ void before_window(Window& w) {
 }
 
 ImGuiWindowFlags window_flags(const Window& w) {
-    return w.flags | (w.hidden != edge_none ? ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
+    // (over an edge band the drop hides it there: ImGui's dock targets, which lie in the same places, are off)
+    return w.flags | (docking_off(w) ? ImGuiWindowFlags_NoDocking : 0) | (w.hidden != edge_none ? ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
                                                   ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking |
                                                   ImGuiWindowFlags_NoSavedSettings
                                             : 0);
@@ -375,6 +376,7 @@ ImGuiWindowFlags window_flags(const Window& w) {
 
 void after_window(Window& w) {
     if (w.hidden != edge_none) return slide_out_header(w);
+    window_pin(w);
     window_menu(w);
     w.floating = !ImGui::IsWindowDocked();
     if (!w.floating) return;

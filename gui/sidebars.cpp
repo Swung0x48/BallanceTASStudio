@@ -18,6 +18,8 @@ namespace shell {
 namespace {
 
 std::string g_out;          // the window slid out ("": none)
+std::string g_dragged;      // a window being dragged (edge_drop), and the edge band under the mouse (edge_none: none)
+int g_over = edge_none;
 ImRect g_out_rect;          // its rectangle last frame
 bool g_out_new = false;     // slid out this frame: it takes the focus once
 
@@ -74,7 +76,52 @@ bool edge_tab(const Window& w, int edge, bool out) {
     return clicked;
 }
 
+// A pushpin: upright (docked: a click hides it), or lying (hidden: a click docks it), as Visual Studio draws them.
+void draw_pin(ImDrawList* dl, ImVec2 c, float s, bool lying, ImU32 col) {
+    auto at = [&](float x, float y) { return lying ? ImVec2(c.x - y * s, c.y + x * s) : ImVec2(c.x + x * s, c.y + y * s); };
+    dl->AddRectFilled(at(-0.22f, -0.5f), at(0.22f, 0.05f), col, 1.0f);                       // the head
+    dl->AddLine(at(-0.42f, 0.05f), at(0.42f, 0.05f), col, std::max(1.0f, s * 0.12f));    // the collar
+    dl->AddLine(at(0.0f, 0.05f), at(0.0f, 0.55f), col, std::max(1.0f, s * 0.1f));       // the needle
+}
+
+// A pin button drawn at r in a window that is not the one drawing (a tab bar or title bar of the dock host or the
+// window's own frame); true when clicked. It reads the mouse itself: the tab under it has no item for it.
+bool pin_button(ImDrawList* dl, ImRect r, bool lying, const char* tip) {
+    // (the mouse over it, in the dock tree of the window drawing it, with nothing in front: a menu, a dragged window)
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* here = ImGui::GetCurrentWindow()->RootWindowDockTree;
+    const bool hovered = ImGui::IsMouseHoveringRect(r.Min, r.Max, false) && g.HoveredWindow &&
+                         g.HoveredWindow->RootWindowDockTree == here && !g.MovingWindow &&
+                         !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    dl->PushClipRect(r.Min, r.Max, false);
+    if (hovered) dl->AddRectFilled(r.Min, r.Max, ui::col::rgb(ui::col::field_hover), 3.0f);
+    draw_pin(dl, r.GetCenter(), r.GetHeight() * 0.62f, lying, ui::col::rgb(hovered ? ui::col::bright : ui::col::dim));
+    dl->PopClipRect();
+    if (hovered) ImGui::SetTooltip("%s", tip);
+    return hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+}
+
+// The edge bands a dragged window can be dropped on to hide it there: along the left, right and bottom of the work
+// area, 2.5 em deep, short of the corners' and the middles' dock targets ImGui draws.
+ImRect edge_band(int edge) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float em = ImGui::GetFontSize(), d = em * 2.5f;
+    const ImVec2 a = vp->WorkPos, b(vp->WorkPos.x + vp->WorkSize.x, vp->WorkPos.y + vp->WorkSize.y);
+    switch (edge) {
+        case edge_left: return ImRect(a.x, a.y + d, a.x + d, b.y - d);
+        case edge_right: return ImRect(b.x - d, a.y + d, b.x, b.y - d);
+        default: return ImRect(a.x + d, b.y - d, b.x - d, b.y);
+    }
+}
+
 }  // namespace
+
+bool docking_off(const Window& w) { return g_over != edge_none && g_dragged == w.id; }
+
+std::string window_title(const Window& w) {
+    // a docked tab is as wide as its label: spaces after the name leave the pin its room before the close button
+    return std::string(tr(w.en, w.zh)) + (w.floating || w.hidden != edge_none ? "" : "      ") + "###" + w.id;
+}
 
 bool slid_out(const Window& w) { return w.hidden != edge_none && g_out == w.id; }
 
@@ -158,18 +205,79 @@ void slide_out_header(Window& w) {
     g_out_rect = win->Rect();
     ImGui::BringWindowToDisplayFront(win);
     const float em = ImGui::GetFontSize();
+    // its name, then the lying pin (dock it) and Hide at the right
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::col::vec(ui::col::bright), "%s", tr(w.en, w.zh));
-    const char* pin_label = tr("Dock", "停靠");
     const char* hide_label = tr("Hide", "收回");
-    const float bw = ui::button_width(pin_label) + ui::button_width(hide_label) + ImGui::GetStyle().ItemSpacing.x;
+    const float h = ImGui::GetFrameHeight(), bw = h + ImGui::GetStyle().ItemSpacing.x + ui::button_width(hide_label);
     ImGui::SameLine(std::max(ImGui::GetCursorPosX() + em, ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - bw));
-    if (ImGui::SmallButton(pin_label)) pin(w, dockspace_id(w.compare));
-    ui::tip(tr("Dock it in the layout again, where it was.", "重新停靠到布局中原来的位置。"));
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##pin", ImVec2(h, h));
+    const bool hovered = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (hovered) dl->AddRectFilled(at, ImVec2(at.x + h, at.y + h), ui::col::rgb(ui::col::field_hover), 3.0f);
+    draw_pin(dl, ImVec2(at.x + h * 0.5f, at.y + h * 0.5f), h * 0.55f, true, ui::col::rgb(hovered ? ui::col::bright : ui::col::soft));
+    if (ImGui::IsItemClicked()) pin(w, dockspace_id(w.compare));
+    ui::tip(tr("Dock it in the layout again, where it was (the pin).", "重新停靠到布局中原来的位置（图钉）。"));
     ImGui::SameLine();
     if (ImGui::SmallButton(hide_label)) g_out.clear();
     ui::tip(tr("Slide it back to its tab on the edge.", "收回到边缘的标签。"));
     ImGui::Separator();
+}
+
+void window_pin(Window& w) {
+    // The last item after Begin is the window's tab (docked) or its title bar (floating): the pin goes at its right
+    // end, before the close button (a docked tab's label has room for it: window_title pads it).
+    ImGuiWindow* win = ImGui::GetCurrentWindow();
+    const ImRect item(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    if (item.GetWidth() <= 0) return;
+    const float em = ImGui::GetFontSize(), s = std::min(item.GetHeight(), em * 1.2f), close = em * 1.25f;
+    const ImRect r(ImVec2(item.Max.x - close - s, item.GetCenter().y - s * 0.5f), ImVec2(item.Max.x - close, item.GetCenter().y + s * 0.5f));
+    ImDrawList* dl = win->DockIsActive && win->DockNode && win->DockNode->HostWindow ? win->DockNode->HostWindow->DrawList : win->DrawList;
+    if (pin_button(dl, r, false, tr("Auto hide: on the nearest edge of the window, as a tab (the pin).",
+                                   "自动隐藏：收到窗口最近的边缘，成为一个标签（图钉）。")))
+        auto_hide(w, nearest_edge(w));
+}
+
+void edge_drop(App& app) {
+    // A window being dragged (a tab pulled out, or a floating window by its title) can be dropped on an edge band.
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* moving = g.MovingWindow ? g.MovingWindow->RootWindow : nullptr;
+    std::string& dragged = g_dragged;
+    int& over = g_over;
+    if (moving && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        dragged.clear();
+        for (const Window& w : windows())
+            if (w.compare == (app.workspace == App::Workspace::compare) && std::strstr(moving->Name, (std::string("###") + w.id).c_str()))
+                dragged = w.id;
+        if (dragged.empty()) return;
+        over = edge_none;
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
+        const float em = ImGui::GetFontSize();
+        for (int edge = edge_left; edge <= edge_bottom; ++edge) {
+            const ImRect r = edge_band(edge);
+            const bool in = r.Contains(ImGui::GetIO().MousePos);
+            if (in) over = edge;
+            dl->AddRectFilled(r.Min, r.Max, ui::col::rgb(ui::col::accent, in ? 140 : 45), em * 0.3f);
+            dl->AddRect(r.Min, r.Max, ui::col::rgb(ui::col::accent, in ? 255 : 120), em * 0.3f, 1.5f);
+            if (in) {
+                const char* text = tr("Auto hide here", "自动隐藏到这里");
+                const ImVec2 ts = ImGui::CalcTextSize(text), m = ImGui::GetIO().MousePos;
+                const ImVec2 at(std::clamp(m.x - ts.x * 0.5f, 0.0f, ImGui::GetMainViewport()->Size.x - ts.x - em),
+                                edge == edge_bottom ? r.Min.y - ts.y - em * 0.6f : m.y + em);
+                dl->AddRectFilled(ImVec2(at.x - em * 0.4f, at.y - em * 0.2f), ImVec2(at.x + ts.x + em * 0.4f, at.y + ts.y + em * 0.2f),
+                                  ui::col::rgb(ui::col::accent), em * 0.25f);
+                dl->AddText(at, ui::col::rgb(ui::col::on_accent), text);
+            }
+        }
+        return;
+    }
+    // let go on a band: hidden on that edge (ImGui left it floating there, no dock target being under the mouse)
+    if (!dragged.empty() && over != edge_none)
+        for (Window& w : windows())
+            if (dragged == w.id) auto_hide(w, over);
+    dragged.clear();
+    over = edge_none;
 }
 
 void window_menu(Window& w) {

@@ -1205,7 +1205,7 @@ void draw(App& app) {
     for (Window& w : windows()) {
         w.visible = false;
         if (!w.open || w.compare != compare || (w.hidden != edge_none && !slid_out(w))) continue;
-        std::string title = std::string(tr(w.en, w.zh)) + "###" + w.id;
+        const std::string title = window_title(w);
         for (auto it = g_dock_next.begin(); it != g_dock_next.end(); ++it)
             if (it->first == w.id) {
                 ImGui::SetNextWindowDockID(it->second, ImGuiCond_Always);
@@ -1223,6 +1223,7 @@ void draw(App& app) {
         ImGui::End();
     }
     slide_out_end(app);
+    edge_drop(app);
     for (const Window& w : windows())
         if ((w.draw == win::timeline || w.draw == win::compare_timeline) && !w.visible) win::timeline_end_paint(app);
     for (const Window& w : windows())

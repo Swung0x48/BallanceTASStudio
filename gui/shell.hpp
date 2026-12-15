@@ -88,9 +88,13 @@ void slide_in();                       // slides the window out back to its tab
 void auto_hide(Window& w, int edge);
 void pin(Window& w, ImGuiID dockspace);  // docks it again: in the node it left, else in the dock space
 void edge_strips(App& app);            // the edges' tabs; before the dock space, whose room they take
+std::string window_title(const Window& w);  // its Begin title: the name, padded on a docked tab for the pin
+bool docking_off(const Window& w);     // dragged over an edge band: ImGui's dock targets are off for it
 void slide_out_place(Window& w);       // before a slid-out window's Begin: its place along its edge
 void slide_out_header(Window& w);      // inside it: its name, Dock and Hide
 void window_menu(Window& w);           // after a window's Begin: the right-click menu of its tab or title (Auto hide)
+void window_pin(Window& w);            // after a window's Begin: the pin on its tab or title (Auto hide)
+void edge_drop(App& app);              // after the windows: a dragged window dropped on an edge band is hidden there
 void slide_out_end(App& app);          // after the windows: a click elsewhere slides it back
 void hidden_prefs_read(const std::string& value);  // the layout file's Hidden= line
 std::string hidden_prefs_write();

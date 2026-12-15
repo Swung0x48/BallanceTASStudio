@@ -1271,12 +1271,15 @@ until they are asked for and then open as tabs in the node the preset gives them
   picture, 4:3 at the node's height (or width), centred on a dark ground; its header (the badge, the source, the size,
   the camera) and status lines lie in a box over the picture's top left while the mouse is over it (in the Compare
   workspace the camera's controls, top right).
-- Auto-hidden windows (`gui/sidebars.cpp`), as Visual Studio's tool windows, in every layout: a right click on a
-  window's tab (or a floating window's title) gives Auto hide (on the nearest edge: the bottom for a window in the
-  lower part, else its side) and Auto hide on (left, right, bottom). The window leaves a tab on a strip along that edge
+- Auto-hidden windows (`gui/sidebars.cpp`), as Visual Studio's tool windows, in every layout. Three ways to hide one:
+  the upright pin on its tab (or a floating window's title bar), left of its close button, hides it on the nearest
+  edge (the bottom for a window in the lower part, else its side); dragging it (its tab pulled out, or a floating
+  window by its title) onto a band along the left, right or bottom edge of the main window, which the drag lights
+  ("Auto hide here") and over which ImGui's own dock targets are off, hides it on that edge; a right click on its tab
+  or title gives Auto hide and Auto hide on (left, right, bottom). Docked tabs are padded after the name for the pin. The window leaves a tab on a strip along that edge
   of the main window (turned a quarter on the sides); a click on the tab slides it out over the layout along the edge
   (a third of the room, or as wide or tall as its inner edge was last dragged), a click elsewhere or Hide slides it
-  back, Dock puts it back in the dock node it left (or in the dock space when that node is gone). The strips take
+  back, its lying pin docks it back in the dock node it left (or in the dock space when that node is gone). The strips take
   their room from the dock space only while an edge has a hidden window. The hidden windows and their sizes are kept
   in the layout file (`Hidden=`); a preset says which windows it hides.
 - A preset brings its main tabs to the front by selecting them in their tab bars for the first frames (a focus picks
