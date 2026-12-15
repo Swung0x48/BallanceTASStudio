@@ -1606,7 +1606,7 @@ void win::timeline(App& app) {
     // ---- draw
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float right = G.x1;
-    dl->AddRectFilled(ImVec2(G.x0, G.ruler_y1), ImVec2(right, rows.back().y1), ui::col::rgb(ui::col::well, ui::overlay_alpha()));
+    dl->AddRectFilled(ImVec2(G.x0, G.ruler_y1), ImVec2(right, rows.back().y1), ui::col::rgb(ui::col::well));
     if (held) draw_states(dl, G, d, *held);
     draw_ruler(dl, G, d);
     dl->PushClipRect(ImVec2(G.left, G.ruler_y1), ImVec2(right, rows.back().y1), true);
@@ -1970,7 +1970,7 @@ void win::compare_timeline(App& app) {
         if (is_cur) name += tr("  · editing", "  · 编辑中");
         dl->AddText(ImVec2(b.G.left + em * 0.6f, b.y0 + (head_h - em) * 0.5f), ui::col::rgb(is_cur ? ui::col::bright : colour),
                     name.c_str());
-        dl->AddRectFilled(ImVec2(b.G.x0, b.rows.front().y0), ImVec2(right, b.rows.back().y1), ui::col::rgb(ui::col::well, ui::overlay_alpha()));
+        dl->AddRectFilled(ImVec2(b.G.x0, b.rows.front().y0), ImVec2(right, b.rows.back().y1), ui::col::rgb(ui::col::well));
         dl->PushClipRect(ImVec2(b.G.left, b.rows.front().y0), ImVec2(right, b.rows.back().y1), true);
         for (const Row& r : b.rows) {
             dl->AddLine(ImVec2(b.G.left, r.y1 - 0.5f), ImVec2(right, r.y1 - 0.5f), ui::col::rgb(0x1f232a));

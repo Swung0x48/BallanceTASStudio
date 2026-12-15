@@ -13,6 +13,9 @@ struct App;
 
 namespace shell {
 
+// The edges a window can be auto-hidden on (sidebars.cpp).
+enum Edge : int { edge_none = -1, edge_left, edge_right, edge_bottom };
+
 struct Window {
     const char* id;        // stable: the ImGui id ("Title###id"), the layout ini and --focus use it
     const char* en;
@@ -23,7 +26,9 @@ struct Window {
     bool compare = false;  // a window of the Compare workspace (else of the Edit workspace)
     bool visible = false;  // drawn last UI frame (open, its workspace shown, and its tab in front)
     bool floating = false; // not in a dock node last UI frame
-    bool overlay = false;  // laid over the picture this frame (Big picture): placed by the preset, no title bar
+    int hidden = edge_none;  // auto-hidden on this edge: a tab there, slid out over the layout on a click
+    float hidden_size = 0;   // slid out: its width (sides) or height (bottom), as last dragged (0: a default)
+    ImGuiID dock_before = 0; // the dock node it was in before it was hidden (its pin docks it there again)
     bool asked = false;    // opened by open_window (a menu, --focus) since the last reset: a first layout keeps it open
 };
 std::vector<Window>& windows();
@@ -72,10 +77,23 @@ void choose_preset(int index);         // only chooses it: the layout changes at
 void reset_layout();                   // lays both workspaces out again with the chosen preset
 void dock_space(App& app);             // the shown workspace's dock space (laid out first when due)
 void before_window(Window& w);         // before a window's Begin: an overlay's place, a floating window's limits
-ImGuiWindowFlags window_flags(const Window& w);  // its Begin flags (an overlay's added)
-bool picture_mode(bool compare);       // the workspace's picture fills the window, the others lie over it
-void sync_sides(bool compare);         // Big picture: the windows open are the ones the side panels show
-void draw_side_bars(App& app);         // Big picture: the side panels' bars of buttons
+ImGuiWindowFlags window_flags(const Window& w);  // its Begin flags (a slid-out window's added)
+bool picture_mode(bool compare);       // the workspace's picture window draws the picture alone (Big picture)
+ImGuiID dockspace_id(bool compare);    // the workspace's dock space
+void dock_next(const char* id, ImGuiID node);  // the window goes into this dock node at its next Begin
+
+// Auto-hidden windows (sidebars.cpp), as Visual Studio's tool windows.
+bool slid_out(const Window& w);        // hidden and slid out now (drawn)
+void slide_in();                       // slides the window out back to its tab
+void auto_hide(Window& w, int edge);
+void pin(Window& w, ImGuiID dockspace);  // docks it again: in the node it left, else in the dock space
+void edge_strips(App& app);            // the edges' tabs; before the dock space, whose room they take
+void slide_out_place(Window& w);       // before a slid-out window's Begin: its place along its edge
+void slide_out_header(Window& w);      // inside it: its name, Dock and Hide
+void window_menu(Window& w);           // after a window's Begin: the right-click menu of its tab or title (Auto hide)
+void slide_out_end(App& app);          // after the windows: a click elsewhere slides it back
+void hidden_prefs_read(const std::string& value);  // the layout file's Hidden= line
+std::string hidden_prefs_write();
 void after_window(Window& w);
 ImVec2 view_size();                    // the main window's size, kept in the layout file for the floating windows
 void set_view_size(ImVec2 size);

@@ -926,7 +926,7 @@ static void draw_map(App& app) {
                                                      ImGuiButtonFlags_MouseButtonMiddle);
     const bool hovered = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(area.Min, area.Max, ui::col::rgb(kBackground, ui::overlay_alpha()));
+    dl->AddRectFilled(area.Min, area.Max, ui::col::rgb(kBackground));
     View& v = S().view;
     v.origin = area.GetCenter();
 

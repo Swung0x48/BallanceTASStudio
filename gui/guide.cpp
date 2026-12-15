@@ -158,8 +158,10 @@ void welcome(App& app) {
     }
     ImGui::PushTextWrapPos(0);
     ImGui::TextColored(ui::col::vec(ui::col::dim), "%s",
-                       tr("Compare (in the toolbar) shows several records side by side on one playhead.",
-                          "工具栏里的“对比”可以把多条记录并排放在同一个播放头上比较。"));
+                       tr("Compare (in the toolbar) shows several records side by side on one playhead. A right click on "
+                          "a window's tab can hide it on an edge of the window, where a click on its tab slides it out.",
+                          "工具栏里的“对比”可以把多条记录并排放在同一个播放头上比较。右键点击窗口的标签，可以把它隐藏到"
+                          "窗口边缘，点击边缘的标签就会滑出。"));
     ImGui::PopTextWrapPos();
 
     ImGui::Spacing();

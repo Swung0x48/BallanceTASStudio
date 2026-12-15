@@ -112,7 +112,8 @@ btstudio-gui <reference dir>/SR01_1_14_457_264/record.tas --engine <engine> --ga
 | `gui/app.hpp`, `app.cpp` | `App`: the project, the session, the current record and playhead, the shared view state, the log, actions, the setup state |
 | `gui/setup.hpp`, `setup.cpp` | the setup wizard, the game folder check off the UI thread (`setup::FolderCheck`) and the engine probe (`setup::Probe`) it shares with Settings, and the original game's game copy (`setup::GameCopy`: the copy check, the mod's install and removal; `setup::game_copy_view`, drawn by the wizard's page and Settings → Original game) |
 | `gui/shell.hpp`, `shell.cpp` | menu bar, toolbar, shortcuts, the import / unsaved / about dialogs, the window list |
-| `gui/layouts.cpp` | the layout presets: both workspaces' dock spaces, the windows they open, Big picture's side panels |
+| `gui/layouts.cpp` | the layout presets: both workspaces' dock spaces, the windows they open and hide |
+| `gui/sidebars.cpp` | auto-hidden windows: the edges' tabs, sliding out, the windows' right-click menu |
 | `gui/guide.cpp` | the welcome guide and the tour of the windows |
 | `gui/ui.hpp`, `ui.cpp` | the mockups' colours, fonts, `tr()`, the names of balls, contacts and events, number formats, badges, vector icons, toggle buttons, the transport buttons |
 | `gui/reading.hpp`, `reading.cpp` | the playhead's frame as the Dashboard and the Frame Inspector read it (`App::reading()`), and the GUI's PSI phase rule |
@@ -1233,7 +1234,7 @@ until they are asked for and then open as tabs in the node the preset gives them
 | Preset | Edit workspace | Compare workspace |
 |---|---|---|
 | Standard (`standard`, the Main mockup) | Game View (Settings, Accuracy as tabs), Map (Force analysis as a tab) and Dashboard on top; Timeline (Records, Log, Engines as tabs) and Frame Inspector below | the picture, the map (Curves and Force analysis as tabs) and the dashboard on top, the timelines below (Records and Log as tabs) |
-| Big picture (`picture`, for watching) | the picture fills the window at 4:3; side panels: Map or Force analysis (left), Dashboard or Frame Inspector (right), Timeline, Records or Log (bottom, folded at first) | the same with Map or Force analysis, the Dashboard, and the timelines, Curves, Records or Log |
+| Big picture (`picture`, for watching) | the picture at 4:3 between Map (left) and Dashboard (right), each column as wide as the room the picture leaves; Force analysis (left edge), Frame Inspector (right), Timeline, Records and Log (bottom) auto-hidden | the same with Map and Dashboard; Force analysis (left), the timelines, Curves, Records and Log (bottom) auto-hidden |
 | Compact (`compact`) | two columns: the Game View with the Timeline under it; Dashboard (Map, Force analysis as tabs) over Frame Inspector beside them | the picture with the timelines under it; Dashboard, Map, Curves and Force analysis as tabs beside them |
 | Analysis (`analysis`) | the Game View over the Dashboard in a column; Map and Force analysis large beside them; Timeline and Frame Inspector below | Map and Force analysis large with the Dashboard beside them; the timelines and Curves below |
 
@@ -1241,16 +1242,18 @@ until they are asked for and then open as tabs in the node the preset gives them
   main window changes size they keep their places and sizes in parts of it (the layout file keeps the main window's
   size, `View=`, so a layout saved in a large window opens in a small one the same way); they stay inside it, and
   shrink only when they no longer fit.
-- Big picture: the picture's window has no tab bar or padding, and draws only the picture, 4:3 at the window's height
-  (or width), centred on a dark ground; its header (the badge, the source, the size, the camera) and status lines lie
-  in a box over the picture's top left while the mouse is over it (in the Compare workspace the camera's controls, top
-  right). The other windows lie in panels along the edges, as an IDE's tool windows: the left and right columns take
-  the room beside the picture (at least 16 em, at most 30 % of the width, over the picture's edge in a narrow window),
-  the bottom panel runs between them over the picture's bottom (32 % of the height). A bar of buttons on each edge
-  names its windows: a click shows one in the panel, a click on the one shown folds the panel away. The panels' windows
-  are placed every frame (no title bar, not movable) with a background the picture shows through a little (the
-  Timeline's tracks and the Map's ground too); a window of a side opened another way (the View menu) takes its
-  panel. Windows that are not a side's (Settings, Engines, Accuracy) float in the middle when they open.
+- Big picture: the picture's node has its tab bar hidden, and the picture's window no padding; it draws only the
+  picture, 4:3 at the node's height (or width), centred on a dark ground; its header (the badge, the source, the size,
+  the camera) and status lines lie in a box over the picture's top left while the mouse is over it (in the Compare
+  workspace the camera's controls, top right).
+- Auto-hidden windows (`gui/sidebars.cpp`), as Visual Studio's tool windows, in every layout: a right click on a
+  window's tab (or a floating window's title) gives Auto hide (on the nearest edge: the bottom for a window in the
+  lower part, else its side) and Auto hide on (left, right, bottom). The window leaves a tab on a strip along that edge
+  of the main window (turned a quarter on the sides); a click on the tab slides it out over the layout along the edge
+  (a third of the room, or as wide or tall as its inner edge was last dragged), a click elsewhere or Hide slides it
+  back, Dock puts it back in the dock node it left (or in the dock space when that node is gone). The strips take
+  their room from the dock space only while an edge has a hidden window. The hidden windows and their sizes are kept
+  in the layout file (`Hidden=`); a preset says which windows it hides.
 - A preset brings its main tabs to the front by selecting them in their tab bars for the first frames (a focus picks
   a tab only while its window keeps the focus); a `--focus` or a click in that node ends that. When the "Opening the
   project" note, the setup wizard or the welcome guide closes, the focus goes back to the window that had it only when

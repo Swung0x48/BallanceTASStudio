@@ -59,6 +59,8 @@ void ini_line(ImGuiContext*, ImGuiSettingsHandler* h, void*, const char* line) {
     std::string key(line, eq), value(eq + 1);
     if (key == "Recent" && !value.empty()) {
         app.recent.push_back(value);
+    } else if (key == "Hidden") {
+        hidden_prefs_read(value);
     } else if (key == "Preset") {
         choose_preset(preset_index(value));
     } else if (float w = 0, h = 0; key == "View" && std::sscanf(value.c_str(), "%f,%f", &w, &h) == 2 && w > 0 && h > 0) {
@@ -76,6 +78,7 @@ void ini_write(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
         if (w.open) open += std::string(open.empty() ? "" : ",") + w.id;
     out->appendf("Open=%s\n", open.c_str());
     out->appendf("Preset=%s\n", presets()[size_t(preset())].id);
+    out->appendf("Hidden=%s\n", hidden_prefs_write().c_str());
     if (view_size().x > 0) out->appendf("View=%.0f,%.0f\n", view_size().x, view_size().y);
     for (const std::string& r : app.recent) out->appendf("Recent=%s\n", r.c_str());
     out->append("\n");
@@ -1056,8 +1059,10 @@ std::vector<Window>& windows() {
     return list;
 }
 
-// Windows to dock on their next Begin (open_window_beside): id -> dock node.
+// Windows to dock on their next Begin (open_window_beside, a pinned window): id -> dock node.
 static std::vector<std::pair<std::string, ImGuiID>> g_dock_next;
+
+void dock_next(const char* id, ImGuiID node) { g_dock_next.emplace_back(id, node); }
 
 void open_window_beside(App& app, const char* id, ImGuiID dock) {
     if (dock) g_dock_next.emplace_back(id, dock);
@@ -1194,12 +1199,12 @@ void draw(App& app) {
     toolbar(app);
     setup_banner(app);
     snapshot_banner(app);
+    edge_strips(app);
     dock_space(app);
     const bool compare = app.workspace == App::Workspace::compare;
-    if (picture_mode(compare)) sync_sides(compare);
     for (Window& w : windows()) {
         w.visible = false;
-        if (!w.open || w.compare != compare) continue;
+        if (!w.open || w.compare != compare || (w.hidden != edge_none && !slid_out(w))) continue;
         std::string title = std::string(tr(w.en, w.zh)) + "###" + w.id;
         for (auto it = g_dock_next.begin(); it != g_dock_next.end(); ++it)
             if (it->first == w.id) {
@@ -1214,12 +1219,10 @@ void draw(App& app) {
         w.visible = ImGui::Begin(title.c_str(), &w.open, window_flags(w));
         if (bare) ImGui::PopStyleVar();
         after_window(w);
-        ui::set_overlay(w.overlay);
         if (w.visible) w.draw(app);
-        ui::set_overlay(false);
         ImGui::End();
     }
-    draw_side_bars(app);
+    slide_out_end(app);
     for (const Window& w : windows())
         if ((w.draw == win::timeline || w.draw == win::compare_timeline) && !w.visible) win::timeline_end_paint(app);
     for (const Window& w : windows())
