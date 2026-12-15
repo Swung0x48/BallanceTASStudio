@@ -37,11 +37,10 @@ const std::vector<Box>& boxes(const char* preset) {
                                               {.81f, 0, .19f, .64f, "Dash", "仪表", false},
                                               {0, .64f, .77f, .36f, "Timeline", "时间轴", false},
                                               {.77f, .64f, .23f, .36f, "Frame", "帧", false}};
-    static const std::vector<Box> picture = {{0, 0, 1, 1, "Game View", "画面", false},
-                                             {.03f, .04f, .2f, .3f, "Map", "地图", true},
-                                             {.77f, .04f, .2f, .44f, "Dash", "仪表", true},
-                                             {.77f, .52f, .2f, .44f, "Frame", "帧", true},
-                                             {.03f, .68f, .71f, .28f, "Timeline", "时间轴", true}};
+    static const std::vector<Box> picture = {{.125f, 0, .75f, 1, "Game View", "画面", false},
+                                             {.01f, .1f, .2f, .3f, "Map", "地图", true},
+                                             {.79f, .1f, .2f, .88f, "Dash", "仪表", true},
+                                             {.22f, .9f, .2f, .08f, "", "", true}};
     static const std::vector<Box> compact = {{0, 0, .70f, .60f, "Game View", "画面", false},
                                              {0, .60f, .70f, .40f, "Timeline", "时间轴", false},
                                              {.70f, 0, .30f, .5f, "Dash · Map", "仪表 · 地图", false},

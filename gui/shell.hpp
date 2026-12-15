@@ -23,6 +23,7 @@ struct Window {
     bool compare = false;  // a window of the Compare workspace (else of the Edit workspace)
     bool visible = false;  // drawn last UI frame (open, its workspace shown, and its tab in front)
     bool floating = false; // not in a dock node last UI frame
+    bool overlay = false;  // laid over the picture this frame (Big picture): placed by the preset, no title bar
     bool asked = false;    // opened by open_window (a menu, --focus) since the last reset: a first layout keeps it open
 };
 std::vector<Window>& windows();
@@ -70,7 +71,11 @@ void apply_preset(int index);          // chooses it and lays both workspaces ou
 void choose_preset(int index);         // only chooses it: the layout changes at the next reset
 void reset_layout();                   // lays both workspaces out again with the chosen preset
 void dock_space(App& app);             // the shown workspace's dock space (laid out first when due)
-void before_window(Window& w);         // before a window's Begin: a preset's place for it, a floating window's limits
+void before_window(Window& w);         // before a window's Begin: an overlay's place, a floating window's limits
+ImGuiWindowFlags window_flags(const Window& w);  // its Begin flags (an overlay's added)
+bool picture_mode(bool compare);       // the workspace's picture fills the window, the others lie over it
+void sync_sides(bool compare);         // Big picture: the windows open are the ones the side panels show
+void draw_side_bars(App& app);         // Big picture: the side panels' bars of buttons
 void after_window(Window& w);
 ImVec2 view_size();                    // the main window's size, kept in the layout file for the floating windows
 void set_view_size(ImVec2 size);

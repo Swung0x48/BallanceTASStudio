@@ -46,6 +46,7 @@ struct State {
 
     bool install = false;     // the install dialog is asked for (its text: App::install_plan)
     win::ViewCamera camera;   // the Game View's own camera (headless pictures)
+    bool head_shown = false;  // Big picture: the header lay over the picture last frame
 } g;
 
 // The current record's trace record at the playhead, for the own camera (the ball's place, the game camera's).
@@ -602,16 +603,47 @@ void install_dialog(App& app) {
 
 // The picture, letterboxed, or the placeholder; with the score and SR of the trace drawn over it (headless only: the
 // original game's picture has the game's own score box).
-void picture_area(App& app, ImVec2 size) {
+// The header and the status lines in a box over the picture's top left (Big picture), while the mouse is over the
+// Game View or one of the box's menus is open; nothing moves when it comes and goes.
+void head_over(App& app, ImVec2 corner, float width) {
+    const bool show = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
+                      (g.head_shown && ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
+    g.head_shown = show;
+    if (!show) return;
+    const float em = ImGui::GetFontSize();
+    ImGui::SetCursorScreenPos(corner);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::col::vec(ui::col::panel, 0.88f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, em * 0.3f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em * 0.5f, em * 0.4f));
+    if (ImGui::BeginChild("##gv_head", ImVec2(width, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollbar)) {
+        header(app);
+        ImGui::PushTextWrapPos(0.0f);
+        for (const Line& l : status_lines(app)) ImGui::TextColored(ui::col::vec(l.colour), "%s", l.text.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
+}
+
+// full: Big picture, the picture alone in the window, letterboxed at 4:3, the header over it.
+void picture_area(App& app, ImVec2 size, bool full = false) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), ui::col::rgb(ui::col::picture), 3.0f);
+    dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), ui::col::rgb(full ? ui::col::menu_bg : ui::col::picture), full ? 0.0f : 3.0f);
     const bool have = g.texture && g.serial != ~0ull;
     const bool original = app.original_game();
+    // the picture's place: 4:3 in the box (the texture's own shape once there is one)
+    ImVec2 pic(std::min(size.x, size.y * 4.0f / 3.0f), 0);
+    pic.y = pic.x * 0.75f;
     if (have) {
-        float s = std::min(size.x / float(g.texture.width()), size.y / float(g.texture.height()));
-        ImVec2 img(float(g.texture.width()) * s, float(g.texture.height()) * s);
-        ImVec2 at(p.x + (size.x - img.x) * 0.5f, p.y + (size.y - img.y) * 0.5f);
+        const float s = std::min(size.x / float(g.texture.width()), size.y / float(g.texture.height()));
+        pic = ImVec2(float(g.texture.width()) * s, float(g.texture.height()) * s);
+    }
+    const ImVec2 pic_at(p.x + (size.x - pic.x) * 0.5f, p.y + (size.y - pic.y) * 0.5f);
+    if (have) {
+        ImVec2 img = pic, at = pic_at;
         dl->AddImage(g.texture.id(), at, ImVec2(at.x + img.x, at.y + img.y));
         if (!(g.flags & BTS_VIEW_EXACT) || (g.flags & BTS_VIEW_OLD)) {
             // Not this frame's exact picture: say so on the picture itself.
@@ -663,7 +695,8 @@ void picture_area(App& app, ImVec2 size) {
     bts_trace* t = original ? nullptr : app.trace(app.record);
     bts_trace_info ti{};
     bts_trace_record r{};
-    if (t && bts_trace_info_get(t, &ti) == BTS_OK && app.frame < ti.frames && bts_trace_frame(t, app.frame, &r) == BTS_OK) {
+    // (Big picture: the game's own score box and lives show them, and the dashboard the SR)
+    if (!full && t && bts_trace_info_get(t, &ti) == BTS_OK && app.frame < ti.frames && bts_trace_frame(t, app.frame, &r) == BTS_OK) {
         ImFont* mono = ui::font_mono();
         float fs = ImGui::GetFontSize() * 1.15f;
         char left[64], right[64];
@@ -673,6 +706,11 @@ void picture_area(App& app, ImVec2 size) {
         float rw = mono->CalcTextSizeA(fs, FLT_MAX, 0, right).x, pad = ImGui::GetFontSize() * 0.8f;
         dl->AddText(mono, fs, ImVec2(p.x + pad, p.y + pad * 0.8f), ui::col::rgb(ui::col::bright), left);
         dl->AddText(mono, fs, ImVec2(p.x + size.x - rw - pad, p.y + pad * 0.8f), ui::col::rgb(ui::col::bright), right);
+    }
+    if (full) {
+        const float em = ImGui::GetFontSize();
+        head_over(app, ImVec2(pic_at.x + em * 0.5f, pic_at.y + em * 0.5f), std::max(em * 12, std::min(pic.x - em, em * 36)));
+        ImGui::SetCursorScreenPos(p);
     }
     if (have && !original) {
         bts_trace_record fr{};
@@ -704,6 +742,11 @@ void win::game_view(App& app) {
     g.drawn_frame = ImGui::GetFrameCount();
     update_view(app);
     update_picture(app);
+    if (shell::picture_mode(false)) {  // Big picture: the picture alone, the header over it on hover
+        picture_area(app, ImGui::GetContentRegionAvail(), true);
+        install_dialog(app);
+        return;
+    }
     header(app);
     float controls_h = ImGui::GetFrameHeightWithSpacing() + ImGui::GetFontSize() * 0.15f;
     ImVec2 avail = ImGui::GetContentRegionAvail();

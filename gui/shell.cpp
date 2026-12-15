@@ -1196,6 +1196,7 @@ void draw(App& app) {
     snapshot_banner(app);
     dock_space(app);
     const bool compare = app.workspace == App::Workspace::compare;
+    if (picture_mode(compare)) sync_sides(compare);
     for (Window& w : windows()) {
         w.visible = false;
         if (!w.open || w.compare != compare) continue;
@@ -1207,11 +1208,18 @@ void draw(App& app) {
                 break;
             }
         before_window(w);
-        w.visible = ImGui::Begin(title.c_str(), &w.open, w.flags);
+        // Big picture: the picture fills its window to the edges.
+        const bool bare = picture_mode(compare) && (w.draw == win::game_view || w.draw == win::compare_views);
+        if (bare) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        w.visible = ImGui::Begin(title.c_str(), &w.open, window_flags(w));
+        if (bare) ImGui::PopStyleVar();
         after_window(w);
+        ui::set_overlay(w.overlay);
         if (w.visible) w.draw(app);
+        ui::set_overlay(false);
         ImGui::End();
     }
+    draw_side_bars(app);
     for (const Window& w : windows())
         if ((w.draw == win::timeline || w.draw == win::compare_timeline) && !w.visible) win::timeline_end_paint(app);
     for (const Window& w : windows())

@@ -32,6 +32,7 @@ struct Panel {
     win::ViewCamera camera;  // the picture's own camera
     int64_t want = -1;     // the frame asked for last
     int drawn_frame = -1;  // the ImGui frame it was last drawn in
+    bool head_shown = false;  // Big picture: the camera controls lay over the picture last frame
 
     void close() {
         if (view) bts_view_close(view);
@@ -121,7 +122,8 @@ std::vector<bts_ghost> ghosts_of(App& app) {
     return out;
 }
 
-void draw(App& app, Panel& p, ImVec2 size) {
+// full: Big picture, the picture alone in the window at 4:3, the record lines on it and the camera over it on hover.
+void draw(App& app, Panel& p, ImVec2 size, bool full = false) {
     const App::CompareAxis& axis = app.compare_axis();
     const TraceRef id = axis.records[0];
     const int64_t frame = axis.layout.frame_at(0, app.compare_t);
@@ -129,8 +131,12 @@ void draw(App& app, Panel& p, ImVec2 size) {
     update(app, p, id.record, frame, ghosts);
     ImVec2 at = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), ui::col::rgb(ui::col::picture), 3.0f);
+    dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), ui::col::rgb(full ? ui::col::menu_bg : ui::col::picture),
+                      full ? 0.0f : 3.0f);
     const float fs = ImGui::GetFontSize();
+    ImVec2 pic(std::min(size.x, size.y * 4.0f / 3.0f), 0);
+    pic.y = pic.x * 0.75f;
+    const ImVec2 pic_at(at.x + (size.x - pic.x) * 0.5f, at.y + (size.y - pic.y) * 0.5f);
     if (p.texture && p.serial != ~0ull) {
         const float s = std::min(size.x / float(p.texture.width()), size.y / float(p.texture.height()));
         ImVec2 img(float(p.texture.width()) * s, float(p.texture.height()) * s);
@@ -151,7 +157,7 @@ void draw(App& app, Panel& p, ImVec2 size) {
     }
     // Every record on a line in its colour, the reference first: its name, frame and SR, whether it waits at an anchor,
     // and for a compared record without a ghost why.
-    ImVec2 hp(at.x + fs * 0.5f, at.y + fs * 0.4f);
+    ImVec2 hp = full ? ImVec2(pic_at.x + fs * 0.5f, pic_at.y + fs * 0.4f) : ImVec2(at.x + fs * 0.5f, at.y + fs * 0.4f);
     for (size_t k = 0; k < axis.records.size(); ++k) {
         const TraceRef rid = axis.records[k];
         const int64_t f = axis.layout.frame_at(k, app.compare_t);
@@ -176,12 +182,31 @@ void draw(App& app, Panel& p, ImVec2 size) {
     if (id.game)
         dl->AddText(ImVec2(at.x + fs * 0.5f, at.y + size.y - fs * 1.6f), ui::col::rgb(ui::col::dim),
                     tr("the headless picture of the record (its original game trace is compared)", "记录的无头画面（对比的是它的原版游戏轨迹）"));
+    bts_trace_record r{};
+    const bts_trace* t = app.trace_of(id);
+    bts_trace_info ti{};
+    const bool have = t && bts_trace_info_get(t, &ti) == BTS_OK && frame >= 0 && frame < ti.frames &&
+                      bts_trace_frame(t, frame, &r) == BTS_OK;
+    if (full) {  // the camera's controls over the picture's top right while the mouse is over the window
+        const bool show = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
+                          (p.head_shown && ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
+        p.head_shown = show;
+        if (show) {
+            const float w = win::view_camera_controls_width(p.camera) + fs;
+            ImGui::SetCursorScreenPos(ImVec2(pic_at.x + pic.x - w - fs * 0.5f, pic_at.y + fs * 0.4f));
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::col::vec(ui::col::panel, 0.88f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, fs * 0.3f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(fs * 0.5f, fs * 0.4f));
+            if (ImGui::BeginChild("##cv_head", ImVec2(w, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
+                                  ImGuiWindowFlags_NoScrollbar))
+                win::view_camera_controls(p.camera, have ? &r : nullptr);
+            ImGui::EndChild();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor();
+        }
+        ImGui::SetCursorScreenPos(at);
+    }
     if (p.texture && p.serial != ~0ull) {
-        bts_trace_record r{};
-        const bts_trace* t = app.trace_of(id);
-        bts_trace_info ti{};
-        const bool have = t && bts_trace_info_get(t, &ti) == BTS_OK && frame >= 0 && frame < ti.frames &&
-                          bts_trace_frame(t, frame, &r) == BTS_OK;
         win::view_camera_input(p.camera, at, size, have ? &r : nullptr);
     } else {
         ImGui::Dummy(size);
@@ -197,6 +222,10 @@ void win::compare_views(App& app) {
         ui::note(tr("Choose a reference and the records to compare (the toolbar's Compared records…, or the Records "
                     "list's menu).",
                     "请先选择参考记录和对比记录（工具栏的“对比记录…”，或“记录”列表的右键菜单）。"));
+        return;
+    }
+    if (shell::picture_mode(true)) {  // Big picture: the picture alone, the camera over it on hover
+        draw(app, g_panel, ImGui::GetContentRegionAvail(), true);
         return;
     }
     {   // the picture's camera: a line above it

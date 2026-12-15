@@ -401,6 +401,12 @@ float button_width(const char* label) { return ImGui::CalcTextSize(label, nullpt
 
 float label_width(const char* label) { return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().ItemSpacing.x; }
 
+namespace {
+bool g_overlay = false;
+}
+void set_overlay(bool on) { g_overlay = on; }
+uint32_t overlay_alpha() { return g_overlay ? 200u : 255u; }
+
 void close_modal() {
     ImGuiContext& g = *GImGui;
     ImGuiWindow* back = g.BeginPopupStack.Size > 0 ? g.OpenPopupStack[g.BeginPopupStack.Size - 1].RestoreNavWindow : nullptr;

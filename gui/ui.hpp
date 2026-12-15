@@ -87,6 +87,11 @@ void same_line_if_fits(float width, float spacing = -1.0f);
 float button_width(const char* label);   // a button's width with its frame padding
 float label_width(const char* label);    // a text label's width plus the item spacing after it
 
+// While a window lying over the picture (Big picture) draws: its large fills (the Timeline's tracks, the Map's
+// ground) let the picture show through a little. overlay_alpha: 255, or less over the picture.
+void set_overlay(bool on);
+uint32_t overlay_alpha();
+
 // A small coloured label ("EXACT", "POSED", ...).
 void badge(const char* text, uint32_t fg, uint32_t bg);
 // Dim help text that wraps.

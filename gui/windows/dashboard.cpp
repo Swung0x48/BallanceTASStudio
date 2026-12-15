@@ -433,19 +433,25 @@ void cap(ImDrawList* dl, ImVec2 a, ImVec2 b, bool on, const char* label, ui::Ico
         ui::draw_icon(dl, icon, c, (b.y - a.y) * 0.45f, colour(fg));
         return;
     }
-    float fs = ImGui::GetFontSize() * 0.9f;
+    float fs = std::min(ImGui::GetFontSize() * 0.9f, (b.y - a.y) * 0.5f);  // (a smaller cap, a smaller label)
     ImVec2 s = ui::font_mono()->CalcTextSizeA(fs, FLT_MAX, 0, label);
     dl->AddText(ui::font_mono(), fs, ImVec2(c.x - s.x * 0.5f, c.y - s.y * 0.5f), colour(fg), label);
 }
 
 // The keys: the arrows as the keyboard's inverted T (up above down, left and right beside down), then Shift and
 // Space, and Q, Esc and Enter below them.
+// The arrows and the other keys side by side, made smaller to fit a narrow window (down to 3/4), else the other
+// keys under the arrows.
 void keys(uint32_t k) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float fs = ImGui::GetFontSize(), s = fs * 1.9f, gap = fs * 0.25f;
     text(dl, false, 1.0f, ImGui::GetCursorScreenPos(), ui::col::dim, tr("Keys", "按键"));
     ImGui::Dummy(ImVec2(0, fs * 1.1f));
     ImVec2 p = ImGui::GetCursorScreenPos();
+    const float avail = ImGui::GetContentRegionAvail().x, units = 3.6f + 5.2f;
+    const bool beside = avail >= units * (s + gap) * 0.75f;
+    const float k_scale = std::min(1.0f, avail / ((beside ? units : 5.2f) * (s + gap)));
+    s *= k_scale, gap *= k_scale;
     auto box = [&](float col, float row, float width) {
         ImVec2 a(p.x + col * (s + gap), p.y + row * (s + gap));
         return std::pair<ImVec2, ImVec2>(a, ImVec2(a.x + width, a.y + s));
@@ -457,16 +463,16 @@ void keys(uint32_t k) {
         auto [lo, hi] = box(a.col, a.row, s);
         cap(dl, lo, hi, (k & a.bit) != 0, nullptr, a.icon);
     }
-    float x0 = 3.0f + 0.6f;  // columns after the arrows, with a wider gap
+    const float x0 = beside ? 3.0f + 0.6f : 0.0f, y0 = beside ? 0.0f : 2.0f;  // after the arrows, or under them
     struct Key { float col, row, width; uint32_t bit; const char* label; } others[] = {
-        {x0, 0, 2.6f, BTS_KEY_SHIFT, "Shift"}, {x0 + 2.6f, 0, 2.6f, BTS_KEY_SPACE, "Space"},
-        {x0, 1, 1.0f, BTS_KEY_Q, "Q"}, {x0 + 1.0f, 1, 1.8f, BTS_KEY_ESC, "Esc"},
-        {x0 + 2.8f, 1, 2.4f, BTS_KEY_ENTER, "Enter"}};
+        {x0, y0, 2.6f, BTS_KEY_SHIFT, "Shift"}, {x0 + 2.6f, y0, 2.6f, BTS_KEY_SPACE, "Space"},
+        {x0, y0 + 1, 1.0f, BTS_KEY_Q, "Q"}, {x0 + 1.0f, y0 + 1, 1.8f, BTS_KEY_ESC, "Esc"},
+        {x0 + 2.8f, y0 + 1, 2.4f, BTS_KEY_ENTER, "Enter"}};
     for (const Key& o : others) {
         auto [lo, hi] = box(o.col, o.row, o.width * s + (o.width - 1) * gap);
         cap(dl, lo, hi, (k & o.bit) != 0, o.label, ui::Icon::up);
     }
-    ImGui::Dummy(ImVec2((x0 + 5.2f) * (s + gap), s * 2 + gap));
+    ImGui::Dummy(ImVec2((x0 + 5.2f) * (s + gap), (s + gap) * (y0 + 2) - gap));
 }
 
 // scale: the pressure bar's full scale (pressure_scale).

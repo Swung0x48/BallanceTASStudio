@@ -112,7 +112,7 @@ btstudio-gui <reference dir>/SR01_1_14_457_264/record.tas --engine <engine> --ga
 | `gui/app.hpp`, `app.cpp` | `App`: the project, the session, the current record and playhead, the shared view state, the log, actions, the setup state |
 | `gui/setup.hpp`, `setup.cpp` | the setup wizard, the game folder check off the UI thread (`setup::FolderCheck`) and the engine probe (`setup::Probe`) it shares with Settings, and the original game's game copy (`setup::GameCopy`: the copy check, the mod's install and removal; `setup::game_copy_view`, drawn by the wizard's page and Settings → Original game) |
 | `gui/shell.hpp`, `shell.cpp` | menu bar, toolbar, shortcuts, the import / unsaved / about dialogs, the window list |
-| `gui/layouts.cpp` | the layout presets: both workspaces' dock spaces, the windows they open, the floating windows' places |
+| `gui/layouts.cpp` | the layout presets: both workspaces' dock spaces, the windows they open, Big picture's side panels |
 | `gui/guide.cpp` | the welcome guide and the tour of the windows |
 | `gui/ui.hpp`, `ui.cpp` | the mockups' colours, fonts, `tr()`, the names of balls, contacts and events, number formats, badges, vector icons, toggle buttons, the transport buttons |
 | `gui/reading.hpp`, `reading.cpp` | the playhead's frame as the Dashboard and the Frame Inspector read it (`App::reading()`), and the GUI's PSI phase rule |
@@ -1233,16 +1233,24 @@ until they are asked for and then open as tabs in the node the preset gives them
 | Preset | Edit workspace | Compare workspace |
 |---|---|---|
 | Standard (`standard`, the Main mockup) | Game View (Settings, Accuracy as tabs), Map (Force analysis as a tab) and Dashboard on top; Timeline (Records, Log, Engines as tabs) and Frame Inspector below | the picture, the map (Curves and Force analysis as tabs) and the dashboard on top, the timelines below (Records and Log as tabs) |
-| Big picture (`picture`) | the Game View fills the window; Map (top left), Dashboard (top right), Frame Inspector (below it) and Timeline (along the bottom) float over it | the picture fills the window; Map, Dashboard and Timeline float over it |
+| Big picture (`picture`, for watching) | the picture fills the window at 4:3; side panels: Map or Force analysis (left), Dashboard or Frame Inspector (right), Timeline, Records or Log (bottom, folded at first) | the same with Map or Force analysis, the Dashboard, and the timelines, Curves, Records or Log |
 | Compact (`compact`) | two columns: the Game View with the Timeline under it; Dashboard (Map, Force analysis as tabs) over Frame Inspector beside them | the picture with the timelines under it; Dashboard, Map, Curves and Force analysis as tabs beside them |
 | Analysis (`analysis`) | the Game View over the Dashboard in a column; Map and Force analysis large beside them; Timeline and Frame Inspector below | Map and Force analysis large with the Dashboard beside them; the timelines and Curves below |
 
 - Floating windows (a preset's, or any window dragged out of its dock node) are at least 12 × 7 font sizes. When the
   main window changes size they keep their places and sizes in parts of it (the layout file keeps the main window's
   size, `View=`, so a layout saved in a large window opens in a small one the same way); they stay inside it, and
-  shrink only when they no longer fit. A preset's
-  floating windows are placed in parts of the window below the picture's header line, at least as large as their
-  content needs (in font sizes); they are placed again over the first frames, while the work area settles.
+  shrink only when they no longer fit.
+- Big picture: the picture's window has no tab bar or padding, and draws only the picture, 4:3 at the window's height
+  (or width), centred on a dark ground; its header (the badge, the source, the size, the camera) and status lines lie
+  in a box over the picture's top left while the mouse is over it (in the Compare workspace the camera's controls, top
+  right). The other windows lie in panels along the edges, as an IDE's tool windows: the left and right columns take
+  the room beside the picture (at least 16 em, at most 30 % of the width, over the picture's edge in a narrow window),
+  the bottom panel runs between them over the picture's bottom (32 % of the height). A bar of buttons on each edge
+  names its windows: a click shows one in the panel, a click on the one shown folds the panel away. The panels' windows
+  are placed every frame (no title bar, not movable) with a background the picture shows through a little (the
+  Timeline's tracks and the Map's ground too); a window of a side opened another way (the View menu) takes its
+  panel. Windows that are not a side's (Settings, Engines, Accuracy) float in the middle when they open.
 - A preset brings its main tabs to the front by selecting them in their tab bars for the first frames (a focus picks
   a tab only while its window keeps the focus); a `--focus` or a click in that node ends that. When the "Opening the
   project" note, the setup wizard or the welcome guide closes, the focus goes back to the window that had it only when

@@ -19,18 +19,18 @@ namespace {
 int g_preset = 0;                       // index into presets()
 bool g_rebuild[2] = {false, false};     // per workspace (edit, compare): lay it out again when next shown
 
-// A floating window's place, in parts of the dock area (x, y, w, h), and its smallest size in font sizes. Applied at
-// the window's next Begin.
-struct Float {
-    const char* id;
-    float x, y, w, h;
-    float min_w, min_h;
+// Big picture: the picture fills the window; the other windows lie in panels along its left, right and bottom
+// edges, as an IDE's tool windows: a bar of buttons on each edge shows one of its windows or folds the panel away.
+// The panels' places are worked out every frame from the work area (panel_rect), so they follow the window's size;
+// their windows have no title bar and cannot be moved.
+enum Edge { edge_left, edge_right, edge_bottom, edge_count };
+struct Side {
+    Edge edge;
+    std::vector<const char*> ids;  // the windows it holds, in the bar's order
+    const char* first;             // shown at the start (nullptr: folded)
 };
-struct Placed {
-    Float f;
-    int frames;  // placed again for this many more frames: the work area settles (the toolbar's room) a frame late
-};
-std::vector<Placed> g_place_next;
+std::string g_shown[2][edge_count];  // per workspace and edge: the window shown ("": folded)
+
 // The main window's size last frame (from the layout file at the start), and how much it grew or shrank this frame:
 // the floating windows keep their places and sizes in parts of it.
 ImVec2 g_view_size(0, 0), g_view_scale(1, 1);
@@ -76,13 +76,9 @@ void standard_compare(ImGuiID d) {
 
 // ---- Big picture: the picture fills the window; the others float over it.
 
-void picture_edit(ImGuiID d) {
-    for (const char* id : {"game_view", "settings", "accuracy", "engines", "records", "log", "map", "force"}) dock(id, d);
-}
+void picture_edit(ImGuiID d) { dock("game_view", d); }
 
-void picture_compare(ImGuiID d) {
-    for (const char* id : {"cmp_views", "cmp_map", "compare", "cmp_force", "cmp_records", "cmp_log"}) dock(id, d);
-}
+void picture_compare(ImGuiID d) { dock("cmp_views", d); }
 
 // ---- Compact: two columns, for a laptop's screen: the picture with the timeline under it, and one tab stack beside.
 
@@ -142,7 +138,7 @@ struct Part {
     void (*build)(ImGuiID);
     std::vector<const char*> open;
     std::vector<const char*> front;
-    std::vector<Float> floats;
+    std::vector<Side> sides;  // Big picture: the picture fills the window, these lie along its edges
 };
 struct PresetDef {
     Preset p;
@@ -163,22 +159,23 @@ const std::vector<PresetDef>& defs() {
           {"cmp_map", "cmp_timeline"},
           {}}},
         {{"picture", "Big picture", "大画面",
-          "The picture fills the window; the timeline, the dashboard, the frame inspector and the map float over it. "
-          "Drag a floating window by its title to move it, or onto an edge to dock it.",
-          "画面占满窗口；时间轴、仪表盘、帧检查器和地图作为浮窗叠在画面上。拖动浮窗的标题栏可以移动它，拖到边缘可以停靠。"},
+          "For watching: the game's picture fills the window at 4:3, as in the game, with the map and the dashboard "
+          "in the room beside it. A bar on each edge shows another window there or folds its panel away (the timeline "
+          "along the bottom, folded at first).",
+          "用于观看：游戏画面按 4:3 铺满窗口，和游戏里一样，地图和仪表盘在两侧的空白处。每条边上有一排按钮，可以在那里"
+          "显示其他窗口，或者把面板收起（底部的时间轴一开始是收起的）。"},
          {picture_edit,
-          {"game_view", "map", "dashboard", "timeline", "frame_inspector"},
+          {"game_view", "map", "dashboard"},
           {"game_view"},
-          {{"map", 0.0f, 0.0f, 0.20f, 0.34f, 14, 10},
-           {"dashboard", 0.79f, 0.0f, 0.21f, 0.50f, 17, 12},
-           {"frame_inspector", 0.79f, 0.515f, 0.21f, 0.485f, 17, 10},
-           {"timeline", 0.0f, 0.66f, 0.78f, 0.34f, 30, 15}}},
+          {{edge_left, {"map", "force"}, "map"},
+           {edge_right, {"dashboard", "frame_inspector"}, "dashboard"},
+           {edge_bottom, {"timeline", "records", "log"}, nullptr}}},
          {picture_compare,
-          {"cmp_views", "cmp_map", "cmp_dashboard", "cmp_timeline"},
+          {"cmp_views", "cmp_map", "cmp_dashboard"},
           {"cmp_views"},
-          {{"cmp_map", 0.0f, 0.0f, 0.22f, 0.36f, 14, 10},
-           {"cmp_dashboard", 0.77f, 0.0f, 0.23f, 0.64f, 18, 12},
-           {"cmp_timeline", 0.0f, 0.64f, 0.76f, 0.36f, 30, 15}}}},
+          {{edge_left, {"cmp_map", "cmp_force"}, "cmp_map"},
+           {edge_right, {"cmp_dashboard"}, "cmp_dashboard"},
+           {edge_bottom, {"cmp_timeline", "compare", "cmp_records", "cmp_log"}, nullptr}}}},
         {{"compact", "Compact", "紧凑",
           "Two columns for a smaller screen: the picture with the timeline under it, and the other windows as tabs "
           "beside them.",
@@ -225,10 +222,8 @@ void build(App& app, ImGuiID dock_id, ImGuiViewport* vp, bool compare, bool rese
             w.open = listed(part.open, w.id) || (w.asked && !reset);
             w.asked = false;
         }
-    for (const Float& f : part.floats) {
-        std::erase_if(g_place_next, [&](const Placed& q) { return std::strcmp(q.f.id, f.id) == 0; });
-        g_place_next.push_back({f, 3});
-    }
+    for (std::string& shown : g_shown[compare]) shown.clear();
+    for (const Side& side : part.sides) g_shown[compare][side.edge] = side.first ? side.first : "";
     g_front.assign(part.front.begin(), part.front.end());
     g_front_frames = 10;
     (void)app;
@@ -295,7 +290,8 @@ void dock_space(App& app) {
         g_rebuild[compare] = false;
     }
     select_front_tabs();
-    ImGui::DockSpaceOverViewport(dock_id, vp, ImGuiDockNodeFlags_None);
+    // (Big picture: the picture alone in the dock space, without a tab bar)
+    ImGui::DockSpaceOverViewport(dock_id, vp, picture_mode(compare) ? ImGuiDockNodeFlags_AutoHideTabBar : ImGuiDockNodeFlags_None);
 }
 
 ImVec2 view_size() { return g_view_size; }
@@ -314,31 +310,133 @@ void focus_taken(const std::string& id) {
     });
 }
 
+// The shown workspace's part of the chosen preset.
+static const Part& shown_part(bool compare) {
+    const PresetDef& def = defs()[size_t(g_preset)];
+    return compare ? def.compare : def.edit;
+}
+
+static const Side* side_of(const Window& w) {
+    for (const Side& side : shown_part(w.compare).sides)
+        for (const char* id : side.ids)
+            if (std::strcmp(id, w.id) == 0) return &side;
+    return nullptr;
+}
+
+// The panels' and their bars' rectangles in the work area. The picture takes the height at 4:3, centred; the side
+// columns are as wide as that leaves (at least 16 em, at most 30 % of the width, over the picture's edge when the
+// window is narrow), each under its bar; the left panel is about as tall as it is wide (the map), the right one takes
+// the height. The bottom panel runs between the columns (or across when that leaves less than 30 em), 32 % of the
+// height, its bar on top of it, or at the bottom while it is folded.
+struct Geometry {
+    ImRect panel[edge_count], bar[edge_count];
+};
+static Geometry geometry(bool bottom_open) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float em = ImGui::GetFontSize(), m = em * 0.5f, bh = ImGui::GetFrameHeight() + em * 0.5f;
+    const ImVec2 p = vp->WorkPos;
+    const float W = vp->WorkSize.x, H = vp->WorkSize.y;
+    const float side = (W - std::min(W, H * 4.0f / 3.0f)) * 0.5f;
+    const float col = std::min(std::clamp(side - m * 2, em * 16, std::max(em * 16, W * 0.3f)), W - m * 2);
+    const float top = p.y + m, bottom = p.y + H - m, under = top + bh + m * 0.5f;
+    const float lx = p.x + m, rx = p.x + W - m - col;
+    Geometry g;
+    g.bar[edge_left] = ImRect(lx, top, lx + col, top + bh);
+    g.panel[edge_left] = ImRect(lx, under, lx + col, under + std::max(em * 6, std::min(bottom - under, col * 1.2f)));
+    g.bar[edge_right] = ImRect(rx, top, rx + col, top + bh);
+    g.panel[edge_right] = ImRect(rx, under, rx + col, bottom);
+    float bx0 = lx + col + m, bx1 = rx - m;
+    if (bx1 - bx0 < em * 30) bx0 = lx, bx1 = rx - m;
+    const float band = std::clamp(H * 0.32f, std::min(em * 13, H * 0.5f), H * 0.5f);
+    g.panel[edge_bottom] = ImRect(bx0, bottom - band, bx1, bottom);
+    const float by = bottom_open ? bottom - band - m * 0.5f - bh : bottom - bh;
+    g.bar[edge_bottom] = ImRect(bx0, by, bx1, by + bh);
+    return g;
+}
+
+bool picture_mode(bool compare) { return !shown_part(compare).sides.empty(); }
+
+// Big picture: a window a side holds is open while it is the one its panel shows. A window opened another way (the
+// View menu, a --focus) is shown in its panel instead of the one there; the one shown closed folds the panel.
+void sync_sides(bool compare) {
+    for (const Side& side : shown_part(compare).sides) {
+        std::string& shown = g_shown[compare][side.edge];
+        for (const char* id : side.ids)
+            for (const Window& w : windows())
+                if (w.id == std::string(id) && w.open && shown != id) shown = id;
+        bool open = false;
+        for (const Window& w : windows())
+            if (w.id == shown) open = w.open;
+        if (!open) shown.clear();
+        for (Window& w : windows())
+            for (const char* id : side.ids)
+                if (w.id == std::string(id)) w.open = shown == id;
+    }
+}
+
+// The bars: a button for each of a side's windows, lit when it is shown; a click shows it, or folds the panel when it
+// is the one shown.
+void draw_side_bars(App& app) {
+    const bool compare = app.workspace == App::Workspace::compare;
+    if (!picture_mode(compare)) return;
+    const Geometry g = geometry(!g_shown[compare][edge_bottom].empty());
+    const float em = ImGui::GetFontSize();
+    for (const Side& side : shown_part(compare).sides) {
+        const ImRect r = g.bar[side.edge];
+        ImGui::SetNextWindowPos(r.Min);
+        ImGui::SetNextWindowSize(ImVec2(0, r.GetHeight()));  // as wide as its buttons
+        ImGui::SetNextWindowBgAlpha(0.82f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em * 0.25f, em * 0.25f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, em * 0.3f);
+        const std::string name = std::string("##side_bar_") + (compare ? "c" : "e") + std::to_string(int(side.edge));
+        ImGui::Begin(name.c_str(), nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_AlwaysAutoResize);
+        ImGui::PopStyleVar(2);
+        std::string& shown = g_shown[compare][side.edge];
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em * 0.2f, 0));
+        for (const char* id : side.ids) {
+            for (Window& w : windows()) {
+                if (std::strcmp(w.id, id) != 0) continue;
+                if (id != side.ids.front()) ImGui::SameLine();
+                if (ui::toggle_button(tr(w.en, w.zh), shown == id, ui::Toggle::quiet)) {
+                    shown = shown == id ? "" : id;
+                    for (Window& o : windows())
+                        for (const char* other : side.ids)
+                            if (o.id == std::string(other)) o.open = shown == other;
+                }
+                ui::tip(shown == id ? tr("Fold the panel away.", "收起面板。") : tr("Show it here.", "在这里显示。"));
+            }
+        }
+        ImGui::PopStyleVar();
+        ImGui::End();
+    }
+}
+
+// In a dock node (or going into one at its next Begin: a preset's layout, a saved layout).
+static bool docked(const Window& w) {
+    const ImGuiID id = ImHashStr(("###" + std::string(w.id)).c_str());
+    if (ImGuiWindow* win = ImGui::FindWindowByID(id)) return win->DockId != 0;
+    if (ImGuiWindowSettings* set = ImGui::FindWindowSettingsByID(id)) return set->DockId != 0;
+    return false;
+}
+
 void before_window(Window& w) {
     const float em = ImGui::GetFontSize();
-    bool placed = false;
-    for (auto it = g_place_next.begin(); it != g_place_next.end(); ++it)
-        if (std::strcmp(it->f.id, w.id) == 0) {
-            // Below the picture's tab and header line, which the floating windows would hide.
-            const ImGuiViewport* vp = ImGui::GetMainViewport();
-            const Float& f = it->f;
-            const float m = em * 0.4f, top = ImGui::GetFrameHeight() * 2 + em;
-            const ImVec2 at(vp->WorkPos.x, vp->WorkPos.y + top), size(vp->WorkSize.x, vp->WorkSize.y - top);
-            ImVec2 s(std::max(f.w * size.x - m * 2, f.min_w * em), std::max(f.h * size.y - m * 2, f.min_h * em));
-            s.x = std::min(s.x, size.x), s.y = std::min(s.y, size.y);
-            const ImVec2 p(at.x + std::clamp(f.x * size.x + m, 0.0f, size.x - s.x),
-                           at.y + std::clamp(f.y * size.y + m, 0.0f, size.y - s.y));
-            ImGui::SetNextWindowPos(p, ImGuiCond_Always);  // also takes it out of a dock node
-            ImGui::SetNextWindowSize(s, ImGuiCond_Always);
-            if (--it->frames <= 0) g_place_next.erase(it);
-            w.floating = true;
-            placed = true;
-            break;
-        }
+    w.overlay = false;
+    if (const Side* side = side_of(w)) {
+        // In its panel: placed every frame, no title bar, a background the picture shows through a little.
+        const ImRect r = geometry(!g_shown[w.compare][edge_bottom].empty()).panel[side->edge];
+        ImGui::SetNextWindowPos(r.Min, ImGuiCond_Always);  // also keeps it out of a dock node
+        ImGui::SetNextWindowSize(r.GetSize(), ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.82f);
+        w.overlay = w.floating = true;
+        return;
+    }
     // When the main window changed size (this frame, or since the layout file was written), a floating window keeps
     // its place and size in parts of it, so the floating windows of a large window do not pile up in a small one.
     // Its place is taken before Begin, which would first push a window past the edge back in.
-    if (!placed && (g_view_scale.x != 1 || g_view_scale.y != 1)) {
+    if (g_view_scale.x != 1 || g_view_scale.y != 1) {
         const ImGuiID id = ImHashStr(("###" + std::string(w.id)).c_str());
         ImVec2 p, s;
         bool floating = false;
@@ -353,12 +451,24 @@ void before_window(Window& w) {
             ImGui::SetNextWindowSize(ImVec2(std::max(em * 12, s.x * g_view_scale.x), std::max(em * 7, s.y * g_view_scale.y)));
             w.floating = true;
         }
+    } else if (picture_mode(w.compare) && !docked(w)) {
+        // Big picture: a window opened later (Records, Settings, ...) floats in the middle when it appears.
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(vp->GetWorkCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x * 0.5f, vp->WorkSize.y * 0.6f), ImGuiCond_Appearing);
     }
     // A floating window: a floor on its size, so its content keeps a usable shape.
     if (w.floating) ImGui::SetNextWindowSizeConstraints(ImVec2(em * 12, em * 7), ImVec2(FLT_MAX, FLT_MAX));
 }
 
+ImGuiWindowFlags window_flags(const Window& w) {
+    return w.flags | (w.overlay ? ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking
+                                : 0);
+}
+
 void after_window(Window& w) {
+    if (w.overlay) return;
     w.floating = !ImGui::IsWindowDocked();
     if (!w.floating) return;
     // Kept inside the main window: moved in, and made smaller only when it no longer fits.
