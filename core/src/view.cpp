@@ -85,6 +85,10 @@ void bts_view::pack_current() {
     store_->pack(world_of(key_), slot_, keep ? frames_ : std::vector<bts_frame>{});
 }
 
+uint32_t bts_view::run_flags() const {
+    return BTS_RUN_WAIT_FOR_INPUT | BTS_RUN_STOP_AT_GAMEOVER | (spec_.past_finish ? 0u : BTS_RUN_STOP_AT_FINISH);
+}
+
 const std::vector<bts_trace_record>& bts_view::records() const {
     static const std::vector<bts_trace_record> none;
     return exact_ ? exact_->records : none;
@@ -189,7 +193,7 @@ void bts_view::start(int64_t frame) {
     if (start_from_state(frame)) return;  // the answer's run goes to the target (advance_restore, run_from_state)
     at(exact_->h()->target).store(frame, std::memory_order_release);
     const int64_t n = frame + 1;
-    exact_->engine->start_run(next_run_++, BTS_RUN_WAIT_FOR_INPUT | BTS_RUN_STOP_AT_FINISH | BTS_RUN_STOP_AT_GAMEOVER,
+    exact_->engine->start_run(next_run_++, run_flags(),
                               std::vector<bts_frame>(frames_.begin(), frames_.begin() + n));
     exact_->run_given = true;
     exact_->released = n;
@@ -407,7 +411,7 @@ void bts_view::run_from_state(int64_t s) {
     e.seen = at(h->published).load(std::memory_order_acquire);  // a picture of the run before is not this run's
     at(h->target).store(t, std::memory_order_release);
     const int64_t n = t + 1;
-    e.engine->start_run(next_run_++, BTS_RUN_WAIT_FOR_INPUT | BTS_RUN_STOP_AT_FINISH | BTS_RUN_STOP_AT_GAMEOVER,
+    e.engine->start_run(next_run_++, run_flags(),
                         std::vector<bts_frame>(frames_.begin(), frames_.begin() + n));
     e.phase = ViewProc::Phase::run;
     e.released = n;

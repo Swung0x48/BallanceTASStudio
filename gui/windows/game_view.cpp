@@ -47,7 +47,136 @@ struct State {
     bool install = false;     // the install dialog is asked for (its text: App::install_plan)
     win::ViewCamera camera;   // the Game View's own camera (headless pictures)
     bool head_shown = false;  // Big picture: the header lay over the picture last frame
+    std::string exe, size;  // what the view opened with, with root (the tail view opens with the same)
 } g;
+
+// ---- Play after the finish ----------------------------------------------------------------------------------------
+// While playback runs past the record's last frame (App::tail_ms), a second render view, opened with past_finish,
+// plays a copy of the record with frames without keys appended (the last delta), so the picture shows what the game
+// does after LevelFinish: its score tally. The copy lives in a project of its own; its render run starts from the
+// Game View's snapshots before the finish where they fit. The playback ends when the points and the lives have
+// changed after the finish and then stood still for a second (the tally is over), or at the copy's end.
+constexpr double kTailMaxS = 40;   // the most game time appended
+constexpr double kTailStillS = 1;  // the points and lives unchanged this long after a change: the tally is over
+
+struct Tail {
+    bts_view* view = nullptr;
+    std::string opened;              // the main view's engine | root | size it opened with
+    bts_project* project = nullptr;  // the copy's
+    bts_record_id copy = 0;
+    bts_record_id of = 0;            // the record copied, at its version
+    uint64_t version = 0;
+    int64_t base = 0;                // the record's frames: the copy's first appended frame
+    double delta = 0;                // the appended frames' delta, ms
+    bts_view_status st{};
+    // the tally, from the copy's render records
+    int64_t scanned = 0, finish = -1, last_change = -1;
+    int32_t points = -1, lives = -1;
+    bool done = false;
+} tl;
+
+void tail_close() {
+    if (tl.view) bts_view_close(tl.view);
+    if (tl.project) bts_project_close(tl.project);
+    tl = Tail{};
+}
+
+// The copy of the current record, made again when the record or its version changed. False when it cannot be made.
+bool tail_copy(App& app) {
+    const bts_record_info ri = app.current();
+    if (tl.project && tl.of == ri.id && tl.version == ri.version) return true;
+    if (tl.view) bts_view_close(tl.view);
+    if (tl.project) bts_project_close(tl.project);
+    const std::string opened = tl.opened;
+    tl = Tail{};
+    tl.opened = opened;
+    const bts_frame* frames = nullptr;
+    int64_t n = 0;
+    if (bts_record_frames(app.project, ri.id, &frames, &n) != BTS_OK || n == 0) return false;
+    tl.base = n;
+    tl.delta = frames[n - 1].delta_ms > 0 ? double(frames[n - 1].delta_ms) : 1000.0 / 264;
+    const int64_t extra = std::min<int64_t>(int64_t(kTailMaxS * 1000 / tl.delta), 16000);
+    bool ok = bts_project_new(&tl.project) == BTS_OK &&
+              bts_record_create(tl.project, "tail", ri.level, n, 1000.0 / tl.delta, &tl.copy) == BTS_OK &&
+              bts_edit_set_frames(tl.project, tl.copy, 0, n, frames) == BTS_OK &&
+              bts_edit_insert_frames(tl.project, tl.copy, n, extra, nullptr) == BTS_OK &&
+              bts_record_set(tl.project, tl.copy, "ball_order", ri.ball_order) == BTS_OK &&
+              (!ri.map_path || !*ri.map_path || bts_record_set(tl.project, tl.copy, "map", ri.map_path) == BTS_OK);
+    for (int32_t i = 0; ok && i < bts_quirk_count(); ++i) {
+        bts_quirk_info q{};
+        int32_t v = 0;
+        if (bts_quirk_at(i, &q) == BTS_OK && bts_record_quirk_get(app.project, ri.id, q.id, &v) == BTS_OK)
+            bts_record_quirk_set(tl.project, tl.copy, q.id, v);  // (a locked one refuses: it is on anyway)
+    }
+    if (!ok) {
+        app.log_line(2, std::string(tr("Game View: no play after the finish: ", "游戏画面：无法继续播放通关之后：")) + bts_last_error());
+        tail_close();
+        tl.opened = opened;
+        return false;
+    }
+    tl.of = ri.id, tl.version = ri.version;
+    return true;
+}
+
+// The tally from the copy's render records up to the newest: the finish, then the last change of the points or the
+// lives after it.
+void tail_scan() {
+    const bts_trace_record* recs = nullptr;
+    int64_t n = 0;
+    if (!tl.view || bts_view_records(tl.view, &recs, &n) != BTS_OK) return;
+    for (; tl.scanned < n; ++tl.scanned) {
+        const bts_trace_record& r = recs[tl.scanned];
+        if (tl.finish < 0) {
+            if (r.flags & BTS_TF_FINISHED) tl.finish = tl.scanned, tl.points = r.points, tl.lives = r.lives;
+            continue;
+        }
+        if (r.points != tl.points || r.lives != tl.lives) tl.points = r.points, tl.lives = r.lives, tl.last_change = tl.scanned;
+    }
+    const int64_t still = int64_t(kTailStillS * 1000 / tl.delta);
+    if (tl.last_change >= 0 && n > tl.last_change + still) tl.done = true;
+}
+
+// The tail's view at the frame the playback has reached past the end; the tally's end stops the playback.
+void tail_update(App& app) {
+    if (app.tail_ms < 0 || !g.view || !tail_copy(app)) return;
+    const std::string key = g.exe + "|" + g.root + "|" + g.size;
+    if (tl.view && key != tl.opened) bts_view_close(tl.view), tl.view = nullptr;
+    if (!tl.view) {
+        tl.opened = key;
+        int w = 0, h = 0;
+        std::sscanf(g.size.c_str(), "%dx%d", &w, &h);
+        bts_view_options o{};
+        o.struct_size = sizeof o;
+        o.engine_path = g.exe.empty() ? nullptr : g.exe.c_str();
+        o.game_root = g.root.empty() ? nullptr : g.root.c_str();
+        o.width = w, o.height = h;
+        o.spare = -1, o.preview = -1;
+        o.past_finish = 1;
+        if (bts_view_open(&o, &tl.view) != BTS_OK) {
+            tl.view = nullptr;
+            app.log_line(2, std::string(tr("Game View: no play after the finish: ", "游戏画面：无法继续播放通关之后：")) +
+                                bts_last_error());
+            app.tail_ms = -1;
+            app.playing = false;
+            return;
+        }
+        tl.scanned = 0, tl.finish = -1, tl.last_change = -1, tl.done = false;
+    }
+    const bts_view_camera cam = win::to_view_camera(g.camera, nullptr);
+    bts_view_set_camera(tl.view, &cam);
+    const int64_t total = tl.base + int64_t(kTailMaxS * 1000 / tl.delta);
+    const int64_t target = std::min(tl.base - 1 + int64_t(app.tail_ms / tl.delta), total - 1);
+    bts_view_set_target(tl.view, tl.project, tl.copy, target, app.playing ? BTS_VIEW_FOLLOW : 0);
+    tl.st.struct_size = sizeof tl.st;
+    bts_view_poll(tl.view, nullptr, &tl.st);
+    tail_scan();
+    // over: the tally's end on screen, or the copy's end
+    const int64_t still = int64_t(kTailStillS * 1000 / tl.delta);
+    if (app.playing && ((tl.done && tl.st.frame >= tl.last_change + still) || target >= total - 1)) app.playing = false;
+}
+
+// The tail's picture is the one to show: past the end, once it has one at or after the record's last frame.
+bool tail_shows(const App& app) { return app.tail_ms >= 0 && tl.view && tl.st.rgba && tl.st.frame >= tl.base - 1; }
 
 // The current record's trace record at the playhead, for the own camera (the ball's place, the game camera's).
 bool frame_record(App& app, bts_trace_record& r) {
@@ -100,6 +229,7 @@ void update_view(App& app) {
     std::string shared = app.view_settings();
     if (g.view && g.engines_started == app.engine_generation()) root = g.root, shared = g.shared;
     std::string size = view_size(), key = exe + "|" + size + "|" + shared;
+    g.exe = exe, g.size = size;
     if (g.view && key != g.opened) close_view();
     if (!g.view && key != g.opened) {
         g.opened = key;
@@ -122,6 +252,7 @@ void update_view(App& app) {
     if (!g.view) return;
     // The engines restarted and the view's settings are still what it opened with: it stays, and keeps them from here.
     g.root = root, g.shared = shared, g.engines_started = app.engine_generation();
+    if (app.tail_ms < 0 && tl.view) bts_view_close(tl.view), tl.view = nullptr;  // its engine is not kept between tails
     {
         bts_trace_record r{};
         const bts_view_camera cam = win::to_view_camera(g.camera, frame_record(app, r) ? &r : nullptr);
@@ -153,18 +284,21 @@ void update_picture(App& app) {
         g.original = original;
         g.generation = r.generation;
     }
-    const uint8_t* rgba = original ? r.st.rgba : g.view ? g.st.rgba : nullptr;
+    const bool tail = !original && tail_shows(app);
+    const bts_view_status& vs = tail ? tl.st : g.st;
+    const uint8_t* rgba = original ? r.st.rgba : g.view ? vs.rgba : nullptr;
     const bool live = original ? r.active : g.view != nullptr;
-    const uint64_t serial = original ? r.st.serial : g.st.serial;
+    // (the tail's serials apart from the view's: a picture of either replaces the other's)
+    const uint64_t serial = original ? r.st.serial : tail ? vs.serial | (1ull << 62) : vs.serial;
     if (rgba && serial != g.serial) {
         uint64_t now = SDL_GetTicksNS();
         bool due = !app.playing || app.display_rate() <= 0 || now - g.uploaded_ns >= 1000000000ull / uint64_t(app.display_rate());
         if (due) {
             if (original) g.texture.upload(rgba, r.st.width, r.st.height, r.st.stride);
-            else g.texture.upload(rgba, g.st.width, g.st.height, g.st.stride);
+            else g.texture.upload(rgba, vs.width, vs.height, vs.stride);
             g.serial = serial;
-            g.flags = original ? r.st.flags : g.st.flags;
-            g.shown = original ? r.st.frame : g.st.frame;
+            g.flags = original ? r.st.flags : vs.flags & ~uint32_t(BTS_VIEW_UNCHECKED);
+            g.shown = original ? r.st.frame : vs.frame;
             g.uploaded_ns = now;
         }
     } else if (live && !rgba && g.serial != ~0ull) {
@@ -477,6 +611,12 @@ std::vector<Line> status_lines(App& app) {
         return {{t, ui::col::error}};
     }
     if (!app.record) return {{tr("No record.", "没有记录。"), ui::col::dim}};
+    if (app.tail_ms >= 0) {
+        std::snprintf(t, sizeof t, tr("After the finish: +%.2f s of game time, the score tally%s",
+                                      "通关之后：游戏时间 +%.2f 秒，分数结算%s"),
+                      app.tail_ms / 1000.0, tl.done && !app.playing ? tr(" (over)", "（已结束）") : "");
+        return {{t, ui::col::soft}};
+    }
     const long long target = static_cast<long long>(g.st.target);
     switch (g.st.state) {
         case BTS_VIEW_STARTING: return {{tr("Starting the render engine…", "正在启动渲染引擎…"), ui::col::dim}};
@@ -741,6 +881,7 @@ void controls(App& app) {
 void win::game_view(App& app) {
     g.drawn_frame = ImGui::GetFrameCount();
     update_view(app);
+    tail_update(app);
     update_picture(app);
     if (shell::picture_mode(false)) {  // Big picture: the picture alone, the header over it on hover
         picture_area(app, ImGui::GetContentRegionAvail(), true);
@@ -787,6 +928,7 @@ void win::game_view_engines(std::vector<bts_engine_state>& out) {
 }
 
 void win::game_view_close() {
+    tail_close();
     close_view();
     drop_picture();
     g.opened.clear();

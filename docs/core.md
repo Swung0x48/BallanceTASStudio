@@ -541,6 +541,11 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   after the last record is `PAST_END` the same way. Before, SR01_1_14_457_264 (20 590 frames, last record 20 586)
   gave targets 20 588 and 20 589 an exact picture that stayed unchecked for good, while an HS01 record, whose input
   goes on thousands of frames past LevelFinish, was past the tail and came to `PAST_END`.
+- **Past the finish** (`bts_view_options.past_finish`): the view's runs leave out `BTS_RUN_STOP_AT_FINISH` and play
+  the input past LevelFinish as any other frames (a GameOver still ends them), with a trace record each, so a frame
+  after the finish has its own exact picture (unchecked past the session's trace, which ends at the finish). The GUI
+  opens such a view on a copy of the record with frames appended for the score tally ("Play after the finish" in
+  docs/gui.md); `bts_view_records` gives the tally's points and lives.
 - **Status**: `STARTING`, `SEEKING` (per mille of the way to the frame to draw), `READY`, `PAST_END` (the target is
   after the run's end; the picture is the last frame's, or none when that replay gave none), `FAILED` with the reason:
   the engine's own when it gave one in the view block, else the core's error and the engine log's last `render:` line

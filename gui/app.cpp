@@ -514,7 +514,19 @@ void App::advance(double dt) {
         play_ms_ += dt * 1000.0 * speed;
         while (frame + 1 < n && play_ms_ >= frames[frame + 1].delta_ms) play_ms_ -= frames[++frame].delta_ms;
     }
-    if (frame + 1 >= n) playing = false;
+    if (frame + 1 >= n) {
+        // past the last frame: the score tally in the Game View, else the end
+        if (speed < kUnlimitedSpeed && can_tail()) tail_ms = std::max(tail_ms, 0.0) + (tail_ms < 0 ? 0.0 : dt * 1000.0 * speed);
+        else playing = false;
+    }
+}
+
+bool App::can_tail() {
+    if (workspace != Workspace::edit || !game_view_open || original_game() || !record) return false;
+    bts_trace* t = trace(record);
+    bts_trace_info ti{};
+    return t && bts_trace_info_get(t, &ti) == BTS_OK && ti.end_reason == BTS_END_FINISH && ti.state != BTS_TRACE_RUNNING &&
+           ti.version == current().version;
 }
 
 void App::hover(int64_t f) { hover_next_ = f; }
@@ -694,6 +706,7 @@ bool App::check(bts_status s, const char* what) {
 bool App::edited(bts_status s, const char* what) {
     if (!check(s, what)) return false;
     ++changes;
+    tail_ms = -1;
     clamp_playhead();
     return true;
 }
@@ -945,6 +958,7 @@ void App::select_record(bts_record_id id) {
     selection = {};
     playing = false;
     play_ms_ = 0;
+    tail_ms = -1;
     frame = 0;
     ++changes;
 }
@@ -969,6 +983,7 @@ void App::seek(int64_t f) {
     frame = std::clamp<int64_t>(f, 0, std::max<int64_t>(n - 1, 0));
     playing = false;
     play_ms_ = 0;
+    tail_ms = -1;
 }
 
 void App::step(int64_t delta) {
@@ -996,6 +1011,7 @@ void App::toggle_play() {
     if (start && frame + 1 >= current().frames) seek(0);
     playing = start;
     play_ms_ = 0;
+    tail_ms = -1;
 }
 
 void App::undo() {

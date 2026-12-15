@@ -32,6 +32,7 @@ struct ViewSpec {
     bool preview = true;  // posed previews while the exact picture is on its way
     int cache = 16;       // exact pictures kept by frame
     int hang_ms = 60000;  // the exact engine owes frames and has not moved for this long of polling: it failed
+    bool past_finish = false;  // the runs play the input past LevelFinish (bts_view_options.past_finish)
     uint32_t snapshot_interval_ms = 0;   // game time between the render engine's states; 0: snapshots off
     uint64_t snapshot_budget_bytes = 0;  // the store folder's size
     fs::path snapshot_dir;               // the store folder (the sessions' own)
@@ -138,6 +139,7 @@ private:
     void retire(std::unique_ptr<bts::ViewProc> p);
     void make_poser(std::unique_ptr<bts::ViewProc> p);
     void release_to(int64_t frame);
+    uint32_t run_flags() const;  // a run's flags: it waits for input, stops at GameOver and (unless past_finish) at LevelFinish
     void drain(bts::ViewProc& p);
     bool copy_picture(bts::ViewProc& p, bts::ViewPicture& out);
     void write_ghosts(bts::ViewProc& p);  // the ghosts and the camera set now into its block

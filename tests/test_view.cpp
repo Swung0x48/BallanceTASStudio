@@ -246,6 +246,36 @@ TEST_CASE("view: a target past the run's end shows the run's last frame") {
     SUBCASE("snapshots on") { past_end_shows_last_frame("0.5"); }
 }
 
+TEST_CASE("view: past_finish plays the input past LevelFinish") {
+    ViewHarness h({}, 0);
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    bts_trace* t = nullptr;
+    REQUIRE_OK(bts_trace_get(h.s, h.r, &t));
+    bts_trace_info ti{};
+    REQUIRE_OK(bts_trace_info_get(t, &ti));
+    const int64_t last = ti.frames - 1;  // the session's run stopped at LevelFinish
+    REQUIRE(last < 2900);
+    bts_view_close(h.v);
+    bts_view_options vo{sizeof vo};
+    vo.engine_path = BTS_FAKE_ENGINE;
+    vo.scratch_dir = h.scratch.c_str();
+    vo.width = 64;
+    vo.height = 48;
+    vo.preview = -1;
+    vo.past_finish = 1;
+    REQUIRE_OK(bts_view_open(&vo, &h.v));
+    // A frame after the finish has a picture of its own, and the run's records go on past the finish.
+    h.exact(2900);
+    CHECK(h.st.frame == 2900);
+    CHECK(h.st.rgba[0] == uint8_t(2900));
+    CHECK((h.st.flags & BTS_VIEW_OLD) == 0);
+    const bts_trace_record* recs = nullptr;
+    int64_t n = 0;
+    h.until([&] { return bts_view_records(h.v, &recs, &n) == BTS_OK && n == 2901; });  // the run's trace, 0..2900
+    REQUIRE(n == 2901);
+    CHECK((recs[2900].flags & BTS_TF_FINISHED) != 0);
+}
+
 // The GUI's fault: an engine that waits at its target owes nothing, so a pause longer than the hang timeout followed
 // by a step, a short seek forward or playback is not a hang (it failed at once: the clock ran from the last frame
 // played, not from the moment frames were owed).

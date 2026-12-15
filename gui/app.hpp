@@ -78,6 +78,11 @@ struct App {
     bts_record_id record = 0;        // 0 = none
     int64_t frame = 0;               // the playhead: always in [0, frames) of the current record (0 if empty)
     bool playing = false;
+    // Play after the finish (docs/gui.md): playback that reaches the last frame of a record whose run finished goes on
+    // in the Game View while the game counts the score. The game time played past the last frame (the playhead stays
+    // there), -1 when not; any seek, step, edit or other record ends it. The Game View stops it when the tally is over.
+    double tail_ms = -1;
+    bool can_tail();                 // the playback may go on past the last frame now
 
     // ---- View state the windows share (read and write freely) -------------------------------------------------------
     Selection selection;             // of the current record, always inside it

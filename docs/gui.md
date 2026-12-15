@@ -317,6 +317,26 @@ playing) and polls; neither call waits, and the main loop does not sleep while t
   opened at all: a bundled render engine would start and fail for want of a game folder. The picture area says
   "Not set up" with the same two buttons (Settings on the game folder row).
 
+### Play after the finish
+
+Playback that reaches the last frame of a record whose run finished (the session's trace of this version ended at
+LevelFinish) goes on in the Game View: the spaceship takes the ball and the score board counts the level bonus, the
+time points and the extra lives into the score, as the game does after the finish. The playhead stays on the last
+frame; the status line says how far past it the picture is ("After the finish: +14.39 s of game time, the score
+tally"). Only the headless source in the Edit workspace, at a playback speed other than unlimited.
+
+- `gui/windows/game_view.cpp` `Tail`: a copy of the record in a project of its own, with 40 s of frames without keys
+  appended (the last frame's delta; at most 16 000 frames, the engine's input headroom), its level, ball order,
+  custom map and quirks as the record's; a second render view opened with `past_finish` on it (no spare engine, no
+  previews), with the Game View's camera. It restores the Game View's snapshots before the finish where they fit, so
+  it starts near the end. Its picture replaces the Game View's once it has one at or after the last frame.
+- The tally's end, from the copy's render records (`bts_view_records`): after the LevelFinish record, the points and
+  the lives change (the time points counted down into the score, then the lives) and then stand still; one second
+  after the last change the playback stops, the final board on screen. It stops at the copy's end anyway.
+- Any seek, step, edit, another record, or Play again (from the start) ends it; its render engine closes then.
+- SR01_1_14_457_264 at 1x: the spaceship from the finish, the board at about +12 s, its counting over at +15.1 s,
+  the playback stopped at +16.1 s on "Score: 1552", the HS of the run.
+
 ### Game View: the original game
 
 The source combo's "Original game", the menu Original game → Play in the original game and the toolbar's Original

@@ -807,6 +807,10 @@ typedef struct bts_view_options {
     int32_t load_timeout_ms;     /* launch, HELLO and LOAD; 0 = 120000 */
     int32_t hang_timeout_ms;     /* the exact engine fails when it owes frames and has not moved for this long of
                                     polling (each poll counts at most 1 s); 0 = 60000 */
+    /* 0: the render run ends at LevelFinish (and the SR tail), and a target after it is PAST_END. 1: it plays the
+     * input past LevelFinish (a GameOver still ends it), so frames appended after the finish show what the game does
+     * then, its score tally among them (the Game View's play after the finish, docs/gui.md). */
+    int32_t past_finish;
 } bts_view_options;
 
 enum bts_view_target_flags {
