@@ -804,8 +804,9 @@ limits in degrees, a slider's in units and a spring's length now and without for
 a hinge's axis or a slider's direction, a spring's other end, constant and damping, and a constraint's point on the
 other body when that lies apart from its point on this one. The **Forces** node (the legend, the direction and the
 arrows' length, in every Force analysis window, for the ball too) and the Joints node fold, open at first; a joint's
-own node starts folded. Folding or opening one measures the controls again, so a low window's Terms and options…
-popup follows. The view
+own node starts folded. The controls sit in a region of their own above the views, as tall as they are while that
+leaves the views 8 em, else that much shorter and scrolling (the wheel over it); folding the nodes gives the views more
+room, and a window too small for any view says so. The view
 draws the joints with their numbers in orange: a hinge as a bar along its axis through its
 point, a slider as a double arrow along its direction, a ball joint as a dot, a fixed joint as a square, a spring as a
 zigzag between its ends, and a thin line to the constraint's point on the other body where that lies apart (a
@@ -1384,7 +1385,7 @@ jumps as the playhead or a run moves. `ui::same_line_if_fits` is the wrapping ro
 | Dashboard | the frame and time go to their own line, then lose the time (a tile has it); tiles three, two or one to a row |
 | Compare Dashboard | side by side while each column has 14 em, else one under the other |
 | Map | the fit keeps the level clear of the legend at the bottom (measured at its largest for this colouring and these layers) |
-| Force analysis | in a window too low for the controls and a view, the controls go into one Terms and options… popup; the Compare views leave out their term list below 8 em |
+| Force analysis | the controls scroll in their own region when they would leave the views less than 8 em, and the Forces and Joints nodes fold; the Compare views leave out their term list below 8 em |
 | Curves | tiles six, three, two or one to a row (at least 9 em each) |
 | Records, Log | the buttons wrap; the Log's filter gives way first |
 | Settings | the label column is at most 40 % of the width (at least 6 em); labels wrap |

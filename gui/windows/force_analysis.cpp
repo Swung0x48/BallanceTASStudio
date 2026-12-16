@@ -170,8 +170,7 @@ struct Pane {
     std::map<std::string, Look> own;
     int active = 0;         // the Compare view last clicked: the zoom slider's and the view cube's when unlinked
     bool dragging = false;  // a view's own drag (not the cube's) goes on
-    float controls_h = 0;   // the controls' height when last drawn whole, at the width controls_w
-    float controls_w = 0;
+    float controls_h = 0;   // the controls' height when last drawn (0: not yet)
     // What the window analyses: the player ball (0), or a body picked in the picture (the Game View's, in the Compare
     // workspace the Compare picture's: its render engine's object id and name); fit: the zoom is fitted to its shape
     // once that has come.
@@ -881,14 +880,13 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     double axis[3];
     const double* along = along_axis(pane.along, pane.heading, pane.tilt, axis) ? axis : nullptr;
 
-    // The controls: the legend, the direction, the arrows' length, then the view's buttons. They flow along the lines
-    // the window's width allows; in a window too low for them and a view (from their height at this width) they go
-    // into a popup behind one button, so the views keep their room.
+    // The controls: the legend, the direction, the arrows' length (under the Forces node), a body's joints (under the
+    // Joints node), then the view's buttons. They flow along the lines the window's width allows; in a low window the
+    // user folds the nodes to give the views room, and what does not fit scrolls.
     const auto terms_controls = [&] {
     // Under a node that folds (open at first): the legend, the direction and the arrows' length.
     ImGui::SetNextItemOpen(true, ImGuiCond_Once);
     const bool forces_open = ImGui::TreeNodeEx("##fa_forces", ImGuiTreeNodeFlags_NoTreePushOnOpen, "%s", tr("Forces", "受力"));
-    if (ImGui::IsItemToggledOpen()) pane.controls_h = 0;  // (the controls' height changes: measured again)
     if (!forces_open) return;
     // The legend: a chip per term and one for the spin, each a swatch (filled while its arrow shows), the name and,
     // in the Edit window, the value in a fixed-width slot; the chips flow along the lines the window's width allows.
@@ -990,7 +988,6 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         ImGui::PushStyleColor(ImGuiCol_Text, orange);
         const bool open = ImGui::TreeNodeEx("##fa_joints", 0, tr("Joints (%u)", "约束（%u）"), total);
         ImGui::PopStyleColor();
-        if (ImGui::IsItemToggledOpen()) pane.controls_h = 0;
         ui::tip(tr("What holds the body: the constraints and springs of the physics (Set Physics Hinge, Ball Joint, Slider, "
                    "Spring). A click on one shows its details. Their pull is in Contacts and joints.",
                    "固定这个物体的东西：物理引擎里的约束和弹簧（Set Physics Hinge、Ball Joint、Slider、Spring）。点开一项可以看它的"
@@ -1009,7 +1006,6 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
             ImGui::PushStyleColor(ImGuiCol_Text, orange);
             const bool jo = ImGui::TreeNodeEx(reinterpret_cast<void*>(intptr_t(i)), 0, "%u  %s", i + 1, joint_line(j).c_str());
             ImGui::PopStyleColor();
-            if (ImGui::IsItemToggledOpen()) pane.controls_h = 0;
             if (!jo) continue;
             const ImVec4 dim = ui::col::vec(ui::col::dim);
             ImGui::TextColored(dim, tr("at %.2f %.2f %.2f", "位置 %.2f %.2f %.2f"), j.anchor[0], j.anchor[1], j.anchor[2]);
@@ -1102,28 +1098,19 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                "from the ball's centre.",
                "视图把球画多大；在视图上滚动滚轮也一样。1x 时球心到最近的边是 7 u。"));
     };
-    const float controls_top = ImGui::GetCursorPosY();
-    // (measured again once the width changes: the controls then take another number of lines)
-    if (pane.controls_w != ImGui::GetContentRegionAvail().x) pane.controls_h = 0;
-    const bool compact = pane.controls_h > 0 && ImGui::GetContentRegionAvail().y < pane.controls_h + fs * 10;
-    if (compact) {
-        const char* more = tr("Terms and options…", "力项与选项…");
-        if (ImGui::Button(more)) ImGui::OpenPopup("##fa_controls");
-        ui::tip(tr("The window is too low for the controls and the views: here they are.",
-                   "窗口太矮，放不下这些控件和视图：控件都在这里。"));
-        ImGui::SetNextWindowSize(ImVec2(std::min(fs * 30, ImGui::GetMainViewport()->WorkSize.x - fs * 2), 0));
-        if (ImGui::BeginPopup("##fa_controls")) {
-            terms_controls();
-            joints_controls();
-            view_controls();
-            ImGui::EndPopup();
-        }
-    } else {
-        pane.controls_w = ImGui::GetContentRegionAvail().x;
+    // The controls in a region of their own height, while that leaves the views 8 em (else as much as does, at least
+    // two lines, and it scrolls): the Forces and Joints nodes fold to give the views more room. Its height is the
+    // controls' as last drawn, so it changes only when they do (a node folded, another width).
+    {
+        const float avail = ImGui::GetContentRegionAvail().y, line = ImGui::GetFrameHeightWithSpacing();
+        const float want = pane.controls_h > 0 ? pane.controls_h : avail;
+        const float h = std::max(std::min(line * 2, avail), std::min(want, avail - fs * 8));
+        ImGui::BeginChild("##fa_controls", ImVec2(0, h));
         terms_controls();
         joints_controls();
         view_controls();
-        pane.controls_h = ImGui::GetCursorPosY() - controls_top;
+        pane.controls_h = ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y;
+        ImGui::EndChild();
     }
     ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", status);
 
@@ -1146,7 +1133,11 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     const bool list = list_h > 0 && size.y - list_h >= fs * 8;
     if (!list) list_h = 0;
     const ImVec2 one((size.x - gap * float(n - 1)) / float(n), size.y - list_h);
-    if (one.x < fs * 4 || one.y < fs * 4) return;
+    if (one.x < fs * 4 || one.y < fs * 4) {  // too little room for a view: say how to make some
+        ImGui::TextDisabled("%s", tr("No room for the view: fold Forces or Joints above, or make the window larger.",
+                                     "放不下视图：可以折叠上面的“受力”或“约束”，或者把窗口拉大。"));
+        return;
+    }
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     // the view cube: in the last view, or unlinked in the view clicked last (it turns that one)
     const int cube_view = apart ? pane.active : n - 1;
