@@ -885,6 +885,11 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     // the window's width allows; in a window too low for them and a view (from their height at this width) they go
     // into a popup behind one button, so the views keep their room.
     const auto terms_controls = [&] {
+    // Under a node that folds (open at first): the legend, the direction and the arrows' length.
+    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+    const bool forces_open = ImGui::TreeNodeEx("##fa_forces", ImGuiTreeNodeFlags_NoTreePushOnOpen, "%s", tr("Forces", "受力"));
+    if (ImGui::IsItemToggledOpen()) pane.controls_h = 0;  // (the controls' height changes: measured again)
+    if (!forces_open) return;
     // The legend: a chip per term and one for the spin, each a swatch (filled while its arrow shows), the name and,
     // in the Edit window, the value in a fixed-width slot; the chips flow along the lines the window's width allows.
     // Their widths come from the names and a fixed value slot alone, so nothing moves as the values change.
@@ -936,20 +941,6 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
              "球的旋转，单位 rad/s（弧度每物理秒）：淡色的线是转轴；沿转轴的亮色线段长度表示转速，每 rad/s 在球心两侧"
              "各画 0.5 u；圆环上的箭头表示球面朝哪个方向转。木球或石球不打滑地滚动时，转速等于速度 / 2。点击显示或隐藏。");
     }
-    if (pane.target) {  // a body: its joints (from whether a body is analysed, not from the frame)
-        char value[16] = "–";
-        if (!compare && lead->ball) std::snprintf(value, sizeof value, "%u", lead->report.joint_total);
-        chip(kTermCount + 1, tr("Joints", "约束"), kJointColour, pane.joints, lead->report.joint_total == 0, value,
-             "What holds the body: the constraints and springs of the physics (Set Physics Hinge, Ball Joint, Slider, "
-             "Spring), numbered as the line under the controls lists them. A hinge is a bar along its axis, a slider a "
-             "double arrow along its direction, a ball joint a dot, a fixed joint a square, a spring a zigzag between its "
-             "ends; a thin line joins a joint's point on the other body when it lies apart. Their pull is in Contacts and "
-             "joints. A click shows or hides them.",
-             "固定这个物体的东西：物理引擎里的约束和弹簧（Set Physics Hinge、Ball Joint、Slider、Spring），编号和控件下方"
-             "那一行的列表一致。铰链画成沿转轴的粗线，滑轨画成沿滑动方向的双向箭头，球铰画成圆点，固定约束画成方块，弹簧画成"
-             "两端之间的折线；约束在另一个物体上的点和这个物体上的点分开时，用细线连起来。它们的作用力算在“接触与约束”里。"
-             "点击显示或隐藏。");
-    }
     // Which direction the terms are shown in: whole, or along x, y, z or an axis of the user's.
     {
         ImGui::AlignTextToFramePadding();
@@ -987,6 +978,54 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     ui::tip(tr("How long the arrows are drawn, in the views' own units (the ball's radius is 2 u); the values do not "
                "change. The values are in u/s², per physics second (as the speed).",
                "箭头画多长，用和视图相同的长度单位（球的半径是 2 u）；不改变数值。数值的单位是 u/s²，按物理秒计（和速度一样）。"));
+    };
+    // A body's joints (while a body is analysed): a node that folds (open at first), with whether the views draw them,
+    // and a node per joint, numbered as the views draw them, folded at first, its details inside.
+    const auto joints_controls = [&] {
+        if (!pane.target) return;
+        const bts_view_body& b = lead->report;
+        const uint32_t total = lead->body ? b.joint_total : 0;
+        const ImVec4 orange = ui::col::vec(kJointColour);
+        ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        ImGui::PushStyleColor(ImGuiCol_Text, orange);
+        const bool open = ImGui::TreeNodeEx("##fa_joints", 0, tr("Joints (%u)", "约束（%u）"), total);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemToggledOpen()) pane.controls_h = 0;
+        ui::tip(tr("What holds the body: the constraints and springs of the physics (Set Physics Hinge, Ball Joint, Slider, "
+                   "Spring). A click on one shows its details. Their pull is in Contacts and joints.",
+                   "固定这个物体的东西：物理引擎里的约束和弹簧（Set Physics Hinge、Ball Joint、Slider、Spring）。点开一项可以看它的"
+                   "详情。它们的作用力算在“接触与约束”里。"));
+        ImGui::SameLine(0, fs);
+        ImGui::Checkbox(tr("Draw in the views", "在视图中画出"), &pane.joints);
+        ui::tip(tr("Each joint drawn with its number: a hinge as a bar along its axis, a slider as a double arrow along its "
+                   "direction, a ball joint as a dot, a fixed joint as a square, a spring as a zigzag between its ends; a "
+                   "thin line joins a joint's point on the other body when it lies apart.",
+                   "每个约束都画出来并标上编号：铰链画成沿转轴的粗线，滑轨画成沿滑动方向的双向箭头，球铰画成圆点，固定约束画成"
+                   "方块，弹簧画成两端之间的折线；约束在另一个物体上的点和这个物体上的点分开时，用细线连起来。"));
+        if (!open) return;
+        if (!total) ImGui::TextDisabled("%s", tr("None.", "没有。"));
+        for (uint32_t i = 0; i < total && i < b.joint_count && i < BTS_VIEW_BODY_JOINTS; ++i) {
+            const bts_view_joint& j = b.joints[i];
+            ImGui::PushStyleColor(ImGuiCol_Text, orange);
+            const bool jo = ImGui::TreeNodeEx(reinterpret_cast<void*>(intptr_t(i)), 0, "%u  %s", i + 1, joint_line(j).c_str());
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemToggledOpen()) pane.controls_h = 0;
+            if (!jo) continue;
+            const ImVec4 dim = ui::col::vec(ui::col::dim);
+            ImGui::TextColored(dim, tr("at %.2f %.2f %.2f", "位置 %.2f %.2f %.2f"), j.anchor[0], j.anchor[1], j.anchor[2]);
+            if (j.kind == BTS_JOINT_HINGE || j.kind == BTS_JOINT_SLIDER)
+                ImGui::TextColored(dim, "%s %.3f %.3f %.3f", j.kind == BTS_JOINT_HINGE ? tr("axis", "转轴") : tr("direction", "方向"),
+                                   j.axis[0], j.axis[1], j.axis[2]);
+            if (j.kind == BTS_JOINT_SPRING)
+                ImGui::TextColored(dim, tr("other end %.2f %.2f %.2f, constant %.2f, damping %.2f", "另一端 %.2f %.2f %.2f，系数 %.2f，阻尼 %.2f"),
+                                   j.other[0], j.other[1], j.other[2], j.constant, j.damping);
+            else if (joint_stretch(j) > 0.02)
+                ImGui::TextColored(dim, tr("its point on the other body %.2f %.2f %.2f, %.2f u away", "它在另一个物体上的点 %.2f %.2f %.2f，相距 %.2f u"),
+                                   j.other[0], j.other[1], j.other[2], joint_stretch(j));
+            ImGui::TreePop();
+        }
+        if (total > b.joint_count) ImGui::TextDisabled(tr("and %u more", "另有 %u 个"), total - b.joint_count);
+        ImGui::TreePop();
     };
     // The view's buttons (on as many lines as the window needs), then one status line, always there (empty when there
     // is nothing to say), so the view does not move when it changes.
@@ -1075,49 +1114,18 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         ImGui::SetNextWindowSize(ImVec2(std::min(fs * 30, ImGui::GetMainViewport()->WorkSize.x - fs * 2), 0));
         if (ImGui::BeginPopup("##fa_controls")) {
             terms_controls();
+            joints_controls();
             view_controls();
             ImGui::EndPopup();
         }
     } else {
         pane.controls_w = ImGui::GetContentRegionAvail().x;
         terms_controls();
+        joints_controls();
         view_controls();
         pane.controls_h = ImGui::GetCursorPosY() - controls_top;
     }
     ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", status);
-    if (pane.target) {  // a body: its joints on one line (always there while a body is analysed), each in the tooltip
-        const bts_view_body& b = lead->report;
-        std::string line = std::string(tr("Joints: ", "约束：")), tip;
-        if (!lead->body || !b.joint_total) line += tr("none", "无");
-        for (uint32_t i = 0; lead->body && i < b.joint_count && i < BTS_VIEW_BODY_JOINTS; ++i) {
-            const bts_view_joint& j = b.joints[i];
-            line += (i ? "   " : "") + std::to_string(i + 1) + " " + joint_line(j);
-            char t[320];
-            std::snprintf(t, sizeof t,
-                          tr("%u  %s\n    at %.2f %.2f %.2f", "%u  %s\n    位置 %.2f %.2f %.2f"), i + 1, joint_line(j).c_str(),
-                          j.anchor[0], j.anchor[1], j.anchor[2]);
-            tip += (i ? "\n" : "") + std::string(t);
-            if (j.kind == BTS_JOINT_HINGE || j.kind == BTS_JOINT_SLIDER) {
-                std::snprintf(t, sizeof t, tr(", %s %.3f %.3f %.3f", "，%s %.3f %.3f %.3f"),
-                              j.kind == BTS_JOINT_HINGE ? tr("axis", "转轴") : tr("direction", "方向"), j.axis[0], j.axis[1], j.axis[2]);
-                tip += t;
-            }
-            if (j.kind == BTS_JOINT_SPRING) {
-                std::snprintf(t, sizeof t, tr(", constant %.2f, damping %.2f", "，系数 %.2f，阻尼 %.2f"), j.constant, j.damping);
-                tip += t;
-            } else if (joint_stretch(j) > 0.02) {
-                std::snprintf(t, sizeof t, tr(", %.2f u from its point on the other body", "，离它在另一个物体上的点 %.2f u"), joint_stretch(j));
-                tip += t;
-            }
-        }
-        if (lead->body && b.joint_total > b.joint_count) {
-            char more[64];
-            std::snprintf(more, sizeof more, tr("   and %u more", "   另有 %u 个"), b.joint_total - b.joint_count);
-            line += more;
-        }
-        ImGui::TextColored(ui::col::vec(kJointColour), "%s", line.c_str());
-        if (!tip.empty()) ui::tip(tip.c_str());
-    }
 
     // The views side by side, each turned by dragging and zoomed by the wheel; ImGuizmo's view cube in the last one's
     // corner. They share the pane, so they turn together; following, they look as the first record's game camera.

@@ -798,14 +798,18 @@ its physics at this frame (its sector not active yet) the view says so instead o
 **Joints.** A body's report lists what holds it (`bts_view_joint`): the constraints of the physics' local solver,
 named by the axes they hold (a hinge: the point held and one rotation free or limited; a ball joint: the point held,
 every rotation free; a slider: every rotation held and one direction free or limited; fixed: everything held), and its
-springs. While a body is analysed the legend has a **Joints** chip (its count in the Edit window) and the line under
-the status line lists them, numbered: the kind, the other body ("the world" for none), a hinge's limits in degrees, a
-slider's in units, a spring's length now and without force; its tooltip adds each one's place, a hinge's axis or a
-slider's direction, a spring's constant and damping, and how far a constraint's point on the other body lies from its
-point on this one. The view draws them with their numbers in orange: a hinge as a bar along its axis through its
+springs. While a body is analysed the controls have a **Joints (N)** node under the Forces node: beside it **Draw in
+the views**, and in it a node per joint, numbered, with the kind, the other body ("the world" for none), a hinge's
+limits in degrees, a slider's in units and a spring's length now and without force; opened, a joint shows its place,
+a hinge's axis or a slider's direction, a spring's other end, constant and damping, and a constraint's point on the
+other body when that lies apart from its point on this one. The **Forces** node (the legend, the direction and the
+arrows' length, in every Force analysis window, for the ball too) and the Joints node fold, open at first; a joint's
+own node starts folded. Folding or opening one measures the controls again, so a low window's Terms and options…
+popup follows. The view
+draws the joints with their numbers in orange: a hinge as a bar along its axis through its
 point, a slider as a double arrow along its direction, a ball joint as a dot, a fixed joint as a square, a spring as a
 zigzag between its ends, and a thin line to the constraint's point on the other body where that lies apart (a
-slider's travel). In the Compare workspace the line lists the first drawn view's joints and every view draws its own.
+slider's travel). In the Compare workspace the Joints node lists the first drawn view's joints and every view draws its own.
 What they pull with stays in Contacts and joints. A constraint of another solver (none was seen in the 13 levels)
 would be listed as a constraint without axes.
 
