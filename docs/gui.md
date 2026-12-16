@@ -557,6 +557,9 @@ the same frame, and the Frame Inspector's header and editors show the frame its 
   shows "…" for its derived values until the next copy (at most 0.25 s). So at the head of a streaming run (playback
   speed "unlimited") the derived values show only on the frames a copy lands on.
 - A frame in the stale part is marked STALE and drawn dimmed; a frame the trace does not reach yet is NOT SIMULATED.
+- Beside the Dashboard's acceleration circle: the acceleration across, along and up, the heading, the velocity's
+  world components x, y (up) and z (the raw `velocity`, read with the raw part, "–" before the ball has physics),
+  and the horizontal speed (`hspeed`).
 
 - The Dashboard's keys are the keys the trace executed (the record's where the trace has no frame). The Frame
   Inspector's delta, rate and keys are the record's own and editable. The delta and rate fields commit when they lose

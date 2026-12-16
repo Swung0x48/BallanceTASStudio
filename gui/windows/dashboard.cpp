@@ -1,5 +1,5 @@
 // Dashboard (design 13): VBOX-style gauges of the frame at the playhead, read from the trace: speed and the time
-// delta to the Compare reference, a g-circle, heading and vertical speed, tiles (SR, HS, points, lives, ball, sector,
+// delta to the Compare reference, a g-circle, heading, the velocity's x, y and z and the horizontal speed, tiles (SR, HS, points, lives, ball, sector,
 // sector time, height, spin and its axis, camera, rate, PSI phase), the keys as on a keyboard, and the contact with its pressure. The
 // Compare workspace's dashboard shows the same for every compared record, side by side.
 #include "windows/windows.hpp"
@@ -39,7 +39,7 @@ struct Gauges {
     int64_t frame = -1;
     bts_trace_record r{};
     uint32_t keys = 0;   // the trace's keys, or the record's where the trace has no frame
-    double speed = kNaN, vspeed = kNaN, lat = kNaN, lon = kNaN, vert = kNaN, heading = kNaN, height = kNaN,
+    double speed = kNaN, hspeed = kNaN, lat = kNaN, lon = kNaN, vert = kNaN, heading = kNaN, height = kNaN,
            pressure = kNaN,
            spin = kNaN, spin_heading = kNaN, spin_tilt = kNaN,  // the rotation: rad/s, the axis's direction (deg)
            hs = kNaN,
@@ -93,7 +93,7 @@ Gauges gauges(const Source& src) {
     const int64_t f = src.frame;
     o.pending = src.pending;
     o.speed = src.value("speed");
-    o.vspeed = src.value("vspeed");
+    o.hspeed = src.value("hspeed");
     // lat, lon and vert: the channels' mean over the last kGaugeSmoothS of game time (see the constant).
     constexpr int lat = 0, lon = 1, vert = 2;
     const double dt = src.r.delta_ms > 0 ? src.r.delta_ms : 1000.0 / 264;
@@ -313,15 +313,21 @@ void g_circle(const Gauges& o) {
                "取 0.1 秒游戏时间内的平均值；内圈 10 u/s²，外圈 20 u/s²。逐 PSI 的原始值见通道 accel_lat、"
                "accel_long 和 accel_vert。"));
 
-    // The three acceleration axes, then heading and vertical speed: beside the circle in two columns, or one line
-    // each, or under the circle when the window is too narrow for either.
+    // The three acceleration axes, the heading, then the velocity's world components (x right, y up, z forward on the
+    // map) and the horizontal speed: beside the circle in two columns, or one line each, or under the circle when the
+    // window is too narrow for either.
+    const bool ivp = o.have && (o.r.flags & BTS_TF_IVP);
+    auto vel = [&](int c) { return ivp ? fmt("%+.1f", double(o.r.velocity[c])) : std::string("–"); };
     struct Item { const char* label; std::string value; } items[] = {
         // the units go with the labels (the values share a narrow column), but for the degree sign
         {tr("Across u/s²", "横向 u/s²"), dfmt("%+.1f", o.lat)},
         {tr("Along u/s²", "纵向 u/s²"), dfmt("%+.1f", o.lon)},
         {tr("Vertical u/s²", "垂直 u/s²"), dfmt("%+.1f", o.vert)},
         {tr("Heading", "朝向"), dfmt("%.0f°", o.heading)},  // the degree sign reads best on the number
-        {tr("Climb u/s", "升降速度 u/s"), dfmt("%+.1f", o.vspeed)},
+        {tr("Velocity x u/s", "速度 x u/s"), vel(0)},
+        {tr("Velocity y (up) u/s", "速度 y（上）u/s"), vel(1)},
+        {tr("Velocity z u/s", "速度 z u/s"), vel(2)},
+        {tr("Horizontal u/s", "水平速度 u/s"), dfmt("%.1f", o.hspeed)},
     };
     const int count = int(sizeof items / sizeof items[0]);
     // Widths from the text in this font (the system font a platform gives is wider or narrower) and from a fixed
@@ -348,7 +354,7 @@ void g_circle(const Gauges& o) {
     if (two_w <= room) {
         // Two columns, each label above its value; the second column at the half when there is room for it.
         const float pitch = fs * 2.3f, second = std::max(column[0] + gap, (room - fs) * 0.5f);
-        block = pitch * 2 + fs * 2.1f;
+        block = pitch * float((count - 1) / 2) + fs * 2.1f;
         q.y += std::max(0.0f, (beside_h - block) * 0.5f);
         for (int i = 0; i < count; ++i) {
             ImVec2 cell(q.x + float(i % 2) * second, q.y + float(i / 2) * pitch);
