@@ -203,7 +203,10 @@ void slide_out_header(Window& w) {
     ImGuiWindow* win = ImGui::GetCurrentWindow();
     w.hidden_size = w.hidden == edge_bottom ? win->Size.y : win->Size.x;  // a drag of its inner edge is kept
     g_out_rect = win->Rect();
-    ImGui::BringWindowToDisplayFront(win);
+    // Over the layout, but under a dialog or a menu that is open (the unsaved-changes question, a toolbar menu): brought
+    // to the front every frame, it would cover them, and a dialog's buttons could not be reached while the dialog keeps
+    // the clicks from it.
+    if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) ImGui::BringWindowToDisplayFront(win);
     const float em = ImGui::GetFontSize();
     // its name, then the lying pin (dock it) and Hide at the right
     ImGui::AlignTextToFramePadding();
