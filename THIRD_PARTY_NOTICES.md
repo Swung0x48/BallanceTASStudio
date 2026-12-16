@@ -9,7 +9,7 @@ authoritative.
 
 | Component | Upstream | Pinned version | License | License file |
 |---|---|---|---|---|
-| BallanceMMO | https://github.com/Swung0x48/BallanceMMO.git | `ba5ba279` (v3.2.9-beta12-1034) | BSD 3-Clause | `third_party/BallanceMMO/LICENSE` |
+| BallanceMMO | https://github.com/Swung0x48/BallanceMMO.git | `275831ae` (v3.2.9-beta12-1035) | BSD 3-Clause | `third_party/BallanceMMO/LICENSE` |
 | SDL | https://github.com/libsdl-org/SDL.git | `96292a5b` (release-3.2.20) | zlib | `third_party/SDL/LICENSE.txt` |
 | Dear ImGui (docking branch) | https://github.com/ocornut/imgui.git | `144727fa` (v1.93.1-docking) | MIT | `third_party/imgui/LICENSE.txt` |
 | ImPlot | https://github.com/epezent/implot.git | `72de2783` (v1.1-1) | MIT | `third_party/implot/LICENSE` |
