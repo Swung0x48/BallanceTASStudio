@@ -825,8 +825,10 @@ The Map (`gui/windows/map.cpp`, design 12.2, 13) draws from above with x to the 
   the rail tubes' long edges are drawn as lines, so thin rails stay visible. Death zones are faint red boxes. Objects
   use the mockup's symbols, and hovering one names it with its sector.
 - Routes: the current record, the records ticked under Routes (same level), and in Δt mode the Compare pair. The
-  current record is coloured by the chosen channel. The project's colour rule for the channel gives the palette and
-  range; without one the palette is viridis and the range runs from the 2nd to the 98th percentile. Contact and ball
+  current record is coloured by the chosen channel (the speed, the velocity's and the acceleration's world
+  components x, y (up) and z, the height, ...). The project's colour rule for the channel gives the palette and
+  range; without one the palette is viridis and the range runs from the 2nd to the 98th percentile (for a velocity or
+  acceleration component, a range about 0). Contact and ball
   type use fixed colours per kind. Two colourings are the GUI's own: **Arrow keys** (the key state of design 12.2)
   colours by the arrow keys the record's frame executed, as the player steers: none, up, down, left, right, the four
   diagonals, or opposite keys held together (Shift, Space, Q, Esc and Enter are not shown); **PSI phase** colours by
