@@ -43,6 +43,10 @@ struct State {
     std::string open_error;   // why it could not open (for `opened`)
     bts_view_status st{};
     int drawn_frame = -2;     // the UI frame (ImGui frame count) the window was last drawn in
+    uint64_t event_seen = 0;  // the view's last run start said in the log (bts_view_status.event_serial)
+    int logged_state = -1;    // the view's state at the last poll while playing (-1: not playing)
+    uint64_t behind_ns = 0, behind_logged_ns = 0;  // when the picture last fell behind while playing; last said
+    bool failed_logged = false;
 
     bool install = false;     // the install dialog is asked for (its text: App::install_plan)
     win::ViewCamera camera;   // the Game View's own camera (headless pictures)
@@ -219,6 +223,44 @@ bool no_game_folder(const App& app) {
     return app.options().game_root.empty() && (app.setup().problems & (BTS_READY_NO_GAME_ROOT | BTS_READY_GAME_ROOT_BAD));
 }
 
+// The view's run starts (why the render engine replays or restores) and, while playing, each change of its state, in
+// the log: a playback whose picture stands still says there what the engine is doing.
+void log_view_events(App& app) {
+    if (g.st.event_serial != g.event_seen) {
+        g.event_seen = g.st.event_serial;
+        if (g.st.event && *g.st.event)
+            app.log_line(app.playing ? 1 : 0, std::string(tr("Game View: ", "游戏画面：")) + g.st.event +
+                                                  (app.playing ? tr(" (while playing)", "（播放中）") : ""));
+    }
+    const bool failed = g.st.state == BTS_VIEW_FAILED;
+    if (failed && !g.failed_logged)
+        app.log_line(2, std::string(tr("Game View: the render engine failed: ", "游戏画面：渲染引擎失败：")) +
+                            (g.st.message ? g.st.message : ""));
+    g.failed_logged = failed;
+    // While playing: the picture falling behind (at most one line in 2 s) and its return, with how long it took.
+    if (!app.playing) {
+        g.logged_state = -1;
+        return;
+    }
+    const uint64_t now = SDL_GetTicksNS();
+    if (g.logged_state == BTS_VIEW_READY && g.st.state != BTS_VIEW_READY) {
+        g.behind_ns = now;
+        if (now - g.behind_logged_ns >= 2000000000ull) {
+            g.behind_logged_ns = now;
+            app.log_line(1, std::string(tr("Game View: the picture fell behind while playing: ", "游戏画面：播放中画面落后：")) +
+                                win::game_view_report(app));
+        }
+    } else if (g.logged_state >= 0 && g.logged_state != BTS_VIEW_READY && g.st.state == BTS_VIEW_READY && g.behind_ns &&
+               now - g.behind_ns >= 500000000ull) {
+        char t[160];
+        std::snprintf(t, sizeof t, tr("Game View: the picture caught up after %.1f s, at frame %lld",
+                                      "游戏画面：%.1f 秒后画面赶上，第 %lld 帧"),
+                      double(now - g.behind_ns) * 1e-9, static_cast<long long>(g.st.frame));
+        app.log_line(1, t);
+    }
+    g.logged_state = g.st.state;
+}
+
 // Opens the view when it is not open (or reopens it after a change of the engine, the game folder, the size or the
 // snapshot settings), sets the target to the playhead and polls. Closed while the source is the original game: one
 // source runs at a time.
@@ -237,7 +279,11 @@ void update_view(App& app) {
     if (g.view && g.engines_started == app.engine_generation()) root = g.root, shared = g.shared;
     std::string size = view_size(), key = exe + "|" + size + "|" + shared;
     g.exe = exe, g.size = size;
-    if (g.view && key != g.opened) close_view();
+    if (g.view && key != g.opened) {
+        app.log_line(1, tr("Game View: the render engine starts again (the picture size or the engines' settings changed)",
+                           "游戏画面：渲染引擎重新启动（画面尺寸或引擎设置已更改）"));
+        close_view();
+    }
     if (!g.view && key != g.opened) {
         g.opened = key;
         g.root = root, g.shared = shared, g.engines_started = app.engine_generation();
@@ -269,6 +315,7 @@ void update_view(App& app) {
     g.st.struct_size = sizeof g.st;
     double seek_ms = g.st.last_seek_ms;
     if (bts_view_poll(g.view, app.session, &g.st) != BTS_OK) app.log_line(3, std::string("Game View: ") + bts_last_error());
+    log_view_events(app);
     if (g.st.last_seek_ms != seek_ms && g.st.last_seek_ms >= 0 && !app.playing) {
         char t[128];
         // The drawn frame: past the run's end it is the run's last frame, not the target.

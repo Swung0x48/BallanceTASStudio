@@ -554,6 +554,10 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   change retries, playback included (a retry can fail again only after another 60 s). The failed engine is retired,
   not turned into the poser.
   `last_seek_ms` is the wall time from the last target change to its exact picture.
+  `event` says the view's last start of a run toward a frame and why (a new or the spare engine, or a restore from a
+  snapshot; after another record, an edit, a target behind the engine, a target passed without its picture, a failed
+  or refused restore, a restore that differed from the trace, a retried failure, the run's end), `event_serial` is
+  raised with each: the GUI's log (docs/gui.md).
 - **Snapshots** (docs/snapshots.md 11; on by default). `bts_view_open` reads the settings `snapshots`,
   `snapshot_budget_mb`, `snapshot_homes` and `pool_size`: with snapshots on, every render engine it starts is
   configured with that interval and one engine's share of the budget, `min(256 MB, budget / (pool + 1 + homes))`, as a

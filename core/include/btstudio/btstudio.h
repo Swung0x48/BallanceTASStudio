@@ -857,6 +857,10 @@ typedef struct bts_view_status {
     uint32_t flags;              /* bts_view_picture_flags */
     int64_t frame;               /* the frame it shows */
     uint64_t serial;             /* raised whenever the picture or its flags change */
+    /* The view's last start of a run that replays or restores toward a frame, and why ("" before one); event_serial
+     * is raised with each. For a log: they happen at a seek, an edit, a failure, or a fault found in a restore. */
+    const char* event;
+    uint64_t event_serial;
 } bts_view_status;
 
 /* Checks the render engine (BTS_E_NOT_FOUND with the reason when none resolves or it is not there). Nothing starts until the

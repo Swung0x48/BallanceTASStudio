@@ -170,6 +170,12 @@ void bts_view::make_poser(std::unique_ptr<ViewProc> p) {
     poser_ = std::move(p);
 }
 
+void bts_view::note_event(const char* what, int64_t frame) {
+    event_ = std::string(what) + " to frame " + std::to_string(frame) + (why_.empty() ? "" : ": " + why_);
+    why_.clear();
+    ++event_serial_;
+}
+
 void bts_view::start(int64_t frame) {
     target_at_ = Clock::now();
     if (exact_) {
@@ -179,7 +185,9 @@ void bts_view::start(int64_t frame) {
         if (poses) make_poser(std::move(exact_));
         else retire(std::move(exact_));
     }
-    if (spare_ && spare_->engine->idle() && spare_->key == key_ && spare_->engine->capacity() >= static_cast<int64_t>(frames_.size()))
+    const bool spare = spare_ && spare_->engine->idle() && spare_->key == key_ &&
+                       spare_->engine->capacity() >= static_cast<int64_t>(frames_.size());
+    if (spare)
         exact_ = std::move(spare_);
     else
         exact_ = launch();
@@ -190,6 +198,7 @@ void bts_view::start(int64_t frame) {
     progress_frame_ = -2;
     stalled_ = Clock::duration::zero();
     last_poll_ = Clock::now();
+    note_event(spare ? "the spare render engine runs" : "a new render engine runs", frame);
     if (start_from_state(frame)) return;  // the answer's run goes to the target (advance_restore, run_from_state)
     at(exact_->h()->target).store(frame, std::memory_order_release);
     const int64_t n = frame + 1;
@@ -330,6 +339,7 @@ void bts_view::seek(int64_t frame) {
 // The target served is the one current when the RESTORE goes out (and again when its answer comes).
 void bts_view::begin_restore() {
     ViewProc& e = *exact_;
+    note_event("a restore from a snapshot", drawn_target());
     target_at_ = Clock::now();
     at(e.h()->target).store(-1, std::memory_order_release);  // the old run draws nothing more
     e.answer.reset();
@@ -353,6 +363,7 @@ void bts_view::advance_restore() {
     if (!exact_) return;
     ViewProc& e = *exact_;
     if (e.phase == ViewProc::Phase::cancel && !e.error.empty()) {
+        why_ = "the engine failed before its restore: " + e.error;
         fall_back();  // it failed before its DONE came
         return;
     }
@@ -365,6 +376,7 @@ void bts_view::advance_restore() {
         for (const auto& s : fitting())
             if (point >= 0 && s.key.frame == point) sent = e.engine->restore(s.file, s.key.frame, frames_);
         if (!sent) {
+            why_ = "no snapshot could be sent for the restore";
             fall_back();
             return;
         }
@@ -400,6 +412,8 @@ void bts_view::advance_restore() {
         advance_restore();
         return;
     }
+    why_ = std::string(r.outcome == RestoreResult::Outcome::refused ? "the restore was refused" : "the restore was lost") +
+           (r.reason.empty() ? "" : " (" + r.reason + ")");
     fall_back();  // refused, lost, or no answer
 }
 
@@ -436,6 +450,8 @@ bool bts_view::restores() const {
 // target is replayed from the load (the replay is checked again from that state on).
 void bts_view::restore_fault() {
     const int64_t from = exact_->first_state;
+    why_ = "the run from a snapshot differs from the trace at frame " + std::to_string(mismatch_frame_) + " (" +
+           mismatch_field_ + ")";
     faulted_.insert({project_, record_});
     for (auto it = cache_.lower_bound(from); it != cache_.end();) it = cache_.erase(it);
     if (shown_ && shown_->frame >= from) shown_.reset();
@@ -478,6 +494,7 @@ bool bts_view::edit_in_place(int64_t keep) {
     if (goes_on && keep < e.released)
         goes_on = e.engine->write_ahead(keep, frames_.data(), e.released, e.released) == Engine::Ahead::Written;
     if (!goes_on) {
+        why_ = "an edit before the engine's frame";
         seek(frame);
         return true;
     }
@@ -485,6 +502,7 @@ bool bts_view::edit_in_place(int64_t keep) {
     e.cut = Engine::kNoFrame;  // the run reads the edited frames from here on
     if (exact_picture(frame)) return true;  // its picture is from before the edit
     if (frame <= played) {
+        why_ = "an edit, the target behind the engine";
         seek(frame);
         return true;
     }
@@ -500,7 +518,7 @@ void bts_view::release_to(int64_t frame) {
     if (exact_->engine->write_ahead(exact_->released, frames_.data(), exact_->released, frame + 1) == Engine::Ahead::Written)
         exact_->released = frame + 1;
     else
-        start(frame);
+        why_ = "its input could not be written ahead", start(frame);
 }
 
 // The run's last frame, once the exact engine of this version stopped at LevelFinish or GameOver. After LevelFinish
@@ -567,6 +585,7 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
         mismatch_field_.clear();
         target_ = frame;
         if (same && exact_ && edit_in_place(keep)) return;
+        why_ = same ? "the record was edited" : "another record";
         start(frame);
         return;
     }
@@ -581,6 +600,7 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
         failed_ = hung_ = false;
         message_.clear();
         retire(std::move(exact_));  // not the poser: its state is not trusted
+        why_ = "the failed engine is tried again";
         start(frame);
         return;
     }
@@ -593,11 +613,13 @@ void bts_view::set_target(const Project& project, int32_t record, int64_t frame,
     }
     const int64_t played = at(exact_->h()->engine_frame).load(std::memory_order_acquire);
     if (frame <= played) {
+        why_ = "the target is behind the engine's frame " + std::to_string(played);
         seek(frame);  // behind the engine: a restore, or a replay from the load
         return;
     }
     // Far ahead inside the frames already played: a state more than kFarAhead frames on saves playing them.
     if (!follow_ && frame - played > kFarAhead && restore_point(*exact_, frame) > played + 1 + kFarAhead) {
+        why_ = "far ahead of the engine";
         begin_restore();
         return;
     }
@@ -841,7 +863,8 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
             const auto now = Clock::now();
             waited_ += std::min<Clock::duration>(now - last_poll_, std::chrono::milliseconds(kHangPollMs));
             last_poll_ = now;
-            if (waited_ > std::chrono::milliseconds(std::min(spec_.hang_ms, kRestoreWaitMs))) fall_back();
+            if (waited_ > std::chrono::milliseconds(std::min(spec_.hang_ms, kRestoreWaitMs)))
+                why_ = "the restore took too long", fall_back();
         }
         const bool restoring = exact_->phase != ViewProc::Phase::run;
         if (build_.empty()) build_ = exact_->engine->build();
@@ -891,6 +914,7 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
         } else if (!failed_ && want >= 0 && !exact_picture(want) && redraw_here(want)) {
             // It stands at the target: it draws the frame again with the ghosts set now (bts_view_ghosts.h).
         } else if (!failed_ && want >= 0 && played >= want && !exact_picture(want) && !exact_->done) {
+            why_ = "the engine passed the target (frame " + std::to_string(played) + ") without its picture";
             seek(want);
         } else if (!failed_ && exact_->done && end_ >= 0 && target_ > end_ && !exact_picture(end_) &&
                    (!end_tried_ || (ghost_serial_ != end_serial_ && cache_.count(end_)))) {
@@ -898,12 +922,14 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
             // again for other ghosts).
             end_tried_ = true;
             end_serial_ = ghost_serial_;
+            why_ = "the run's last frame";
             seek(end_);
         } else if (!failed_ && exact_->done && want >= 0 && (end_ < 0 || want <= end_) && !exact_picture(want) &&
                    cache_.count(want) && ghost_serial_ != replay_serial_) {
             // The run has ended and the ghosts changed: the frame is drawn again (a restore, or a replay), once for
             // these ghosts.
             replay_serial_ = ghost_serial_;
+            why_ = "the ghosts or the camera changed after the run's end";
             seek(want);
         }
     }
@@ -952,6 +978,8 @@ void bts_view::poll(bts_session* session, bts_view_status* out) {
     s.mismatch_frame = mismatch_frame_;
     s.mismatch_field = mismatch_field_.c_str();
     s.last_seek_ms = last_seek_ms_;
+    s.event = event_.c_str();
+    s.event_serial = event_serial_;
     if (pick) {
         s.rgba = pick->rgba.data();
         s.width = pick->width;

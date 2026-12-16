@@ -210,6 +210,11 @@ private:
     Clock::duration stalled_{};       // polling time since then while it owed frames (each poll counts at most 1 s)
     Clock::time_point last_poll_{};
     double last_seek_ms_ = -1;
+    // Why the next start() or begin_restore() happens (set by its caller), and the last such event said in the
+    // status (bts_view_status.event), raised by event_serial_.
+    std::string why_, event_;
+    uint64_t event_serial_ = 0;
+    void note_event(const char* what, int64_t frame);
     Clock::duration waited_{};  // polling time the exact engine's restore has waited (each poll counts at most 1 s)
     uint64_t beat_ = 0;
     // Records (of a project) whose restored render run differed from the session's trace: never restored again.
