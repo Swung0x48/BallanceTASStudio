@@ -160,6 +160,7 @@ private:
     void write_watch(bts::ViewProc& p);   // the watches into its probe block
     // The pick asked (pick()): the engine it went to (its id; 0: none), its request number, and its answer.
     uint64_t pick_engine_ = 0, pick_seq_ = 0, next_proc_ = 0;
+    Clock::time_point pick_at_{};
     bts_view_pick_info pick_{};
     std::string pick_name_, pick_message_;
     std::map<uint32_t, std::pair<std::vector<float>, std::vector<uint16_t>>> shapes_;  // shape(): by object

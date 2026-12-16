@@ -538,7 +538,7 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 
 ### 5.1 Latest results
 
-The render build `bts-render-275831ae-f74f344b`, 2026-12-16 (`runtime/engine/store10`; picks and watches of bodies,
+The render build `bts-render-275831ae-5073ca35`, 2026-12-16 (`runtime/engine/store10`; picks and watches of bodies,
 11.7), with store9's x64soft and x86p2002 builds, whose ids the change leaves as they are: `gate_host.py` on the render
 build (NULL and drawing every fifth frame at 640x480 with `--view-probe-test`) against store9's x64soft run:
 `trace.bin`, `events.bin` and `level.bin` byte-equal on 37/37, GATE X 37/37, GATE R 32/32, GATE B 32/32. Not rerun: as
@@ -1485,6 +1485,8 @@ block (`proto/bts_view_probe.h`, proto/README.md), and reads only.
   `bts_view_probe.h`: the x64soft and x86p2002 ids, and with them the users' snapshots, stay. The file defines
   `IVP_PORTABLE_BMMO` before the IVP headers, as the IVP libraries and the host library are compiled (engine change #5
   changes a layout under it); SimTool's own target does not get the macro.
+- **A pick's wait.** The core fails a pick the engine has not answered within 2 s (it no longer waits at the
+  picture: its run ended without snapshots, or it moved on).
 - **Check (`--view-probe-test`).** In batch mode every frame drawn reports every moving body (and writes its shape) and
   picks the picture's centre. The 37 reference records with `--render 640x480 --view-draw-every 5 --view-probe-test` gave
   `trace.bin`, `level.bin` and `events.bin` byte-equal to the x64soft engine's on 37/37 (the centre picks named floors,
@@ -1495,5 +1497,9 @@ block (`proto/bts_view_probe.h`, proto/README.md), and reads only.
   restored, 0 differ, 0 state or witness differences, 0 refused or lost). In the GUI on SR02_1_28_992_264 at frame
   11 400: a click on the bridge plank the ball rolls over named `P_Modul_25_Bridge` (its contact with the ball
   reported, the terms 4.4 total, 20.0 gravity, 2.8 damping, 15.2 contacts and joints), a click on the floor named
-  `A02_Floor_01` as fixed. Not checked: a 2002 project (its Game View is x87-soft as always), a mechanism made of
+  `A02_Floor_01` as fixed. **Edges (`--view-pick-test X,Y;...`**, batch mode: those pixels picked at every frame
+  drawn, the three nearest hits printed): on SR02 at frame 11 400 (960x720), the railing near the right edge at
+  (936, 60) and (945, 70) and near the left edge at (36, 197) named `A02_Geländer_01` and `_02`, the brick border
+  between them at (940, 64) the floor, each as the picture's pixel there shows, so the lens holds to the edges. Not
+  checked: a 2002 project (its Game View is x87-soft as always), a mechanism made of
   several bodies, the Mac build.

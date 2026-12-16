@@ -790,8 +790,8 @@ force blocks), Gravity, Damping and Contacts and joints (the rest of the total: 
 mechanism), with its spin. Keys, Support and Friction are not shown for a body. The status line says when the values
 are of another frame than the playhead (the Game View's picture is behind, as while playing), when the body is at
 rest (the physics put it to sleep: no gravity) or never moves, when its speed at the PSI before is not known yet (right
-after a restore: the total and the rest come at the next PSI) and when the frame ran more than one PSI. Without a
-report (the Game View closed, its picture still on its way, a preview) or without the body in the engine's world or
+after a restore: the total and the rest come at the next PSI) and when the frame ran more than one PSI. While no new report comes (the Game View's picture still on its way, a preview) the last one stays, its frame named in
+the status line. Without any report (the Game View closed) or without the body in the engine's world or
 its physics at this frame (its sector not active yet) the view says so instead of drawing.
 
 **Another Force analysis window** opens one more, docked beside it, with a view, terms and arrow scale of its own:

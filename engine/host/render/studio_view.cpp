@@ -92,6 +92,9 @@ struct options {
     // --view-probe-test (diagnostic, batch mode): every frame drawn reports every moving body and picks the picture's
     // centre (a check that picking and watching leave the world as it is)
     bool probe_test = false;
+    // --view-pick-test X,Y[;X,Y...] (diagnostic, batch mode): every frame drawn, each of these pixels picked, the
+    // three nearest hits printed with their distances
+    std::vector<std::pair<float, float>> pick_points;
     std::filesystem::path dir;
 } o;
 
@@ -656,7 +659,8 @@ void write_bodies(long long frame, bool world, bts_view_body *out) {
 }
 
 // The nearest entity with a physics body on the ray through picture pixel (x, y) of the last picture drawn.
-uint32_t pick_at(CKContext *ctx, float x, float y, uint32_t &object, std::string &name) {
+uint32_t pick_at(CKContext *ctx, float x, float y, uint32_t &object, std::string &name,
+                 std::vector<std::pair<double, std::string>> *hits = nullptr) {
     object = 0;
     name.clear();
     const PickCamera &c = g_pick_camera;
@@ -679,11 +683,11 @@ uint32_t pick_at(CKContext *ctx, float x, float y, uint32_t &object, std::string
         if (!e || !real || !real->get_core() || !e->GetCurrentMesh()) continue;
         VxIntersectionDesc desc;
         std::memset(&desc, 0, sizeof desc);
+        // (Distance: the hit's place along the segment times the segment's world length, so the same in every
+        // entity's frame)
         if (!e->RayIntersection(&o, &end, &desc, nullptr, CKRAYINTERSECTION_SEGMENT)) continue;
-        VxVector w;
-        e->Transform(&w, &desc.IntersectionPoint);
-        const double dist = Magnitude(w - o);
-        if (dist < best) best = dist, hit = e, hit_core = real->get_core();
+        if (hits) hits->emplace_back(desc.Distance, e->GetName() ? e->GetName() : "-");
+        if (desc.Distance < best) best = desc.Distance, hit = e, hit_core = real->get_core();
     }
     if (!hit) return BTS_PICK_NOTHING;
     object = hit->GetID();
@@ -730,6 +734,19 @@ void probe_test(CKContext *ctx, long long frame) {
     const uint32_t kind = pick_at(ctx, float(g_pick_camera.width) * 0.5f, float(g_pick_camera.height) * 0.5f, object, name);
     std::fprintf(stderr, "render: view: probe test at frame %lld: %d moving bodies, centre pick kind %u %s\n", frame,
                  count, kind, name.empty() ? "-" : name.c_str());
+}
+
+void pick_test(CKContext *ctx, long long frame) {
+    for (const auto &[x, y] : o.pick_points) {
+        std::vector<std::pair<double, std::string>> hits;
+        uint32_t object = 0;
+        std::string name;
+        const uint32_t kind = pick_at(ctx, x, y, object, name, &hits);
+        std::sort(hits.begin(), hits.end());
+        std::string list;
+        for (size_t i = 0; i < hits.size() && i < 3; ++i) list += " " + hits[i].second + "@" + std::to_string(hits[i].first);
+        std::fprintf(stderr, "render: view: pick test at frame %lld (%.0f, %.0f): kind %u%s\n", frame, x, y, kind, list.c_str());
+    }
 }
 
 // --view-camera-object: one camera object, made at the first draw from an own camera (as TravelMode makes its
@@ -899,6 +916,7 @@ void after_tick(headless_engine &engine) {
         render_with(engine.render_context(), read, extras);
         if (read && g_view) g_drawn_frame = frame, g_drawn_serial = serial;
         if (!g_view && o.probe_test) probe_test(ctx, frame);
+        if (!g_view && read && !o.pick_points.empty()) pick_test(ctx, frame);
         if (read) {
             std::vector<unsigned char> rgba;
             int w = 0, h = 0;
@@ -968,6 +986,19 @@ bool studio_view_take_options(std::vector<char *> &args) {
         else if (a == "--view-ghost-test") o.ghost_test = true;
         else if (a == "--view-camera-object") o.camera_object = true;
         else if (a == "--view-probe-test") o.probe_test = true;
+        else if (a == "--view-pick-test" && has) {
+            for (const char *p = args[++i]; p && *p;) {
+                float x = 0, y = 0;
+                int n = 0;
+                if (std::sscanf(p, "%f,%f%n", &x, &y, &n) != 2) {
+                    ok = false;
+                    break;
+                }
+                o.pick_points.emplace_back(x, y);
+                p += n;
+                if (*p == ';') ++p;
+            }
+        }
         else if (a == "--view-camera-test" && has)
             ok = std::sscanf(args[++i], "%f,%f,%f", &o.cam_yaw, &o.cam_pitch, &o.cam_distance) == 3, o.camera_test = true;
         else rest.push_back(args[i]);

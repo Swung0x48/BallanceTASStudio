@@ -534,7 +534,8 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   stand at its frame, or the engine does not read the probe block. `bts_view_pick_result` gives the answer once the
   engine has written it (it answers while it waits at that picture; a moved engine answers `BTS_PICK_STALE`): a
   mechanism (a body that moves), the player ball, a fixed body or nothing, with the object's CK id and name. A new
-  exact engine (a restart) makes a pending pick fail. `bts_view_set_watch` names up to 4 objects; they are written to
+  exact engine (a restart), or no answer within 2 s, makes a pending pick fail. A preview (posed) picture has no
+  reports. `bts_view_set_watch` names up to 4 objects; they are written to
   every engine of the view and hashed into the ghost serial, so a change draws the target again, and each exact
   picture then carries a `bts_view_body` per watch, copied with the picture and kept with it in the cache.
   `bts_view_body_get` reads the one of the picture the last poll returned (`BTS_E_NOT_FOUND`: not watched then, a

@@ -711,6 +711,7 @@ void bts_view::pick(int64_t frame, float x, float y) {
     pb->pick_y = y;
     pick_seq_ = at(pb->pick_seq).fetch_add(1, std::memory_order_acq_rel) + 1;
     pick_engine_ = e->id;
+    pick_at_ = Clock::now();
     pick_.state = BTS_VIEW_PICK_PENDING;
 }
 
@@ -720,6 +721,10 @@ void bts_view::pick_result(bts_view_pick_info& out) {
         if (!e || e->id != pick_engine_ || !e->error.empty() || at(e->h()->failed).load()) {
             pick_.state = BTS_VIEW_PICK_FAILED;
             pick_message_ = "the render engine changed before it answered";
+        } else if (at(e->probe()->pick_done).load(std::memory_order_acquire) != pick_seq_ &&
+                   Clock::now() - pick_at_ > std::chrono::seconds(2)) {
+            pick_.state = BTS_VIEW_PICK_FAILED;  // it no longer waits at the picture (it ended, or moved on)
+            pick_message_ = "the render engine did not answer";
         } else if (bts_view_probe_block* pb = e->probe(); at(pb->pick_done).load(std::memory_order_acquire) == pick_seq_) {
             pick_.state = BTS_VIEW_PICK_DONE;
             pick_.kind = static_cast<int32_t>(pb->pick_kind);
@@ -733,7 +738,8 @@ void bts_view::pick_result(bts_view_pick_info& out) {
 }
 
 bool bts_view::body(uint32_t object, bts_view_body& out) const {
-    if (!shown_ || !object) return false;
+    // (a posed preview's world is another frame's: its reports are empty)
+    if (!shown_ || !object || shown_->kind != BTS_VIEW_PIC_EXACT) return false;
     for (const bts_view_body& b : shown_->bodies)
         if (b.object == object) {
             out = b;

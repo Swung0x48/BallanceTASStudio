@@ -890,7 +890,7 @@ void pick_input(App& app, ImVec2 p, ImVec2 size, ImVec2 pic_at, ImVec2 pic) {
             pk.note = tr("Wait for this frame's exact picture, then click.", "请等这一帧的精确画面出来再点。");
         }
     }
-    // the banner over the picture's top
+    // the banner over the picture's bottom, between the score and the lives (the header lies over its top)
     char head[160];
     const int n = pk.window + 1;
     std::snprintf(head, sizeof head,
@@ -898,8 +898,8 @@ void pick_input(App& app, ImVec2 p, ImVec2 size, ImVec2 pic_at, ImVec2 pic) {
                         : tr("Click a mechanism to analyse it in Force analysis · Esc cancels", "点一个机关，在受力分析中分析它 · Esc 取消"),
                   n);
     const std::string note = pk.sent ? tr("Looking…", "查找中…") : pk.note;
-    const ImVec2 a(pic_at.x + em * 0.5f, pic_at.y + em * 0.5f);
     const float w = std::max(ImGui::CalcTextSize(head).x, ImGui::CalcTextSize(note.c_str()).x) + em;
+    const ImVec2 a(pic_at.x + (pic.x - w) * 0.5f, pic_at.y + pic.y - em * 3.4f);
     dl->AddRectFilled(a, ImVec2(a.x + w, a.y + em * 2.6f), ui::col::rgb(ui::col::warn_bg, 225), 4.0f);
     dl->AddText(ImVec2(a.x + em * 0.5f, a.y + em * 0.25f), ui::col::rgb(ui::col::warn), head);
     dl->AddText(ImVec2(a.x + em * 0.5f, a.y + em * 1.35f), ui::col::rgb(ui::col::text), note.c_str());

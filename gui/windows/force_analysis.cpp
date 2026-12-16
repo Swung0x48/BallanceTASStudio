@@ -175,6 +175,8 @@ struct Pane {
     uint32_t target = 0;
     std::string target_name;
     bool fit = false;
+    // its last report with a body in it: shown (with its frame) while no new one comes (a preview, a picture on its way)
+    bts_view_body last{};
 };
 
 
@@ -1142,7 +1144,7 @@ void body_shape(uint32_t object, const bts_view_body& b, Mesh& out) {
 }
 
 // The Edit window's subject: the current record at the playhead, its ball or the body the window analyses.
-Subject edit_subject(App& app, const Pane& pane) {
+Subject edit_subject(App& app, Pane& pane) {
     const Reading& o = app.reading();
     Subject s;
     s.record = o.record;
@@ -1167,7 +1169,10 @@ Subject edit_subject(App& app, const Pane& pane) {
     const bts_view_body& b = s.report;
     // (an object id of another record's world names another object: not this body)
     if (s.reported && (b.flags & BTS_BODY_FOUND) && pane.target_name != b.name) s.report.flags &= ~uint32_t(BTS_BODY_FOUND);
+    // no report with this picture: the last one stands (its frame is named in the status line)
+    if (!s.reported && pane.last.object == pane.target) s.reported = true, s.report = pane.last;
     s.ball = s.reported && (b.flags & BTS_BODY_FOUND) && (b.flags & BTS_BODY_PHYSICS);
+    if (s.ball) pane.last = b;
     const double nan = std::numeric_limits<double>::quiet_NaN();
     for (auto& term : s.acc) term[0] = term[1] = term[2] = nan;
     for (double& w : s.spin) w = nan;
@@ -1259,6 +1264,7 @@ void win::force_set_target(App& app, int window, uint32_t object, const std::str
     p.target = object;
     p.target_name = object ? name : "";
     p.fit = object != 0;
+    p.last = bts_view_body{};
     p.look.pan = V3{};
     if (!object) p.look.zoom = 1.0f;
     const std::string which = window ? std::string(tr("Force analysis", "受力分析")) + " " + std::to_string(window + 1)
