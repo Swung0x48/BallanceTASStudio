@@ -43,6 +43,19 @@ void compare_views_close();  // its render engines, when the window is not drawn
 // and its state in one line.
 bool compare_views_settled(App& app);
 std::string compare_views_report();
+// Bodies in the Compare workspace (docs/gui.md "Force analysis"): its Force analysis window's pick in the Compare
+// picture (its aim button; again: cancel; playback stops), whether the picture can pick now (why not), the note the
+// pick left, and the body the window analyses in record k of the axis (0: the reference): its report and collision
+// shape from a render engine that stands in that record's world at the frame it shows (the picture's for the
+// reference, a small one of its own for each compared record), or why there is none.
+void compare_view_pick_start(App& app);
+void compare_view_pick_cancel();
+bool compare_view_picking();
+const std::string& compare_view_pick_note();
+bool compare_view_can_pick(const App& app, std::string* why);
+bool compare_view_body(App& app, size_t k, uint32_t object, bts_view_body& out, std::string& why);
+bool compare_view_shape(size_t k, uint32_t object, const float*& points, int32_t& point_count, const uint16_t*& triangles,
+                        int32_t& triangle_count);
 // The Game View's own camera (gui/windows/view_camera.cpp, bts_view_set_camera): the game's camera, its 90-degree
 // turns, an orbit about the ball, or a free camera. Only the picture changes.
 struct ViewCamera {
@@ -113,6 +126,13 @@ bool game_view_shape(uint32_t object, const float*& points, int32_t& point_count
 // The objects the open Edit Force analysis windows analyse (none for the ball: the Game View watches these), and a
 // pick's outcome for window n (object 0: the player ball again).
 std::vector<uint32_t> force_watches();
+uint32_t compare_force_watch();  // the object the Compare Force analysis window analyses while open (0: the balls)
+// window -1: the Compare workspace's window
 void force_set_target(App& app, int window, uint32_t object, const std::string& name);
+// The pick mode over a picture (the Game View's, the Compare picture's), as the picture box's item: a cross at the
+// mouse over the picture and a banner over its bottom (head, the note under it). True when the picture was clicked,
+// (fx, fy) the place in it from its top left, 0..1.
+bool pick_overlay(const char* id, ImVec2 p, ImVec2 size, ImVec2 pic_at, ImVec2 pic, const char* head,
+                  const std::string& note, float& fx, float& fy);
 
 }  // namespace win

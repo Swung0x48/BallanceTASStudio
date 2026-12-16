@@ -662,7 +662,8 @@ frame). The current record's playhead follows the axis.
   the arrows), titled with the record's name in its colour, with one legend that switches the terms and the spin and
   one arrow scale; each lists its terms' sizes and its spin rate under it, a row for every switched-on term whether
   the frame has it or not ("–", faint: support and friction without a single contact, the contact term with one,
-  damping and contacts on a frame of two PSIs), so the rows and the views keep their place from frame to frame. **Turn together** (on at first): the
+  damping and contacts on a frame of two PSIs), so the rows and the views keep their place from frame to frame. Its
+  aim button makes a mechanism the object of every view (Force analysis, "In the Compare workspace"). **Turn together** (on at first): the
   views share one turn and zoom (a drag on any of them, the wheel, the view cube in the last one's corner;
   following, they look as the first record's game camera). Off: each view keeps its own turn and zoom, starting
   from the shared one (a drag or the wheel on a view changes that view; the view cube and the Zoom slider act on the
@@ -779,8 +780,8 @@ makes the ball the object again; a floor, a rail or nothing leaves a note in the
 does not move: click a mechanism", "Nothing with physics there") and pick mode on, as does a click before the
 frame's exact picture has come. Esc, the aim button again, closing the window or switching the Game View to the
 original game ends it. The button is greyed, with the reason in its tooltip, while the Game View shows the original
-game (its picture cannot be clicked) or is closed. Each Edit window has its own object; the Compare window always
-analyses the balls.
+game (its picture cannot be clicked) or is closed. Each Edit window has its own object, and so has the Compare
+workspace's window (below).
 
 A body comes from the Game View's render engine (x87-soft physics, whatever the project's backend), reported with
 each exact picture it draws (`bts_view_set_watch`, `bts_view_body_get`): the view centres on its centre of mass and
@@ -793,6 +794,19 @@ rest (the physics put it to sleep: no gravity) or never moves, when its speed at
 after a restore: the total and the rest come at the next PSI) and when the frame ran more than one PSI. While no new report comes (the Game View's picture still on its way, a preview) the last one stays, its frame named in
 the status line. Without any report (the Game View closed) or without the body in the engine's world or
 its physics at this frame (its sector not active yet) the view says so instead of drawing.
+
+**In the Compare workspace** the Force analysis window has the same line: its aim button picks in the Compare
+workspace's Game View (the reference's picture; greyed while that window is closed), and then every view shows that
+body in its own record at the frame the record shows. The reference's report comes with that picture
+(`gui/windows/compare_views.cpp`); each compared record of the reference's level and map gets a render view of its own,
+opened while a body is analysed and closed with the picture, which replays that record (x87-soft, also where the
+compared trace is the original game's or the 2002 physics') to the frame the record shows and draws a 128 x 96 picture
+there for the reports only (no spare engine, no previews). It watches the same object id: every render engine loads
+the level the same way, so the ids agree, and a report whose name is not the body's counts as not found. A record of
+another level or map, and every compared record past the first 4 (each view is a render engine, about 360 MB), says
+so in its view instead. Each view's title adds "at rest" when the physics has put the body to sleep and "values of
+frame N" while its report is of another frame; the rows under the views list the body's terms; the status line is the
+first drawn view's. A screenshot script's `picture` line waits for these views as well.
 
 **Another Force analysis window** opens one more, docked beside it, with a view, terms and arrow scale of its own:
 Force analysis 2, 3 and 4 (window ids `force2` to `force4`, also in the View menu; closed at the start and after Reset

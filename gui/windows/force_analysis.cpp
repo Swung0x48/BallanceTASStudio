@@ -170,13 +170,15 @@ struct Pane {
     bool dragging = false;  // a view's own drag (not the cube's) goes on
     float controls_h = 0;   // the controls' height when last drawn whole, at the width controls_w
     float controls_w = 0;
-    // What the Edit window analyses: the player ball (0), or a body picked in the Game View (its render engine's object
-    // id and name); fit: the zoom is fitted to its shape once that has come.
+    // What the window analyses: the player ball (0), or a body picked in the picture (the Game View's, in the Compare
+    // workspace the Compare picture's: its render engine's object id and name); fit: the zoom is fitted to its shape
+    // once that has come.
     uint32_t target = 0;
     std::string target_name;
     bool fit = false;
-    // its last report with a body in it: shown (with its frame) while no new one comes (a preview, a picture on its way)
-    bts_view_body last{};
+    // its last report with a body in it, by view (the Compare window's: the record's name; the Edit window's: ""):
+    // shown (with its frame) while no new one comes (a preview, a picture on its way)
+    std::map<std::string, bts_view_body> last;
 };
 
 
@@ -187,6 +189,18 @@ struct State {
     std::map<const bts_level*, Partners> partners;
     int moved_frame = -1;  // the UI frame in which a view cube last turned a view (it eases over several frames)
 } g;
+
+// The terms a pane lists: a body (target set) has no keys, and its contact term is not split; and their names.
+bool listed_term(const Pane& pane, int t) {
+    const std::string id = kTerms[t].id;
+    return !(pane.target && (id == "keys" || id == "normal" || id == "friction"));
+}
+const Term& term_of(const Pane& pane, int t) {
+    if (pane.target)
+        for (const Term& bt : kBodyTerms)
+            if (std::string(kTerms[t].id) == bt.id) return bt;
+    return kTerms[t];
+}
 
 // The ball's mesh in the level blob (BTS_MESH_BALL, named as the ball), its edges once each.
 const Mesh* mesh_of(App& app, bts_record_id record, const std::string& ball) {
@@ -599,6 +613,8 @@ struct Subject {
     bool reported = false;
     bts_view_body report{};
     Mesh shape;
+    int64_t frame = -1;  // the frame the view shows (the body's report may be of another: body_note)
+    std::string absent;  // a body: why it is not drawn at this frame
 };
 
 // One view turned to another's direction (its zoom stays): fixed in the world, unless both show the same record's
@@ -649,13 +665,15 @@ void view_menu(Pane& pane, Look& look, const std::vector<Subject>& subs, int k, 
     ImGui::EndPopup();
 }
 
-// The Edit window's object line: the aim button (pick a mechanism in the Game View's picture; again: cancel), what the
-// window analyses, and the button back to the player ball. While picking it says so.
+// The object line: the aim button (pick a mechanism in the Game View's picture, the Compare picture for the Compare
+// window (index -1); again: cancel), what the window analyses, and the button back to the player ball. While picking it
+// says so.
 void target_row(App& app, Pane& pane, int index) {
     const float fs = ImGui::GetFontSize(), h = ImGui::GetFrameHeight();
-    const bool picking = win::game_view_picking() == index;
+    const bool compare = index < 0;
+    const bool picking = compare ? win::compare_view_picking() : win::game_view_picking() == index;
     std::string why;
-    const bool can = win::game_view_can_pick(app, &why);
+    const bool can = compare ? win::compare_view_can_pick(app, &why) : win::game_view_can_pick(app, &why);
     ImGui::BeginDisabled(!can && !picking);
     const bool clicked = ImGui::InvisibleButton("##aim", ImVec2(h, h));
     const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
@@ -673,27 +691,37 @@ void target_row(App& app, Pane& pane, int index) {
         dl->AddLine(ImVec2(c.x, c.y - r * 1.5f), ImVec2(c.x, c.y - r * 0.45f), col, 1.5f);
         dl->AddLine(ImVec2(c.x, c.y + r * 0.45f), ImVec2(c.x, c.y + r * 1.5f), col, 1.5f);
     }
-    if (clicked) win::game_view_pick_start(app, index);
+    if (clicked) compare ? win::compare_view_pick_start(app) : win::game_view_pick_start(app, index);
     if (hovered)
         ui::tip(!can && !picking ? why.c_str()
-                                 : tr("Pick a mechanism: click this, then a mechanism in the Game View's picture (playback stops; "
-                                      "Esc or this button again cancels). This window then shows that body's forces instead of "
-                                      "the ball's.",
-                                      "点选机关：先点这个按钮，再在游戏画面里点一个机关（播放会暂停；按 Esc 或再点这个按钮取消）。"
-                                      "之后这个窗口显示那个物体的受力，而不是球的。"));
+                : compare ? tr("Pick a mechanism: click this, then a mechanism in the Game View's picture (playback stops; "
+                               "Esc or this button again cancels). Every view then shows that body's forces in its record "
+                               "instead of the ball's.",
+                               "点选机关：先点这个按钮，再在游戏画面里点一个机关（播放会暂停；按 Esc 或再点这个按钮取消）。"
+                               "之后每个视图显示那个物体在各自记录里的受力，而不是球的。")
+                          : tr("Pick a mechanism: click this, then a mechanism in the Game View's picture (playback stops; "
+                               "Esc or this button again cancels). This window then shows that body's forces instead of "
+                               "the ball's.",
+                               "点选机关：先点这个按钮，再在游戏画面里点一个机关（播放会暂停；按 Esc 或再点这个按钮取消）。"
+                               "之后这个窗口显示那个物体的受力，而不是球的。"));
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     if (picking) {
-        const std::string& note = win::game_view_pick_note();
+        const std::string& note = compare ? win::compare_view_pick_note() : win::game_view_pick_note();
         ImGui::TextColored(ui::col::vec(ui::col::warn), "%s", note.empty() ? tr("Click a mechanism in the Game View · Esc cancels", "在游戏画面里点一个机关 · Esc 取消")
                                                                          : note.c_str());
     } else if (pane.target) {
         ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", tr("Analysing", "分析对象"));
         ImGui::SameLine();
         ImGui::TextColored(ui::col::vec(ui::col::bright), "%s", pane.target_name.c_str());
-        ui::tip(tr("A body picked in the Game View's picture. Its forces come from the Game View's render engine (x87-soft "
-                   "physics), with each picture it draws.",
-                   "在游戏画面里点选的物体。它的受力来自游戏画面的渲染引擎（x87-soft 物理），随它画出的每一帧画面更新。"));
+        ui::tip(compare ? tr("A body picked in the Game View's picture. In each record its forces come from a render engine "
+                             "that replays that record (x87-soft physics, also where the compared trace is the original "
+                             "game's or the 2002 physics'), at the frame the record shows.",
+                             "在游戏画面里点选的物体。每条记录里它的受力来自一个重放这条记录的渲染引擎（x87-soft 物理，"
+                             "对比的轨迹来自原版游戏或 2002 物理时也是），取这条记录当前显示的那一帧。")
+                        : tr("A body picked in the Game View's picture. Its forces come from the Game View's render engine (x87-soft "
+                             "physics), with each picture it draws.",
+                             "在游戏画面里点选的物体。它的受力来自游戏画面的渲染引擎（x87-soft 物理），随它画出的每一帧画面更新。"));
         const char* back = tr("Player ball", "玩家球");
         ImGui::SameLine(0, fs * 0.8f);
         if (ImGui::SmallButton(back)) win::force_set_target(app, index, 0, "");
@@ -705,22 +733,11 @@ void target_row(App& app, Pane& pane, int index) {
     }
 }
 
-// Why a picked body is not drawn at this frame.
-std::string body_absent(App& app, const Pane& pane, const Subject& s) {
-    std::string why;
-    if (!win::game_view_can_pick(app, &why)) return why;
-    if (!s.reported) return tr("Waiting for the Game View's picture of this frame…", "等待游戏画面这一帧的画面…");
-    if (!(s.report.flags & BTS_BODY_FOUND))
-        return pane.target_name + tr(" is not in the render engine's world at this frame.", " 在这一帧不在渲染引擎的场景里。");
-    return pane.target_name + tr(" has no physics at this frame (its sector is not active, or it was reset).",
-                                 " 在这一帧没有物理（它所在的小节还没激活，或者已被重置）。");
-}
-
 // The status line of a picked body: at rest, the frame its values are of, what is not known.
-std::string body_note(App& app, const Subject& s) {
+std::string body_note(const Subject& s) {
     const bts_view_body& b = s.report;
     char text[192] = "";
-    if (b.frame != app.frame)
+    if (b.frame != s.frame)
         std::snprintf(text, sizeof text, tr("The values are of frame %lld, the Game View's picture. ", "数值是第 %lld 帧的（游戏画面的画面）。"),
                       static_cast<long long>(b.frame));
     std::string out = text;
@@ -749,15 +766,15 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         auto [it, made] = pane.own.try_emplace(subs[size_t(k)].name, pane.look);
         return it->second;
     };
-    // The Edit window's object: the player ball, or a body picked in the Game View's picture (the aim button), one
-    // line always there, whatever it says.
+    // The window's object: the player ball, or a body picked in the picture (the aim button), one line always there,
+    // whatever it says.
     const Subject* first = subs.empty() ? nullptr : &subs.front();
-    if (!compare) target_row(app, pane, index);
+    target_row(app, pane, index);
     const Subject* lead = nullptr;  // the first with a ball: the legend's values, the status, the view to follow
     for (const Subject& s : subs)
         if (s.ball && !lead) lead = &s;
     if (!lead) {
-        ui::note(first && first->body ? body_absent(app, pane, *first).c_str() : tr("No ball at this frame.", "这一帧没有球。"));
+        ui::note(first && first->body ? first->absent.c_str() : tr("No ball at this frame.", "这一帧没有球。"));
         return;
     }
     // A body's zoom fitted to its shape once it has come (the core's centre is the view's centre).
@@ -807,16 +824,13 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     for (int t = 0; t < kTermCount; ++t) {
         const std::string id = kTerms[t].id;
         // a body has no keys, and its contact term is not split
-        if (lead->body && (id == "keys" || id == "normal" || id == "friction")) continue;
+        if (!listed_term(pane, t)) continue;
         const double* a = acc[t];
         const bool none = !compare && (std::isnan(a[0]) || (id == "contact" && magnitude(a) < kNothing));
         char value[32] = "–";
         if (!compare && !none) std::snprintf(value, sizeof value, along ? "%+.1f" : "%.1f", term_value(a, along));
-        const Term* term = &kTerms[t];
-        if (lead->body)
-            for (const Term& bt : kBodyTerms)
-                if (id == bt.id) term = &bt;
-        chip(t, tr(term->en, term->zh), term->colour, pane.shown[t], none, value, term->tip_en, term->tip_zh);
+        const Term& term = term_of(pane, t);
+        chip(t, tr(term.en, term.zh), term.colour, pane.shown[t], none, value, term.tip_en, term.tip_zh);
     }
     {
         const double* w = lead->spin;
@@ -882,7 +896,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
             if (const char* name = bts_level_name(data, s.r.ball_name)) meshes[k] = mesh_of(app, s.record, name);
     }
     const bool forces = (lead->r.flags & BTS_TF_FORCES) != 0;
-    const std::string body_status = lead->body ? body_note(app, *lead) : std::string();
+    const std::string body_status = lead->body ? body_note(*lead) : std::string();
     const char* status = lead->body ? body_status.c_str() : !forces ? tr("This engine does not report the forces (the 2002 physics): only the total is shown.",
                                       "这个引擎不提供受力数据（2002 原版物理）：只显示合力。")
                          : std::isnan(acc[4][0]) && !std::isnan(acc[0][0])
@@ -977,7 +991,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     // frame of two PSIs has no damping or contact).
     int lines = 0;
     if (compare) {
-        for (int t = 0; t < kTermCount; ++t) lines += pane.shown[t];
+        for (int t = 0; t < kTermCount; ++t) lines += pane.shown[t] && listed_term(pane, t);
         lines += pane.spin;
     }
     // (left out when it would leave the views less than 8 em: the legend's popup and the tooltips still give them)
@@ -1045,12 +1059,21 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         ImGui::PopID();
         std::string label = !s.name.empty() ? s.name
                             : look.follow ? tr("As the Game View", "同游戏画面") : tr("Turned by you", "自由视角");
-        if (s.body) label = pane.target_name + " · " + label;
-        if (!s.ball) {  // no ball at its frame (before the level starts, or after it ends)
+        // (the Compare views: the record, the body being named above; at rest, or values of another frame, said here)
+        if (s.body && !compare) label = pane.target_name + " · " + label;
+        if (s.body && compare && s.ball && (s.report.flags & BTS_BODY_ASLEEP)) label += tr(" · at rest", " · 静止");
+        if (s.body && compare && s.ball && s.report.frame != s.frame) {
+            char of[64];
+            std::snprintf(of, sizeof of, tr(" · values of frame %lld", " · 第 %lld 帧的数值"), static_cast<long long>(s.report.frame));
+            label += of;
+        }
+        if (!s.ball) {  // no ball at its frame (before the level starts, or after it ends), or no report of the body
             dl->AddRectFilled(p0, ImVec2(p0.x + one.x, p0.y + one.y), ui::col::rgb(ui::col::well));
+            dl->PushClipRect(p0, ImVec2(p0.x + one.x, p0.y + one.y), true);
             dl->AddText(ImVec2(p0.x + fs * 0.4f, p0.y + fs * 0.3f), ui::col::rgb(s.colour), label.c_str());
-            dl->AddText(ImVec2(p0.x + fs * 0.4f, p0.y + fs * 1.6f), ui::col::rgb(ui::col::faint),
-                        tr("No ball at this frame.", "这一帧没有球。"));
+            dl->AddText(ImGui::GetFont(), fs, ImVec2(p0.x + fs * 0.4f, p0.y + fs * 1.6f), ui::col::rgb(ui::col::faint),
+                        s.body ? s.absent.c_str() : tr("No ball at this frame.", "这一帧没有球。"), nullptr, one.x - fs * 0.8f);
+            dl->PopClipRect();
             continue;
         }
         View view;
@@ -1076,15 +1099,19 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                 char value[32] = "–";
                 if (!std::isnan(v)) std::snprintf(value, sizeof value, sign ? "%+.1f" : "%.1f", v);
                 const ImU32 col = ui::col::rgb(std::isnan(v) ? ui::col::faint : colour);
+                const float vx = p0.x + one.x - ui::font_mono()->CalcTextSizeA(fs, FLT_MAX, 0, value).x - fs * 0.3f;
+                dl->PushClipRect(ImVec2(p0.x, y), ImVec2(vx - fs * 0.4f, y + line_h), true);  // a long name stops short of the value
                 dl->AddText(ImVec2(p0.x + fs * 0.3f, y), col, name);
-                dl->AddText(ui::font_mono(), fs, ImVec2(p0.x + one.x - ui::font_mono()->CalcTextSizeA(fs, FLT_MAX, 0, value).x - fs * 0.3f, y),
-                            col, value);
+                dl->PopClipRect();
+                dl->AddText(ui::font_mono(), fs, ImVec2(vx, y), col, value);
                 y += line_h;
             };
             for (int t = 0; t < kTermCount; ++t)
-                if (pane.shown[t])
-                    row(tr(kTerms[t].en, kTerms[t].zh), kTerms[t].colour,
+                if (pane.shown[t] && listed_term(pane, t)) {
+                    const Term& term = term_of(pane, t);
+                    row(tr(term.en, term.zh), term.colour,
                         drawn_term(s.acc, pane.shown, t) ? term_value(s.acc[t], along) : std::nan(""), along != nullptr);
+                }
             if (pane.spin)
                 row(tr("Spin rad/s", "旋转 rad/s"), kSpinColour,
                     std::isnan(s.spin[0]) ? std::nan("")
@@ -1112,8 +1139,8 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
 }
 
 // A picked body's wire frame: its collision shape's edges (the engine's pieces, in its core's space), or a sphere's
-// three great circles.
-void body_shape(uint32_t object, const bts_view_body& b, Mesh& out) {
+// three great circles. record: the Compare record whose view has it (-1: the Game View's).
+void body_shape(uint32_t object, const bts_view_body& b, Mesh& out, int record) {
     out = Mesh{};
     if (b.flags & BTS_BODY_SPHERE) {
         constexpr int kSteps = 32;
@@ -1132,7 +1159,9 @@ void body_shape(uint32_t object, const bts_view_body& b, Mesh& out) {
     const float* points = nullptr;
     const uint16_t* tris = nullptr;
     int32_t np = 0, nt = 0;
-    if (!win::game_view_shape(object, points, np, tris, nt)) return;
+    if (!(record < 0 ? win::game_view_shape(object, points, np, tris, nt)
+                     : win::compare_view_shape(size_t(record), object, points, np, tris, nt)))
+        return;
     out.v.assign(points, points + size_t(np) * 3);
     std::set<std::pair<uint32_t, uint32_t>> seen;
     for (int32_t t = 0; t < nt; ++t)
@@ -1143,36 +1172,35 @@ void body_shape(uint32_t object, const bts_view_body& b, Mesh& out) {
         }
 }
 
-// The Edit window's subject: the current record at the playhead, its ball or the body the window analyses.
-Subject edit_subject(App& app, Pane& pane) {
-    const Reading& o = app.reading();
-    Subject s;
-    s.record = o.record;
-    s.r = o.r;
-    s.ball = o.have && (o.r.flags & BTS_TF_BALL) && (o.r.flags & BTS_TF_IVP);
-    for (int t = 0; t < kTermCount; ++t)
-        for (int c = 0; c < 3; ++c) {
-            const std::string name = std::string("acc.") + kTerms[t].id + "." + "xyz"[c];
-            s.acc[t][c] = o.value(name.c_str());
-        }
-    for (int c = 0; c < 3; ++c) s.spin[c] = o.value((std::string("spin.") + "xyz"[c]).c_str());
-    if (!pane.target) return s;
-    // A body: its report with the Game View's picture, as a record of its own (the camera from the ball's record, so the
-    // view follows the game camera as before). Its terms: total, the pushes, gravity, damping and the rest (contacts
-    // and joints); no keys, and no split of the contacts.
+// Why a picked body is not drawn: no report (why), not in the world, or no physics at this frame.
+std::string body_absent(const std::string& why, const Pane& pane, const Subject& s) {
+    if (!s.reported) return why;
+    if (!(s.report.flags & BTS_BODY_FOUND))
+        return pane.target_name + tr(" is not in the render engine's world at this frame.", " 在这一帧不在渲染引擎的场景里。");
+    return pane.target_name + tr(" has no physics at this frame (its sector is not active, or it was reset).",
+                                 " 在这一帧没有物理（它所在的小节还没激活，或者已被重置）。");
+}
+
+// A body as the subject instead of s's ball: its report (got: one came with the picture; else the last one kept under
+// key stands), as a record of its own with s's camera (so the view follows the game camera as for the ball). Its
+// terms: total, the pushes, gravity, damping and the rest (contacts and joints); no keys, and no split of the
+// contacts. why: what to say when there is no report. k: the Compare record (-1: the Game View's).
+void fill_body(Subject& s, Pane& pane, const std::string& key, bool got, const bts_view_body& report, const std::string& why, int k) {
     s.body = true;
     bts_trace_record r{};
-    std::memcpy(r.camera_dir, o.r.camera_dir, sizeof r.camera_dir);
-    r.camera_yaw = o.r.camera_yaw;
-    r.flags = uint16_t(o.r.flags & BTS_TF_CAMERA);
-    s.reported = win::game_view_body(pane.target, s.report);
+    std::memcpy(r.camera_dir, s.r.camera_dir, sizeof r.camera_dir);
+    r.camera_yaw = s.r.camera_yaw;
+    r.flags = uint16_t(s.r.flags & BTS_TF_CAMERA);
+    s.reported = got;
+    s.report = report;
     const bts_view_body& b = s.report;
-    // (an object id of another record's world names another object: not this body)
+    // (an object id of another level's world names another object: not this body)
     if (s.reported && (b.flags & BTS_BODY_FOUND) && pane.target_name != b.name) s.report.flags &= ~uint32_t(BTS_BODY_FOUND);
-    // no report with this picture: the last one stands (its frame is named in the status line)
-    if (!s.reported && pane.last.object == pane.target) s.reported = true, s.report = pane.last;
+    // no report with this picture: the last one stands (its frame is named)
+    if (auto it = pane.last.find(key); !s.reported && it != pane.last.end() && it->second.object == pane.target)
+        s.reported = true, s.report = it->second;
     s.ball = s.reported && (b.flags & BTS_BODY_FOUND) && (b.flags & BTS_BODY_PHYSICS);
-    if (s.ball) pane.last = b;
+    if (s.ball) pane.last[key] = b;
     const double nan = std::numeric_limits<double>::quiet_NaN();
     for (auto& term : s.acc) term[0] = term[1] = term[2] = nan;
     for (double& w : s.spin) w = nan;
@@ -1198,9 +1226,33 @@ Subject edit_subject(App& app, Pane& pane) {
             if (b.flags & BTS_BODY_SPLIT) s.acc[4][c] = b.acc_damping[c], s.acc[7][c] = b.acc_contact[c];
             s.spin[c] = b.spin[c];
         }
-        body_shape(pane.target, b, s.shape);
+        body_shape(pane.target, b, s.shape, k);
+    } else {
+        s.absent = body_absent(why, pane, s);
     }
     s.r = r;
+}
+
+// The Edit window's subject: the current record at the playhead, its ball or the body the window analyses.
+Subject edit_subject(App& app, Pane& pane) {
+    const Reading& o = app.reading();
+    Subject s;
+    s.record = o.record;
+    s.r = o.r;
+    s.ball = o.have && (o.r.flags & BTS_TF_BALL) && (o.r.flags & BTS_TF_IVP);
+    for (int t = 0; t < kTermCount; ++t)
+        for (int c = 0; c < 3; ++c) {
+            const std::string name = std::string("acc.") + kTerms[t].id + "." + "xyz"[c];
+            s.acc[t][c] = o.value(name.c_str());
+        }
+    for (int c = 0; c < 3; ++c) s.spin[c] = o.value((std::string("spin.") + "xyz"[c]).c_str());
+    s.frame = app.frame;
+    if (!pane.target) return s;
+    bts_view_body report{};
+    const bool got = win::game_view_body(pane.target, report);
+    std::string why;  // (when the Game View cannot pick, why not)
+    if (win::game_view_can_pick(app, &why)) why = tr("Waiting for the Game View's picture of this frame…", "等待游戏画面这一帧的画面…");
+    fill_body(s, pane, "", got, report, why, -1);
     return s;
 }
 
@@ -1233,6 +1285,13 @@ std::vector<Subject> compare_subjects(App& app) {
             if (have) bts_trace_channel(t, (std::string("spin.") + "xyz"[c]).c_str(), f, 1, &v);
             s.spin[c] = v;
         }
+        s.frame = f;
+        if (g.compare.target) {
+            bts_view_body report{};
+            std::string why;
+            const bool got = win::compare_view_body(app, k, g.compare.target, report, why);
+            fill_body(s, g.compare, s.name, got, report, why, int(k));
+        }
         out.push_back(std::move(s));
     }
     return out;
@@ -1258,17 +1317,20 @@ std::vector<uint32_t> win::force_watches() {
     return out;
 }
 
+uint32_t win::compare_force_watch() { return shell::window_open("cmp_force") ? g.compare.target : 0u; }
+
 void win::force_set_target(App& app, int window, uint32_t object, const std::string& name) {
-    if (window < 0 || window >= kForceWindows) return;
-    Pane& p = g.panes[window];
+    if (window < -1 || window >= kForceWindows) return;
+    Pane& p = window < 0 ? g.compare : g.panes[window];
     p.target = object;
     p.target_name = object ? name : "";
     p.fit = object != 0;
-    p.last = bts_view_body{};
+    p.last.clear();
     p.look.pan = V3{};
     if (!object) p.look.zoom = 1.0f;
-    const std::string which = window ? std::string(tr("Force analysis", "受力分析")) + " " + std::to_string(window + 1)
-                                     : std::string(tr("Force analysis", "受力分析"));
+    const std::string which = window < 0 ? std::string(tr("Compare: Force analysis", "对比：受力分析"))
+                              : window ? std::string(tr("Force analysis", "受力分析")) + " " + std::to_string(window + 1)
+                                       : std::string(tr("Force analysis", "受力分析"));
     app.log_line(1, which + ": " + (object ? std::string(tr("analyses ", "分析 ")) + name : std::string(tr("analyses the player ball", "分析玩家球"))));
 }
 

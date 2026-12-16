@@ -867,42 +867,21 @@ void pick_update(App& app) {
 
 // The pick mode over the picture: a cross at the mouse, a click sends the pick of that pixel, a banner says what to do.
 void pick_input(App& app, ImVec2 p, ImVec2 size, ImVec2 pic_at, ImVec2 pic) {
-    ImGui::SetCursorScreenPos(p);
-    ImGui::InvisibleButton("##gv_pick", size);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 m = ImGui::GetIO().MousePos;
-    const bool inside = m.x >= pic_at.x && m.y >= pic_at.y && m.x < pic_at.x + pic.x && m.y < pic_at.y + pic.y;
-    const float em = ImGui::GetFontSize();
-    if (ImGui::IsItemHovered() && inside) {
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        const ImU32 c = ui::col::rgb(ui::col::warn);
-        dl->AddLine(ImVec2(m.x - em, m.y), ImVec2(m.x - em * 0.3f, m.y), c, 2.0f);
-        dl->AddLine(ImVec2(m.x + em * 0.3f, m.y), ImVec2(m.x + em, m.y), c, 2.0f);
-        dl->AddLine(ImVec2(m.x, m.y - em), ImVec2(m.x, m.y - em * 0.3f), c, 2.0f);
-        dl->AddLine(ImVec2(m.x, m.y + em * 0.3f), ImVec2(m.x, m.y + em), c, 2.0f);
-        dl->AddCircle(m, em * 0.65f, c, 24, 1.5f);
-    }
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && inside && g.view) {
-        if ((g.flags & BTS_VIEW_EXACT) && !(g.flags & BTS_VIEW_OLD) && g.texture.width() > 0) {
-            const float x = (m.x - pic_at.x) / pic.x * float(g.texture.width()), y = (m.y - pic_at.y) / pic.y * float(g.texture.height());
-            if (bts_view_pick(g.view, g.shown, x, y) == BTS_OK) pk.sent = true, pk.note.clear();
-        } else {
-            pk.note = tr("Wait for this frame's exact picture, then click.", "请等这一帧的精确画面出来再点。");
-        }
-    }
-    // the banner over the picture's bottom, between the score and the lives (the header lies over its top)
     char head[160];
     const int n = pk.window + 1;
     std::snprintf(head, sizeof head,
                   n > 1 ? tr("Click a mechanism to analyse it in Force analysis %d · Esc cancels", "点一个机关，在受力分析 %d 中分析它 · Esc 取消")
                         : tr("Click a mechanism to analyse it in Force analysis · Esc cancels", "点一个机关，在受力分析中分析它 · Esc 取消"),
                   n);
-    const std::string note = pk.sent ? tr("Looking…", "查找中…") : pk.note;
-    const float w = std::max(ImGui::CalcTextSize(head).x, ImGui::CalcTextSize(note.c_str()).x) + em;
-    const ImVec2 a(pic_at.x + (pic.x - w) * 0.5f, pic_at.y + pic.y - em * 3.4f);
-    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + em * 2.6f), ui::col::rgb(ui::col::warn_bg, 225), 4.0f);
-    dl->AddText(ImVec2(a.x + em * 0.5f, a.y + em * 0.25f), ui::col::rgb(ui::col::warn), head);
-    dl->AddText(ImVec2(a.x + em * 0.5f, a.y + em * 1.35f), ui::col::rgb(ui::col::text), note.c_str());
+    float fx = 0, fy = 0;
+    if (win::pick_overlay("##gv_pick", p, size, pic_at, pic, head, pk.sent ? tr("Looking…", "查找中…") : pk.note, fx, fy) && g.view) {
+        if ((g.flags & BTS_VIEW_EXACT) && !(g.flags & BTS_VIEW_OLD) && g.texture.width() > 0) {
+            if (bts_view_pick(g.view, g.shown, fx * float(g.texture.width()), fy * float(g.texture.height())) == BTS_OK)
+                pk.sent = true, pk.note.clear();
+        } else {
+            pk.note = tr("Wait for this frame's exact picture, then click.", "请等这一帧的精确画面出来再点。");
+        }
+    }
     (void)app;
 }
 
@@ -1178,4 +1157,32 @@ bool win::game_view_body(uint32_t object, bts_view_body& out) {
 bool win::game_view_shape(uint32_t object, const float*& points, int32_t& point_count, const uint16_t*& triangles,
                           int32_t& triangle_count) {
     return g.view && object && bts_view_body_shape(g.view, object, &points, &point_count, &triangles, &triangle_count) == BTS_OK;
+}
+
+bool win::pick_overlay(const char* id, ImVec2 p, ImVec2 size, ImVec2 pic_at, ImVec2 pic, const char* head,
+                       const std::string& note, float& fx, float& fy) {
+    ImGui::SetCursorScreenPos(p);
+    ImGui::InvisibleButton(id, size);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 m = ImGui::GetIO().MousePos;
+    const bool inside = m.x >= pic_at.x && m.y >= pic_at.y && m.x < pic_at.x + pic.x && m.y < pic_at.y + pic.y;
+    const float em = ImGui::GetFontSize();
+    if (ImGui::IsItemHovered() && inside) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const ImU32 c = ui::col::rgb(ui::col::warn);
+        dl->AddLine(ImVec2(m.x - em, m.y), ImVec2(m.x - em * 0.3f, m.y), c, 2.0f);
+        dl->AddLine(ImVec2(m.x + em * 0.3f, m.y), ImVec2(m.x + em, m.y), c, 2.0f);
+        dl->AddLine(ImVec2(m.x, m.y - em), ImVec2(m.x, m.y - em * 0.3f), c, 2.0f);
+        dl->AddLine(ImVec2(m.x, m.y + em * 0.3f), ImVec2(m.x, m.y + em), c, 2.0f);
+        dl->AddCircle(m, em * 0.65f, c, 24, 1.5f);
+    }
+    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left) && inside && pic.x > 0 && pic.y > 0;
+    if (clicked) fx = (m.x - pic_at.x) / pic.x, fy = (m.y - pic_at.y) / pic.y;
+    // the banner over the picture's bottom, between the score and the lives (the header lies over its top)
+    const float w = std::max(ImGui::CalcTextSize(head).x, ImGui::CalcTextSize(note.c_str()).x) + em;
+    const ImVec2 a(pic_at.x + (pic.x - w) * 0.5f, pic_at.y + pic.y - em * 3.4f);
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + em * 2.6f), ui::col::rgb(ui::col::warn_bg, 225), 4.0f);
+    dl->AddText(ImVec2(a.x + em * 0.5f, a.y + em * 0.25f), ui::col::rgb(ui::col::warn), head);
+    dl->AddText(ImVec2(a.x + em * 0.5f, a.y + em * 1.35f), ui::col::rgb(ui::col::text), note.c_str());
+    return clicked;
 }
