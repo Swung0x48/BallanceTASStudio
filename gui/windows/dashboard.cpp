@@ -1,5 +1,5 @@
-// Dashboard (design 13): VBOX-style gauges of the frame at the playhead, read from the trace: speed and the time
-// delta to the Compare reference, a g-circle and the heading, the velocity and the acceleration in x, y and z, tiles
+// Dashboard (design 13): VBOX-style gauges of the frame at the playhead, read from the trace: speed, heading and the
+// time delta to the Compare reference, a g-circle, the velocity and the acceleration in x, y and z, tiles
 // (SR, HS, points, lives, ball, sector, sector time, height, spin and its axis, camera, rate, PSI phase), the keys as
 // on a keyboard, and the contact with its pressure. The Compare workspace's dashboard shows the same for every
 // compared record, side by side.
@@ -53,6 +53,7 @@ struct Gauges {
     std::string contact;               // name of the first contact's object
     double vs_ref_ms = kNaN;           // the Compare reference's time delta at this frame
     double split_ms = kNaN;            // ... at the last split passed
+    bool compared = false;             // the record has a reference (the delta's room is kept on every frame)
 };
 
 struct State {
@@ -144,6 +145,7 @@ Gauges gauges(const Source& src) {
 // passed.
 void vs_reference(const bts_comparison* c, int64_t f, Gauges& o) {
     if (!c) return;
+    o.compared = true;
     bts_compare_curve curve{};
     if (bts_comparison_curve(c, &curve) == BTS_OK && curve.count > 0) {
         const int64_t* end = curve.frame + curve.count;
@@ -257,15 +259,32 @@ void header(App& app, const Gauges& o) {
     ui::pop_font();
 }
 
-// The big speed and, when comparing, the time delta to the reference.
+// The big speed, the heading at its right (on a line of its own when the window is too narrow) and, when comparing,
+// the time delta to the reference at the right end. The places come from the widest values and the window's width,
+// so nothing moves while the numbers change.
 void speed_row(const Gauges& o) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    float fs = ImGui::GetFontSize(), w = ImGui::GetContentRegionAvail().x, big = 3.0f;
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    std::string v = dfmt("%.1f", o.speed);
-    text(dl, true, big, p, ui::col::bright, v);
-    float base = p.y + fs * big * 0.78f;  // baseline of the big number, roughly
-    text(dl, false, 1.0f, ImVec2(p.x + text_width(true, big, v) + fs * 0.4f, base - fs * 0.75f), ui::col::dim, "u/s");
+    const float fs = ImGui::GetFontSize(), w = ImGui::GetContentRegionAvail().x, big = 3.0f, gap = fs * 1.2f;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const char* heading_label = tr("Heading", "朝向");
+    const std::string dt_widest = std::string("+0.000 s") + tr(" vs ref", " 对比参考");
+    const float speed_w = text_width(true, big, "00.0") + fs * 0.4f + text_width(false, 1.0f, "u/s");
+    const float heading_w = text_width(true, big, "000°") + fs * 0.4f + text_width(false, 1.0f, heading_label);
+    const float dt_w = o.compared ? text_width(true, 1.0f, dt_widest) + gap : 0;
+    const bool one_line = speed_w + gap + heading_w + dt_w <= w;
+    const float row = fs * big;
+
+    // a big value with its small dim word after it, on the baseline
+    auto big_value = [&](ImVec2 at, const std::string& v, const char* word) {
+        text(dl, true, big, at, ui::col::bright, v);
+        const float base = at.y + fs * big * 0.78f;  // baseline of the big number, roughly
+        text(dl, false, 1.0f, ImVec2(at.x + text_width(true, big, v) + fs * 0.4f, base - fs * 0.75f), ui::col::dim, word);
+    };
+    big_value(p, dfmt("%.1f", o.speed), "u/s");
+    const ImVec2 h = one_line ? ImVec2(p.x + w - dt_w - heading_w, p.y) : ImVec2(p.x, p.y + row);
+    big_value(h, dfmt("%.0f°", o.heading), heading_label);
+
+    const float base = p.y + fs * big * 0.78f;
     if (std::isfinite(o.vs_ref_ms) || std::isfinite(o.split_ms)) {
         std::string d = signed_seconds(o.vs_ref_ms) + tr(" vs ref", " 对比参考");
         uint32_t c = !std::isfinite(o.vs_ref_ms) ? ui::col::dim : o.vs_ref_ms <= 0 ? ui::col::ok : ui::col::error;
@@ -275,7 +294,7 @@ void speed_row(const Gauges& o) {
             text(dl, true, 0.9f, ImVec2(p.x + w - text_width(true, 0.9f, s), base - fs * 2.0f), ui::col::dim, s);
         }
     }
-    ImGui::Dummy(ImVec2(w, fs * big));
+    ImGui::Dummy(ImVec2(w, one_line ? row : row * 2));
 }
 
 // The acceleration circle, in the horizontal plane only, as the map shows it: x to the right, z up; the outer ring is
@@ -306,22 +325,6 @@ void g_circle(const Gauges& o) {
                "values are the channels accel.x, accel.y and accel.z.",
                "水平面内的加速度，单位 u/s²（按物理秒计，和速度一致），方向和地图一样：x 向右，z 向上。"
                "取 0.1 秒游戏时间内的平均值；内圈 10 u/s²，外圈 20 u/s²。逐 PSI 的原始值见通道 accel.x、accel.y 和 accel.z。"));
-
-    // The heading beside the circle, its label above its value (under the circle when the window is too narrow).
-    const char* label = tr("Heading", "朝向");
-    const std::string value = dfmt("%.0f°", o.heading);
-    const float gap = fs * 0.8f, w = std::max(text_width(true, 1.0f, "000°"), text_width(false, 1.0f, label));
-    const float block = fs * 2.1f;
-    float beside_h = d;
-    if (w <= ImGui::GetContentRegionAvail().x - d - gap) ImGui::SameLine(0, gap);
-    else beside_h = 0;
-    ImGui::BeginGroup();
-    ImVec2 q = ImGui::GetCursorScreenPos();
-    q.y += std::max(0.0f, (beside_h - block) * 0.5f);
-    text(dl, false, 1.0f, q, ui::col::dim, label);
-    text(dl, true, 1.0f, ImVec2(q.x, q.y + fs * 1.15f), ui::col::text, value);
-    ImGui::Dummy(ImVec2(w, std::max(beside_h, block)));
-    ImGui::EndGroup();
 }
 
 // Quantities in world axes, a tile each as wide as the window, drawn as the tiles below them: the label at the top,
