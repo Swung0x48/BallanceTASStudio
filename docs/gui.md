@@ -768,6 +768,32 @@ playhead moves and the game camera turns:
   view as well;
 - the world's axes, small, in the bottom left corner, in the cube's colours, show which way the view looks.
 
+**What it analyses.** The player ball, or a mechanism. The line above the legend starts with an aim button (a ring
+with a cross) and says what the window analyses ("Analysing the player ball", or the body's name with a Player ball
+button back to the ball). A click on the aim button stops playback, brings the Game View to the front and puts it in
+pick mode: a cross follows the mouse over the picture, a banner over the picture says "Click a mechanism to analyse it
+in Force analysis · Esc cancels", and the camera's drags stand back. A click on the exact picture asks the render
+engine which physics body lies under that pixel (`bts_view_pick`, docs/core.md "Game view"): a mechanism (any body
+that moves: a mechanism's part, a box, a stone ball) becomes the window's object and pick mode ends; the player ball
+makes the ball the object again; a floor, a rail or nothing leaves a note in the banner and in the window's line ("…
+does not move: click a mechanism", "Nothing with physics there") and pick mode on, as does a click before the
+frame's exact picture has come. Esc, the aim button again, closing the window or switching the Game View to the
+original game ends it. The button is greyed, with the reason in its tooltip, while the Game View shows the original
+game (its picture cannot be clicked) or is closed. Each Edit window has its own object; the Compare window always
+analyses the balls.
+
+A body comes from the Game View's render engine (x87-soft physics, whatever the project's backend), reported with
+each exact picture it draws (`bts_view_set_watch`, `bts_view_body_get`): the view centres on its centre of mass and
+draws its collision shape (the engine's convex pieces; a sphere as three circles), the zoom fitted to the shape when
+the shape first comes; its contacts as points and planes in their kind's colour; and the terms Total, Push (its
+force blocks), Gravity, Damping and Contacts and joints (the rest of the total: the contacts and what holds the
+mechanism), with its spin. Keys, Support and Friction are not shown for a body. The status line says when the values
+are of another frame than the playhead (the Game View's picture is behind, as while playing), when the body is at
+rest (the physics put it to sleep: no gravity) or never moves, when its speed at the PSI before is not known yet (right
+after a restore: the total and the rest come at the next PSI) and when the frame ran more than one PSI. Without a
+report (the Game View closed, its picture still on its way, a preview) or without the body in the engine's world or
+its physics at this frame (its sector not active yet) the view says so instead of drawing.
+
 **Another Force analysis window** opens one more, docked beside it, with a view, terms and arrow scale of its own:
 Force analysis 2, 3 and 4 (window ids `force2` to `force4`, also in the View menu; closed at the start and after Reset
 layout). A right click on a view gives Back to the game's view and Turn to the view of, a submenu of the other open

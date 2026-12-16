@@ -23,6 +23,7 @@
 #include <stdint.h>
 
 #include "bts_proto.h"
+#include "bts_view_probe.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -923,6 +924,40 @@ typedef struct bts_view_camera {
 } bts_view_camera;
 /* camera NULL: the game's camera. */
 BTS_API bts_status bts_view_set_camera(bts_view* view, const bts_view_camera* camera);
+/* Bodies in the pictures (bts_view_probe.h, docs/core.md "Game view"): a pick names the physics body under a pixel of
+ * an exact picture, and a watched body is reported with every exact picture the render engine draws: its pose, speed,
+ * spin, contacts and the split of its last PSI's acceleration. Objects are the render engine's CK object ids. The
+ * render engine's physics is x87-soft, whatever the session's backend. */
+enum bts_view_pick_state {
+    BTS_VIEW_PICK_NONE = 0,      /* no pick asked */
+    BTS_VIEW_PICK_PENDING = 1,   /* asked; the render engine answers once it stands at the picture's frame */
+    BTS_VIEW_PICK_DONE = 2,      /* kind, object and name are its answer (kind BTS_PICK_STALE: the engine had moved on) */
+    BTS_VIEW_PICK_FAILED = 3     /* message says why */
+};
+typedef struct bts_view_pick_info {
+    int32_t state;               /* bts_view_pick_state */
+    int32_t kind;                /* bts_view_pick_kind */
+    uint32_t object;             /* the body hit (0: none) */
+    int32_t reserved;
+    int64_t frame;               /* the frame of the picture picked */
+    const char* name;            /* the body's name; valid until the next pick or close */
+    const char* message;         /* FAILED: why */
+} bts_view_pick_info;
+/* A pick of the exact picture of frame (the one the last poll showed, READY) at picture pixel (x, y) from its top
+ * left. Never waits: bts_view_pick_result gives the answer once it has come. */
+BTS_API bts_status bts_view_pick(bts_view* view, int64_t frame, float x, float y);
+BTS_API bts_status bts_view_pick_result(bts_view* view, bts_view_pick_info* out);
+/* The bodies reported with the pictures from now on (at most BTS_VIEW_WATCHES; 0 entries ignored; count 0: none). As
+ * a change of the ghosts, a change draws the target again. */
+BTS_API bts_status bts_view_set_watch(bts_view* view, const uint32_t* objects, int32_t count);
+/* The report of a watched body that came with the picture of the last poll (BTS_E_NOT_FOUND: none: not watched then,
+ * a preview, or an engine that does not report bodies). */
+BTS_API bts_status bts_view_body_get(bts_view* view, uint32_t object, bts_view_body* out);
+/* A watched body's collision shape: points (x, y, z) in its core's space (the report's matrix places them) and
+ * triangles (three point indices each); valid until the next call. BTS_E_NOT_FOUND until the engine has written it, and
+ * for a sphere (the report's radius). */
+BTS_API bts_status bts_view_body_shape(bts_view* view, uint32_t object, const float** points, int32_t* point_count,
+                                       const uint16_t** triangles, int32_t* triangle_count);
 /* The trace records the view's render engine has played of the current record version (record i = frame i): the
  * current run's, and, when that run continued from a snapshot, the records before its state and those of earlier
  * runs past it that it has not played again yet. Valid until the next poll or set_target. */

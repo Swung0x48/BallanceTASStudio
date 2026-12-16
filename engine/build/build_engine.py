@@ -172,6 +172,8 @@ def main() -> int:
         host_files.append(REPO / "proto" / "bts_proto.h")   # the host speaks the frozen contract
         host_files.append(REPO / "proto" / "bts_snapshot.h")   # and its snapshot messages
         host_files.append(REPO / "proto" / "bts_view_ghosts.h")   # and the Game View's ghost balls
+        if a.flavour == "render":   # the render engine alone picks and watches bodies (the others' ids stay)
+            host_files.append(REPO / "proto" / "bts_view_probe.h")
     patches = [] if a.plain else patch_list(a.flavour)
     sdl_patches = sorted((REPO / "engine" / "patches" / "sdl-macos").glob("*.diff")) if MACOS else []
     bmmo_commit = git(BMMO, "rev-parse", "HEAD").decode().strip()

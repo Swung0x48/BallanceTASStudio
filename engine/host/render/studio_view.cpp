@@ -28,15 +28,36 @@
 // The Game View's own camera (the ghost block's version 2): when it is on, the picture is drawn from the game camera's
 // place turned about the ball, through render patch 0002's viewpoint hook (own_camera, render_with); the camera entity
 // itself is not touched.
+//
+// Bodies (bts_view_probe.h): a pick casts a ray through a pixel of the last exact picture, from the viewpoint and lens
+// it was drawn with, against the mesh of every entity with a physics body, and names the nearest; the watched bodies
+// are reported with every exact picture (pose, speed, contacts, the split of the last PSI's acceleration). Each tick
+// keeps the speed of every moving body at the last two PSI frames, so the total is known whatever is watched. All of
+// it reads only.
 
+// The IVP classes the bodies' code reads change their layout under this macro (engine change #5), and the engines'
+// IVP libraries and the host library are compiled with it (BMMO_PHYSICS_PORTABLE_MATH, on in every flavour that
+// build_engine.py makes): this file sees them as those do. SimTool's own target does not get it.
+#ifndef IVP_PORTABLE_BMMO
+#define IVP_PORTABLE_BMMO
+#endif
 #include "studio_render.h"
 #include "studio_host.h"
 #include "studio_ck_state.h"
 #include "bts_proto.h"
 #include "bts_view_ghosts.h"
+#include "bts_view_probe.h"
 #include "headless_engine.hpp"
 
 #include "CKAll.h"
+#include "CKIpionManager.h"
+#include "ivp_environment.hxx"
+#include "ivp_compact_ledge.hxx"
+#include "ivp_ball.hxx"
+#include "ivp_surface_manager.hxx"
+#include <physics/physics_state.hpp>
+#include <game/script_replay.hpp>
+#include "../../BallanceMMOCommon/src/physics/physics_savestate_internal.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -50,6 +71,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -67,11 +89,15 @@ struct options {
     // --view-camera-object (diagnostic): the own camera as a camera object of its own the viewpoint is attached to
     // for a draw (BML+ TravelMode's way), instead of patch 0002's viewpoint hook, to see whether the object changes runs
     bool camera_object = false;
+    // --view-probe-test (diagnostic, batch mode): every frame drawn reports every moving body and picks the picture's
+    // centre (a check that picking and watching leave the world as it is)
+    bool probe_test = false;
     std::filesystem::path dir;
 } o;
 
 bts_view_header *g_view = nullptr;
 bts_view_ghost_block *g_ghosts = nullptr;   // in the view block, when the core made it
+bts_view_probe_block *g_probe = nullptr;     // likewise (bts_view_probe.h)
 headless_engine *g_engine = nullptr;
 int g_frame0 = 0;
 long long g_drawn_frame = -1;   // the last frame drawn (exact) and the ghosts' serial it was drawn with
@@ -97,6 +123,8 @@ std::atomic_ref<T> at(T &v) {
     exit_now(4);
 }
 
+void write_bodies(long long frame, bool world, bts_view_body *out);
+
 void publish(long long frame, uint32_t kind, int width, int height, const std::vector<unsigned char> &rgba, double ms,
              uint64_t ghost_serial) {
     if (static_cast<uint32_t>(width) != g_view->width || static_cast<uint32_t>(height) != g_view->height)
@@ -106,6 +134,8 @@ void publish(long long frame, uint32_t kind, int width, int height, const std::v
     bts_view_slot &s = g_view->slots[n % BTS_VIEW_SLOTS];
     at(s.seq).fetch_add(1);   // odd: being written
     if (g_ghosts) at(g_ghosts->slot_serial[n % BTS_VIEW_SLOTS]).store(ghost_serial);
+    // the watched bodies at this frame; a posed picture's world is another frame's: none
+    if (g_probe) write_bodies(frame, kind == BTS_VIEW_PIC_EXACT, g_probe->bodies[n % BTS_VIEW_SLOTS]);
     s.frame = frame;
     s.width = static_cast<uint32_t>(width);
     s.height = static_cast<uint32_t>(height);
@@ -327,6 +357,381 @@ void own_camera(CK3dEntity *vp) {
     vp->SetWorldMatrix(out, FALSE);
 }
 
+// ---- Bodies: picking and watching (bts_view_probe.h) --------------------------------------------------------------
+
+// The viewpoint and lens of the last picture drawn, for a pick of it.
+struct PickCamera {
+    bool valid = false;
+    VxMatrix m;
+    float fov = 0, back = 0;
+    int width = 0, height = 0;
+} g_pick_camera;
+
+void keep_pick_camera(CKRenderContext *rc) {
+    CK3dEntity *vp = rc->GetViewpoint();
+    CKCamera *cam = rc->GetAttachedCamera();
+    g_pick_camera.valid = vp && cam;
+    if (!g_pick_camera.valid) return;
+    g_pick_camera.m = vp->GetWorldMatrix();
+    g_pick_camera.fov = cam->GetFov();
+    g_pick_camera.back = cam->GetBackPlane();
+    g_pick_camera.width = rc->GetWidth();
+    g_pick_camera.height = rc->GetHeight();
+}
+
+// Each moving body's speed at the last two PSI frames (the physics clock of each), and the PSIs of the last one.
+struct Track {
+    double t_last = 0, t_prev = 0;
+    double v_last[3] = {}, v_prev[3] = {};
+    uint32_t psis_last = 0;
+    int n = 0;  // PSI frames seen, at most 2
+};
+std::unordered_map<CK_ID, Track> g_tracks;
+double g_last_psi = -1;  // the physics clock of the last PSI, at the last tick; -1 unknown (a restore)
+uint32_t g_psis = 0;     // PSIs the last tick ran
+
+// The core's object rotation is protected in IVP_Real_Object_Fast_Static: a member pointer taken through a class that
+// may name it reads it (as the host's read_piece does).
+struct CoreFObjectPeek : IVP_Real_Object_Fast_Static {
+    static IVP_U_Quat *IVP_Real_Object_Fast_Static::*member() { return &CoreFObjectPeek::q_core_f_object; }
+};
+
+IVP_Real_Object *real_of(CKIpionManager *phys, CK_ID id) {
+    if (!phys) return nullptr;
+    auto it = phys->m_PhysicsObjects.Find(id);
+    return it != phys->m_PhysicsObjects.End() ? (*it).m_RealObject : nullptr;
+}
+
+void track(headless_engine &engine) {
+    CKIpionManager *phys = engine.physics();
+    IVP_Environment *env = phys ? phys->GetEnvironment() : nullptr;
+    if (!env) return;
+    const double last_psi = env->get_old_time_of_last_PSI().get_seconds(), dt = env->get_delta_PSI_time();
+    g_psis = g_last_psi < 0 || dt <= 0 ? 0u : static_cast<uint32_t>(std::max<long long>(0, std::llround((last_psi - g_last_psi) / dt)));
+    const bool first = g_last_psi < 0;
+    g_last_psi = last_psi;
+    if (first || g_psis == 0) return;
+    for (auto it = phys->m_PhysicsObjects.Begin(); it != phys->m_PhysicsObjects.End(); ++it) {
+        IVP_Real_Object *real = (*it).m_RealObject;
+        IVP_Core *core = real ? real->get_core() : nullptr;
+        if (!core || core->physical_unmoveable) continue;
+        Track &t = g_tracks[it.GetKey()];
+        std::copy(t.v_last, t.v_last + 3, t.v_prev);
+        t.t_prev = t.t_last;
+        for (int k = 0; k < 3; ++k) t.v_last[k] = core->speed.k[k];
+        t.t_last = last_psi;
+        t.psis_last = g_psis;
+        t.n = std::min(t.n + 1, 2);
+    }
+}
+
+bool starts_with(const char *s, const char *p) { return s && std::strncmp(s, p, std::strlen(p)) == 0; }
+
+// The other object's kind, by the host's rule (Host::contact_kind): the physics groups, then the names.
+uint32_t contact_kind(CKContext *ctx, CK3dEntity *e) {
+    if (!e) return BTS_CONTACT_UNKNOWN;
+    auto in = [&](const char *group) {
+        auto *g = static_cast<CKGroup *>(ctx->GetObjectByNameAndClass(const_cast<char *>(group), CKCID_GROUP, nullptr));
+        return g && e->IsInGroup(g);
+    };
+    const char *n = e->GetName();
+    if (in("Phys_Floors")) return BTS_CONTACT_FLOOR;
+    if (in("Phys_FloorRails")) return BTS_CONTACT_RAIL;
+    if (in("Phys_FloorStopper")) return BTS_CONTACT_STOPPER;
+    if (n && std::strstr(n, "Modul")) return BTS_CONTACT_MODULE;
+    if (starts_with(n, "Ball_") || starts_with(n, "P_Ball_")) return BTS_CONTACT_BALL;
+    if (starts_with(n, "P_Box")) return BTS_CONTACT_WOOD;
+    return BTS_CONTACT_UNKNOWN;
+}
+
+// A name as UTF-8 (the game's names are Latin-1), cut to fit at a character's start, NUL-terminated.
+void copy_name(char *out, size_t size, const char *name) {
+    size_t n = 0;
+    for (const unsigned char *p = reinterpret_cast<const unsigned char *>(name ? name : ""); *p; ++p) {
+        const size_t need = *p < 0x80 ? 1 : 2;
+        if (n + need >= size) break;
+        if (need == 1) out[n++] = static_cast<char>(*p);
+        else out[n++] = static_cast<char>(0xC0 | (*p >> 6)), out[n++] = static_cast<char>(0x80 | (*p & 0x3F));
+    }
+    out[n] = 0;
+}
+
+// The SetPhysicsForce blocks of the scene and whether each is the keys' (Gameplay_Ingame), once (Host::force_census).
+std::vector<CK_ID> &force_blocks(CKContext *ctx) {
+    static std::vector<CK_ID> blocks;
+    static bool done = false;
+    if (done) return blocks;
+    done = true;
+    const int count = ctx->GetObjectsCountByClassID(CKCID_BEHAVIOR);
+    CK_ID *ids = ctx->GetObjectsListByClassID(CKCID_BEHAVIOR);
+    for (int i = 0; i < count; ++i)
+        if (auto *b = CKBehavior::Cast(ctx->GetObject(ids[i])); b && bmmo::game::script_replay::is_force_block(b))
+            blocks.push_back(b->GetID());
+    return blocks;
+}
+
+// One watched body at the frame the world is at.
+void report(CKContext *ctx, uint32_t id, long long frame, bts_view_body &b) {
+    b = bts_view_body{};
+    b.object = id;
+    b.frame = frame;
+    auto *e = CK3dEntity::Cast(id ? ctx->GetObject(id) : nullptr);
+    if (!e) return;
+    b.flags |= BTS_BODY_FOUND;
+    copy_name(b.name, sizeof b.name, e->GetName());
+    CKIpionManager *phys = g_engine ? g_engine->physics() : nullptr;
+    IVP_Real_Object *real = real_of(phys, id);
+    IVP_Core *core = real ? real->get_core() : nullptr;
+    IVP_Environment *env = core ? core->get_environment() : nullptr;
+    if (!env) return;
+    b.flags |= BTS_BODY_PHYSICS;
+    if (!core->physical_unmoveable) b.flags |= BTS_BODY_MOVABLE;
+    if (core->movement_state >= IVP_MT_NOT_SIM) b.flags |= BTS_BODY_ASLEEP;
+    if (real->get_type() == IVP_BALL) b.flags |= BTS_BODY_SPHERE, b.radius = real->to_ball()->get_radius();
+    const IVP_U_Matrix &wc = core->m_world_f_core_last_psi;
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) b.matrix[r * 3 + c] = static_cast<float>(wc.get_elem(c, r));
+    for (int c = 0; c < 3; ++c) b.matrix[9 + c] = static_cast<float>(wc.get_position()->k[c]);
+    for (int i = 0; i < 3; ++i) {
+        b.velocity[i] = static_cast<float>(core->speed.k[i]);
+        double w = 0;
+        for (int k = 0; k < 3; ++k) w += wc.get_elem(i, k) * core->rot_speed.k[k];
+        b.spin[i] = static_cast<float>(w);
+    }
+    b.mass = core->get_mass();
+    b.psis = g_psis;
+    // the terms of the last PSI frame, as the ball's (docs/core.md "Forces"; Host::read_forces)
+    const double dt = env->get_delta_PSI_time(), inv_mass = core->get_inv_mass();
+    double push[3] = {};
+    for (CK_ID block : force_blocks(ctx)) {
+        auto *beh = CKBehavior::Cast(ctx->GetObject(block));
+        if (!beh || beh->GetTarget() != e || !phys) continue;
+        bmmo_physics_force_block f{};
+        std::string error;
+        if (!bmmo::physics::force_block_get(phys, static_cast<uint32_t>(block), f, error) || !f.exists) continue;
+        for (int k = 0; k < 3; ++k) push[k] += f.force[k];
+    }
+    const double factor = core->speed_damp_factor + (core->movement_state >= IVP_MT_SLOW ? 0.1 : 0.0), t = dt * factor;
+    const double damp_scale = t < 0.25 ? 1.0 - t : std::exp(-t);
+    const IVP_U_Point *g = env->get_gravity();
+    const auto tr = g_tracks.find(id);
+    const bool moving = (b.flags & BTS_BODY_MOVABLE) && !(b.flags & BTS_BODY_ASLEEP);
+    for (int k = 0; k < 3; ++k) {
+        b.acc_gravity[k] = moving ? static_cast<float>(g->k[k]) : 0.0f;
+        b.acc_push[k] = dt > 0 ? static_cast<float>(push[k] * inv_mass / dt) : 0.0f;
+    }
+    if (!(b.flags & BTS_BODY_MOVABLE)) {
+        b.flags |= BTS_BODY_TOTAL | BTS_BODY_SPLIT;  // never moves: every term 0
+    } else if (tr != g_tracks.end() && tr->second.n >= 2 && tr->second.t_last > tr->second.t_prev && dt > 0) {
+        const Track &s = tr->second;
+        b.flags |= BTS_BODY_TOTAL;
+        const bool split = s.psis_last == 1;
+        if (split) b.flags |= BTS_BODY_SPLIT;
+        for (int k = 0; k < 3; ++k) {
+            const double total = (s.v_last[k] - s.v_prev[k]) / (s.t_last - s.t_prev);
+            b.acc_total[k] = static_cast<float>(total);
+            if (!split) continue;
+            const double damping = s.v_prev[k] * (damp_scale - 1.0) / dt;
+            b.acc_damping[k] = static_cast<float>(damping);
+            b.acc_contact[k] = static_cast<float>(total - b.acc_gravity[k] - b.acc_push[k] - damping);
+        }
+    }
+    // contacts (Host::read_ivp's walk of the friction synapses), the normal from the centre towards the other object
+    const VxVector centre(b.matrix[9], b.matrix[10], b.matrix[11]);
+    uint32_t total = 0;
+    IVP_Synapse_Friction *head = real->get_first_friction_synapse();
+    for (IVP_Synapse_Friction *s = head; s && total < 255;) {
+        IVP_Contact_Point *cp = s->get_contact_point();
+        if (total < BTS_VIEW_BODY_CONTACTS) {
+            IVP_Synapse_Friction *s0 = &IVP_BMMO_State::cp_synapse(*cp, 0), *s1 = &IVP_BMMO_State::cp_synapse(*cp, 1);
+            IVP_Synapse_Friction *other = s == s0 ? s1 : s == s1 ? s0 : nullptr;
+            auto *partner = other ? static_cast<CK3dEntity *>(other->get_object()->client_data) : nullptr;
+            bts_view_body_contact &c = b.contacts[total];
+            copy_name(c.partner, sizeof c.partner, partner ? partner->GetName() : "");
+            c.kind = contact_kind(ctx, partner);
+            const IVP_U_Float_Point &n = IVP_BMMO_State::cp_normal_ws(*cp);
+            const IVP_U_Float_Point &p = IVP_BMMO_State::cp_contact_ws(*cp);
+            float dot = 0;
+            for (int k = 0; k < 3; ++k) {
+                c.normal[k] = static_cast<float>(n.k[k]);
+                c.point[k] = static_cast<float>(p.k[k]);
+                dot += c.normal[k] * (c.point[k] - (&centre.x)[k]);
+            }
+            if (dot < 0)
+                for (float &v : c.normal) v = -v;
+            c.pressure = IVP_BMMO_State::cp_pressure(*cp);
+            b.contact_count = total + 1;
+        }
+        ++total;
+        IVP_Synapse_Friction *next = s->get_next();
+        if (next == s || next == head) break;
+        s = next;
+    }
+    b.contact_total = total;
+}
+
+// The collision shape of a body in its core's space: every convex piece's points and triangles, as many as fit.
+void write_shape(bts_view_shape &s, uint32_t id) {
+    at(s.seq).fetch_add(1);  // odd: being written
+    s.object = id;
+    s.point_count = s.triangle_count = 0;
+    IVP_Real_Object *real = g_engine ? real_of(g_engine->physics(), id) : nullptr;
+    if (real && real->get_type() == IVP_POLYGON && real->get_surface_manager()) {
+        IVP_U_BigVector<IVP_Compact_Ledge> ledges(16);
+        real->get_surface_manager()->get_all_terminal_ledges(&ledges);
+        double rco[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        if (const IVP_U_Quat *q = real->*CoreFObjectPeek::member()) {
+            const double x = q->x, y = q->y, z = q->z, w = q->w;
+            const double r[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (w * y + x * z)},
+                                    {2 * (w * z + x * y), 1 - 2 * (z * z + x * x), 2 * (y * z - w * x)},
+                                    {2 * (x * z - w * y), 2 * (w * x + y * z), 1 - 2 * (y * y + x * x)}};
+            std::memcpy(rco, r, sizeof r);
+        }
+        const IVP_U_Float_Point *shift = real->get_shift_core_f_object();
+        for (int l = 0; l < ledges.len(); ++l) {
+            const IVP_Compact_Ledge *ledge = ledges.element_at(l);
+            const IVP_Compact_Poly_Point *points = ledge ? ledge->get_point_array() : nullptr;
+            const int n = ledge ? ledge->get_n_triangles() : 0;
+            if (!points || n <= 0 || s.triangle_count + uint32_t(n) > BTS_VIEW_SHAPE_TRIANGLES) continue;
+            std::unordered_map<int, uint16_t> index;
+            bool full = false;
+            auto number = [&](int p) -> uint16_t {
+                auto [it, fresh] = index.emplace(p, static_cast<uint16_t>(s.point_count));
+                if (fresh) {
+                    if (s.point_count >= BTS_VIEW_SHAPE_POINTS) {
+                        full = true;
+                        return 0;
+                    }
+                    for (int i = 0; i < 3; ++i) {
+                        double v = shift ? shift->k[i] : 0.0;
+                        for (int k = 0; k < 3; ++k) v += rco[i][k] * points[p].k[k];
+                        s.points[s.point_count * 3 + uint32_t(i)] = static_cast<float>(v);
+                    }
+                    ++s.point_count;
+                }
+                return it->second;
+            };
+            const uint32_t points_before = s.point_count, triangles_before = s.triangle_count;
+            const IVP_Compact_Triangle *tri = ledge->get_first_triangle();
+            for (int t = 0; t < n; ++t, tri = tri->get_next_tri()) {
+                for (int k = 0; k < 3; ++k) s.triangles[s.triangle_count * 3 + uint32_t(k)] = number(tri->get_edge(k)->get_start_point_index());
+                ++s.triangle_count;
+            }
+            if (full) {  // this piece does not fit whole: left out, and the shape ends here
+                s.point_count = points_before, s.triangle_count = triangles_before;
+                break;
+            }
+        }
+    }
+    at(s.seq).fetch_add(1);  // even again
+}
+
+// The watches the core wrote, under the block's seqlock (0 where none).
+void read_watches(uint32_t out[BTS_VIEW_WATCHES]) {
+    std::fill(out, out + BTS_VIEW_WATCHES, 0u);
+    for (int spin = 0; spin < 4096; ++spin) {
+        const uint64_t s1 = at(g_probe->seq).load(std::memory_order_acquire);
+        if (s1 & 1u) continue;
+        for (int k = 0; k < BTS_VIEW_WATCHES; ++k) out[k] = at(g_probe->watch[k]).load();
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (at(g_probe->seq).load(std::memory_order_relaxed) == s1) return;
+    }
+    std::fill(out, out + BTS_VIEW_WATCHES, 0u);
+}
+
+void write_bodies(long long frame, bool world, bts_view_body *out) {
+    uint32_t watch[BTS_VIEW_WATCHES];
+    read_watches(watch);
+    CKContext *ctx = g_engine ? g_engine->context() : nullptr;
+    for (int k = 0; k < BTS_VIEW_WATCHES; ++k) {
+        if (!world || !ctx || !watch[k]) {
+            out[k] = bts_view_body{};
+            out[k].object = world ? 0 : watch[k];
+            out[k].frame = frame;
+            continue;
+        }
+        report(ctx, watch[k], frame, out[k]);
+        if (at(g_probe->shapes[k].object).load() != watch[k]) write_shape(g_probe->shapes[k], watch[k]);
+    }
+}
+
+// The nearest entity with a physics body on the ray through picture pixel (x, y) of the last picture drawn.
+uint32_t pick_at(CKContext *ctx, float x, float y, uint32_t &object, std::string &name) {
+    object = 0;
+    name.clear();
+    const PickCamera &c = g_pick_camera;
+    CKIpionManager *phys = g_engine ? g_engine->physics() : nullptr;
+    if (!c.valid || !phys || c.width <= 0 || c.height <= 0) return BTS_PICK_NOTHING;
+    // the lens as the render context's Pick: the field of view across the width, square pixels
+    const double t = std::tan(double(c.fov) * 0.5);
+    const double nx = (2.0 * x / c.width - 1.0) * t, ny = (double(c.height) - 2.0 * y) / c.width * t;
+    const VxVector o(c.m[3][0], c.m[3][1], c.m[3][2]);
+    VxVector d(float(c.m[2][0] + c.m[0][0] * nx + c.m[1][0] * ny), float(c.m[2][1] + c.m[0][1] * nx + c.m[1][1] * ny),
+               float(c.m[2][2] + c.m[0][2] * nx + c.m[1][2] * ny));
+    d.Normalize();
+    const VxVector end = o + d * (c.back > 0 ? c.back : 10000.0f);
+    double best = 1e30;
+    CK3dEntity *hit = nullptr;
+    IVP_Core *hit_core = nullptr;
+    for (auto it = phys->m_PhysicsObjects.Begin(); it != phys->m_PhysicsObjects.End(); ++it) {
+        auto *e = CK3dEntity::Cast(ctx->GetObject(it.GetKey()));
+        IVP_Real_Object *real = (*it).m_RealObject;
+        if (!e || !real || !real->get_core() || !e->GetCurrentMesh()) continue;
+        VxIntersectionDesc desc;
+        std::memset(&desc, 0, sizeof desc);
+        if (!e->RayIntersection(&o, &end, &desc, nullptr, CKRAYINTERSECTION_SEGMENT)) continue;
+        VxVector w;
+        e->Transform(&w, &desc.IntersectionPoint);
+        const double dist = Magnitude(w - o);
+        if (dist < best) best = dist, hit = e, hit_core = real->get_core();
+    }
+    if (!hit) return BTS_PICK_NOTHING;
+    object = hit->GetID();
+    name = hit->GetName() ? hit->GetName() : "";
+    const char *n = hit->GetName();
+    if (n && (!std::strcmp(n, "Ball_Wood") || !std::strcmp(n, "Ball_Stone") || !std::strcmp(n, "Ball_Paper"))) return BTS_PICK_BALL;
+    return hit_core->physical_unmoveable ? BTS_PICK_FIXED : BTS_PICK_MECHANISM;
+}
+
+// A pick the core asked for: answered while the engine stands at the picture clicked, else STALE.
+void answer_pick() {
+    if (!g_probe || !g_engine) return;
+    const uint64_t seq = at(g_probe->pick_seq).load(std::memory_order_acquire);
+    if (seq == at(g_probe->pick_done).load(std::memory_order_acquire)) return;
+    const long long frame = static_cast<long long>(at(g_view->engine_frame).load(std::memory_order_acquire));
+    uint32_t kind = BTS_PICK_STALE, object = 0;
+    std::string name;
+    if (g_probe->pick_frame == frame && frame == g_drawn_frame && g_probe->pick_extras == g_drawn_serial)
+        kind = pick_at(g_engine->context(), g_probe->pick_x, g_probe->pick_y, object, name);
+    g_probe->pick_kind = kind;
+    g_probe->pick_object = object;
+    copy_name(g_probe->pick_name, sizeof g_probe->pick_name, name.c_str());
+    std::fprintf(stderr, "render: view: pick at frame %lld (%.0f, %.0f): kind %u, %s\n", frame, g_probe->pick_x,
+                 g_probe->pick_y, kind, name.empty() ? "-" : name.c_str());
+    at(g_probe->pick_done).store(seq, std::memory_order_release);
+}
+
+// --view-probe-test: every moving body reported, and a pick at the picture's centre.
+void probe_test(CKContext *ctx, long long frame) {
+    CKIpionManager *phys = g_engine ? g_engine->physics() : nullptr;
+    if (!phys) return;
+    static bts_view_shape shape;
+    bts_view_body body;
+    int count = 0;
+    for (auto it = phys->m_PhysicsObjects.Begin(); it != phys->m_PhysicsObjects.End(); ++it) {
+        IVP_Real_Object *real = (*it).m_RealObject;
+        if (!real || !real->get_core() || real->get_core()->physical_unmoveable) continue;
+        report(ctx, it.GetKey(), frame, body);
+        write_shape(shape, it.GetKey());
+        ++count;
+    }
+    uint32_t object = 0;
+    std::string name;
+    const uint32_t kind = pick_at(ctx, float(g_pick_camera.width) * 0.5f, float(g_pick_camera.height) * 0.5f, object, name);
+    std::fprintf(stderr, "render: view: probe test at frame %lld: %d moving bodies, centre pick kind %u %s\n", frame,
+                 count, kind, name.empty() ? "-" : name.c_str());
+}
+
 // --view-camera-object: one camera object, made at the first draw from an own camera (as TravelMode makes its
 // TravelCam), placed as own_camera places the viewpoint, with the game camera's lens; the viewpoint is attached to it
 // for the draw and back to the game camera after.
@@ -370,6 +775,7 @@ void render_with(CKRenderContext *rc, bool read, const Extras &extras) {
     }
     if (own) g_hook_extras = extras, g_hook_ctx = rc->GetCKContext(), bts_viewpoint_hook = own_camera;
     shared::render(rc, read);
+    keep_pick_camera(rc);
     if (own) {
         bts_viewpoint_hook = nullptr;
         // the viewpoint back on the camera, as Draw leaves it without the hook
@@ -472,6 +878,7 @@ void after_tick(headless_engine &engine) {
     if (frame < 0) return;   // boot and hidden ticks: not drawn (render-spike 9, recommendation 6)
     CKContext *ctx = engine.context();
     g_engine = &engine;
+    if (g_probe || o.probe_test) track(engine);
     bool draw, read;
     if (g_view) {
         if (at(g_view->mode).load(std::memory_order_acquire) == BTS_VIEW_MODE_POSE) pose_loop(engine);
@@ -491,6 +898,7 @@ void after_tick(headless_engine &engine) {
             extras.camera = BTS_VIEW_CAMERA_ORBIT, extras.yaw = o.cam_yaw, extras.pitch = o.cam_pitch, extras.distance = o.cam_distance;
         render_with(engine.render_context(), read, extras);
         if (read && g_view) g_drawn_frame = frame, g_drawn_serial = serial;
+        if (!g_view && o.probe_test) probe_test(ctx, frame);
         if (read) {
             std::vector<unsigned char> rgba;
             int w = 0, h = 0;
@@ -519,6 +927,7 @@ void waiting() {
     if (!g_view || !g_ghosts || !g_engine ||
         at(g_view->mode).load(std::memory_order_acquire) != BTS_VIEW_MODE_PLAY)
         return;
+    answer_pick();
     const long long frame = static_cast<long long>(at(g_view->engine_frame).load(std::memory_order_acquire));
     if (frame < 0 || at(g_view->target).load(std::memory_order_acquire) != frame) return;
     Extras extras;
@@ -558,6 +967,7 @@ bool studio_view_take_options(std::vector<char *> &args) {
         else if (a == "--view-draw-every" && has) o.draw_every = std::atoll(args[++i]);
         else if (a == "--view-ghost-test") o.ghost_test = true;
         else if (a == "--view-camera-object") o.camera_object = true;
+        else if (a == "--view-probe-test") o.probe_test = true;
         else if (a == "--view-camera-test" && has)
             ok = std::sscanf(args[++i], "%f,%f,%f", &o.cam_yaw, &o.cam_pitch, &o.cam_distance) == 3, o.camera_test = true;
         else rest.push_back(args[i]);
@@ -596,10 +1006,21 @@ void studio_view_install(int frame0_tick) {
                 g_studio_pictures.waiting = waiting;
             }
         }
+        // the probe block likewise (bts_view_probe.h)
+        if (g_ghosts && g_view->total_size >= BTS_VIEW_PROBE_OFFSET + sizeof(bts_view_probe_block)) {
+            auto *pb = reinterpret_cast<bts_view_probe_block *>(block + BTS_VIEW_PROBE_OFFSET);
+            if (pb->magic == BTS_VIEW_PROBE_MAGIC && pb->version == BTS_VIEW_PROBE_VERSION) {
+                g_probe = pb;
+                at(g_probe->engine_reads).store(1, std::memory_order_release);
+            }
+        }
         // After a restore to state s the next frame ticked is s: engine_frame goes back to s - 1 (it may go down), so
         // the core's pacing and its drain agree. Drawing from s on follows the view block's target as before; the
         // tick count the frames are numbered from is restored with the state.
-        g_studio_pictures.restored = [](int64_t s) { at(g_view->engine_frame).store(s - 1, std::memory_order_release); };
+        g_studio_pictures.restored = [](int64_t s) {
+            at(g_view->engine_frame).store(s - 1, std::memory_order_release);
+            g_tracks.clear(), g_last_psi = -1;  // the speeds before the state are not this run's
+        };
         at(g_view->attached).store(1, std::memory_order_release);
     }
 #if defined(__linux__)

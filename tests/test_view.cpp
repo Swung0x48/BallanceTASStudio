@@ -782,3 +782,31 @@ TEST_CASE("view: the own camera set for an engine without it leaves its pictures
     CHECK(bts_view_set_camera(h.v, &c) == BTS_E_ARG);
     h.checked();
 }
+
+// Bodies with an engine that does not read the probe block: a pick fails at once and says why, a watch leaves the
+// pictures exact and reports nothing, and bad arguments are refused.
+TEST_CASE("view: picks and watches with an engine without them") {
+    ViewHarness h;
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(400);
+    REQUIRE_OK(bts_view_pick(h.v, 400, 10.0f, 20.0f));
+    bts_view_pick_info r{};
+    REQUIRE_OK(bts_view_pick_result(h.v, &r));
+    CHECK(r.state == BTS_VIEW_PICK_FAILED);
+    CHECK(std::string(r.message).find("cannot pick") != std::string::npos);
+    CHECK(bts_view_pick(h.v, 400, std::nanf(""), 0.0f) == BTS_E_ARG);
+    const uint32_t watch[] = {77, 0, 77, 12};
+    REQUIRE_OK(bts_view_set_watch(h.v, watch, 4));
+    h.exact(400);
+    h.exact(600);
+    bts_view_body b{};
+    CHECK(bts_view_body_get(h.v, 77, &b) == BTS_E_NOT_FOUND);
+    const float* pts = nullptr;
+    const uint16_t* tris = nullptr;
+    int32_t np = 0, nt = 0;
+    CHECK(bts_view_body_shape(h.v, 77, &pts, &np, &tris, &nt) == BTS_E_NOT_FOUND);
+    CHECK(bts_view_set_watch(h.v, nullptr, 1) == BTS_E_ARG);
+    REQUIRE_OK(bts_view_set_watch(h.v, nullptr, 0));
+    h.exact(300);
+    h.checked();
+}

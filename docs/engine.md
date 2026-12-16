@@ -538,6 +538,12 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 
 ### 5.1 Latest results
 
+The render build `bts-render-275831ae-f74f344b`, 2026-12-16 (`runtime/engine/store10`; picks and watches of bodies,
+11.7), with store9's x64soft and x86p2002 builds, whose ids the change leaves as they are: `gate_host.py` on the render
+build (NULL and drawing every fifth frame at 640x480 with `--view-probe-test`) against store9's x64soft run:
+`trace.bin`, `events.bin` and `level.bin` byte-equal on 37/37, GATE X 37/37, GATE R 32/32, GATE B 32/32. Not rerun: as
+below.
+
 Builds from BallanceMMO x87-soft `275831ae` (patch `0011` moved into the pinned tree, section 1)
 `bts-x64soft-275831ae-ac635513`, `bts-render-275831ae-76ef58e3` and `bts-x86p2002-275831ae-1ce18a75`, 2026-12-16
 (`runtime/engine/store9`): they replace the store8 builds below as the product's engines. `gate_host.py` on x64soft,
@@ -1450,3 +1456,44 @@ block of the view block (`proto/bts_view_ghosts.h`, proto/README.md); an engine 
   as without (its later states differ in TT Sky when every fifth frame is drawn, ghosts or not). In the GUI, on one
   config folder: the Edit Game View restored states the Compare view had stored and the reverse (frames 14 785,
   20 593, 21 649, 23 761), each picture EXACT with no mismatch.
+
+### 11.7 Bodies: picks and watches (2026-12-16)
+
+The Force analysis window can analyse a mechanism instead of the player ball: the user clicks it in the Game View's
+picture (docs/gui.md, "Force analysis"). The render engine that drew the picture answers, through a block of the view
+block (`proto/bts_view_probe.h`, proto/README.md), and reads only.
+
+- **Pick.** At every exact picture the engine keeps the viewpoint's world matrix after the draw (the own camera's when
+  the hook placed it, 11.6), the attached camera's field of view and back plane and the render size. A pick casts the
+  ray through the pixel's place with that lens (the field of view across the width, square pixels, as the render
+  context's own Pick) and tests it against the mesh of every entity that has a physics body (`CKIpionManager`'s
+  object table; `CK3dEntity::RayIntersection` in world space), and takes the nearest hit: the player ball
+  (`Ball_*`), a mechanism (a body whose core is not `physical_unmoveable`), a fixed body (a floor, a rail ...), or
+  nothing. The render context's `Pick` is not used: its object extents are filled only by draws with the update flag,
+  and it reads the attached camera, not the hook's viewpoint. The engine answers only while it waits at its last played
+  frame and that is the picture clicked (frame and ghost serial); otherwise the answer is STALE.
+- **Watches.** Each exact picture carries a report per watched object: its core's matrix (`m_world_f_core_last_psi`,
+  rows the core's axes, the last row its centre of mass), speed, spin in world axes, mass, sphere radius (`IVP_Ball`),
+  whether it moves and sleeps (`movement_state` NOT_SIM or later), its contacts (the friction synapses, as the
+  ball's: the other object's name and kind by the host's rule, the normal turned away from the centre, the pressure),
+  and the terms of its last PSI frame as the ball's (docs/core.md "Forces"): the total from the body's speed at the
+  last two PSI frames, gravity (0 for a body at rest), the pushes of its SetPhysicsForce blocks, the damping and the
+  rest (contacts, joints, springs). The engine keeps every moving body's speed at the last two PSI frames each tick, so
+  the total of a body picked just now is known; after a restore it is known again from the second PSI frame. Its
+  collision shape (every terminal ledge of its surface, points in the core's space) is written once per object.
+- **Build id.** The code is in `engine/host/render/studio_view.cpp`, and only the render flavour hashes
+  `bts_view_probe.h`: the x64soft and x86p2002 ids, and with them the users' snapshots, stay. The file defines
+  `IVP_PORTABLE_BMMO` before the IVP headers, as the IVP libraries and the host library are compiled (engine change #5
+  changes a layout under it); SimTool's own target does not get the macro.
+- **Check (`--view-probe-test`).** In batch mode every frame drawn reports every moving body (and writes its shape) and
+  picks the picture's centre. The 37 reference records with `--render 640x480 --view-draw-every 5 --view-probe-test` gave
+  `trace.bin`, `level.bin` and `events.bin` byte-equal to the x64soft engine's on 37/37 (the centre picks named floors,
+  rails, the player ball and nothing; 0 to 12 moving bodies a frame). The pictures of frames 1 500, 3 000, 6 000 and
+  9 000 of SR02, SR05, SR09 and HS12 at 960x720, with and without the test: 16/16 byte-equal, and the traces too.
+  `--snapshots 2000 --ss-gate 7` on SR06_1_29_838_264 drawing every fifth frame, with and without the test: the same
+  straight run (24 622 frames, TraceHash c10b0c9c4699e916, 46 states) and the same gate (50 restores, 49 pass, 1
+  restored, 0 differ, 0 state or witness differences, 0 refused or lost). In the GUI on SR02_1_28_992_264 at frame
+  11 400: a click on the bridge plank the ball rolls over named `P_Modul_25_Bridge` (its contact with the ball
+  reported, the terms 4.4 total, 20.0 gravity, 2.8 damping, 15.2 contacts and joints), a click on the floor named
+  `A02_Floor_01` as fixed. Not checked: a 2002 project (its Game View is x87-soft as always), a mechanism made of
+  several bodies, the Mac build.

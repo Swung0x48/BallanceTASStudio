@@ -528,6 +528,19 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   seen before is immediate. The poll returns the target's exact picture; while following, the engine's newest one
   within 64 frames behind the playhead (playback draws the target it was given while the playhead moves on); else the
   target's preview; else the last picture shown, flagged `BTS_VIEW_OLD`.
+- **Bodies** (`proto/bts_view_probe.h`, docs/engine.md 11.7). `bts_view_pick(view, frame, x, y)` asks the exact
+  engine which physics body lies under pixel (x, y) of the exact picture of `frame`; it is refused at once
+  (`BTS_VIEW_PICK_FAILED` with the reason) when that picture is not cached for the ghosts set now, the engine does not
+  stand at its frame, or the engine does not read the probe block. `bts_view_pick_result` gives the answer once the
+  engine has written it (it answers while it waits at that picture; a moved engine answers `BTS_PICK_STALE`): a
+  mechanism (a body that moves), the player ball, a fixed body or nothing, with the object's CK id and name. A new
+  exact engine (a restart) makes a pending pick fail. `bts_view_set_watch` names up to 4 objects; they are written to
+  every engine of the view and hashed into the ghost serial, so a change draws the target again, and each exact
+  picture then carries a `bts_view_body` per watch, copied with the picture and kept with it in the cache.
+  `bts_view_body_get` reads the one of the picture the last poll returned (`BTS_E_NOT_FOUND`: not watched then, a
+  preview, an engine without the block); `bts_view_body_shape` the collision shape the exact engine wrote (copied and
+  kept per object). The objects are the render engine's: the id is the CK object's in its world, the same in every
+  engine that loads the record the same way.
 - **Identity.** The render run's own trace records are compared frame by frame with the session's trace of the same
   record version, every field, `camera_dir` included (`bts_trace::differs`). The first difference, or render and trace
   engine builds of different BallanceMMO commits, sets `mismatch_frame` / `mismatch_field`, and exact pictures from

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <string>
 
 using namespace bts;
 
@@ -115,8 +116,8 @@ void bts_view::engines(std::vector<bts_engine_state>& out) {
 std::unique_ptr<ViewProc> bts_view::launch() {
     auto p = std::make_unique<ViewProc>();
     const uint64_t pixels = uint64_t(spec_.width) * uint64_t(spec_.height) * 4;
-    // the header, the ghost block (bts_view_ghosts.h), then the picture slots
-    const uint64_t first = align64(BTS_VIEW_GHOST_OFFSET + sizeof(bts_view_ghost_block)), slot = align64(pixels);
+    // the header, the ghost block (bts_view_ghosts.h), the probe block (bts_view_probe.h), then the picture slots
+    const uint64_t first = align64(BTS_VIEW_PROBE_OFFSET + sizeof(bts_view_probe_block)), slot = align64(pixels);
     const uint64_t total = first + slot * BTS_VIEW_SLOTS;
     p->mem = os::create_shared_memory(os::unique_name() + "-v", static_cast<size_t>(total));
     bts_view_header* h = p->h();
@@ -134,6 +135,12 @@ std::unique_ptr<ViewProc> bts_view::launch() {
     gb->magic = BTS_VIEW_GHOST_MAGIC;
     gb->version = BTS_VIEW_GHOST_VERSION;
     write_ghosts(*p);
+    bts_view_probe_block* pb = p->probe();
+    std::memset(pb, 0, sizeof *pb);
+    pb->magic = BTS_VIEW_PROBE_MAGIC;
+    pb->version = BTS_VIEW_PROBE_VERSION;
+    write_watch(*p);
+    p->id = ++next_proc_;
     EngineSpec es = spec_.engine;
     es.extra_args.insert(es.extra_args.end(), {"--render", std::to_string(spec_.width) + "x" + std::to_string(spec_.height),
                                                 "--view-shm", p->mem->name()});
@@ -649,10 +656,116 @@ void bts_view::extras_changed() {
         if (camera_.mode != BTS_CAMERA_GAME) serial = hash_mix(serial, &camera_, sizeof camera_);
         if (!serial) serial = 1;
     }
+    // The watches too: their reports come with the pictures, so another set draws the target again.
+    if (std::any_of(watch_.begin(), watch_.end(), [](uint32_t w) { return w != 0; })) {
+        serial = hash_mix(serial ? serial : input_hash_start(), watch_.data(), sizeof watch_);
+        if (!serial) serial = 1;
+    }
     ghost_serial_ = serial;
     for (ViewProc* p : {exact_.get(), poser_.get(), spare_.get()})
         if (p) write_ghosts(*p);
     preview_.reset();  // posed with the ghosts or the camera before
+}
+
+void bts_view::set_watch(const std::vector<uint32_t>& objects) {
+    std::array<uint32_t, BTS_VIEW_WATCHES> w{};
+    size_t n = 0;
+    for (uint32_t o : objects)
+        if (o && n < w.size() && std::find(w.begin(), w.begin() + static_cast<std::ptrdiff_t>(n), o) == w.begin() + static_cast<std::ptrdiff_t>(n))
+            w[n++] = o;
+    std::sort(w.begin(), w.begin() + static_cast<std::ptrdiff_t>(n));  // the same set, the same serial
+    if (w == watch_) return;
+    watch_ = w;
+    for (ViewProc* p : {exact_.get(), poser_.get(), spare_.get()})
+        if (p) write_watch(*p);
+    extras_changed();
+}
+
+void bts_view::write_watch(ViewProc& p) {
+    bts_view_probe_block* pb = p.probe();
+    at(pb->seq).fetch_add(1, std::memory_order_acq_rel);  // odd: being written
+    for (int k = 0; k < BTS_VIEW_WATCHES; ++k) at(pb->watch[k]).store(watch_[size_t(k)]);
+    at(pb->seq).fetch_add(1, std::memory_order_release);
+}
+
+void bts_view::pick(int64_t frame, float x, float y) {
+    pick_ = bts_view_pick_info{};
+    pick_name_.clear();
+    pick_message_.clear();
+    pick_engine_ = 0;
+    pick_.frame = frame;
+    const ViewPicture* pic = exact_picture(frame);
+    ViewProc* e = exact_.get();
+    const bool reads = e && at(e->probe()->engine_reads).load(std::memory_order_acquire) != 0;
+    if (!reads || !pic || e->phase != ViewProc::Phase::run || at(e->h()->engine_frame).load() != frame) {
+        pick_.state = BTS_VIEW_PICK_FAILED;
+        pick_message_ = !e ? "no render engine"
+                        : !reads ? "this render engine cannot pick (an older engine)"
+                        : "the picture of this frame is not the one the render engine stands at";
+        return;
+    }
+    bts_view_probe_block* pb = e->probe();
+    pb->pick_frame = frame;
+    pb->pick_extras = pic->ghosts;
+    pb->pick_x = x;
+    pb->pick_y = y;
+    pick_seq_ = at(pb->pick_seq).fetch_add(1, std::memory_order_acq_rel) + 1;
+    pick_engine_ = e->id;
+    pick_.state = BTS_VIEW_PICK_PENDING;
+}
+
+void bts_view::pick_result(bts_view_pick_info& out) {
+    if (pick_.state == BTS_VIEW_PICK_PENDING) {
+        ViewProc* e = exact_.get();
+        if (!e || e->id != pick_engine_ || !e->error.empty() || at(e->h()->failed).load()) {
+            pick_.state = BTS_VIEW_PICK_FAILED;
+            pick_message_ = "the render engine changed before it answered";
+        } else if (bts_view_probe_block* pb = e->probe(); at(pb->pick_done).load(std::memory_order_acquire) == pick_seq_) {
+            pick_.state = BTS_VIEW_PICK_DONE;
+            pick_.kind = static_cast<int32_t>(pb->pick_kind);
+            pick_.object = pb->pick_object;
+            pick_name_.assign(pb->pick_name, strnlen(pb->pick_name, sizeof pb->pick_name));
+        }
+    }
+    out = pick_;
+    out.name = pick_name_.c_str();
+    out.message = pick_message_.c_str();
+}
+
+bool bts_view::body(uint32_t object, bts_view_body& out) const {
+    if (!shown_ || !object) return false;
+    for (const bts_view_body& b : shown_->bodies)
+        if (b.object == object) {
+            out = b;
+            return true;
+        }
+    return false;
+}
+
+bool bts_view::shape(uint32_t object, const std::vector<float>*& points, const std::vector<uint16_t>*& triangles) {
+    ViewProc* e = exact_.get();
+    if (e && object && at(e->probe()->engine_reads).load(std::memory_order_acquire)) {
+        for (bts_view_shape& s : e->probe()->shapes) {
+            if (at(s.object).load() != object) continue;
+            const uint64_t seq = at(s.seq).load(std::memory_order_acquire);
+            if (seq & 1) break;
+            const uint32_t np = std::min<uint32_t>(s.point_count, BTS_VIEW_SHAPE_POINTS),
+                           nt = std::min<uint32_t>(s.triangle_count, BTS_VIEW_SHAPE_TRIANGLES);
+            std::vector<float> pts(s.points, s.points + size_t(np) * 3);
+            std::vector<uint16_t> tris(s.triangles, s.triangles + size_t(nt) * 3);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (at(s.seq).load() != seq || at(s.object).load() != object) break;
+            if (std::any_of(tris.begin(), tris.end(), [&](uint16_t i) { return i >= np; })) break;
+            if (shapes_.size() > 16) shapes_.clear();
+            shapes_[object] = {std::move(pts), std::move(tris)};
+            break;
+        }
+    }
+    auto it = shapes_.find(object);
+    if (it == shapes_.end()) return false;
+    points = &it->second.first;
+    triangles = &it->second.second;
+    return true;
 }
 
 void bts_view::write_ghosts(ViewProc& p) {
@@ -748,6 +861,9 @@ bool bts_view::copy_picture(ViewProc& p, ViewPicture& out) {
     if (out.width != spec_.width || out.height != spec_.height || s.offset + bytes > h->total_size) return false;
     out.rgba.resize(bytes);
     std::memcpy(out.rgba.data(), p.mem->data() + s.offset, bytes);
+    // the bodies the engine wrote with it (inside the slot's seq), when it reads the probe block
+    if (at(p.probe()->engine_reads).load(std::memory_order_acquire))
+        std::memcpy(out.bodies.data(), p.probe()->bodies[(n - 1) % BTS_VIEW_SLOTS], sizeof(bts_view_body) * BTS_VIEW_WATCHES);
     std::atomic_thread_fence(std::memory_order_acquire);
     if (at(s.seq).load() != seq) return false;
     p.seen = n;

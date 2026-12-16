@@ -12,7 +12,9 @@
 #include "snapstore.hpp"
 #include "project.hpp"
 
-#include <bts_view_ghosts.h>
+#include <bts_view_probe.h>
+
+#include <array>
 
 #include <chrono>
 #include <map>
@@ -72,7 +74,9 @@ struct ViewProc {
     int64_t own_frame = -1;   // the engine's frame when the RESTORE went out (a restore past it goes forward)
     bool forward = false;     // the restore sent goes forward of own_frame
     bool asked_again = false; // a refused restore forward was asked again at own_frame
+    uint64_t id = 0;          // this process's number in the view (a pick names the engine it went to)
     bts_view_header* h() { return reinterpret_cast<bts_view_header*>(mem->data()); }
+    bts_view_probe_block* probe() { return reinterpret_cast<bts_view_probe_block*>(mem->data() + BTS_VIEW_PROBE_OFFSET); }
 };
 
 struct ViewPicture {
@@ -82,6 +86,8 @@ struct ViewPicture {
     double render_ms = 0;
     uint64_t ghosts = 0;  // the ghosts' serial it was drawn with (bts_view_ghosts.h; 0: none)
     std::vector<uint8_t> rgba;
+    // the watched bodies at its frame (bts_view_probe.h), from an engine that reports them
+    std::array<bts_view_body, BTS_VIEW_WATCHES> bodies{};
 };
 
 }  // namespace bts
@@ -98,6 +104,14 @@ struct bts_view {
     void set_ghosts(const std::vector<bts_view_ghost>& ghosts);
     // The Game View's own camera (bts_view_set_camera, checked there).
     void set_camera(const bts_view_camera& camera);
+    // Bodies (bts_view_probe.h): the objects watched (at most BTS_VIEW_WATCHES; 0 entries ignored), a pick of the
+    // picture of frame at its pixel (x, y), its answer, a watched body's report in the picture of the last poll, and
+    // its collision shape (points in its core's space, kept until the next call).
+    void set_watch(const std::vector<uint32_t>& objects);
+    void pick(int64_t frame, float x, float y);
+    void pick_result(bts_view_pick_info& out);
+    bool body(uint32_t object, bts_view_body& out) const;
+    bool shape(uint32_t object, const std::vector<float>*& points, const std::vector<uint16_t>*& triangles);
     void poll(bts_session* session, bts_view_status* out);
     const std::vector<bts_trace_record>& records() const;
     void engines(std::vector<bts_engine_state>& out);  // bts_view_engines
@@ -143,6 +157,12 @@ private:
     void drain(bts::ViewProc& p);
     bool copy_picture(bts::ViewProc& p, bts::ViewPicture& out);
     void write_ghosts(bts::ViewProc& p);  // the ghosts and the camera set now into its block
+    void write_watch(bts::ViewProc& p);   // the watches into its probe block
+    // The pick asked (pick()): the engine it went to (its id; 0: none), its request number, and its answer.
+    uint64_t pick_engine_ = 0, pick_seq_ = 0, next_proc_ = 0;
+    bts_view_pick_info pick_{};
+    std::string pick_name_, pick_message_;
+    std::map<uint32_t, std::pair<std::vector<float>, std::vector<uint16_t>>> shapes_;  // shape(): by object
     void extras_changed();
     // The engine draws a frame again when the ghosts change while it waits at it (it read the ghost block).
     bool redraws(bts::ViewProc& p) const;
@@ -188,7 +208,8 @@ private:
     std::map<int64_t, std::shared_ptr<bts::ViewPicture>> cache_;  // exact pictures of the current version
     std::vector<bts_view_ghost> ghosts_;  // set_ghosts
     bts_view_camera camera_{};            // set_camera
-    uint64_t ghost_serial_ = 0;           // their serial (0: none)
+    std::array<uint32_t, BTS_VIEW_WATCHES> watch_{};  // set_watch
+    uint64_t ghost_serial_ = 0;           // their serial, with the watches (0: none)
     uint64_t end_serial_ = 0;             // the ghosts the replay to end_ was made for
     uint64_t replay_serial_ = ~0ull;      // the ghosts an ended run was last replayed for
     int64_t redraw_frame_ = -1;           // redraw_here: the frame and ghosts asked for, and since when

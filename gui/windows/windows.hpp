@@ -98,4 +98,21 @@ bool game_view_settled(App& app, bool checked = true);
 bool game_view_waiting(App& app);      // a view or game is open and not settled: keep drawing frames, do not sleep
 std::string game_view_report(App& app);  // the source's state, picture frame and flags in one line (screenshot scripts)
 
+// Bodies in the Game View's picture (bts_view_probe.h; docs/gui.md "Force analysis"): Force analysis window n's pick
+// (its aim button; the same window again cancels; the Game View comes to the front and playback stops), whether the
+// Game View can pick now (why not), the note the pick left (a click on a floor, ...), and a watched body's report with
+// the picture shown and its collision shape (core space; a sphere has none).
+void game_view_pick_start(App& app, int window);
+void game_view_pick_cancel();
+int game_view_picking();  // the window picking, -1 none
+const std::string& game_view_pick_note();
+bool game_view_can_pick(const App& app, std::string* why);
+bool game_view_body(uint32_t object, bts_view_body& out);
+bool game_view_shape(uint32_t object, const float*& points, int32_t& point_count, const uint16_t*& triangles,
+                     int32_t& triangle_count);
+// The objects the open Edit Force analysis windows analyse (none for the ball: the Game View watches these), and a
+// pick's outcome for window n (object 0: the player ball again).
+std::vector<uint32_t> force_watches();
+void force_set_target(App& app, int window, uint32_t object, const std::string& name);
+
 }  // namespace win

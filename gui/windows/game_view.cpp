@@ -54,6 +54,14 @@ struct State {
     std::string exe, size;  // what the view opened with, with root (the tail view opens with the same)
 } g;
 
+// A Force analysis window's pick of a body in the picture (win::game_view_pick_start): the window, whether a pick is
+// on its way, and what the last one said.
+struct Pick {
+    int window = -1;
+    bool sent = false;
+    std::string note;
+} pk;
+
 // ---- Play after the finish ----------------------------------------------------------------------------------------
 // While playback runs past the record's last frame (App::tail_ms), a second render view, opened with past_finish,
 // plays a copy of the record with frames without keys appended (the last delta), so the picture shows what the game
@@ -310,6 +318,10 @@ void update_view(App& app) {
         bts_trace_record r{};
         const bts_view_camera cam = win::to_view_camera(g.camera, frame_record(app, r) ? &r : nullptr);
         bts_view_set_camera(g.view, &cam);
+    }
+    {
+        const std::vector<uint32_t> watch = win::force_watches();
+        bts_view_set_watch(g.view, watch.data(), int32_t(watch.size()));
     }
     if (app.record) bts_view_set_target(g.view, app.project, app.record, app.frame, app.playing ? BTS_VIEW_FOLLOW : 0);
     g.st.struct_size = sizeof g.st;
@@ -822,6 +834,78 @@ void head_over(App& app, ImVec2 corner, float width) {
 }
 
 // full: Big picture, the picture alone in the window, letterboxed at 4:3, the header over it.
+// The answer to a pick sent: a mechanism (or the ball) goes to the window that asked; anything else leaves a note and
+// the pick mode on.
+void pick_update(App& app) {
+    if (pk.window < 0) return;
+    if (!shell::window_open(win::force_window_id(pk.window)) || app.original_game()) {
+        pk = Pick{};
+        return;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        pk = Pick{};
+        return;
+    }
+    if (!pk.sent || !g.view) return;
+    bts_view_pick_info r{};
+    if (bts_view_pick_result(g.view, &r) != BTS_OK || r.state == BTS_VIEW_PICK_PENDING) return;
+    pk.sent = false;
+    const std::string name = r.name ? r.name : "";
+    if (r.state != BTS_VIEW_PICK_DONE) {
+        pk.note = std::string(tr("The pick failed: ", "点选失败：")) + (r.message ? r.message : "");
+    } else if (r.kind == BTS_PICK_MECHANISM || r.kind == BTS_PICK_BALL) {
+        win::force_set_target(app, pk.window, r.kind == BTS_PICK_MECHANISM ? r.object : 0u, name);
+        pk = Pick{};
+    } else if (r.kind == BTS_PICK_FIXED) {
+        pk.note = name + tr(" does not move: click a mechanism.", " 不会动：请点一个机关。");
+    } else if (r.kind == BTS_PICK_STALE) {
+        pk.note = tr("The picture changed meanwhile: click again.", "画面刚刚变了：请再点一次。");
+    } else {
+        pk.note = tr("Nothing with physics there: click a mechanism.", "那里没有物理物体：请点一个机关。");
+    }
+}
+
+// The pick mode over the picture: a cross at the mouse, a click sends the pick of that pixel, a banner says what to do.
+void pick_input(App& app, ImVec2 p, ImVec2 size, ImVec2 pic_at, ImVec2 pic) {
+    ImGui::SetCursorScreenPos(p);
+    ImGui::InvisibleButton("##gv_pick", size);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 m = ImGui::GetIO().MousePos;
+    const bool inside = m.x >= pic_at.x && m.y >= pic_at.y && m.x < pic_at.x + pic.x && m.y < pic_at.y + pic.y;
+    const float em = ImGui::GetFontSize();
+    if (ImGui::IsItemHovered() && inside) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const ImU32 c = ui::col::rgb(ui::col::warn);
+        dl->AddLine(ImVec2(m.x - em, m.y), ImVec2(m.x - em * 0.3f, m.y), c, 2.0f);
+        dl->AddLine(ImVec2(m.x + em * 0.3f, m.y), ImVec2(m.x + em, m.y), c, 2.0f);
+        dl->AddLine(ImVec2(m.x, m.y - em), ImVec2(m.x, m.y - em * 0.3f), c, 2.0f);
+        dl->AddLine(ImVec2(m.x, m.y + em * 0.3f), ImVec2(m.x, m.y + em), c, 2.0f);
+        dl->AddCircle(m, em * 0.65f, c, 24, 1.5f);
+    }
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && inside && g.view) {
+        if ((g.flags & BTS_VIEW_EXACT) && !(g.flags & BTS_VIEW_OLD) && g.texture.width() > 0) {
+            const float x = (m.x - pic_at.x) / pic.x * float(g.texture.width()), y = (m.y - pic_at.y) / pic.y * float(g.texture.height());
+            if (bts_view_pick(g.view, g.shown, x, y) == BTS_OK) pk.sent = true, pk.note.clear();
+        } else {
+            pk.note = tr("Wait for this frame's exact picture, then click.", "请等这一帧的精确画面出来再点。");
+        }
+    }
+    // the banner over the picture's top
+    char head[160];
+    const int n = pk.window + 1;
+    std::snprintf(head, sizeof head,
+                  n > 1 ? tr("Click a mechanism to analyse it in Force analysis %d · Esc cancels", "点一个机关，在受力分析 %d 中分析它 · Esc 取消")
+                        : tr("Click a mechanism to analyse it in Force analysis · Esc cancels", "点一个机关，在受力分析中分析它 · Esc 取消"),
+                  n);
+    const std::string note = pk.sent ? tr("Looking…", "查找中…") : pk.note;
+    const ImVec2 a(pic_at.x + em * 0.5f, pic_at.y + em * 0.5f);
+    const float w = std::max(ImGui::CalcTextSize(head).x, ImGui::CalcTextSize(note.c_str()).x) + em;
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + em * 2.6f), ui::col::rgb(ui::col::warn_bg, 225), 4.0f);
+    dl->AddText(ImVec2(a.x + em * 0.5f, a.y + em * 0.25f), ui::col::rgb(ui::col::warn), head);
+    dl->AddText(ImVec2(a.x + em * 0.5f, a.y + em * 1.35f), ui::col::rgb(ui::col::text), note.c_str());
+    (void)app;
+}
+
 void picture_area(App& app, ImVec2 size, bool full = false) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -906,7 +990,9 @@ void picture_area(App& app, ImVec2 size, bool full = false) {
         head_over(app, ImVec2(pic_at.x + em * 0.5f, pic_at.y + em * 0.5f), std::max(em * 12, std::min(pic.x - em, em * 36)));
         ImGui::SetCursorScreenPos(p);
     }
-    if (have && !original) {
+    if (have && !original && pk.window >= 0) {
+        pick_input(app, p, size, pic_at, pic);
+    } else if (have && !original) {
         bts_trace_record fr{};
         win::view_camera_input(g.camera, p, size, frame_record(app, fr) ? &fr : nullptr);
     } else {
@@ -937,6 +1023,7 @@ void win::game_view(App& app) {
     update_view(app);
     tail_update(app);
     update_picture(app);
+    pick_update(app);
     if (shell::picture_mode(false)) {  // Big picture: the picture alone, the header over it on hover
         picture_area(app, ImGui::GetContentRegionAvail(), true);
         install_dialog(app);
@@ -1058,4 +1145,37 @@ std::string win::game_view_report(App& app) {
                   (g.st.flags & BTS_VIEW_MISMATCH) ? " MISMATCH" : "", static_cast<long long>(g.st.mismatch_frame),
                   g.st.state == BTS_VIEW_FAILED ? " message " : "", g.st.state == BTS_VIEW_FAILED && g.st.message ? g.st.message : "");
     return t;
+}
+
+void win::game_view_pick_start(App& app, int window) {
+    if (pk.window == window) {
+        pk = Pick{};
+        return;
+    }
+    pk = Pick{};
+    pk.window = window;
+    if (app.playing) app.toggle_play();
+    shell::open_window(app, "game_view");
+}
+void win::game_view_pick_cancel() { pk = Pick{}; }
+int win::game_view_picking() { return pk.window; }
+const std::string& win::game_view_pick_note() { return pk.note; }
+
+bool win::game_view_can_pick(const App& app, std::string* why) {
+    const char* no = app.original_game() ? tr("The original game's picture cannot be clicked: switch the Game View to the "
+                                              "headless picture.",
+                                              "原版游戏的画面不能点选：请把游戏画面切回无头渲染。")
+                     : !g.view ? tr("Open the Game View with its headless picture first.", "请先打开游戏画面（无头渲染）。")
+                               : nullptr;
+    if (why) *why = no ? no : "";
+    return !no;
+}
+
+bool win::game_view_body(uint32_t object, bts_view_body& out) {
+    return g.view && object && bts_view_body_get(g.view, object, &out) == BTS_OK;
+}
+
+bool win::game_view_shape(uint32_t object, const float*& points, int32_t& point_count, const uint16_t*& triangles,
+                          int32_t& triangle_count) {
+    return g.view && object && bts_view_body_shape(g.view, object, &points, &point_count, &triangles, &triangle_count) == BTS_OK;
 }

@@ -108,3 +108,24 @@ the sizes in C).
 |---|---|
 | 1 | First version. |
 | 2 | The Game View's own camera: `camera` (GAME, ORBIT, FREE), `yaw`, `pitch`, `distance`, `pos` after the ghosts (the block 528 bytes), hashed into `serial` with the ghosts. |
+
+## bts_view_probe.h
+
+`bts_view_probe.h` lets the Force analysis window analyse a body other than the player ball (docs/gui.md, "Force
+analysis"): a pick names the physics body under a pixel of the Game View's exact picture, and the bodies watched are
+reported with every exact picture. The core puts `bts_view_probe_block` after the ghost block, at
+`BTS_VIEW_PROBE_OFFSET`, and the picture slots after it. Watches (up to `BTS_VIEW_WATCHES`, 4, CK object ids of the
+render engine's world) are written under a seqlock and folded into the ghost block's serial, so a change draws the
+target again as a change of the ghosts does. The engine writes each watched body's report (`bts_view_body`: its
+core's matrix, speed, spin, contacts and the split of its last PSI's acceleration) into `bodies[slot]` inside the
+slot's odd seq, and its collision shape once per object into `shapes` (its own seq). A pick is a request number the
+core raises with the picture's frame, its ghost serial and the pixel; the engine answers while it waits at that very
+picture (else `BTS_PICK_STALE`). An engine that does not read the block leaves `engine_reads` 0, and the core then
+fails every pick at once. Only the render flavour hashes this header into its build id (engine/build/build_engine.py),
+so the simulation engines' ids and the mod do not change with it. It is plain C (`tests/c_header.c`).
+
+`BTS_VIEW_PROBE_VERSION` changes whenever a layout or meaning in this header changes.
+
+| Probe version | Change |
+|---|---|
+| 1 | First version (2026-12-16). |

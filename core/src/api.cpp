@@ -1039,6 +1039,46 @@ BTS_API bts_status bts_view_engines(bts_view* v, bts_engine_state* out, int32_t 
         give_engines(rows, out, capacity, count);
     });
 }
+BTS_API bts_status bts_view_pick(bts_view* v, int64_t frame, float x, float y) {
+    return guard([&] {
+        need(v, "view");
+        if (!(std::isfinite(x) && std::isfinite(y))) fail(BTS_E_ARG, "pick: x and y must be finite");
+        v->pick(frame, x, y);
+    });
+}
+BTS_API bts_status bts_view_pick_result(bts_view* v, bts_view_pick_info* out) {
+    return guard([&] {
+        need(v, "view"), need(out, "out");
+        v->pick_result(*out);
+    });
+}
+BTS_API bts_status bts_view_set_watch(bts_view* v, const uint32_t* objects, int32_t count) {
+    return guard([&] {
+        need(v, "view");
+        if (count < 0 || (count > 0 && !objects)) fail(BTS_E_ARG, "watch: a count below 0, or no array");
+        v->set_watch(std::vector<uint32_t>(objects, objects + count));
+    });
+}
+BTS_API bts_status bts_view_body_get(bts_view* v, uint32_t object, bts_view_body* out) {
+    return guard([&] {
+        need(v, "view"), need(out, "out");
+        if (!v->body(object, *out)) fail(BTS_E_NOT_FOUND, "no report of object " + std::to_string(object) + " with this picture");
+    });
+}
+BTS_API bts_status bts_view_body_shape(bts_view* v, uint32_t object, const float** points, int32_t* point_count,
+                                       const uint16_t** triangles, int32_t* triangle_count) {
+    return guard([&] {
+        need(v, "view"), need(points, "points"), need(point_count, "point_count"), need(triangles, "triangles"),
+            need(triangle_count, "triangle_count");
+        const std::vector<float>* p = nullptr;
+        const std::vector<uint16_t>* t = nullptr;
+        if (!v->shape(object, p, t)) fail(BTS_E_NOT_FOUND, "no shape of object " + std::to_string(object) + " yet");
+        *points = p->data();
+        *point_count = static_cast<int32_t>(p->size() / 3);
+        *triangles = t->data();
+        *triangle_count = static_cast<int32_t>(t->size() / 3);
+    });
+}
 BTS_API bts_status bts_view_records(bts_view* v, const bts_trace_record** records, int64_t* count) {
     return guard([&] {
         need(v, "view"), need(records, "records"), need(count, "count");
