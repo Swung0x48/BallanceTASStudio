@@ -185,6 +185,10 @@ void menu_bar(App& app) {
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Settings…", "设置…"))) open_settings(app);
         if (ImGui::MenuItem(tr("Setup wizard…", "设置向导…"))) app.wizard.open(app);
+        if (ImGui::MenuItem(tr("Clear settings and restart…", "清除设置并重启…"))) app.clear_asked = true;
+        ui::tip(tr("Deletes the settings and the window layout and starts the Studio again, as at its first start. "
+                   "It asks first.",
+                   "删除设置和窗口布局，然后重新启动本软件，和第一次启动时一样。会先询问。"));
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("View", "视图"))) {
@@ -1016,6 +1020,80 @@ void dialogs(App& app) {
         ImGui::SameLine();
         if (ImGui::Button(tr("Cancel", "取消"), button_size())) {
             app.reload_asked = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    // The settings file of an older version (at start, before the setup wizard): migrate it, or clear and restart.
+    if (app.settings_older && !ImGui::IsPopupOpen("###settings_older")) ImGui::OpenPopup("###settings_older");
+    ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    title = std::string(tr("Settings from an older version", "旧版本的设置")) + "###settings_older";
+    if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        std::string made = app.settings_older_version.empty()
+                               ? std::string(tr("TAS Studio 1.9.1 or earlier", "TAS Studio 1.9.1 或更早的版本"))
+                               : std::string("TAS Studio ") + app.settings_older_version;
+        ImGui::Text(tr("The settings were made by %s; this is TAS Studio %s.", "这些设置是 %s 生成的；当前是 TAS Studio %s。"),
+                    made.c_str(), BTS_VERSION);
+        ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", bts_settings_path());
+        ImGui::Spacing();
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
+        ImGui::TextUnformatted(tr("Migrate keeps every setting as it is: this version reads them all the same way. "
+                                  "Clear and restart deletes the settings and the window layout and starts the Studio "
+                                  "again with the setup wizard. Projects, snapshots and logs stay either way.",
+                                  "迁移会保留所有设置：这个版本按原样读取它们。清除并重启会删除设置和窗口布局，然后重新启动本软件，"
+                                  "从设置向导开始。两种做法都不会动工程、快照和日志。"));
+        ImGui::PopTextWrapPos();
+        ImGui::Spacing();
+        const ImVec2 wide(ImGui::GetFontSize() * 10, 0);
+        std::function<void()> then;
+        if (ImGui::Button(tr("Migrate", "迁移设置"), wide)) {
+            app.settings_older = false;
+            if (app.check(bts_settings_migrate(), "migrate settings"))
+                app.log_line(1, std::string(tr("settings migrated to version ", "设置已迁移到版本 ")) + BTS_VERSION);
+            then = std::move(app.settings_then);
+            app.settings_then = nullptr;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Clear and restart", "清除并重启"), wide)) {
+            app.settings_older = false;
+            app.settings_then = nullptr;
+            app.restart_clear = true;
+            app.quit = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+        if (then) then();
+    }
+
+    // Clear the settings and restart (Edit menu, Settings): asked first, then the unsaved project, then the exit.
+    if (app.clear_asked && !ImGui::IsPopupOpen("###clear_settings")) ImGui::OpenPopup("###clear_settings");
+    ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    title = std::string(tr("Clear settings and restart", "清除设置并重启")) + "###clear_settings";
+    if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
+        ImGui::TextUnformatted(tr("Delete the settings and the window layout and restart the Studio? The game folders, "
+                                  "engines, language, interface scale, key bindings and snapshot settings go back to "
+                                  "their defaults, and the setup wizard opens after the restart. Projects, snapshots and "
+                                  "logs stay.",
+                                  "删除设置和窗口布局并重新启动本软件吗？游戏目录、引擎、语言、界面缩放、快捷键和快照设置都会恢复默认，"
+                                  "重启后会打开设置向导。工程、快照和日志不受影响。"));
+        ImGui::PopTextWrapPos();
+        ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", *bts_settings_path() ? bts_settings_path() : bts_config_dir());
+        ImGui::Spacing();
+        const ImVec2 wide(ImGui::GetFontSize() * 10, 0);
+        if (ImGui::Button(tr("Clear and restart", "清除并重启"), wide)) {
+            app.clear_asked = false;
+            app.after_saving([&app] {
+                app.restart_clear = true;
+                app.quit = true;
+            });
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Cancel", "取消"), button_size())) {
+            app.clear_asked = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

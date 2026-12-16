@@ -183,6 +183,35 @@ BTS_API bts_status bts_settings_save(void) {
     });
 }
 
+BTS_API bts_status bts_settings_version(const char** version, int32_t* state) {
+    return guard([&] {
+        need(version, "version"), need(state, "state");
+        std::lock_guard lock(settings_mutex());
+        const UserSettings& s = user_settings();
+        *version = s.version.c_str();
+        if (!s.exists) *state = BTS_SETTINGS_NO_FILE;
+        else if (s.version.empty()) *state = BTS_SETTINGS_OLDER;
+        else {
+            const int c = compare_versions(s.version, BTS_VERSION);
+            *state = c < 0 ? BTS_SETTINGS_OLDER : c > 0 ? BTS_SETTINGS_NEWER : BTS_SETTINGS_CURRENT;
+        }
+    });
+}
+
+BTS_API bts_status bts_settings_migrate(void) {
+    return guard([&] {
+        std::lock_guard lock(settings_mutex());
+        user_settings().migrate();
+    });
+}
+
+BTS_API bts_status bts_settings_clear(void) {
+    return guard([&] {
+        std::lock_guard lock(settings_mutex());
+        clear_user_settings();
+    });
+}
+
 BTS_API bts_status bts_settings_at(int32_t index, const char** key, const char** value) {
     return guard([&] {
         need(key, "key"), need(value, "value");

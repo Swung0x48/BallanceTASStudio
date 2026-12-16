@@ -742,7 +742,11 @@ void App::open_log_file(const std::string& dir) {
     char name[64] = "gui.log";
     if (SDL_GetCurrentTime(&t) && SDL_TimeToDateTime(t, &d, true))
         std::snprintf(name, sizeof name, "gui-%04d%02d%02d-%02d%02d%02d.log", d.year, d.month, d.day, d.hour, d.minute, d.second);
-    log_file_ = SDL_IOFromFile((logs + "/" + name).c_str(), "w");
+    // A program started again within the same second (Clear settings and restart) must not write over the last log.
+    std::string path = logs + "/" + name;
+    for (int n = 2; n < 10 && SDL_GetPathInfo(path.c_str(), nullptr); ++n)
+        path = logs + "/" + std::string(name, std::strlen(name) - 4) + "-" + std::to_string(n) + ".log";
+    log_file_ = SDL_IOFromFile(path.c_str(), "w");
     if (!log_file_) return log_line(2, "no log file in " + logs + ": " + SDL_GetError());
     // what ran: the version, and the program folder's manifest (its commit)
     std::string head = std::string("Ballance TAS Studio ") + BTS_VERSION;

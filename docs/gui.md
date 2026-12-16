@@ -1336,6 +1336,24 @@ so at one font size its letters were a third larger than on Windows and overflow
 UI font (and the symbol and CJK fonts merged into it) is scaled to that proportion from its own 'head' and 'hhea'
 tables; one within 3 % of it (Segoe UI, Microsoft YaHei) is left as it is.
 
+### Settings from an older version
+
+The settings file carries the version of the TAS Studio that made it (docs/core.md, "User settings"; files of 1.9.1
+and earlier carry none). At start, when the file is an older version's (`bts_settings_version` says older), a question
+opens before the setup wizard, the file named on the command line and the welcome guide: Migrate (迁移设置) keeps
+every setting as it is and marks the file with this version (`bts_settings_migrate`), then the start goes on; Clear and
+restart (清除并重启) clears the settings and restarts as below. Each new version asks once. A file of a newer version
+is read as it is, with a line in the log. A `--screenshot` run does not ask and leaves the file as it is unless it
+passes `--ask-settings 1`.
+
+**Clear settings and restart** (Edit → Clear settings and restart…, and the button under the settings file's path in
+Settings → User) asks first, then asks about unsaved project changes as Quit does, and quits. Once the engines have
+closed, `main()` deletes the settings file (`bts_settings_clear`, also when the file does not parse) and the layout
+file `gui-layout.ini` (which is then not written at exit), and starts the program again with the same command-line
+options, an `--input` script left out. The new run is a first start: the setup wizard, then the welcome guide.
+Projects, snapshots and logs stay. A log started again in the same second gets a `-2` name instead of writing over the
+last one.
+
 ### Welcome guide
 
 `gui/guide.cpp`. On the first start (no layout file) it opens once the setup wizard, if any, has closed; Help →

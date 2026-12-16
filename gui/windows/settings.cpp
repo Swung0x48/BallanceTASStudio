@@ -553,6 +553,10 @@ void user_tab(App& app) {
 
     ImGui::Spacing();
     ImGui::TextColored(ui::col::vec(ui::col::faint), "%s %s", tr("Settings file:", "设置文件："), bts_settings_path());
+    if (ImGui::Button(tr("Clear settings and restart…", "清除设置并重启…"))) app.clear_asked = true;
+    ui::tip(tr("Deletes the settings and the window layout and starts the Studio again, as at its first start. "
+               "It asks first.",
+               "删除设置和窗口布局，然后重新启动本软件，和第一次启动时一样。会先询问。"));
 }
 
 // The original game: the game copy and the mod (the settings retail.copy and retail.mod), the copy check item by item,

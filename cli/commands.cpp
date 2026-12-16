@@ -2086,6 +2086,11 @@ yyjson_mut_val* cmd_settings(Context& ctx, const Args& a, Out& out) {
     const bool later = now != before && now != ctx.session_reads && session_key(ctx) == ctx.session_key;
     yyjson_mut_val* o = out.obj();
     out.put(o, "path", bts_settings_path());
+    // The file's version mark ("" none; docs/core.md)
+    const char* mark = "";
+    int32_t state = 0;
+    check(bts_settings_version(&mark, &state));
+    out.put(o, "version", mark);
     // Nothing restarts the REPL's engines but the user's word: the open session keeps what it started with, and the
     // commands keep reporting that.
     if (later)

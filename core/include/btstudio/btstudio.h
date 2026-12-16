@@ -104,6 +104,22 @@ BTS_API bts_status bts_settings_save(void);
 /* Enumerate set keys: index 0.. until BTS_E_NOT_FOUND. */
 BTS_API bts_status bts_settings_at(int32_t index, const char** key, const char** value);
 
+/* The settings file's version mark: the TAS Studio version (BTS_VERSION) that made the file or last migrated it. A save
+ * keeps the mark; a new file gets this program's. *version is "" when the file has none (1.9.1 and earlier wrote none)
+ * or there is no file; *state compares the file with this program. */
+enum {
+    BTS_SETTINGS_NO_FILE = 0, /* no settings file yet */
+    BTS_SETTINGS_CURRENT = 1, /* marked with this version */
+    BTS_SETTINGS_OLDER = 2,   /* marked with an older version, or not marked */
+    BTS_SETTINGS_NEWER = 3    /* marked with a newer version */
+};
+BTS_API bts_status bts_settings_version(const char** version, int32_t* state);
+/* Marks the settings file with this version and saves it (every value kept: this version reads them as they are). */
+BTS_API bts_status bts_settings_migrate(void);
+/* Deletes the settings file and empties the settings, also while the file does not parse (the next save makes a new
+ * file). The directory's other files (a front end's, logs, snapshots) stay. */
+BTS_API bts_status bts_settings_clear(void);
+
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* Engines and setup (docs/core.md "Engines and setup")                                                            */
 /* ---------------------------------------------------------------------------------------------------------------- */

@@ -443,6 +443,12 @@ never flipped).
   (milliseconds; -1 off) and `snapshot_budget_mb` override the first two; 0 means the setting. A file that does not
   parse is never written over: every settings call fails with
   `BTS_E_FORMAT` (naming the file) until it is fixed. `bts_config_dir` names the directory even then, for a front end's own files.
+  The file also holds `version`, the TAS Studio version that made it or last migrated it (not a setting:
+  `bts_settings_set` refuses it). A save keeps the mark and a new file gets the program's own, so an older program's
+  file stays older until `bts_settings_migrate` (every value kept, the mark moved to this version) or
+  `bts_settings_clear` (the file deleted, the settings empty; also while the file does not parse). `bts_settings_version`
+  gives the mark and the file against this program: no file, current, older (files of 1.9.1 and earlier have no mark)
+  or newer, the versions compared number by number. The GUI asks at start which of the two to do with an older file.
 - **Project settings** (btstudio.h): `playback_speed` 0 means unlimited and `view.display_rate` 0 every picture; the
   other numbers are positive.
 

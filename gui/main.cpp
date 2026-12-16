@@ -49,13 +49,15 @@ const char* kUsage =
     "  --input FILE         after the runs, play this input script, one step per frame (docs/gui.md)\n"
     "  --ask-level 0|1      ask for the level of an imported .tas (default: 1, and 0 in a --screenshot run,\n"
     "                       which then takes a guessed level without asking)\n"
-    "  --engine-arg ARG     one more argument on every simulation engine's command line (repeat it for more)\n";
+    "  --engine-arg ARG     one more argument on every simulation engine's command line (repeat it for more)\n"
+    "  --ask-settings 0|1   ask what to do with an older version's settings file (default: 1, and 0 in a\n"
+    "                       --screenshot run, which then leaves the file as it is)\n";
 
 struct Args {
     std::string file, screenshot, layout = "standard", save_layout, config_dir, engine, game_root, focus, lang, input;
     std::string render_engine;
     std::vector<std::string> engine_args;
-    int level = 0, frames = 3, width = 1600, height = 1000, ask_level = -1;
+    int level = 0, frames = 3, width = 1600, height = 1000, ask_level = -1, ask_settings = -1;
     int64_t frame = -1;
     double timeout = 300;
     float scale = 1;
@@ -95,9 +97,36 @@ bool parse(int argc, char** argv, Args& a) {
         }
         else if (k == "--input") a.input = v;
         else if (k == "--ask-level") a.ask_level = std::atoi(v) != 0;
+        else if (k == "--ask-settings") a.ask_settings = std::atoi(v) != 0;
         else return false;
     }
     return true;
+}
+
+// Clear the settings and restart (App::restart_clear), once the engines have closed: the settings file and the
+// layout are deleted, and the program starts again with the same options, but without an --input script (a check's,
+// which the new run must not play again).
+void restart_cleared(int argc, char** argv, const std::string& ini) {
+    if (bts_settings_clear() != BTS_OK) std::fprintf(stderr, "btstudio-gui: %s\n", bts_last_error());
+    if (!ini.empty() && SDL_GetPathInfo(ini.c_str(), nullptr) && !SDL_RemovePath(ini.c_str()))
+        std::fprintf(stderr, "btstudio-gui: cannot delete %s: %s\n", ini.c_str(), SDL_GetError());
+    std::string self = argc > 0 ? argv[0] : "btstudio-gui";
+    if (const char* base = SDL_GetBasePath()) self = base + self.substr(self.find_last_of("/\\") + 1);
+    std::vector<std::string> args{self};
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--input") == 0) ++i;
+        else args.emplace_back(argv[i]);
+    }
+    std::vector<const char*> list;
+    for (const std::string& s : args) list.push_back(s.c_str());
+    list.push_back(nullptr);
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, list.data());
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    SDL_Process* p = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (!p) std::fprintf(stderr, "btstudio-gui: cannot start again: %s\n", SDL_GetError());
+    else SDL_DestroyProcess(p);
 }
 
 bool write_png(const std::string& path, const std::vector<uint8_t>& rgba, int w, int h) {
@@ -404,14 +433,30 @@ int main(int argc, char** argv) {
         if (!file.empty()) app->open(file, level);
         app->bind_overrides();  // --engine / --game-root are now the started project's backend's
     };
-    if (!app->setup().ready && (a.engine.empty() || a.game_root.empty())) {
-        const char* lang = nullptr;
-        if (a.lang.empty() && !(bts_settings_get("language", &lang) == BTS_OK && lang && *lang)) app->chinese = system_chinese();
-        app->wizard.open(*app, open_file);
+    auto start_up = [&app, open_file, launcher = !a.engine.empty() && !a.game_root.empty(), lang = a.lang, first_start] {
+        if (!app->setup().ready && !launcher) {
+            const char* l = nullptr;
+            if (lang.empty() && !(bts_settings_get("language", &l) == BTS_OK && l && *l)) app->chinese = system_chinese();
+            app->wizard.open(*app, open_file);
+        } else {
+            open_file();
+        }
+        if (first_start) shell::open_guide(*app);
+    };
+    // A settings file of an older version: the shell asks first whether to migrate it or to clear and restart, and
+    // starts once it is migrated (docs/gui.md, "Settings from an older version").
+    const char* mark = "";
+    int32_t settings_state = BTS_SETTINGS_NO_FILE;
+    if (init_error.empty() && bts_settings_version(&mark, &settings_state) == BTS_OK &&
+        settings_state == BTS_SETTINGS_OLDER && (a.ask_settings < 0 ? !shot : a.ask_settings != 0)) {
+        app->settings_older = true;
+        app->settings_older_version = mark;
+        app->settings_then = start_up;
     } else {
-        open_file();
+        if (settings_state == BTS_SETTINGS_NEWER)
+            app->log_line(1, std::string("the settings file was made by TAS Studio ") + mark + ", newer than this one");
+        start_up();
     }
-    if (first_start) shell::open_guide(*app);
     for (size_t start = 0; start < a.focus.size();) {
         size_t comma = a.focus.find(',', start);
         if (comma == std::string::npos) comma = a.focus.size();
@@ -592,10 +637,16 @@ int main(int argc, char** argv) {
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImPlot::DestroyContext();
+    const bool restart = app->restart_clear;
+    if (restart) {
+        app->log_line(1, "clearing the settings and starting again");
+        io.IniFilename = nullptr;  // the layout is deleted, not written
+    }
     ImGui::DestroyContext();  // writes the layout ini, which reads the App
     app.reset();
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
+    if (restart) restart_cleared(argc, argv, ini);
     SDL_Quit();
     return rc;
 }

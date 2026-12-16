@@ -352,6 +352,73 @@ TEST_CASE("project file and user settings round trip") {
     REQUIRE_OK(bts_settings_set("pool_size", nullptr));
 }
 
+TEST_CASE("the settings file's version mark: new, unmarked, older, newer; migrate and clear") {
+    auto state_of = [](const fs::path& dir, std::string* version = nullptr) {
+        const std::string d = u8(dir);
+        bts_init_options o{sizeof o, d.c_str()};
+        REQUIRE_OK(bts_init(&o));
+        const char* v = nullptr;
+        int32_t state = -1;
+        REQUIRE_OK(bts_settings_version(&v, &state));
+        if (version) *version = v;
+        return state;
+    };
+    const fs::path dir = test_dir() / "version-config", file = dir / "settings.json";
+    fs::create_directories(dir);
+    std::string version;
+    // No file: the first save marks it with this version.
+    CHECK(state_of(dir) == BTS_SETTINGS_NO_FILE);
+    REQUIRE_OK(bts_settings_set("language", "zh"));
+    REQUIRE_OK(bts_settings_save());
+    CHECK(state_of(dir, &version) == BTS_SETTINGS_CURRENT);
+    CHECK(version == BTS_VERSION);
+    // A file without a mark (1.9.1 and earlier) is older, and a save keeps it unmarked.
+    std::ofstream(file) << "{\"language\": \"zh\", \"pool_size\": \"3\"}";
+    CHECK(state_of(dir, &version) == BTS_SETTINGS_OLDER);
+    CHECK(version.empty());
+    CHECK(bts_settings_set("version", "9.9.9") == BTS_E_ARG);
+    REQUIRE_OK(bts_settings_set("pool_size", "4"));
+    REQUIRE_OK(bts_settings_save());
+    CHECK(state_of(dir) == BTS_SETTINGS_OLDER);
+    // Numbers, not text: 1.10 is newer than 1.9.
+    std::ofstream(file) << "{\"version\": \"0.10.0\", \"pool_size\": \"3\"}";
+    CHECK(state_of(dir, &version) == BTS_SETTINGS_OLDER);
+    CHECK(version == "0.10.0");
+    std::ofstream(file) << "{\"version\": \"99.0\", \"pool_size\": \"3\"}";
+    CHECK(state_of(dir) == BTS_SETTINGS_NEWER);
+    REQUIRE_OK(bts_settings_save());
+    CHECK(state_of(dir, &version) == BTS_SETTINGS_NEWER);
+    CHECK(version == "99.0");
+    // Migrate: every value kept, the mark this version's; the mark is not a setting.
+    REQUIRE_OK(bts_settings_migrate());
+    CHECK(state_of(dir, &version) == BTS_SETTINGS_CURRENT);
+    CHECK(version == BTS_VERSION);
+    const char* v = nullptr;
+    REQUIRE_OK(bts_settings_get("pool_size", &v));
+    REQUIRE(v);
+    CHECK(std::string(v) == "3");
+    const char *k = nullptr, *kv = nullptr;
+    REQUIRE_OK(bts_settings_at(0, &k, &kv));
+    CHECK(bts_settings_at(1, &k, &kv) == BTS_E_NOT_FOUND);
+    // Clear: no file, no values; also while the file does not parse.
+    REQUIRE_OK(bts_settings_clear());
+    CHECK(!fs::exists(file));
+    REQUIRE_OK(bts_settings_get("pool_size", &v));
+    CHECK(v == nullptr);
+    CHECK(state_of(dir) == BTS_SETTINGS_NO_FILE);
+    std::ofstream(file) << "{\"pool_size\": \"2\",}";
+    const std::string d = u8(dir);
+    bts_init_options o{sizeof o, d.c_str()};
+    CHECK(bts_init(&o) == BTS_E_FORMAT);
+    REQUIRE_OK(bts_settings_clear());
+    CHECK(!fs::exists(file));
+    REQUIRE_OK(bts_settings_set("pool_size", "2"));
+    // Back to the tests' own directory.
+    const std::string cfg = u8(test_dir());
+    bts_init_options back{sizeof back, cfg.c_str()};
+    REQUIRE_OK(bts_init(&back));
+}
+
 TEST_CASE("quirks: the listed table, an undoable edit per record, and the project file") {
     // The table: ids are unique, switchable ones have a range, locked ones a reason.
     REQUIRE(bts_quirk_count() > 0);

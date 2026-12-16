@@ -442,7 +442,7 @@ shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` remov
 `engine.render` and `view.size` (the GUI's Game View), `ui.scale` (the GUI's interface scale, 0.75 to 2), `key.*`,
 `snapshots` (seconds of game time between
 snapshots, or `off`; unset or `on`: 2), `snapshot_budget_mb` (the size the snapshot folder is held to), `snapshot_dir` (the folder; default `snapshots` in the
-settings' folder), `snapshot_homes` (idle engines kept with a record's level loaded, default 2). Result: `path` (the settings file), `values`, and in a REPL with an open session `note` when the line
+settings' folder), `snapshot_homes` (idle engines kept with a record's level loaded, default 2). Result: `path` (the settings file), `version` (the version the file is marked with, "" when none; docs/core.md), `values`, and in a REPL with an open session `note` when the line
 changed a setting the session read when it opened (the session keeps what it started with until `restart`).
 
 ### check

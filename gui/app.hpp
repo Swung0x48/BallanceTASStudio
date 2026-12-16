@@ -340,6 +340,17 @@ struct App {
     std::function<void()> unsaved_then;  // the shell's prompt is open while this is set
     bool quit = false;
 
+    // The settings file (the core's) of an older version: the shell asks at start whether to migrate it or to clear
+    // the settings and restart (docs/gui.md, "Settings from an older version"); settings_then runs once it is migrated
+    // (the setup wizard or the file named on the command line). clear_asked: the shell's "clear the settings and
+    // restart?" is open. restart_clear: at exit, main() deletes the settings file and the layout and starts the
+    // program again with the same options.
+    bool settings_older = false;
+    std::string settings_older_version;  // the file's mark, "" when it has none
+    std::function<void()> settings_then;
+    bool clear_asked = false;
+    bool restart_clear = false;
+
     // Windows to bring to the front, one per UI frame, in order (by window id, e.g. "compare").
     std::vector<std::string> focus;
 

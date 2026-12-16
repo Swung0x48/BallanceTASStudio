@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 
 namespace bts {
 
@@ -52,8 +53,10 @@ void UserSettings::load(const fs::path& config_dir) {
     file = config_dir / "settings.json";
     loaded = false;
     std::map<std::string, std::string> read;
+    std::string mark;
     std::error_code ec;
-    if (fs::exists(file, ec)) {
+    const bool there = fs::exists(file, ec);
+    if (there) {
         auto data = read_file(file);
         yyjson_read_err err{};
         yyjson_doc* doc = yyjson_read_opts(reinterpret_cast<char*>(data.data()), data.size(), 0, nullptr, &err);
@@ -61,18 +64,24 @@ void UserSettings::load(const fs::path& config_dir) {
         size_t i, max;
         yyjson_val *k, *v;
         yyjson_obj_foreach(yyjson_doc_get_root(doc), i, max, k, v) {
-            if (yyjson_is_str(v)) read[yyjson_get_str(k)] = yyjson_get_str(v);
+            if (!yyjson_is_str(v)) continue;
+            if (std::strcmp(yyjson_get_str(k), "version") == 0) mark = yyjson_get_str(v);
+            else read[yyjson_get_str(k)] = yyjson_get_str(v);
         }
         yyjson_doc_free(doc);
     }
     values = std::move(read);
+    version = std::move(mark);
+    exists = there;
     loaded = true;
 }
 
-void UserSettings::save() const {
+void UserSettings::save() {
+    if (!exists) version = BTS_VERSION;  // a new file is this program's
     yyjson_mut_doc* doc = yyjson_mut_doc_new(nullptr);
     yyjson_mut_val* root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
+    if (!version.empty()) yyjson_mut_obj_add_strcpy(doc, root, "version", version.c_str());
     for (const auto& [key, value] : values)
         yyjson_mut_obj_add(root, yyjson_mut_strcpy(doc, key.c_str()), yyjson_mut_strcpy(doc, value.c_str()));
     size_t len = 0;
@@ -85,6 +94,26 @@ void UserSettings::save() const {
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
     write_file(file, out.data(), out.size());
+    exists = true;
+}
+
+void UserSettings::migrate() {
+    // Every key this version knows reads as an older version wrote it, so the values stay as they are. A key whose
+    // meaning changes in a later version is converted here.
+    version = BTS_VERSION;
+    save();
+}
+
+int compare_versions(const std::string& a, const std::string& b) {
+    const char *p = a.c_str(), *q = b.c_str();
+    for (int i = 0; i < 4; ++i) {
+        char *pe = nullptr, *qe = nullptr;
+        const unsigned long x = std::strtoul(p, &pe, 10), y = std::strtoul(q, &qe, 10);
+        if (x != y) return x < y ? -1 : 1;
+        p = *pe == '.' ? pe + 1 : pe;
+        q = *qe == '.' ? qe + 1 : qe;
+    }
+    return 0;
 }
 
 std::string UserSettings::get(const std::string& key, const std::string& def) const {
@@ -111,6 +140,19 @@ UserSettings& user_settings() {
 }
 
 void load_user_settings(const fs::path& config_dir) { instance().load(config_dir); }
+
+void clear_user_settings() {
+    UserSettings& s = instance();
+    const fs::path file = (s.file.empty() ? platform_config_dir() : s.file.parent_path()) / "settings.json";
+    std::error_code ec;
+    fs::remove(file, ec);
+    if (ec && fs::exists(file)) fail(BTS_E_IO, path_to_utf8(file) + ": " + ec.message());
+    s.file = file;
+    s.values.clear();
+    s.version.clear();
+    s.exists = false;
+    s.loaded = true;
+}
 
 SnapshotSettings snapshot_settings(const UserSettings& s) {
     SnapshotSettings out;
