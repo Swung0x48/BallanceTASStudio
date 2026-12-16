@@ -340,7 +340,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     SDL_GL_MakeCurrent(window, context);
-    SDL_GL_SetSwapInterval(shot ? 0 : 1);
+    // No wait for the vertical blank: the loop paces itself (period_ns below). A swap that waits for the display holds
+    // the whole loop, the playback's picture included, for as long as the system holds the window's presentation back
+    // (a picture that stood still while the mouse was not over it was seen with the wait).
+    SDL_GL_SetSwapInterval(0);
     if (!gl::load()) {
         std::fprintf(stderr, "btstudio-gui: OpenGL functions missing\n");
         return 1;
@@ -433,6 +436,16 @@ int main(int argc, char** argv) {
     std::vector<double> frame_ms;  // screenshot: the cost of the UI frames after the runs (CPU and GL submission)
     bool dropping = false;         // between a drop's BEGIN and COMPLETE
     std::vector<std::string> dropped;
+    // The loop's pace on screen: one UI frame per refresh of the window's display (60 when it does not say).
+    auto frame_period_ns = [&] {
+        const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+        const float hz = m && m->refresh_rate > 0 ? std::clamp(m->refresh_rate, 30.0f, 360.0f) : 60.0f;
+        return uint64_t(1e9 / hz);
+    };
+    uint64_t period_ns = frame_period_ns(), next_frame_ns = 0;
+    // While playing: the UI frames and the longest swap of each second, said in the log when the frames are few.
+    uint64_t pace_since = 0, pace_swap_max = 0;
+    int pace_frames = 0;
     while (!app->quit) {
         if (!shot && !app->playing && !app->busy() && !win::game_view_waiting(*app) && !app->setup_busy() &&
             !win::force_moving())
@@ -447,6 +460,8 @@ int main(int argc, char** argv) {
                 float s = SDL_GetDisplayContentScale(SDL_GetDisplayForWindow(window));
                 if (s > 0) scale = s;
             }
+            if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || e.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED)
+                period_ns = frame_period_ns();
             if (e.type == SDL_EVENT_QUIT ||
                 (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window)))
                 app->after_saving([&] { app->quit = true; });
@@ -497,7 +512,30 @@ int main(int argc, char** argv) {
             }
         }
         if (!shot) {
+            const uint64_t swap0 = SDL_GetTicksNS();
             SDL_GL_SwapWindow(window);
+            const uint64_t t = SDL_GetTicksNS();
+            if (app->playing) {
+                if (!pace_since) pace_since = t, pace_frames = 0, pace_swap_max = 0;
+                ++pace_frames;
+                pace_swap_max = std::max(pace_swap_max, t - swap0);
+                if (t - pace_since >= 1000000000ull) {
+                    if (pace_frames < 20) {
+                        char line[160];
+                        std::snprintf(line, sizeof line, "playback: only %d UI frames in %.1f s (longest swap %.0f ms)",
+                                      pace_frames, double(t - pace_since) * 1e-9, double(pace_swap_max) * 1e-6);
+                        app->log_line(1, line);
+                    }
+                    pace_since = t, pace_frames = 0, pace_swap_max = 0;
+                }
+            } else {
+                pace_since = 0;
+            }
+            // The rest of this frame's period; a frame that ran late (or came after a wait for events) starts the count
+            // again from now.
+            next_frame_ns += period_ns;
+            if (next_frame_ns <= t || next_frame_ns > t + period_ns) next_frame_ns = t;
+            else SDL_DelayPrecise(next_frame_ns - t);
             continue;
         }
 

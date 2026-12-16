@@ -266,7 +266,11 @@ the window is closed (the shell calls `win::game_view_close`) or the GUI exits. 
 or the picture size reopens it (an open view takes a changed game folder, process count or snapshot setting only
 once the engines restart, while a session is open: Settings → User). Each UI frame the window sets the target to the playhead (`BTS_VIEW_FOLLOW` while
 playing) and polls; neither call waits, and the main loop does not sleep while the view still waits for a picture
-(`win::game_view_waiting`).
+(`win::game_view_waiting`). The swap does not wait for the vertical blank (swap interval 0): the loop paces itself
+at the display's refresh rate (60 when the display does not say), since a swap that waits for the display holds the
+whole loop, picture included, for as long as the system holds the window's presentation back (a picture that stood
+still while the mouse was not over it was seen with the wait). While playing, a
+second with fewer than 20 UI frames is said in the log with its longest swap.
 
 - The picture (RGBA8, row 0 at the top) goes into a `gl::Texture` when its serial changes, while playing at most
   `display_rate` times per second, and is drawn letterboxed under the trace's score and SR.
@@ -1267,7 +1271,7 @@ until they are asked for and then open as tabs in the node the preset gives them
 | Preset | Edit workspace | Compare workspace |
 |---|---|---|
 | Standard (`standard`, the Main mockup) | Game View (Settings, Accuracy as tabs), Map (Force analysis as a tab) and Dashboard on top; Timeline (Records, Log, Engines as tabs) and Frame Inspector below | the picture, the map (Curves and Force analysis as tabs) and the dashboard on top, the timelines below (Records and Log as tabs) |
-| Big picture (`picture`, for watching) | the picture at 4:3 between Map (left) and Dashboard (right), each column as wide as the room the picture leaves; Force analysis (left edge), Frame Inspector (right), Timeline, Records and Log (bottom) auto-hidden | the same with Map and Dashboard; Force analysis (left), the timelines, Curves, Records and Log (bottom) auto-hidden |
+| Big picture (`picture`, for watching) | the picture at 4:3 between Map over Force analysis (left, half each) and Dashboard (right), each column as wide as the room the picture leaves; Frame Inspector (right edge), Timeline, Records and Log (bottom) auto-hidden | the same with Map over Force analysis and Dashboard; the timelines, Curves, Records and Log (bottom) auto-hidden |
 | Compact (`compact`) | two columns: the Game View with the Timeline under it; Dashboard (Map, Force analysis as tabs) over Frame Inspector beside them | the picture with the timelines under it; Dashboard, Map, Curves and Force analysis as tabs beside them |
 | Analysis (`analysis`) | the Game View over the Dashboard in a column; Map and Force analysis large beside them; Timeline and Frame Inspector below | Map and Force analysis large with the Dashboard beside them; the timelines and Curves below |
 
@@ -1275,7 +1279,7 @@ until they are asked for and then open as tabs in the node the preset gives them
   main window changes size they keep their places and sizes in parts of it (the layout file keeps the main window's
   size, `View=`, so a layout saved in a large window opens in a small one the same way); they stay inside it, and
   shrink only when they no longer fit.
-- Big picture: the picture's node has its tab bar hidden, and the picture's window no padding; it draws only the
+- Big picture: the picture's window has no padding; it draws only the
   picture, 4:3 at the node's height (or width), centred on a dark ground; its header (the badge, the source, the size,
   the camera) and status lines lie in a box over the picture's top left while the mouse is over it (in the Compare
   workspace the camera's controls, top right).

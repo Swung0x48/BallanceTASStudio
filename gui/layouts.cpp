@@ -63,26 +63,28 @@ void standard_compare(ImGuiID d) {
     for (const char* id : {"cmp_timeline", "cmp_records", "cmp_log"}) dock(id, bottom);
 }
 
-// ---- Big picture: the picture fills the window; the others float over it.
+// ---- Big picture: the picture large in the middle, the map over the force analysis on its left, the dashboard on its
+// right; the others hidden on the window's edges.
 
 // The columns as wide as the room a 4:3 picture leaves at the dock space's height (at least 16 em, at most 30 %), the
-// picture's node without a tab bar between them.
-void picture_split(ImGuiID d, const char* picture, const char* left, const char* right) {
+// left one split in two, the picture's node between them.
+void picture_split(ImGuiID d, const char* picture, const char* left, const char* below_left, const char* right) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float em = ImGui::GetFontSize(), W = vp->WorkSize.x, H = vp->WorkSize.y;
     const float side = std::clamp((W - H * 4.0f / 3.0f) * 0.5f, em * 16, W * 0.3f) / W;
-    ImGuiID l, rest, r, centre;
+    ImGuiID l, rest, r, centre, l_top, l_bottom;
     ImGui::DockBuilderSplitNode(d, ImGuiDir_Left, side, &l, &rest);
     ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, side / (1 - side), &r, &centre);
-    dock(left, l);
+    ImGui::DockBuilderSplitNode(l, ImGuiDir_Down, 0.5f, &l_bottom, &l_top);
+    dock(left, l_top);
+    dock(below_left, l_bottom);
     dock(right, r);
     dock(picture, centre);
-    if (ImGuiDockNode* n = ImGui::DockBuilderGetNode(centre)) n->LocalFlags |= ImGuiDockNodeFlags_HiddenTabBar;
 }
 
-void picture_edit(ImGuiID d) { picture_split(d, "game_view", "map", "dashboard"); }
+void picture_edit(ImGuiID d) { picture_split(d, "game_view", "map", "force", "dashboard"); }
 
-void picture_compare(ImGuiID d) { picture_split(d, "cmp_views", "cmp_map", "cmp_dashboard"); }
+void picture_compare(ImGuiID d) { picture_split(d, "cmp_views", "cmp_map", "cmp_force", "cmp_dashboard"); }
 
 // ---- Compact: two columns, for a laptop's screen: the picture with the timeline under it, and one tab stack beside.
 
@@ -164,21 +166,21 @@ const std::vector<PresetDef>& defs() {
           {"cmp_map", "cmp_timeline"},
           {}}},
         {{"picture", "Big picture", "大画面",
-          "For watching: the game's picture fills the window at 4:3, as in the game, with the map and the dashboard "
-          "in the room beside it. The other windows are hidden on the window's edges: a click on an edge's tab slides "
-          "one out.",
-          "用于观看：游戏画面按 4:3 铺满窗口，和游戏里一样，地图和仪表盘在两侧的空白处。其他窗口隐藏在窗口边缘：点击边缘"
-          "的标签就会滑出。"},
+          "For watching: the game's picture large in the middle at 4:3, as in the game, the map over the force "
+          "analysis on its left and the dashboard on its right. The other windows are hidden on the window's edges: a "
+          "click on an edge's tab slides one out.",
+          "用于观看：游戏画面按 4:3 放大在中间，和游戏里一样；左侧上方是地图、下方是受力分析，右侧是仪表盘。其他窗口隐藏在"
+          "窗口边缘：点击边缘的标签就会滑出。"},
          {picture_edit,
           {"game_view", "map", "dashboard", "force", "frame_inspector", "timeline", "records", "log"},
           {"game_view"},
-          {{"force", edge_left}, {"frame_inspector", edge_right}, {"timeline", edge_bottom}, {"records", edge_bottom},
+          {{"frame_inspector", edge_right}, {"timeline", edge_bottom}, {"records", edge_bottom},
            {"log", edge_bottom}},
           true},
          {picture_compare,
           {"cmp_views", "cmp_map", "cmp_dashboard", "cmp_force", "cmp_timeline", "compare", "cmp_records", "cmp_log"},
           {"cmp_views"},
-          {{"cmp_force", edge_left}, {"cmp_timeline", edge_bottom}, {"compare", edge_bottom}, {"cmp_records", edge_bottom},
+          {{"cmp_timeline", edge_bottom}, {"compare", edge_bottom}, {"cmp_records", edge_bottom},
            {"cmp_log", edge_bottom}},
           true}},
         {{"compact", "Compact", "紧凑",
