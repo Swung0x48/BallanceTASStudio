@@ -280,6 +280,9 @@ struct App {
 
     // Files. Paths are UTF-8.
     void new_project();
+    // Close project: the empty, unsaved project a start without a file shows (new_project()); nothing to close when
+    // the project is already that (never saved, no records, no changes).
+    bool can_close() const;
     bool open(const std::string& path, int32_t level = 0);  // .btsproj, or a .tas into a new project
     bool save(const std::string& path = "");                 // "" = the project's own path (asks if none)
     // Reload: the project opened again from its file (another program, the CLI or an agent, may have changed it),

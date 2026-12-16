@@ -1544,6 +1544,10 @@ void App::finish_opening() {
 
 bool App::can_reload() const { return project && *bts_project_path(project); }
 
+bool App::can_close() const {
+    return project && (*bts_project_path(project) || bts_project_record_count(project) > 0 || bts_project_dirty(project));
+}
+
 void App::request_reload() {
     if (!can_reload()) return;
     if (bts_project_dirty(project)) reload_asked = true;

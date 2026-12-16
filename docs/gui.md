@@ -1466,7 +1466,11 @@ made to it (the CLI, an agent driving the CLI) show without a restart. It keeps 
 workspace; the undo history starts again, and the records are simulated as after an open (continuing from their
 snapshots). It is disabled for a project that has never been saved.
 
-Opening a project (Open, Reload, New, a `.tas` opened as a new project) does not hold the UI: the old session is
+File → **Close project** (`App::can_close`) asks first to save unsaved changes, then leaves the empty, unsaved project
+a start without a file shows (as File → New project does). It is disabled when the project already is that: never
+saved, no records and no changes.
+
+Opening a project (Open, Reload, New, Close, a `.tas` opened as a new project) does not hold the UI: the old session is
 closed (its engines stop and each record's snapshots are packed) and the new session is opened and every record's run
 started on a thread (`App::start_opening`; the new session waits for the old one, as both use the snapshot store).
 Meanwhile the project shows without a session and a small note, "Opening the project…", holds input back so nothing

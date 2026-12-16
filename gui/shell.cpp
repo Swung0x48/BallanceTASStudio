@@ -151,6 +151,14 @@ void menu_bar(App& app) {
         }
         if (ImGui::MenuItem(tr("Save as…", "另存为…")))
             app.dialog_save(App::Files::project, "project.btsproj", [&app](const std::string& p) { app.save(p); });
+        if (ImGui::MenuItem(tr("Close project", "关闭工程"), nullptr, false, app.can_close()))
+            app.after_saving([&app] {
+                app.new_project();
+                app.log_line(1, tr("project closed", "已关闭工程"));
+            });
+        ui::tip(tr("Closes the project (asking first to save unsaved changes) and leaves an empty, unsaved project, "
+                   "as a start without a file does.",
+                   "关闭当前工程（有未保存的修改时先询问是否保存），之后是一个空白的未保存工程，和不带文件启动时一样。"));
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Import .tas…", "导入 .tas…")))
             app.dialog_open_many(App::Files::tas, [&app](const std::vector<std::string>& p) { app.request_imports(p); });
