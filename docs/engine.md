@@ -129,6 +129,10 @@ their fields, and the Calculator's node export, which writes a float node's floa
 union (they were whatever the memory held, so two processes exported different bytes for one expression). Neither
 changes what the game computes.
 
+`engine/patches/common/0011-impact-system-push-limit.diff` makes the source physics' impact system end as the 2002
+physics_RT.dll's does (RVA 0x243FD-0x2442B): it stops after its 5001st push, not its 5000th, and deletes the mindist
+whose impact started it, which the reconstruction kept (section 7).
+
 Host sources (`engine/host/`): `studio_host.h` (arguments, entry, IPC functions), `studio_host.cpp` (the run, the
 readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or Unix socket, shared block mapping),
 `studio_snapshot.h/.cpp` (the per-engine store of snapshots, the physics half and the restore's check, apply and
@@ -532,6 +536,16 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 
 ### 5.1 Latest results
 
+Builds with patch `0011` (section 7, the impact system's push limit) `bts-x64soft-ba5ba279-c2e44a3c`,
+`bts-render-ba5ba279-774b238a` and `bts-x86p2002-ba5ba279-2c771f99`, 2026-12-16 (`runtime/engine/store8`): they
+replace the builds `bts-x64soft-ba5ba279-ac635513`, `bts-render-ba5ba279-460e21d4` and
+`bts-x86p2002-ba5ba279-1ce18a75` (store7, the same sources without `0011`) as the product's engines. `gate_host.py` on
+x64soft, render NULL, x86 source and x86 2002, each against store7's run of the same flavour: `trace.bin`,
+`events.bin` and `level.bin` byte-equal on 37/37, GATE X 37/37, GATE R 32/32, GATE B finish, SR and events 32/32. Not
+rerun on these builds: `scripts/gate_reference.py` (it reads the records as 392 bytes and fails on today's 696-byte
+records, older than this change), `drive_host.py`, the snapshot gates of `docs/snapshots.md` 13 on the 37 records,
+GATE A, anything on Linux or macOS.
+
 Builds with the snapshot store (`docs/snapshots.md`, "The store"; snapshot version 2)
 `bts-x64soft-ba5ba279-14b8ba71`, `bts-render-ba5ba279-36263ec8` and `bts-x86p2002-ba5ba279-479d28b9`,
 2026-12-10 (`runtime/engine/store1`, the final host sources on the kept source trees): they replace the builds below as
@@ -757,6 +771,20 @@ disturbed pair: 5 068-5 401 / 5 101-5 379); x86 with the 2002 DLL 3 runs each 11
     17 of 32 judged records (11 before; the rest is the next item). Not judged: HS09_6170_2_04_662's 22 ExtraPoint
     events now equal retail's; HS13_8484_4_17_833's are equal up to its ball divergence at 42749. Traces, level blob
     and the other events are unchanged (5.1). Cost: one host run is about 8-15 % slower (section 6).
+- **The impact system's push limit (fixed, 2026-12-16).** A record on a custom map (New World, level 5's place, 72 469
+  frames) split from the 2002 DLL at frame 68 379 with the ball's own state equal up to then: it landed on one of the
+  stone balls of sector 6, which were elsewhere. All thirteen stone balls drop into cradles of two rails
+  (`A_Stopper_.013`) when the sector starts and differed from frame 67 995, the first landing. The landing's impact
+  system (`IVP_Impact_System::init_and_solve_impact_system`) pushes the wedged ball from rail to rail until its limit,
+  and the last push decides which way the ball leaves. Logged in both physics, the first 10 015 contact values of that
+  frame (`calc_coll_distance`) were equal; then the reconstruction stopped one push earlier. The 2002 DLL tests
+  `sum_of_pushes > 5000` and then deletes the start mindist (a virtual delete of its first argument, which the
+  reconstruction's signature lacks); the reconstruction tested `>= 5000` and kept the mindist (its comment: the caller
+  retains ownership). Fix: `0011` (section 1). Result: the record's ball trace on all 72 469 frames, its events and
+  its SR timer at the end (597 691.64 ms) are now the 2002 DLL's on x64soft and in the x86 build's source physics; a
+  snapshot gate across the landing (`--ss-gate`, the 17 states from frame 66 481 to 70 321) restores and continues
+  equal to the straight run. The 37 reference records do not change: their outputs are byte-equal before and after
+  (5.1).
 - **Points one frame late in retail at exact multiples of 500 ms** (not fixed). On 15 of the 32 judged records Points
   differ from retail's on 1 or 2 frames, never in events or HS: the host takes a time point off one frame before
   retail. `Gameplay_Energy`'s Timer subtracts the next threshold from TT_Timer's elapsed time and tests the result

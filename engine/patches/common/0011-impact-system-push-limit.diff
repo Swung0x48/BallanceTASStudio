@@ -1,0 +1,72 @@
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/ivp/ivp_intern/ivp_impact.cxx b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/ivp/ivp_intern/ivp_impact.cxx
+index 418537a..8a65e5c 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/ivp/ivp_intern/ivp_impact.cxx
++++ b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/ivp/ivp_intern/ivp_impact.cxx
+@@ -27,6 +27,9 @@
+ #include <ivp_debug_manager.hxx>
+ #include <ivp_anomaly_manager.hxx>
+ 
++extern IVP_Mindist *g_pCurrentMindist;   // ivp_mindist.cxx
++extern bool g_fDeferDeleteMindist;
++
+ #define IVP_SAFETY_FACTOR_FOR_DELAY 1.2f
+ #define IVP_INV_SAFETY_FACTOR_FOR_DELAY (1.0f / IVP_SAFETY_FACTOR_FOR_DELAY)
+ #define IVP_ROT_MAX_UNCERTAINTY 0.5f		// max rot degree speed uncertainty for rescue_speed
+@@ -1074,7 +1077,7 @@ void IVP_Impact_Solver_Long_Term::do_impact_of_two_objects(IVP_Mindist *mindist,
+ 	//	if((having_new_dist==IVP_FALSE)||1)
+ 	{
+ 		IVP_Impact_System imp_sys;
+-		imp_sys.init_and_solve_impact_system(affected_friction_system, pair, my_fr_dist);
++		imp_sys.init_and_solve_impact_system(mindist, affected_friction_system, pair, my_fr_dist);
+ 	}
+ 
+ 	// copy changed values
+@@ -1369,7 +1372,7 @@ void IVP_Impact_System::impact_system_check_start_pair(IVP_Friction_Core_Pair *s
+ 
+ // #+# these things with start_pair and except_pair are weird and not necessary any longer:
+ // remove
+-void IVP_Impact_System::init_and_solve_impact_system(IVP_Friction_System *fs_system, IVP_Friction_Core_Pair *start_pair, IVP_Contact_Point *start_fr_dist)
++void IVP_Impact_System::init_and_solve_impact_system(IVP_Mindist *start_mindist, IVP_Friction_System *fs_system, IVP_Friction_Core_Pair *start_pair, IVP_Contact_Point *start_fr_dist)
+ {
+ 	if (!fs_system || !start_pair || !start_fr_dist || !start_pair->objs[0] || !start_pair->objs[1])
+ 	{
+@@ -1432,13 +1435,24 @@ void IVP_Impact_System::init_and_solve_impact_system(IVP_Friction_System *fs_sys
+ 	{
+ 		impact_sys_counter++;
+ 		sum_of_pushes++;
+-		if (sum_of_pushes >= MAXIMUM_SYSTEM_PUSH_NUMBER)
++		// Ballance TAS Studio: as the 2002 physics_RT.dll (RVA 0x243FD-0x2442B): the system stops after its 5001st push,
++		// not its 5000th, and deletes the mindist whose impact started it. A ball wedged between rails can push to the
++		// limit, and the last push decides which way it leaves.
++		if (sum_of_pushes > MAXIMUM_SYSTEM_PUSH_NUMBER)
+ 		{
+ 			IVP_IF(1)
+ 			{
+ 				printf("system_push_number exceeded\n");
+ 			}
+-			// Abort this impact-system pass; caller retains ownership of the mindist.
++			if (start_mindist)
++			{
++				if (start_mindist == g_pCurrentMindist)
++				{   // IVP_Mindist::do_impact restores its caller's values afterwards and must not delete it again
++					g_pCurrentMindist = NULL;
++					g_fDeferDeleteMindist = false;
++				}
++				P_DELETE(start_mindist);
++			}
+ 			break;
+ 			// put some mindists into hull!
+ 		}
+diff --git a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/ivp/ivp_intern/ivp_impact.hxx b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/ivp/ivp_intern/ivp_impact.hxx
+index 70feb9d..ada0b1e 100644
+--- a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/ivp/ivp_intern/ivp_impact.hxx
++++ b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/ivp/ivp_intern/ivp_impact.hxx
+@@ -36,7 +36,7 @@ class IVP_Impact_System
+ public:
+     static int sum_sys_impacts;
+ 
+-    void init_and_solve_impact_system(IVP_Friction_System *fs_system, IVP_Friction_Core_Pair *start_pair, IVP_Contact_Point *start_mdf);
++    void init_and_solve_impact_system(IVP_Mindist *start_mindist, IVP_Friction_System *fs_system, IVP_Friction_Core_Pair *start_pair, IVP_Contact_Point *start_mdf);
+ };
+ 
+ void IVP_Impact_System::add_known_core_to_impact_system(IVP_Core *new_core)
