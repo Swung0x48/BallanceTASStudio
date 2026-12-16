@@ -1,7 +1,8 @@
 // Dashboard (design 13): VBOX-style gauges of the frame at the playhead, read from the trace: speed and the time
-// delta to the Compare reference, a g-circle, heading, the velocity's x, y and z and the horizontal speed, tiles (SR, HS, points, lives, ball, sector,
-// sector time, height, spin and its axis, camera, rate, PSI phase), the keys as on a keyboard, and the contact with its pressure. The
-// Compare workspace's dashboard shows the same for every compared record, side by side.
+// delta to the Compare reference, a g-circle, the velocity and the acceleration in x, y and z, heading and horizontal
+// speed, tiles (SR, HS, points, lives, ball, sector, sector time, height, spin and its axis, camera, rate, PSI phase),
+// the keys as on a keyboard, and the contact with its pressure. The Compare workspace's dashboard shows the same for
+// every compared record, side by side.
 #include "windows/windows.hpp"
 
 #include "app.hpp"
@@ -39,7 +40,8 @@ struct Gauges {
     int64_t frame = -1;
     bts_trace_record r{};
     uint32_t keys = 0;   // the trace's keys, or the record's where the trace has no frame
-    double speed = kNaN, hspeed = kNaN, lat = kNaN, lon = kNaN, vert = kNaN, heading = kNaN, height = kNaN,
+    double speed = kNaN, hspeed = kNaN, heading = kNaN, height = kNaN,
+           accel[3] = {kNaN, kNaN, kNaN},  // world x, y (up), z: u/s², smoothed (gauges)
            pressure = kNaN,
            spin = kNaN, spin_heading = kNaN, spin_tilt = kNaN,  // the rotation: rad/s, the axis's direction (deg)
            hs = kNaN,
@@ -47,7 +49,7 @@ struct Gauges {
            hs_glow = 0;        // the game's score box glow, 0..1
     double sector_ms = kNaN;   // SR time since the sector started
     double psi_n = kNaN, psi_k = kNaN;  // PSI phase n / k (psi_phase in reading.hpp)
-    std::vector<ImVec2> trail;         // (lateral, longitudinal) u/s² before, smoothed like lat and lon
+    std::vector<ImVec2> trail;         // (x, z) u/s² before, smoothed like accel
     std::string contact;               // name of the first contact's object
     double vs_ref_ms = kNaN;           // the Compare reference's time delta at this frame
     double split_ms = kNaN;            // ... at the last split passed
@@ -68,7 +70,7 @@ struct Source {
     uint32_t keys = 0;
     std::string contact;                                 // the first contact's object, "" if unknown
     std::function<double(const char*)> value;           // a channel at the frame
-    std::function<double(int, int64_t)> accel;          // accel_lat (0), accel_long (1), accel_vert (2) at a frame
+    std::function<double(int, int64_t)> accel;          // accel.x (0), accel.y (1), accel.z (2) at a frame
 };
 
 // The Edit dashboard's source: the playhead's frame as App::reading() holds it.
@@ -79,7 +81,7 @@ Source edit_source(const Reading& rd, const bts_trace* t) {
     if (!rd.contact_names.empty()) s.contact = rd.contact_names[0];
     s.value = [&rd](const char* name) { return rd.value(name); };
     s.accel = [&rd](int which, int64_t i) {
-        static const int32_t index[3] = {channel_index("accel_lat"), channel_index("accel_long"), channel_index("accel_vert")};
+        static const int32_t index[3] = {channel_index("accel.x"), channel_index("accel.y"), channel_index("accel.z")};
         return rd.derived_at(index[which], i);
     };
     return s;
@@ -94,8 +96,7 @@ Gauges gauges(const Source& src) {
     o.pending = src.pending;
     o.speed = src.value("speed");
     o.hspeed = src.value("hspeed");
-    // lat, lon and vert: the channels' mean over the last kGaugeSmoothS of game time (see the constant).
-    constexpr int lat = 0, lon = 1, vert = 2;
+    // The acceleration: the channels' mean over the last kGaugeSmoothS of game time (see the constant).
     const double dt = src.r.delta_ms > 0 ? src.r.delta_ms : 1000.0 / 264;
     const int64_t win = std::clamp<int64_t>(std::llround(kGaugeSmoothS * 1000.0 / dt), 1, 256);
     const int64_t step = std::max<int64_t>(1, win / 6);  // the trail reaches about four windows back
@@ -108,9 +109,7 @@ Gauges gauges(const Source& src) {
         }
         return count ? sum / count : kNaN;
     };
-    o.lat = mean(lat, f);
-    o.lon = mean(lon, f);
-    o.vert = mean(vert, f);
+    for (int c = 0; c < 3; ++c) o.accel[c] = mean(c, f);
     o.heading = src.value("heading");
     o.height = src.value("height");
     o.spin = src.value("spin");
@@ -122,7 +121,7 @@ Gauges gauges(const Source& src) {
     if (double v = src.value("hs_glow"); v > 0) o.hs_glow = v;
     for (int64_t k = kTrail; k >= 1; --k) {
         if (f - k * step < 0) continue;
-        double x = mean(lat, f - k * step), y = mean(lon, f - k * step);
+        double x = mean(0, f - k * step), y = mean(2, f - k * step);
         if (std::isfinite(x) && std::isfinite(y)) o.trail.push_back(ImVec2(float(x), float(y)));
     }
     psi_phase(t, f, 1, &o.psi_n, &o.psi_k);
@@ -280,12 +279,35 @@ void speed_row(const Gauges& o) {
     ImGui::Dummy(ImVec2(w, fs * big));
 }
 
-// The acceleration circle, in the horizontal plane only: lateral to the right, longitudinal up (braking down); the
-// outer ring is kRing (20 u/s², gravity's size), the inner half of it. The vertical axis is a number beside it.
-// The values are means over kGaugeSmoothS of game time; a value beyond the outer ring is drawn on it.
+// The acceleration circle, in the horizontal plane only, as the map shows it: x to the right, z up; the outer ring is
+// kRing (20 u/s², gravity's size), the inner half of it. The values are means over kGaugeSmoothS of game time; a value
+// beyond the outer ring is drawn on it.
 void g_circle(const Gauges& o) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    float fs = ImGui::GetFontSize(), d = fs * 7.0f, rad = d * 0.5f - 2;
+    const float fs = ImGui::GetFontSize();
+    // The values beside the circle (or under it when the window is too narrow): a row per quantity with its x, y and
+    // z (world axes, y up), then the heading and the horizontal speed. The circle gives up to 2 em so they fit beside.
+    const bool ivp = o.have && (o.r.flags & BTS_TF_IVP);
+    auto vel = [&](int c) { return ivp ? fmt("%+.1f", double(o.r.velocity[c])) : std::string("–"); };
+    struct Row { const char* label; std::string v[3]; } rows[] = {
+        {tr("Velocity u/s", "速度 u/s"), {vel(0), vel(1), vel(2)}},
+        {tr("Accel. u/s²", "加速度 u/s²"), {dfmt("%+.1f", o.accel[0]), dfmt("%+.1f", o.accel[1]), dfmt("%+.1f", o.accel[2])}},
+    };
+    struct Pair { const char* label; std::string value; } pairs[] = {
+        {tr("Heading", "朝向"), dfmt("%.0f°", o.heading)},
+        {tr("Horizontal u/s", "水平速度 u/s"), dfmt("%.1f", o.hspeed)},
+    };
+    // Widths from the text in this font and from a fixed widest value, so nothing moves while the numbers change.
+    const float gap = fs * 0.6f, value_w = text_width(true, 1.0f, "-00.0");
+    float label_w = 0;
+    for (const Row& r : rows) label_w = std::max(label_w, text_width(false, 1.0f, r.label));
+    const float table_w = label_w + gap + (value_w + gap) * 3 - gap;
+    const float pair_w = std::max(text_width(false, 1.0f, pairs[0].label), value_w) + gap * 2 +
+                         std::max(text_width(false, 1.0f, pairs[1].label), value_w);
+    const float need = std::max(table_w, pair_w), full = ImGui::GetContentRegionAvail().x;
+    const float fit = full - need - gap * 1.5f;  // the circle's room beside them
+    const bool beside = fit >= fs * 5.0f;
+    float d = beside ? std::min(fs * 7.0f, fit) : fs * 7.0f, rad = d * 0.5f - 2;
     ImVec2 p = ImGui::GetCursorScreenPos(), c(p.x + d * 0.5f, p.y + d * 0.5f);
     dl->AddCircle(c, rad, colour(ui::col::field_border), 48);
     dl->AddCircle(c, rad * 0.5f, colour(0x2a2f38), 32);
@@ -300,81 +322,46 @@ void g_circle(const Gauges& o) {
     for (size_t i = 0; i < o.trail.size(); ++i)
         dl->AddCircleFilled(at(o.trail[i]), fs * 0.16f,
                             ui::col::rgb(ui::col::accent, uint32_t(20 + 70 * (i + 1) / o.trail.size())));
-    if (std::isfinite(o.lat) && std::isfinite(o.lon))
-        dl->AddCircleFilled(at(ImVec2(float(o.lat), float(o.lon))), fs * 0.38f, colour(ui::col::accent));
+    if (std::isfinite(o.accel[0]) && std::isfinite(o.accel[2]))
+        dl->AddCircleFilled(at(ImVec2(float(o.accel[0]), float(o.accel[2]))), fs * 0.38f, colour(ui::col::accent));
     ImGui::Dummy(ImVec2(d, d));
-    ui::tip(tr("Acceleration in the horizontal plane, in u/s² (per physics second, as the speed): right = to the "
-               "right of the travel, up = gaining horizontal speed, down = losing it. Falling and jumping do not move "
-               "the dot: the vertical axis is the number beside it (-20 u/s² in free fall). Averaged over 0.1 s of "
-               "game time; rings at 10 and 20 u/s². The raw per-PSI values are the channels accel_lat, accel_long "
-               "and accel_vert.",
-               "水平面内的加速度，单位 u/s²（按物理秒计，和速度一致）：向右 = 往前进方向的右侧，向上 = 水平速度在增加，"
-               "向下 = 在减少。下落和起跳不会移动这个点，垂直方向见旁边的数字（自由下落为 -20 u/s²）。"
-               "取 0.1 秒游戏时间内的平均值；内圈 10 u/s²，外圈 20 u/s²。逐 PSI 的原始值见通道 accel_lat、"
-               "accel_long 和 accel_vert。"));
+    ui::tip(tr("The acceleration in the horizontal plane, in u/s² (per physics second, as the speed), turned as the map "
+               "is: x to the right, z up. Averaged over 0.1 s of game time; rings at 10 and 20 u/s². The raw per-PSI "
+               "values are the channels accel.x, accel.y and accel.z.",
+               "水平面内的加速度，单位 u/s²（按物理秒计，和速度一致），方向和地图一样：x 向右，z 向上。"
+               "取 0.1 秒游戏时间内的平均值；内圈 10 u/s²，外圈 20 u/s²。逐 PSI 的原始值见通道 accel.x、accel.y 和 accel.z。"));
 
-    // The three acceleration axes, the heading, then the velocity's world components (x right, y up, z forward on the
-    // map) and the horizontal speed: beside the circle in two columns, or one line each, or under the circle when the
-    // window is too narrow for either.
-    const bool ivp = o.have && (o.r.flags & BTS_TF_IVP);
-    auto vel = [&](int c) { return ivp ? fmt("%+.1f", double(o.r.velocity[c])) : std::string("–"); };
-    struct Item { const char* label; std::string value; } items[] = {
-        // the units go with the labels (the values share a narrow column), but for the degree sign
-        {tr("Across u/s²", "横向 u/s²"), dfmt("%+.1f", o.lat)},
-        {tr("Along u/s²", "纵向 u/s²"), dfmt("%+.1f", o.lon)},
-        {tr("Vertical u/s²", "垂直 u/s²"), dfmt("%+.1f", o.vert)},
-        {tr("Heading", "朝向"), dfmt("%.0f°", o.heading)},  // the degree sign reads best on the number
-        {tr("Velocity x u/s", "速度 x u/s"), vel(0)},
-        {tr("Velocity y (up) u/s", "速度 y（上）u/s"), vel(1)},
-        {tr("Velocity z u/s", "速度 z u/s"), vel(2)},
-        {tr("Horizontal u/s", "水平速度 u/s"), dfmt("%.1f", o.hspeed)},
-    };
-    const int count = int(sizeof items / sizeof items[0]);
-    // Widths from the text in this font (the system font a platform gives is wider or narrower) and from a fixed
-    // widest value, so the layout does not change while the numbers do.
-    const float gap = fs * 0.8f, value_w = text_width(true, 1.0f, "-00.0");
-    float column[2] = {value_w, value_w}, label_w = 0;
-    for (int i = 0; i < count; ++i) {
-        float w = text_width(false, 1.0f, items[i].label);
-        column[i % 2] = std::max(column[i % 2], w);
-        label_w = std::max(label_w, w);
-    }
-    const float two_w = column[0] + gap + column[1], one_w = label_w + gap * 0.5f + value_w;
-    const float full = ImGui::GetContentRegionAvail().x;
-    float room = full - d - gap, beside_h = d;
-    if (two_w <= room || one_w <= room) {
-        ImGui::SameLine(0, gap);
-    } else {
-        room = full;
-        beside_h = 0;
-    }
+    float beside_h = d;
+    if (beside) ImGui::SameLine(0, gap * 1.5f);
+    else beside_h = 0;
     ImGui::BeginGroup();
     ImVec2 q = ImGui::GetCursorScreenPos();
-    float used, block;
-    if (two_w <= room) {
-        // Two columns, each label above its value; the second column at the half when there is room for it.
-        const float pitch = fs * 2.3f, second = std::max(column[0] + gap, (room - fs) * 0.5f);
-        block = pitch * float((count - 1) / 2) + fs * 2.1f;
-        q.y += std::max(0.0f, (beside_h - block) * 0.5f);
-        for (int i = 0; i < count; ++i) {
-            ImVec2 cell(q.x + float(i % 2) * second, q.y + float(i / 2) * pitch);
-            text(dl, false, 1.0f, cell, ui::col::dim, items[i].label);
-            text(dl, true, 1.0f, ImVec2(cell.x, cell.y + fs * 1.15f), ui::col::text, items[i].value);
-        }
-        used = second + column[1];
-    } else {
-        // One line each, the label and then its value.
-        const float pitch = fs * 1.3f;
-        block = pitch * float(count);
-        q.y += std::max(0.0f, (beside_h - block) * 0.5f);
-        for (int i = 0; i < count; ++i) {
-            ImVec2 cell(q.x, q.y + float(i) * pitch);
-            text(dl, false, 1.0f, cell, ui::col::dim, items[i].label);
-            text(dl, true, 1.0f, ImVec2(cell.x + label_w + gap * 0.5f, cell.y), ui::col::text, items[i].value);
-        }
-        used = one_w;
+    const float line = fs * 1.35f;
+    const float block = line * 3 + fs * 0.5f + fs * 2.15f;  // the axis names, two rows, a gap, the pair
+    q.y += std::max(0.0f, (beside_h - block) * 0.5f);
+    // the axis names over the value columns, right-aligned as the values
+    for (int c = 0; c < 3; ++c) {
+        const char axis[2] = {"xyz"[c], 0};
+        const float x = q.x + label_w + gap + float(c) * (value_w + gap) + value_w - text_width(false, 1.0f, axis);
+        text(dl, false, 1.0f, ImVec2(x, q.y), ui::col::dim, axis);
     }
-    ImGui::Dummy(ImVec2(used, std::max(beside_h, block)));
+    for (int r = 0; r < 2; ++r) {
+        const float y = q.y + line * float(r + 1);
+        text(dl, false, 1.0f, ImVec2(q.x, y), ui::col::dim, rows[r].label);
+        for (int c = 0; c < 3; ++c) {
+            const float x = q.x + label_w + gap + float(c) * (value_w + gap) + value_w - text_width(true, 1.0f, rows[r].v[c]);
+            text(dl, true, 1.0f, ImVec2(x, y), ui::col::text, rows[r].v[c]);
+        }
+    }
+    // the heading and the horizontal speed, each label above its value
+    const float py = q.y + line * 3 + fs * 0.5f;
+    float px = q.x;
+    for (const Pair& pr : pairs) {
+        text(dl, false, 1.0f, ImVec2(px, py), ui::col::dim, pr.label);
+        text(dl, true, 1.0f, ImVec2(px, py + fs * 1.15f), ui::col::text, pr.value);
+        px += std::max(text_width(false, 1.0f, pr.label), value_w) + gap * 2;
+    }
+    ImGui::Dummy(ImVec2(need, std::max(beside_h, block)));
     ImGui::EndGroup();
 }
 
@@ -658,7 +645,7 @@ void win::compare_dashboard(App& app) {
             return v;
         };
         src.accel = [t](int which, int64_t i) {
-            static const char* const names[3] = {"accel_lat", "accel_long", "accel_vert"};
+            static const char* const names[3] = {"accel.x", "accel.y", "accel.z"};
             double v = kNaN;
             if (bts_trace_channel(t, names[which], i, 1, &v) != BTS_OK) v = kNaN;
             return v;

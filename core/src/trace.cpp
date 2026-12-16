@@ -143,6 +143,9 @@ std::vector<ChannelDesc> make_channels() {
     derived("accel_long", "u/s²", "horizontal acceleration along the horizontal velocity (+ = gaining speed), between PSIs, per physics second as the speed");
     derived("accel_lat", "u/s²", "horizontal acceleration across the horizontal velocity, + = to the right of the travel");
     derived("accel_vert", "u/s²", "vertical acceleration, + = up (-20 in free fall)");
+    derived("accel.x", "u/s²", "acceleration x, world axes, between PSIs as accel_long");
+    derived("accel.y", "u/s²", "acceleration y (up), world axes: accel_vert");
+    derived("accel.z", "u/s²", "acceleration z, world axes");
     derived("heading", "deg", "direction of horizontal travel: 0 = +z, 90 = +x");
     derived("spin", "rad/s", "the ball's rotation speed, |angular velocity| (IVP core rot_speed)");
     derived("spin.x", "rad/s", "angular velocity x, world axes (rot_speed turned by ivp_quat); rolling straight ahead "
@@ -439,12 +442,14 @@ void bts_trace::compute(const std::string& name, std::vector<double>& out) const
                 out[i] = std::fmod(std::atan2(w[0], w[2]) * 180 / std::numbers::pi + 360, 360);
             else if (name == "spin_tilt" && size > 1e-3) out[i] = std::atan2(w[1], flat) * 180 / std::numbers::pi;
         }
-    } else if (name == "accel_long" || name == "accel_lat" || name == "accel_vert") {
+    } else if (name == "accel_long" || name == "accel_lat" || name == "accel_vert" || name.rfind("accel.", 0) == 0) {
         // The velocity changes only at a PSI (at 264 fps every second frame repeats it), so differentiate between
         // PSI frames over the physics clock and hold the value in between. Without physics there is nothing to hold.
         // Three axes: along and across the horizontal velocity (the vertical speed is in neither, so a falling ball
         // does not read as speeding up), and the vertical axis.
+        // And the world axes (accel.x, .y, .z).
         const bool lat = name == "accel_lat", vert = name == "accel_vert";
+        const int axis = name.rfind("accel.", 0) == 0 ? name[6] - 'x' : -1;
         int64_t last = -1;
         double hold = kNaN;
         for (int64_t i = 0; i < n; ++i) {
@@ -457,7 +462,9 @@ void bts_trace::compute(const std::string& name, std::vector<double>& out) const
                         double a[3], v[3];
                         for (int c = 0; c < 3; ++c) v[c] = vel(i, c), a[c] = (v[c] - vel(last, c)) / dt;
                         double h = std::hypot(v[0], v[2]);
-                        if (vert)
+                        if (axis >= 0)
+                            hold = a[axis];
+                        else if (vert)
                             hold = a[1];
                         else if (lat)
                             hold = h > 1e-3 ? (a[0] * v[2] - a[2] * v[0]) / h : kNaN;
