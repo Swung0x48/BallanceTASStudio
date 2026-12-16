@@ -35,6 +35,10 @@ and the Game View and stored by the core (`bts_settings_*`). An empty engine set
 the core library (docs/core.md, "Engines and setup"). The Game View display rate is the project setting `view.display_rate`. The dock
 layout, the open windows, the chosen layout preset and the recent files are kept in `gui-layout.ini` beside the core's
 settings file. With no such file (the first start) the welcome guide opens, after the setup wizard if that opens.
+Each start (a `--screenshot` run's too, in its `--config-dir`) writes its whole log, the debug lines too, to
+`logs/gui-<date>-<time>.log` in the same folder, written through line by line and headed by the version and the
+program folder's commit; the 10 newest files are kept. While playing, a debug line each second gives the UI frames,
+the longest swap, the playhead, the mouse and keyboard focus and the Game View's state (`win::game_view_report`).
 
 ### Screenshot mode (the smoke check)
 

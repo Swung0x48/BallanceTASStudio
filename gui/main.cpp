@@ -370,6 +370,8 @@ int main(int argc, char** argv) {
 
     auto app = std::make_unique<App>(AppOptions{window, a.engine, a.game_root, a.render_engine, a.engine_args,
                                                     a.ask_level < 0 ? !shot : a.ask_level != 0});
+    // The log in a file beside the settings (a --screenshot run's too, in its --config-dir).
+    if (*bts_config_dir()) app->open_log_file(bts_config_dir());
     if (!init_error.empty()) app->log_line(3, init_error);
     if (!a.lang.empty()) app->chinese = a.lang == "zh";
     shell::install(*app);
@@ -433,7 +435,8 @@ int main(int argc, char** argv) {
     std::vector<double> frame_ms;  // screenshot: the cost of the UI frames after the runs (CPU and GL submission)
     bool dropping = false;         // between a drop's BEGIN and COMPLETE
     std::vector<std::string> dropped;
-    // While playing: the UI frames and the longest swap of each second, said in the log when the frames are few.
+    // While playing: each second's UI frames, longest swap and the Game View's state at the debug level, and at the
+    // info level when the frames were few.
     uint64_t pace_since = 0, pace_swap_max = 0;
     int pace_frames = 0;
     while (!app->quit) {
@@ -508,12 +511,16 @@ int main(int argc, char** argv) {
                 ++pace_frames;
                 pace_swap_max = std::max(pace_swap_max, t - swap0);
                 if (t - pace_since >= 1000000000ull) {
-                    if (pace_frames < 20) {
-                        char line[160];
-                        std::snprintf(line, sizeof line, "playback: only %d UI frames in %.1f s (longest swap %.0f ms)",
-                                      pace_frames, double(t - pace_since) * 1e-9, double(pace_swap_max) * 1e-6);
-                        app->log_line(1, line);
-                    }
+                    char line[300];
+                    const ImVec2 m = ImGui::GetIO().MousePos;
+                    std::snprintf(line, sizeof line,
+                                  "playback: %s%d UI frames in %.1f s (longest swap %.0f ms), playhead %lld, mouse %s (%.0f, %.0f), "
+                                  "focus %s; ",
+                                  pace_frames < 20 ? "only " : "", pace_frames, double(t - pace_since) * 1e-9,
+                                  double(pace_swap_max) * 1e-6, static_cast<long long>(app->frame),
+                                  SDL_GetMouseFocus() == window ? "in" : "out", m.x, m.y,
+                                  SDL_GetKeyboardFocus() == window ? "in" : "out");
+                    app->log_line(pace_frames < 20 ? 1 : 0, line + win::game_view_report(*app));
                     pace_since = t, pace_frames = 0, pace_swap_max = 0;
                 }
             } else {

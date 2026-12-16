@@ -19,6 +19,7 @@
 #include <vector>
 
 struct SDL_Window;
+struct SDL_IOStream;
 
 struct LogLine {
     std::string time;   // "12:04:31.112", local time
@@ -204,6 +205,9 @@ struct App {
 
     // ---- Writing ----------------------------------------------------------------------------------------------------
     void log_line(int level, std::string text);
+    // From here every log line, the debug ones too, also goes to a new file in dir/logs (gui-<date>-<time>.log,
+    // written through at once; the 10 newest are kept). The lines logged before are written first.
+    void open_log_file(const std::string& dir);
     // Logs bts_last_error() as "<what>: <message>" when s is not BTS_OK; returns s == BTS_OK.
     bool check(bts_status s, const char* what);
     // For edits: check(s, what), and on success raise `changes`. Use it around every bts_edit_* / bts_marker_* call:
@@ -525,6 +529,7 @@ private:
     bool ss_on_ = false;
     void update_snapshots();        // poll(): the held states of the followed records
     int64_t hover_next_ = -1;
+    SDL_IOStream* log_file_ = nullptr;  // open_log_file
     double play_ms_ = 0;
     struct Comparison {
         bts_comparison* result = nullptr;

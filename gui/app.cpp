@@ -215,6 +215,10 @@ App::App(AppOptions options) : opt_(std::move(options)) {
 
 App::~App() {
     if (opening_.valid()) session = opening_.get().session;
+    struct CloseLog {
+        SDL_IOStream*& f;
+        ~CloseLog() { if (f) SDL_CloseIO(f), f = nullptr; }
+    } close_log{log_file_};  // after the closing lines below
     close_retail();  // the games first: the handles read the project
     cancel_play_to_end();
     if (retail_closing_.valid()) retail_closing_.wait(), log_closed();
@@ -704,9 +708,57 @@ const Reading& App::reading() {
 // ---------------------------------------------------------------------------------------------------------------------
 // Writing
 
+namespace {
+const char* const kLogLevel[] = {"DEBUG", "INFO", "WARN", "ERROR"};
+
+void write_log_line(SDL_IOStream* f, const LogLine& l) {
+    SDL_IOprintf(f, "%s %-5s %s\n", l.time.c_str(), kLogLevel[std::clamp(l.level, 0, 3)], l.text.c_str());
+}
+}  // namespace
+
 void App::log_line(int level, std::string text) {
     if (log.size() >= 20000) log.erase(log.begin(), log.begin() + 2000);
     log.push_back({clock_text(), level, std::move(text)});
+    if (log_file_) {
+        write_log_line(log_file_, log.back());
+        SDL_FlushIO(log_file_);
+    }
+}
+
+void App::open_log_file(const std::string& dir) {
+    if (log_file_ || dir.empty()) return;
+    const std::string logs = dir + "/logs";
+    SDL_CreateDirectory(logs.c_str());
+    // the 10 newest kept: the names sort by their date and time
+    int count = 0;
+    if (char** names = SDL_GlobDirectory(logs.c_str(), "gui-*.log", 0, &count)) {
+        std::vector<std::string> old(names, names + count);
+        SDL_free(names);
+        std::sort(old.begin(), old.end());
+        for (size_t i = 0; i + 9 < old.size(); ++i) SDL_RemovePath((logs + "/" + old[i]).c_str());
+    }
+    SDL_Time t = 0;
+    SDL_DateTime d{};
+    char name[64] = "gui.log";
+    if (SDL_GetCurrentTime(&t) && SDL_TimeToDateTime(t, &d, true))
+        std::snprintf(name, sizeof name, "gui-%04d%02d%02d-%02d%02d%02d.log", d.year, d.month, d.day, d.hour, d.minute, d.second);
+    log_file_ = SDL_IOFromFile((logs + "/" + name).c_str(), "w");
+    if (!log_file_) return log_line(2, "no log file in " + logs + ": " + SDL_GetError());
+    // what ran: the version, and the program folder's manifest (its commit)
+    std::string head = std::string("Ballance TAS Studio ") + BTS_VERSION;
+    const char* base = SDL_GetBasePath();
+    size_t size = 0;
+    if (char* m = base ? static_cast<char*>(SDL_LoadFile((std::string(base) + "MANIFEST.json").c_str(), &size)) : nullptr) {
+        const std::string text(m, size);
+        SDL_free(m);
+        if (size_t at = text.find("\"commit\""); at != std::string::npos) {
+            const size_t a = text.find('"', text.find(':', at) + 1), b = a == std::string::npos ? a : text.find('"', a + 1);
+            if (b != std::string::npos) head += ", commit " + text.substr(a + 1, b - a - 1);
+        }
+    }
+    SDL_IOprintf(log_file_, "%s\n", head.c_str());
+    for (const LogLine& l : log) write_log_line(log_file_, l);
+    SDL_FlushIO(log_file_);
 }
 
 bool App::check(bts_status s, const char* what) {
