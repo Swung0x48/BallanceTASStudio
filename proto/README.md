@@ -117,7 +117,7 @@ reported with every exact picture. The core puts `bts_view_probe_block` after th
 `BTS_VIEW_PROBE_OFFSET`, and the picture slots after it. Watches (up to `BTS_VIEW_WATCHES`, 4, CK object ids of the
 render engine's world) are written under a seqlock and folded into the ghost block's serial, so a change draws the
 target again as a change of the ghosts does. The engine writes each watched body's report (`bts_view_body`: its
-core's matrix, speed, spin, contacts and the split of its last PSI's acceleration) into `bodies[slot]` inside the
+core's matrix, speed, spin, contacts, the split of its last PSI's acceleration and its joints) into `bodies[slot]` inside the
 slot's odd seq, and its collision shape once per object into `shapes` (its own seq). A pick is a request number the
 core raises with the picture's frame, its ghost serial and the pixel; the engine answers while it waits at that very
 picture (else `BTS_PICK_STALE`). An engine that does not read the block leaves `engine_reads` 0, and the core then
@@ -129,3 +129,4 @@ so the simulation engines' ids and the mod do not change with it. It is plain C 
 | Probe version | Change |
 |---|---|
 | 1 | First version (2026-12-16). |
+| 2 | A body's report lists its joints: `bts_view_joint` (hinge, ball joint, slider, fixed, spring; its points, axis, limits, a spring's values), `joint_count`, `joint_total` (2026-12-16). |

@@ -16,7 +16,8 @@
  *    engine's world (0: none). The core folds the watches into the ghost block's serial, so a change draws the target
  *    again as a change of the ghosts does (bts_view_ghosts.h).
  *  - bodies (engine): before it publishes a picture into slot i (inside the slot's odd seq) it writes bodies[i][k],
- *    the report of watch[k] at that picture's frame, read under an even, unchanged seq.
+ *    the report of watch[k] at that picture's frame, read under an even, unchanged seq: its motion, contacts, the
+ *    split of its acceleration, and its joints (the constraints and springs of the physics that hold it).
  *  - shapes (engine): the collision shape of watch[k] in shapes[k], written once per watched object (shape seq odd
  *    while it writes). Points are in the body's core space: the report's matrix places them.
  *  - pick (core): pick_frame, pick_extras (the ghost serial of the picture clicked), pick_x, pick_y, then pick_seq
@@ -33,9 +34,10 @@ extern "C" {
 #endif
 
 #define BTS_VIEW_PROBE_MAGIC 0x45425250u /* "PRBE" */
-#define BTS_VIEW_PROBE_VERSION 1u
+#define BTS_VIEW_PROBE_VERSION 2u
 #define BTS_VIEW_WATCHES 4                /* bodies watched at most (one per Force analysis window) */
 #define BTS_VIEW_BODY_CONTACTS 4          /* contacts reported per body */
+#define BTS_VIEW_BODY_JOINTS 8            /* joints and springs reported per body */
 #define BTS_VIEW_SHAPE_POINTS 4096
 #define BTS_VIEW_SHAPE_TRIANGLES 8192
 /* The block's offset in the view block: after the ghost block, rounded up to 64 bytes. */
@@ -60,6 +62,33 @@ enum bts_view_body_flags {
     BTS_BODY_SPHERE = 1u << 5,   /* the body is a sphere of `radius` (no shape) */
     BTS_BODY_MOVABLE = 1u << 6   /* it moves (not a fixed body) */
 };
+
+/* What holds a body to another (or to the world): a constraint of the physics, classified by its axes, or a spring. */
+enum bts_view_joint_kind {
+    BTS_JOINT_OTHER = 0,     /* a constraint of another shape (its axes in no pattern below) */
+    BTS_JOINT_HINGE = 1,     /* the point held, one rotation free or limited (about axis) */
+    BTS_JOINT_BALL = 2,      /* the point held, every rotation free (a ball joint) */
+    BTS_JOINT_SLIDER = 3,    /* every rotation held, one direction free or limited (along axis) */
+    BTS_JOINT_FIXED = 4,     /* every axis held */
+    BTS_JOINT_SPRING = 5     /* a spring between two points */
+};
+
+enum bts_view_joint_flags {
+    BTS_JOINT_LIMITED = 1u << 0  /* lower and upper hold the free axis' limits (rad about a hinge, u along a slider) */
+};
+
+typedef struct bts_view_joint {
+    uint32_t kind;               /* bts_view_joint_kind */
+    uint32_t flags;              /* bts_view_joint_flags */
+    char partner[48];            /* the other body's name (UTF-8, NUL-terminated, cut to fit; "" the world) */
+    float anchor[3];             /* world: its point on this body (a constraint's fixing point, a spring's end) */
+    float other[3];              /* world: its point on the other body (the same point while a constraint holds) */
+    float axis[3];               /* world, unit: a hinge's axis, a slider's direction (else 0) */
+    float lower, upper;          /* BTS_JOINT_LIMITED: the limits */
+    float rest_length;           /* a spring: its length without force, u */
+    float constant;              /* a spring: its constant, per u */
+    float damping;               /* a spring: its damping */
+} bts_view_joint;                /* 112 bytes */
 
 typedef struct bts_view_body_contact {
     char partner[48];            /* the other object's name (UTF-8, NUL-terminated, cut to fit) */
@@ -92,7 +121,10 @@ typedef struct bts_view_body {
     uint32_t contact_total;      /* contacts the body has */
     char name[64];               /* the object's name (UTF-8, NUL-terminated, cut to fit) */
     bts_view_body_contact contacts[BTS_VIEW_BODY_CONTACTS];
-} bts_view_body;                 /* 552 bytes */
+    uint32_t joint_count;        /* joints stored */
+    uint32_t joint_total;        /* joints and springs the body has */
+    bts_view_joint joints[BTS_VIEW_BODY_JOINTS];
+} bts_view_body;                 /* 1456 bytes */
 
 typedef struct bts_view_shape {
     uint64_t seq;                /* engine: odd while it writes */
@@ -128,7 +160,8 @@ typedef struct bts_view_probe_block {
 #ifdef __cplusplus
 } /* extern "C" */
 static_assert(sizeof(bts_view_body_contact) == 80, "bts_view_body_contact");
-static_assert(sizeof(bts_view_body) == 552, "bts_view_body");
+static_assert(sizeof(bts_view_joint) == 112, "bts_view_joint");
+static_assert(sizeof(bts_view_body) == 1456, "bts_view_body");
 #endif
 
 #endif

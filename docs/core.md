@@ -537,7 +537,9 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   exact engine (a restart), or no answer within 2 s, makes a pending pick fail. A preview (posed) picture has no
   reports. `bts_view_set_watch` names up to 4 objects; they are written to
   every engine of the view and hashed into the ghost serial, so a change draws the target again, and each exact
-  picture then carries a `bts_view_body` per watch, copied with the picture and kept with it in the cache.
+  picture then carries a `bts_view_body` per watch, copied with the picture and kept with it in the cache: the body's
+  motion, contacts, the split of its acceleration and its joints (`bts_view_joint`: hinge, ball joint, slider, fixed
+  or spring, with its points, axis, limits or a spring's values).
   `bts_view_body_get` reads the one of the picture the last poll returned (`BTS_E_NOT_FOUND`: not watched then, a
   preview, an engine without the block); `bts_view_body_shape` the collision shape the exact engine wrote (copied and
   kept per object). The objects are the render engine's: the id is the CK object's in its world, the same in every

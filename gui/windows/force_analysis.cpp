@@ -86,6 +86,7 @@ const Term kBodyTerms[] = {
 // The rotation: its colour, and the axis bar's length each side of the centre per rad/s (7.5 rad/s, a ball rolling at
 // 15 u/s, is 3.75 u each side).
 constexpr uint32_t kSpinColour = 0xff7ac8;
+constexpr uint32_t kJointColour = 0xff9f43;  // a body's joints and springs
 constexpr double kSpinUnits = 0.5;
 
 double magnitude(const double a[3]) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
@@ -161,6 +162,7 @@ struct Pane {
     bool shown[kTermCount] = {true, true, true, true, true, true, true, true};
     float scale = 0.2f;  // arrow length in units per u/s² of acceleration (the ball's radius is 2 units)
     bool spin = true;    // the rotation drawn
+    bool joints = true;  // a body's joints drawn
     Along along = Along::all;
     float heading = 0, tilt = 0;  // the custom axis: its horizontal direction (0 = +z, 90 = +x) and angle above level, deg
     Look look;
@@ -364,6 +366,95 @@ double term_value(const double a[3], const double* u) {
 // touched: the collision meshes the view reaches, of the objects the ball does not touch and of those it does
 // (near_meshes).
 // data: the level data the meshes came from; label_colour: the title's.
+// A joint's kind, and the kind with its partner and limits (or a spring's length) on one short line.
+const char* joint_kind(uint32_t kind) {
+    switch (kind) {
+        case BTS_JOINT_HINGE: return tr("Hinge", "铰链");
+        case BTS_JOINT_BALL: return tr("Ball joint", "球铰");
+        case BTS_JOINT_SLIDER: return tr("Slider", "滑轨");
+        case BTS_JOINT_FIXED: return tr("Fixed", "固定");
+        case BTS_JOINT_SPRING: return tr("Spring", "弹簧");
+        default: return tr("Constraint", "约束");
+    }
+}
+double joint_stretch(const bts_view_joint& j) {
+    const double d[3] = {double(j.other[0]) - j.anchor[0], double(j.other[1]) - j.anchor[1], double(j.other[2]) - j.anchor[2]};
+    return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+}
+std::string joint_line(const bts_view_joint& j) {
+    char text[192];
+    const std::string partner = j.partner[0] ? j.partner : tr("the world", "世界");
+    std::snprintf(text, sizeof text, tr("%s to %s", "%s · 连 %s"), joint_kind(j.kind), partner.c_str());
+    std::string out = text;
+    constexpr double kDeg = 180.0 / std::numbers::pi;
+    if (j.kind == BTS_JOINT_HINGE && (j.flags & BTS_JOINT_LIMITED))
+        std::snprintf(text, sizeof text, tr(", limits %.0f°…%.0f°", " · 限位 %.0f°…%.0f°"), j.lower * kDeg, j.upper * kDeg), out += text;
+    if (j.kind == BTS_JOINT_SLIDER && (j.flags & BTS_JOINT_LIMITED))
+        std::snprintf(text, sizeof text, tr(", limits %.2f…%.2f u", " · 限位 %.2f…%.2f u"), j.lower, j.upper), out += text;
+    if (j.kind == BTS_JOINT_SPRING)
+        std::snprintf(text, sizeof text, tr(", %.2f u long (%.2f without force)", " · 长 %.2f u（不受力时 %.2f）"), joint_stretch(j),
+                      j.rest_length),
+            out += text;
+    return out;
+}
+
+// A body's joints in a view, numbered as the joints line lists them: a hinge as a bar along its axis through its
+// point, a slider as a double arrow along its direction, a ball joint as a dot, a fixed joint as a square, a spring as
+// a zigzag between its ends; a constraint's point on the other body joined to its point on this one by a thin line
+// when they lie apart (a slider's travel, a stretched joint).
+void draw_joints(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const bts_view_body& b, const V3& centre) {
+    const float fs = ImGui::GetFontSize();
+    const ImU32 col = ui::col::rgb(kJointColour), faint = ui::col::rgb(kJointColour, 120);
+    dl->PushClipRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), true);
+    for (uint32_t i = 0; i < b.joint_count && i < BTS_VIEW_BODY_JOINTS; ++i) {
+        const bts_view_joint& j = b.joints[i];
+        const V3 a{j.anchor[0] - centre.x, j.anchor[1] - centre.y, j.anchor[2] - centre.z};
+        const V3 o{j.other[0] - centre.x, j.other[1] - centre.y, j.other[2] - centre.z};
+        const ImVec2 sa = v.at(a), so = v.at(o);
+        const float r = fs * 0.3f;
+        if (j.kind == BTS_JOINT_SPRING) {  // a zigzag across the line between the ends
+            const float dx = so.x - sa.x, dy = so.y - sa.y, len = std::sqrt(dx * dx + dy * dy);
+            if (len > 1.0f) {
+                constexpr int kTurns = 10;
+                const float nx = -dy / len * fs * 0.3f, ny = dx / len * fs * 0.3f;
+                ImVec2 pts[kTurns + 1];
+                for (int t = 0; t <= kTurns; ++t) {
+                    const float f = float(t) / kTurns, side = (t == 0 || t == kTurns) ? 0.0f : (t % 2 ? 1.0f : -1.0f);
+                    pts[t] = ImVec2(sa.x + dx * f + nx * side, sa.y + dy * f + ny * side);
+                }
+                dl->AddPolyline(pts, kTurns + 1, col, 1.6f);
+            }
+            dl->AddCircle(so, r * 0.8f, col, 12, 1.5f);
+            dl->AddCircleFilled(sa, r * 0.8f, col);
+        } else {
+            if (joint_stretch(j) > 0.02) dl->AddLine(sa, so, faint, 1.2f);
+            const V3 ax{j.axis[0], j.axis[1], j.axis[2]};
+            if (j.kind == BTS_JOINT_HINGE) {
+                const double l = 1.5;
+                dl->AddLine(v.at(V3{a.x - ax.x * l, a.y - ax.y * l, a.z - ax.z * l}), v.at(V3{a.x + ax.x * l, a.y + ax.y * l, a.z + ax.z * l}),
+                            col, 3.0f);
+                dl->AddCircle(sa, r, col, 16, 2.0f);
+            } else if (j.kind == BTS_JOINT_SLIDER) {
+                const double l = 3.0;
+                const ImVec2 e0 = v.at(V3{a.x - ax.x * l, a.y - ax.y * l, a.z - ax.z * l}), e1 = v.at(V3{a.x + ax.x * l, a.y + ax.y * l, a.z + ax.z * l});
+                arrow(dl, sa, e0, col, 1.8f);
+                arrow(dl, sa, e1, col, 1.8f);
+                dl->AddCircle(sa, r, col, 16, 2.0f);
+            } else if (j.kind == BTS_JOINT_BALL) {
+                dl->AddCircleFilled(sa, r, col);
+            } else if (j.kind == BTS_JOINT_FIXED) {
+                dl->AddRectFilled(ImVec2(sa.x - r, sa.y - r), ImVec2(sa.x + r, sa.y + r), col);
+            } else {
+                dl->AddCircle(sa, r, col, 16, 2.0f);
+            }
+        }
+        char n[8];
+        std::snprintf(n, sizeof n, "%u", i + 1);
+        dl->AddText(ImVec2(sa.x + r + 2, sa.y - fs - 1), col, n);
+    }
+    dl->PopClipRect();
+}
+
 void draw_view(ImDrawList* dl, ImVec2 p0, ImVec2 size, const View& v, const char* label, uint32_t label_colour,
                const bts_level* data, const bts_trace_record& r, const bts_piece_view* const pieces[BTS_TRACE_CONTACTS],
                const std::vector<Tri>& others, const std::vector<Tri>& touched, const Mesh* mesh,
@@ -845,6 +936,20 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
              "球的旋转，单位 rad/s（弧度每物理秒）：淡色的线是转轴；沿转轴的亮色线段长度表示转速，每 rad/s 在球心两侧"
              "各画 0.5 u；圆环上的箭头表示球面朝哪个方向转。木球或石球不打滑地滚动时，转速等于速度 / 2。点击显示或隐藏。");
     }
+    if (pane.target) {  // a body: its joints (from whether a body is analysed, not from the frame)
+        char value[16] = "–";
+        if (!compare && lead->ball) std::snprintf(value, sizeof value, "%u", lead->report.joint_total);
+        chip(kTermCount + 1, tr("Joints", "约束"), kJointColour, pane.joints, lead->report.joint_total == 0, value,
+             "What holds the body: the constraints and springs of the physics (Set Physics Hinge, Ball Joint, Slider, "
+             "Spring), numbered as the line under the controls lists them. A hinge is a bar along its axis, a slider a "
+             "double arrow along its direction, a ball joint a dot, a fixed joint a square, a spring a zigzag between its "
+             "ends; a thin line joins a joint's point on the other body when it lies apart. Their pull is in Contacts and "
+             "joints. A click shows or hides them.",
+             "固定这个物体的东西：物理引擎里的约束和弹簧（Set Physics Hinge、Ball Joint、Slider、Spring），编号和控件下方"
+             "那一行的列表一致。铰链画成沿转轴的粗线，滑轨画成沿滑动方向的双向箭头，球铰画成圆点，固定约束画成方块，弹簧画成"
+             "两端之间的折线；约束在另一个物体上的点和这个物体上的点分开时，用细线连起来。它们的作用力算在“接触与约束”里。"
+             "点击显示或隐藏。");
+    }
     // Which direction the terms are shown in: whole, or along x, y, z or an axis of the user's.
     {
         ImGui::AlignTextToFramePadding();
@@ -980,6 +1085,39 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         pane.controls_h = ImGui::GetCursorPosY() - controls_top;
     }
     ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", status);
+    if (pane.target) {  // a body: its joints on one line (always there while a body is analysed), each in the tooltip
+        const bts_view_body& b = lead->report;
+        std::string line = std::string(tr("Joints: ", "约束：")), tip;
+        if (!lead->body || !b.joint_total) line += tr("none", "无");
+        for (uint32_t i = 0; lead->body && i < b.joint_count && i < BTS_VIEW_BODY_JOINTS; ++i) {
+            const bts_view_joint& j = b.joints[i];
+            line += (i ? "   " : "") + std::to_string(i + 1) + " " + joint_line(j);
+            char t[320];
+            std::snprintf(t, sizeof t,
+                          tr("%u  %s\n    at %.2f %.2f %.2f", "%u  %s\n    位置 %.2f %.2f %.2f"), i + 1, joint_line(j).c_str(),
+                          j.anchor[0], j.anchor[1], j.anchor[2]);
+            tip += (i ? "\n" : "") + std::string(t);
+            if (j.kind == BTS_JOINT_HINGE || j.kind == BTS_JOINT_SLIDER) {
+                std::snprintf(t, sizeof t, tr(", %s %.3f %.3f %.3f", "，%s %.3f %.3f %.3f"),
+                              j.kind == BTS_JOINT_HINGE ? tr("axis", "转轴") : tr("direction", "方向"), j.axis[0], j.axis[1], j.axis[2]);
+                tip += t;
+            }
+            if (j.kind == BTS_JOINT_SPRING) {
+                std::snprintf(t, sizeof t, tr(", constant %.2f, damping %.2f", "，系数 %.2f，阻尼 %.2f"), j.constant, j.damping);
+                tip += t;
+            } else if (joint_stretch(j) > 0.02) {
+                std::snprintf(t, sizeof t, tr(", %.2f u from its point on the other body", "，离它在另一个物体上的点 %.2f u"), joint_stretch(j));
+                tip += t;
+            }
+        }
+        if (lead->body && b.joint_total > b.joint_count) {
+            char more[64];
+            std::snprintf(more, sizeof more, tr("   and %u more", "   另有 %u 个"), b.joint_total - b.joint_count);
+            line += more;
+        }
+        ImGui::TextColored(ui::col::vec(kJointColour), "%s", line.c_str());
+        if (!tip.empty()) ui::tip(tip.c_str());
+    }
 
     // The views side by side, each turned by dragging and zoomed by the wheel; ImGuizmo's view cube in the last one's
     // corner. They share the pane, so they turn together; following, they look as the first record's game camera.
@@ -1093,6 +1231,8 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                     others, touched);
         draw_view(dl, p0, one, view, label.c_str(), s.name.empty() ? ui::col::dim : s.colour, data, s.r, pieces, others,
                   touched, meshes[size_t(k)], s.acc, pane.shown, pane.scale, s.spin, pane.spin, along);
+        if (s.body && pane.joints)
+            draw_joints(dl, p0, one, view, s.report, V3{s.r.ball_matrix[9], s.r.ball_matrix[10], s.r.ball_matrix[11]});
         if (compare && list) {  // the sizes under the view, the name left and the value right
             float y = p0.y + one.y + fs * 0.3f;
             const auto row = [&](const char* name, uint32_t colour, double v, bool sign) {

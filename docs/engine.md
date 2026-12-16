@@ -538,6 +538,14 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 
 ### 5.1 Latest results
 
+The render build `bts-render-275831ae-ceb66fe7`, 2026-12-16 (`runtime/engine/store10`; a body's joints in its report,
+probe version 2, 11.7): `gate_host.py` drawing every fifth frame at 640x480 with `--view-probe-test` (every moving
+body reported, joints included) against store9's x64soft run made the same day: `trace.bin`, `events.bin` and
+`level.bin` byte-equal on 37/37, GATE X 37/37, GATE R 32/32, GATE B 32/32; the pictures of frames 1 500, 3 000, 6 000
+and 9 000 of SR02, SR05, SR09 and HS12, with and without the test: 16/16 byte-equal; SR06's snapshot gate with and
+without the test: the same straight run (24 622 frames, TraceHash c10b0c9c4699e916, 46 states) and the same gate (50
+restores, 49 pass, 1 restored, 0 differ).
+
 The render build `bts-render-275831ae-5073ca35`, 2026-12-16 (`runtime/engine/store10`; picks and watches of bodies,
 11.7), with store9's x64soft and x86p2002 builds, whose ids the change leaves as they are: `gate_host.py` on the render
 build (NULL and drawing every fifth frame at 640x480 with `--view-probe-test`) against store9's x64soft run:
@@ -1481,6 +1489,24 @@ block (`proto/bts_view_probe.h`, proto/README.md), and reads only.
   rest (contacts, joints, springs). The engine keeps every moving body's speed at the last two PSI frames each tick, so
   the total of a body picked just now is known; after a restore it is known again from the second PSI frame. Its
   collision shape (every terminal ledge of its surface, points in the core's space) is written once per object.
+- **Joints** (probe version 2). The report lists the body core's controllers (`controllers_of_core`) that hold it:
+  each `IVP_Constraint_Local` (Set Physics Hinge, Ball Joint and Slider make these) and each `IVP_Actuator_Spring`
+  (Set Physics Spring). A constraint's axis types, limits and fixing systems are private members; the engine takes
+  member pointers to them through an explicit template instantiation (which may name private members) and only reads.
+  Its kind comes from the axes it holds (3 translations and 2 rotations: hinge; 3 translations and no rotation: ball
+  joint; 2 translations and 3 rotations: slider; all six: fixed; else another), its points are the origins of the
+  two fixing systems (`m_Rfs_f_Rcs`, `m_Afs_f_Acs`, from each core's space into the world by `m_world_f_core_last_psi`),
+  the free axis a row of the reference object's rotation system (its own `rot` when it has one) or translation
+  system, and a limited axis' borders the limits. A spring's ends are its anchors' core positions in the world, with
+  its length without force, constant and damping. The other body is named by its entity. All of it is plain double
+  arithmetic on the matrices' elements: no IVP routine runs, so nothing the simulation computes with is touched.
+  The probe test lists each body's joints on the frames it saves: on the 13 levels' SR references (and HS13) at frames
+  2 000, 6 000, 12 000 and 20 000 it found hinges (the bridges' planks, the seesaws, the plate chains of `P_Modul_29`,
+  `P_Modul_41`, the balloon platform's ropes), sliders (`P_Modul_34`'s push stones, the balloon platform's slide, one
+  with limits), ball joints (`P_Modul_26`'s sack and rope) and springs (the balloon platform, `Modul17_Dreharme`,
+  `P_Modul_03_Floor`), and no fixed or other constraint. In the GUI the bridge of SR02 at frame 11 400 shows one hinge
+  to `FixCube` along the plank's edge, and the balloon platform at frame 24 380 a slider and a spring to `PE_Box_slide`
+  (11.04 u long, 15.00 without force) and five hinges.
 - **Build id.** The code is in `engine/host/render/studio_view.cpp`, and only the render flavour hashes
   `bts_view_probe.h`: the x64soft and x86p2002 ids, and with them the users' snapshots, stay. The file defines
   `IVP_PORTABLE_BMMO` before the IVP headers, as the IVP libraries and the host library are compiled (engine change #5

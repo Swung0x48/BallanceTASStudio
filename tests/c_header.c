@@ -17,7 +17,8 @@ typedef char bts_restored_is_288_bytes[sizeof(bts_msg_restored) == 288 ? 1 : -1]
 typedef char bts_view_ghost_is_56_bytes[sizeof(bts_view_ghost) == 56 ? 1 : -1];
 typedef char bts_view_ghost_block_is_528_bytes[sizeof(bts_view_ghost_block) == 528 ? 1 : -1];
 typedef char bts_view_body_contact_is_80_bytes[sizeof(bts_view_body_contact) == 80 ? 1 : -1];
-typedef char bts_view_body_is_552_bytes[sizeof(bts_view_body) == 552 ? 1 : -1];
+typedef char bts_view_joint_is_112_bytes[sizeof(bts_view_joint) == 112 ? 1 : -1];
+typedef char bts_view_body_is_1456_bytes[sizeof(bts_view_body) == 1456 ? 1 : -1];
 
 uint32_t bts_test_c_header(void) {
     bts_session_options o = {sizeof o};

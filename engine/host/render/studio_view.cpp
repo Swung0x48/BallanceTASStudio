@@ -55,6 +55,10 @@
 #include "ivp_compact_ledge.hxx"
 #include "ivp_ball.hxx"
 #include "ivp_surface_manager.hxx"
+#include "ivp_constraint_local.hxx"
+#include "ivp_actuator.hxx"
+#include "ivp_actuator_spring.hxx"
+#include "ivp_anchor.hxx"
 #include <physics/physics_state.hpp>
 #include <game/script_replay.hpp>
 #include "../../BallanceMMOCommon/src/physics/physics_savestate_internal.hpp"
@@ -62,6 +66,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -473,6 +478,148 @@ std::vector<CK_ID> &force_blocks(CKContext *ctx) {
     return blocks;
 }
 
+// ---- Joints -------------------------------------------------------------------------------------------------------
+// A constraint's axes, limits and fixing systems are private to IVP_Constraint_Local, and nothing there befriends this
+// file. An explicit instantiation may name a private member (C++ [temp.spec.general]), so the member pointers are
+// taken through one, once; they are only read.
+template <typename Tag, typename Tag::type M>
+struct Expose {
+    friend typename Tag::type member(Tag) { return M; }
+};
+struct LocalAxes {
+    using type = IVP_CONSTRAINT_AXIS_TYPE (IVP_Constraint_Local::*)[IVP_TR_INDEX_MAX];
+    friend type member(LocalAxes);
+};
+struct LocalLeft {
+    using type = IVP_FLOAT (IVP_Constraint_Local::*)[IVP_TR_INDEX_MAX];
+    friend type member(LocalLeft);
+};
+struct LocalRight {
+    using type = IVP_FLOAT (IVP_Constraint_Local::*)[IVP_TR_INDEX_MAX];
+    friend type member(LocalRight);
+};
+struct LocalR {
+    using type = IVP_Constraint_Local_Anchor IVP_Constraint_Local::*;
+    friend type member(LocalR);
+};
+struct LocalA {
+    using type = IVP_Constraint_Local_Anchor IVP_Constraint_Local::*;
+    friend type member(LocalA);
+};
+template struct Expose<LocalAxes, &IVP_Constraint_Local::fixed>;
+template struct Expose<LocalLeft, &IVP_Constraint_Local::borderleft_Rfs>;
+template struct Expose<LocalRight, &IVP_Constraint_Local::borderright_Rfs>;
+template struct Expose<LocalR, &IVP_Constraint_Local::m_Rfs_f_Rcs>;
+template struct Expose<LocalA, &IVP_Constraint_Local::m_Afs_f_Acs>;
+
+// The arithmetic below is plain double arithmetic on the matrices' elements: no IVP math routine runs (those of the
+// x87-soft build keep emulator state), so reading leaves the world as it is.
+struct Vec3 {
+    double k[3] = {0, 0, 0};
+};
+// m * v (rotate) and m * v + position (place), m an IVP matrix (rows, then its position)
+Vec3 rotate(const IVP_U_Matrix3 &m, const Vec3 &v) {
+    Vec3 out;
+    for (int r = 0; r < 3; ++r) out.k[r] = m.get_elem(r, 0) * v.k[0] + m.get_elem(r, 1) * v.k[1] + m.get_elem(r, 2) * v.k[2];
+    return out;
+}
+Vec3 place(const IVP_U_Matrix &m, const Vec3 &v) {
+    Vec3 out = rotate(m, v);
+    for (int k = 0; k < 3; ++k) out.k[k] += m.get_position()->k[k];
+    return out;
+}
+// The point m maps to its origin: m^-1 * 0 = -R^T t (m orthonormal)
+Vec3 origin_of(const IVP_U_Matrix &m) {
+    Vec3 out;
+    const IVP_U_Point &t = *m.get_position();
+    for (int c = 0; c < 3; ++c) out.k[c] = -(m.get_elem(0, c) * t.k[0] + m.get_elem(1, c) * t.k[1] + m.get_elem(2, c) * t.k[2]);
+    return out;
+}
+// A point given in an object's core space, in the world (no object: the world itself).
+void world_point(IVP_Real_Object *o, const Vec3 &in_core, float out[3]) {
+    const Vec3 w = o && o->get_core() ? place(o->get_core()->m_world_f_core_last_psi, in_core) : in_core;
+    for (int k = 0; k < 3; ++k) out[k] = static_cast<float>(w.k[k]);
+}
+const char *name_of(IVP_Real_Object *o) {
+    auto *e = o ? static_cast<CK3dEntity *>(o->client_data) : nullptr;
+    return e && e->GetName() ? e->GetName() : "";
+}
+
+// A constraint of the local solver (Set Physics Hinge, Ball Joint, Slider) as one joint of the body whose core is
+// `core`: its kind from the axes it holds, its fixing point on each side, the free axis (the reference object's
+// rotation or translation system, in the world) and that axis' limits.
+void constraint_joint(IVP_Constraint_Local &l, IVP_Core *core, bts_view_joint &j) {
+    const IVP_Constraint_Local_Anchor &r = l.*member(LocalR{}), &a = l.*member(LocalA{});
+    const bool mine_r = r.object && r.object->get_core() == core;
+    const IVP_Constraint_Local_Anchor &me = mine_r ? r : a, &them = mine_r ? a : r;
+    copy_name(j.partner, sizeof j.partner, name_of(them.object));
+    world_point(me.object, origin_of(me), j.anchor);  // the fixing system's origin, from the core's space
+    world_point(them.object, origin_of(them), j.other);
+    const IVP_CONSTRAINT_AXIS_TYPE(&type)[IVP_TR_INDEX_MAX] = l.*member(LocalAxes{});
+    int held_t = 0, held_r = 0, open_t = -1, open_r = -1;
+    for (int i = 0; i < 3; ++i) {
+        if (type[i] == IVP_CONSTRAINT_AXIS_FIXED) ++held_t;
+        else open_t = i;
+        if (type[3 + i] == IVP_CONSTRAINT_AXIS_FIXED) ++held_r;
+        else open_r = i;
+    }
+    int axis = -1;  // the free axis: 0..2 translation, 3..5 rotation
+    if (held_t == 3 && held_r == 3) j.kind = BTS_JOINT_FIXED;
+    else if (held_t == 3 && held_r == 0 && type[3] == IVP_CONSTRAINT_AXIS_FREE && type[4] == IVP_CONSTRAINT_AXIS_FREE &&
+             type[5] == IVP_CONSTRAINT_AXIS_FREE)
+        j.kind = BTS_JOINT_BALL;
+    else if (held_t == 3 && held_r == 2) j.kind = BTS_JOINT_HINGE, axis = 3 + open_r;
+    else if (held_t == 2 && held_r == 3) j.kind = BTS_JOINT_SLIDER, axis = open_t;
+    else j.kind = BTS_JOINT_OTHER;
+    if (axis < 0) return;
+    // the axis: a row of the reference's translation system (its fixing matrix) or rotation system (rot when it has
+    // its own), in the reference core's space
+    const IVP_U_Matrix3 &sys = axis >= 3 && r.rot ? *r.rot : static_cast<const IVP_U_Matrix3 &>(r);
+    Vec3 row;
+    for (int c = 0; c < 3; ++c) row.k[c] = sys.get_elem(axis % 3, c);
+    const Vec3 w = r.object && r.object->get_core() ? rotate(r.object->get_core()->m_world_f_core_last_psi, row) : row;
+    const double len = std::sqrt(w.k[0] * w.k[0] + w.k[1] * w.k[1] + w.k[2] * w.k[2]);
+    for (int k = 0; k < 3; ++k) j.axis[k] = len > 0 ? static_cast<float>(w.k[k] / len) : 0.0f;
+    if (type[axis] == IVP_CONSTRAINT_AXIS_LIMITED) {
+        j.flags |= BTS_JOINT_LIMITED;
+        j.lower = (l.*member(LocalLeft{}))[axis];
+        j.upper = (l.*member(LocalRight{}))[axis];
+    }
+}
+
+// A spring (Set Physics Spring) as one joint of the body whose core is `core`: its two ends and its values.
+void spring_joint(IVP_Actuator_Spring &s, IVP_Core *core, bts_view_joint &j) {
+    j.kind = BTS_JOINT_SPRING;
+    IVP_Anchor *a0 = s.get_actuator_anchor(0), *a1 = s.get_actuator_anchor(1);
+    const bool mine_0 = a0->l_anchor_object && a0->l_anchor_object->get_core() == core;
+    IVP_Anchor *me = mine_0 ? a0 : a1, *them = mine_0 ? a1 : a0;
+    copy_name(j.partner, sizeof j.partner, name_of(them->l_anchor_object));
+    const auto end = [](IVP_Anchor *a, float out[3]) {
+        Vec3 p;
+        for (int k = 0; k < 3; ++k) p.k[k] = a->core_pos.k[k];
+        world_point(a->l_anchor_object, p, out);
+    };
+    end(me, j.anchor);
+    end(them, j.other);
+    j.rest_length = s.get_spring_length_zero_force();
+    j.constant = s.get_constant();
+    j.damping = s.get_damp_factor();
+}
+
+// The constraints and springs among the controllers of the body's core.
+void read_joints(IVP_Core *core, bts_view_body &b) {
+    for (int i = 0; i < core->controllers_of_core.len(); ++i) {
+        IVP_Controller *c = core->controllers_of_core.element_at(i);
+        bts_view_joint j{};
+        if (auto *l = dynamic_cast<IVP_Constraint_Local *>(c)) constraint_joint(*l, core, j);
+        else if (auto *s = dynamic_cast<IVP_Actuator_Spring *>(c)) spring_joint(*s, core, j);
+        else if (dynamic_cast<IVP_Constraint *>(c)) j.kind = BTS_JOINT_OTHER;  // another solver's: named only
+        else continue;
+        if (b.joint_count < BTS_VIEW_BODY_JOINTS) b.joints[b.joint_count++] = j;
+        ++b.joint_total;
+    }
+}
+
 // One watched body at the frame the world is at.
 void report(CKContext *ctx, uint32_t id, long long frame, bts_view_body &b) {
     b = bts_view_body{};
@@ -571,6 +718,7 @@ void report(CKContext *ctx, uint32_t id, long long frame, bts_view_body &b) {
         s = next;
     }
     b.contact_total = total;
+    read_joints(core, b);
 }
 
 // The collision shape of a body in its core's space: every convex piece's points and triangles, as many as fit.
@@ -728,6 +876,13 @@ void probe_test(CKContext *ctx, long long frame) {
         report(ctx, it.GetKey(), frame, body);
         write_shape(shape, it.GetKey());
         ++count;
+        for (uint32_t k = 0; o.frames.count(frame) && k < body.joint_count; ++k) {  // (listed on the frames saved only)
+            const bts_view_joint &j = body.joints[k];
+            std::fprintf(stderr, "render: view: probe test joint %s: kind %u flags %u partner %s at %.2f %.2f %.2f (other %.2f "
+                         "%.2f %.2f) axis %.3f %.3f %.3f limits %.3f %.3f spring %.2f %.2f %.2f\n", body.name, j.kind, j.flags,
+                         j.partner[0] ? j.partner : "-", j.anchor[0], j.anchor[1], j.anchor[2], j.other[0], j.other[1],
+                         j.other[2], j.axis[0], j.axis[1], j.axis[2], j.lower, j.upper, j.rest_length, j.constant, j.damping);
+        }
     }
     uint32_t object = 0;
     std::string name;
