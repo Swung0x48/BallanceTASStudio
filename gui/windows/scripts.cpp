@@ -846,9 +846,12 @@ void win::scripts(App& app) {
         if (auto it = g.graphs.find(s.id); it != g.graphs.end()) gr = it->second.get();
         const bts_view_script_behavior* bs = nullptr;
         if (auto it = act.b.find(s.id); it != act.b.end()) bs = &it->second;
+        // (a script of the object picked: its own, or acting on it, named)
+        const std::string relation = s.relation == "targets" ? std::string(tr("  (acts on ", "（作用于 ")) + g.object_name + tr(")", "）")
+                                     : s.relation == "own"   ? std::string(tr("  (its own)", "（它自己的）"))
+                                                             : std::string();
         char label[400];
-        std::snprintf(label, sizeof label, "%s  ·  %s%s", s.name.c_str(), s.owner.c_str(),
-                      s.relation == "targets" ? tr("  (acts on it)", "（作用于它）") : s.relation == "own" ? tr("  (its own)", "（它自己的）") : "");
+        std::snprintf(label, sizeof label, "%s  ·  %s%s", s.name.c_str(), s.owner.c_str(), relation.c_str());
         ImGui::PushStyleColor(ImGuiCol_Text, ui::col::vec(bs && (bs->flags & BTS_SCRIPT_EXECUTED) ? kRan
                                                           : s.active ? ui::col::text : ui::col::dim));
         const bool node_open = ImGui::TreeNodeEx(reinterpret_cast<void*>(uintptr_t(s.id)), ImGuiTreeNodeFlags_SpanAvailWidth, "%s", label);
