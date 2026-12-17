@@ -903,8 +903,16 @@ picture shows. Everything comes from the Game View's render engine (x87-soft, wh
   300 %, about the mouse; the list then does not scroll under it: the wheel over the tree's lines or the scroll bar
   scrolls it); nodes can be dragged; the mini map at the bottom right shows the whole graph. A row's toolbar: **Whole
   graph** zooms and moves the view so the whole graph fits; **Go to the selected block** (a block clicked first) zooms
-  in on it and centres it, as a double click on a block does; **100%**; and the zoom. imnodes has no zoom of its own:
-  a row draws at its font size, item spacing and imnodes' sizes times the zoom, and its nodes at their places times it.
+  in on it and centres it, as a double click on a block does; **100%**; **Follow**; and the zoom. imnodes has no zoom
+  of its own: a row draws at its font size, item spacing and imnodes' sizes times the zoom, and its nodes at their
+  places times it.
+- **Follow** (a row's, ticked: a new row starts as the last one ticked or unticked) keeps the blocks running in view:
+  the blocks of the row that ran in the last 0.6 s (UI time; one frame's set changes from frame to frame, that union
+  much less) are framed, and the view glides there (the zoom and the centre eased exponentially, time constant
+  0.18 s). It moves only when one of them is out of the view or the view is zoomed out below half the zoom that
+  would fit them, then goes on until there; the zoom changes only when they do not fit (or are that small), so along a
+  chain of blocks the view pans at one zoom. While no block of the row runs (paused, or none ran) it stays still.
+  Zooming, panning (a drag, the mini map) or a toolbar button turns it off; the main loop keeps drawing while it moves.
 - **Activity** (of the picture shown; the line under the object says its frame): a building block that ran this frame
   has an orange title, one that stays active a green one; a set behavior input or output is a filled yellow pin; a
   link that carried an activation this frame is orange, one waiting out its delay violet (none was seen waiting at the

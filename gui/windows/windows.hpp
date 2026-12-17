@@ -35,6 +35,7 @@ void dashboard(App& app);
 // Game View, or of the whole level, drawn as their behavior graphs with each frame's activity; the object a pick gave.
 void scripts(App& app);
 void scripts_set_object(App& app, uint32_t object, const std::string& name);
+bool scripts_moving();  // a row's Follow moved its view this UI frame or the last (keep drawing)
 void compare(App& app);
 // The Compare workspace (docs/gui.md, "Compare workspace"): every window shows the reference and the compared records
 // at the shared axis' playhead (App::compare_axis).

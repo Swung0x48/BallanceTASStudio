@@ -486,7 +486,7 @@ int main(int argc, char** argv) {
     int pace_frames = 0;
     while (!app->quit) {
         if (!shot && !app->playing && !app->busy() && !win::game_view_waiting(*app) && !app->setup_busy() &&
-            !win::force_moving())
+            !win::force_moving() && !win::scripts_moving())
             SDL_WaitEventTimeout(nullptr, 100);
         if (shot && app->busy()) bts_session_wait(app->session, 20);
         SDL_Event e;

@@ -90,6 +90,14 @@ struct Row {
     int focus = 0;
     int selected = 0;  // the node selected last frame (0: none)
     bool actual = false;  // back to 100 %, about the view's centre
+    // Follow: the view eases toward the blocks that ran in the last kRanHold seconds (UI time; the set of one frame
+    // changes from frame to frame, the union of a short while does not), and holds still while none ran; a zoom, pan or
+    // toolbar request of the user's turns it off. chasing: on the way (from out of the dead zone to the target), to
+    // to_zoom; start: go there now (Follow just ticked).
+    bool follow = false;
+    bool chasing = false, start = false;
+    float to_zoom = 1.0f;
+    std::vector<double> ran_at;  // per node: when it was last seen running
     ~Row() {
         if (editor) ImNodes::EditorContextFree(editor);
     }
@@ -209,6 +217,8 @@ struct State {
     bts_record_id record = 0;  // the record the ids are of (another level: everything again)
     std::string level_key;
     bool imnodes = false;
+    bool follow = false;  // a new row's Follow (the last one ticked or unticked)
+    int moved_frame = -10;  // the UI frame a row's follow last moved its view (the main loop keeps drawing)
 } g;
 
 void forget_level() {
@@ -496,11 +506,66 @@ void param_line(const Param& p, const Values* vals, float width) {
     }
 }
 
+// Follow: the blocks of the row that ran within kRanHold seconds framed, the zoom and the view's centre eased toward
+// that (exponentially, time constant kEase). It moves only when a block that ran is out of the view or the view is
+// zoomed out to less than half the zoom that would fit them, and then goes on until there; the zoom changes only when
+// the blocks do not fit or are that small (the zoom stays while the blocks running pass along a chain: the view pans).
+constexpr double kRanHold = 0.6;
+constexpr float kEase = 0.18f;
+void follow_view(const Graph& gr, const Activity& act, Row& row, ImVec2 canvas) {
+    const double now = ImGui::GetTime();
+    row.ran_at.resize(row.nodes.size(), -1e9);
+    for (size_t k = 0; k < row.nodes.size(); ++k)
+        if (row.nodes[k].kind == Node::behavior)
+            if (auto it = act.b.find(gr.b[size_t(row.nodes[k].index)].id); it != act.b.end() && (it->second.flags & BTS_SCRIPT_EXECUTED))
+                row.ran_at[k] = now;
+    if (!row.follow || !row.placed || canvas.x < 8 || canvas.y < 8) return row.chasing = false, void();
+    ImVec2 lo(1e9f, 1e9f), hi(-1e9f, -1e9f);
+    bool any = false;
+    for (size_t k = 0; k < row.nodes.size(); ++k)
+        if (now - row.ran_at[k] < kRanHold) {
+            lo = ImMin(lo, row.logical[k]);
+            hi = ImMax(hi, row.logical[k] + ImNodes::GetNodeDimensions(row.nodes[k].id) / row.zoom);
+            any = true;
+        }
+    if (!any) return row.chasing = false, void();  // nothing runs: the view stays
+    const float margin = ImGui::GetFontSize() * 2.0f;
+    const ImVec2 size = hi - lo, centre = (lo + hi) * 0.5f;
+    const float fit = std::clamp(std::min((canvas.x - 2 * margin) / std::max(size.x, 1.0f),
+                                          (canvas.y - 2 * margin) / std::max(size.y, 1.0f)), 0.3f, 1.25f);
+    const ImVec2 pan = ImNodes::EditorContextGetPanning();
+    const ImVec2 at = (canvas * 0.5f - pan) / row.zoom;  // the view's centre now, at zoom 1
+    if (!row.chasing) {
+        const ImVec2 a = lo * row.zoom + pan, b = hi * row.zoom + pan;  // the blocks in the canvas now
+        const bool inside = a.x >= margin * 0.5f && a.y >= margin * 0.5f && b.x <= canvas.x - margin * 0.5f && b.y <= canvas.y - margin * 0.5f;
+        if (!row.start && inside && row.zoom >= fit * 0.5f) return;
+        row.start = false;
+        row.chasing = true;
+        row.to_zoom = row.zoom <= fit && row.zoom >= fit * 0.5f ? row.zoom : fit;
+    }
+    row.to_zoom = std::min(row.to_zoom, fit);  // (more blocks ran since)
+    const float to_zoom = row.to_zoom;
+    const float t = 1.0f - std::exp(-ImGui::GetIO().DeltaTime / kEase);
+    const float zoom = row.zoom + (to_zoom - row.zoom) * t;
+    const ImVec2 c = at + (centre - at) * t;
+    const ImVec2 off = (centre - c) * zoom;
+    if (std::fabs(off.x) + std::fabs(off.y) < 0.5f && std::fabs(zoom - to_zoom) < to_zoom * 0.002f) {
+        row.chasing = false;  // there
+        row.zoom = to_zoom;
+        ImNodes::EditorContextResetPanning(canvas * 0.5f - centre * to_zoom);
+    } else {
+        row.zoom = zoom;
+        ImNodes::EditorContextResetPanning(canvas * 0.5f - c * zoom);
+    }
+    g.moved_frame = ImGui::GetFrameCount();
+}
+
 void draw_row(Graph& gr, int gi, const Activity& act, const Values* vals, float height) {
     auto& slot = gr.rows[gi];
     if (!slot) {
         slot = std::make_unique<Row>();
         slot->editor = ImNodes::EditorContextCreate();
+        slot->follow = g.follow;
         build_row(gr, gi, *slot);
     }
     Row& row = *slot;
@@ -512,19 +577,25 @@ void draw_row(Graph& gr, int gi, const Activity& act, const Values* vals, float 
         row.logical.clear();
         for (const Node& nd : row.nodes) row.logical.push_back(nd.pos);
     }
-    // the toolbar: the whole graph, the selected node, 100 %, the zoom
+    // the toolbar: the whole graph, the selected node, 100 %, Follow, the zoom
     {
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, 1.0f));
-        if (ImGui::SmallButton(tr("Whole graph", "展示全图"))) row.fit = true;
+        if (ImGui::SmallButton(tr("Whole graph", "展示全图"))) row.fit = true, row.follow = false;
         ui::tip(tr("Zoom and move the view so the whole graph fits.", "缩放并移动视图，让整张图放得下。"));
         ImGui::SameLine();
         ImGui::BeginDisabled(!row.selected);
-        if (ImGui::SmallButton(tr("Go to the selected block", "定位到选中的模块"))) row.focus = row.selected;
+        if (ImGui::SmallButton(tr("Go to the selected block", "定位到选中的模块"))) row.focus = row.selected, row.follow = false;
         ImGui::EndDisabled();
         ui::tip(tr("Zoom in on the block selected (click it first) and centre it. A double click on a block does the same.",
                    "放大并居中显示选中的模块（先单击选中它）。双击模块也一样。"));
         ImGui::SameLine();
-        if (ImGui::SmallButton("100%")) row.actual = true;
+        if (ImGui::SmallButton("100%")) row.actual = true, row.follow = false;
+        ImGui::SameLine();
+        if (ImGui::Checkbox(tr("Follow", "跟随运行"), &row.follow)) g.follow = row.follow, row.start = row.follow, row.chasing = false;
+        ui::tip(tr("Keep the blocks running now in view: the view glides to the blocks that ran in the last half second "
+                   "and stays still while none runs. Zooming or moving the view yourself turns it off.",
+                   "让正在运行的模块一直留在视图里：视图平滑地移到最近半秒内执行过的模块，没有模块执行时保持不动。"
+                   "自己缩放或拖动视图会取消跟随。"));
         ImGui::SameLine();
         ImGui::TextDisabled(tr("zoom %.0f%% · wheel: zoom · middle drag (or Alt and drag): move", "缩放 %.0f%% · 滚轮缩放 · 中键拖动（或按住 Alt 拖动）平移"),
                             row.zoom * 100.0f);
@@ -558,6 +629,7 @@ void draw_row(Graph& gr, int gi, const Activity& act, const Values* vals, float 
             }
         row.focus = 0;
     }
+    follow_view(gr, act, row, canvas);
     for (size_t k = 0; k < row.nodes.size(); ++k) ImNodes::SetNodeGridSpacePos(row.nodes[k].id, row.logical[k] * row.zoom);
     row.placed = true;
     // the sizes times the zoom: the font, the item spacing, imnodes' own
@@ -575,6 +647,7 @@ void draw_row(Graph& gr, int gi, const Activity& act, const Values* vals, float 
     ImNodes::PushStyleVar(ImNodesStyleVar_PinHoverRadius, base.PinHoverRadius * z);
     ImNodes::PushStyleVar(ImNodesStyleVar_LinkHoverDistance, base.LinkHoverDistance * z);
     constexpr int kScaledVars = 9;
+    const ImVec2 pan_set = ImNodes::EditorContextGetPanning();
     ImNodes::BeginNodeEditor();
     const float fs = ImGui::GetFontSize(), value_w = ImGui::CalcTextSize("M").x * kValueChars;
     const auto beh_state = [&](uint32_t id) -> const bts_view_script_behavior* {
@@ -716,6 +789,8 @@ void draw_row(Graph& gr, int gi, const Activity& act, const Values* vals, float 
     ImNodes::PopStyleVar(kScaledVars);
     ImGui::PopStyleVar();
     ImGui::PopFont();
+    // (the user panned: a drag on the background or a click in the mini map)
+    if (const ImVec2 d = ImNodes::EditorContextGetPanning() - pan_set; std::fabs(d.x) + std::fabs(d.y) > 0.5f) row.follow = false;
     // the nodes' places at zoom 1 again (a drag moved some), what is selected, the wheel's zoom about the mouse, a
     // double click's focus
     for (size_t k = 0; k < row.nodes.size(); ++k) row.logical[k] = ImNodes::GetNodeGridSpacePos(row.nodes[k].id) / z;
@@ -736,9 +811,10 @@ void draw_row(Graph& gr, int gi, const Activity& act, const Values* vals, float 
             const ImVec2 m = ImGui::GetIO().MousePos - origin, pan = ImNodes::EditorContextGetPanning();
             ImNodes::EditorContextResetPanning(m - (m - pan) * (to / z));  // the point under the mouse stays there
             row.zoom = to;
+            row.follow = false;
         }
         int dbl = 0;
-        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ImNodes::IsNodeHovered(&dbl)) row.focus = dbl;
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ImNodes::IsNodeHovered(&dbl)) row.focus = dbl, row.follow = false;
     }
     // what is under the mouse: a building block, a pin, a link
     int hovered = 0;
@@ -817,6 +893,8 @@ void graph_tree(Graph& gr, int gi, const Activity& act, const Values* vals, bool
 }
 
 }  // namespace
+
+bool win::scripts_moving() { return g.moved_frame >= ImGui::GetFrameCount() - 1; }
 
 void win::scripts_set_object(App& app, uint32_t object, const std::string& name) {
     if (object != g.object || !g.listed) {
