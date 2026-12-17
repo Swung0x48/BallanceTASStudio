@@ -848,7 +848,7 @@ void win::scripts(App& app) {
         if (auto it = act.b.find(s.id); it != act.b.end()) bs = &it->second;
         // (a script of the object picked: its own, or acting on it, named)
         const std::string relation = s.relation == "targets" ? std::string(tr("  (acts on ", "（作用于 ")) + g.object_name + tr(")", "）")
-                                     : s.relation == "own"   ? std::string(tr("  (its own)", "（它自己的）"))
+                                     : s.relation == "own"   ? std::string(tr("  (", "（")) + g.object_name + tr("'s)", " 的）")
                                                              : std::string();
         char label[400];
         std::snprintf(label, sizeof label, "%s  ·  %s%s", s.name.c_str(), s.owner.c_str(), relation.c_str());

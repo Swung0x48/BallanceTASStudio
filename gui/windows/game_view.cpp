@@ -867,7 +867,8 @@ void pick_update(App& app) {
     } else if (r.kind == BTS_PICK_STALE) {
         pk.note = tr("The picture changed meanwhile: click again.", "画面刚刚变了：请再点一次。");
     } else {
-        pk.note = tr("Nothing with physics there: click a mechanism.", "那里没有物理物体：请点一个机关。");
+        pk.note = pk.window == win::kScriptPick ? tr("Nothing with physics there: click an object.", "那里没有物理物体：请点一个物体。")
+                                               : tr("Nothing with physics there: click a mechanism.", "那里没有物理物体：请点一个机关。");
     }
 }
 

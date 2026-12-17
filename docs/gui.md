@@ -884,7 +884,7 @@ picture shows. Everything comes from the Game View's render engine (x87-soft, wh
 
 - **Which scripts.** At first every script of the level. The aim button (as Force analysis's) stops playback and picks
   in the Game View's picture: a click on any physics body (a mechanism, the ball, a floor) lists that object's own
-  scripts and every script with a building block that acts on it (its target), marked "its own" or "acts on" and the object's name;
+  scripts and every script with a building block that acts on it (its target), marked with the object's name ("P_Modul_25_Bridge's", "acts on P_Modul_25_Bridge");
   **Whole level** lists every script again. The filter keeps the scripts whose name or owner holds its text. The
   pick only hits physics bodies; an object without one is reached through the whole level's list. The list is asked
   again at each frame the playhead stands on (a level's own scripts, its modules', exist only once it has loaded).
