@@ -769,16 +769,16 @@ void bts_view::write_script_watch(ViewProc& p) {
     at(sb->seq).fetch_add(1, std::memory_order_release);
 }
 
-void bts_view::script_request(int32_t kind, uint32_t arg, int64_t frame) {
+void bts_view::script_request(int32_t kind, uint32_t arg) {
     script_ = bts_view_script_answer{};
     script_text_.clear();
     script_message_.clear();
     script_engine_ = 0;
     script_.kind = kind;
     script_.arg = arg;
-    script_.frame = frame;
+    script_.frame = -1;
     ViewProc* e = exact_.get();
-    if (kind < BTS_SCRIPT_LIST || kind > BTS_SCRIPT_VALUES) {
+    if (kind < BTS_SCRIPT_LIST || kind > BTS_SCRIPT_GRAPH) {
         script_.state = BTS_VIEW_SCRIPT_FAILED;
         script_message_ = "no such request";
         return;
@@ -793,7 +793,6 @@ void bts_view::script_request(int32_t kind, uint32_t arg, int64_t frame) {
     bts_view_script_block* sb = e->script();
     sb->req_kind = static_cast<uint32_t>(kind);
     sb->req_arg = arg;
-    sb->req_frame = frame;
     script_seq_ = at(sb->req_seq).fetch_add(1, std::memory_order_acq_rel) + 1;
     script_engine_ = e->id;
     script_at_ = Clock::now();
@@ -972,8 +971,11 @@ bool bts_view::copy_picture(ViewProc& p, ViewPicture& out) {
         st->link_count = std::min<uint32_t>(in.link_count, BTS_VIEW_SCRIPT_LINKS);
         st->behavior_total = in.behavior_total;
         st->link_total = in.link_total;
+        st->value_bytes = std::min<uint32_t>(in.value_bytes, BTS_VIEW_SCRIPT_VALUE_BYTES);
+        st->values_cut = in.values_cut;
         std::memcpy(st->behaviors, in.behaviors, sizeof(bts_view_script_behavior) * st->behavior_count);
         std::memcpy(st->links, in.links, sizeof(bts_view_script_link) * st->link_count);
+        std::memcpy(st->values, in.values, st->value_bytes);
         out.scripts = std::move(st);
     }
     std::atomic_thread_fence(std::memory_order_acquire);

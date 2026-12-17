@@ -135,14 +135,14 @@ so the simulation engines' ids and the mod do not change with it. It is plain C 
 
 `bts_view_script.h` is the Script debugger's look into the render engine's Virtools scripts (docs/gui.md, "Script
 debugger"; docs/engine.md 11.8). The core puts `bts_view_script_block` after the probe block, at
-`BTS_VIEW_SCRIPT_OFFSET`, and the picture slots after it. A request (a request number the core raises with its kind,
-argument and frame) asks for the scripts of an object or of the world (LIST), a script's graph (GRAPH) or its
-parameters' values at a frame (VALUES); the engine answers between two ticks and while it waits at its last played
-frame, as UTF-8 JSON in `answer` (at most `BTS_VIEW_SCRIPT_ANSWER_BYTES`, 2 MiB; the largest graph of the 13 levels is
-158 kB), a VALUES request only at its own frame (else `BTS_SCRIPT_STALE`). Watches (up to
+`BTS_VIEW_SCRIPT_OFFSET`, and the picture slots after it. A request (a request number the core raises with its kind
+and argument) asks for the scripts of an object or of the world (LIST) or a script's graph (GRAPH); the engine
+answers between two ticks and while it waits at its last played frame, as UTF-8 JSON in `answer` (at most
+`BTS_VIEW_SCRIPT_ANSWER_BYTES`, 2 MiB; the largest graph of the 13 levels is 158 kB). Watches (up to
 `BTS_VIEW_SCRIPT_WATCHES`, 16 script ids) are written under a seqlock and folded into the ghost block's serial, and
-the engine writes the watched scripts' activity (`bts_view_script_state`: every behavior's flags and its set inputs
-and outputs, every link that fired or waits out a delay) into `states[slot]` inside the slot's odd seq. An engine that
+the engine writes the watched scripts' activity and values (`bts_view_script_state`: every behavior's flags and its
+set inputs and outputs, every link that fired or waits out a delay, every parameter's value as text) into
+`states[slot]` inside the slot's odd seq. An engine that
 does not read the block leaves `engine_reads` 0, and the core then fails every request at once. Only the render
 flavour hashes this header, as `bts_view_probe.h`. It is plain C (`tests/c_header.c`).
 
@@ -151,3 +151,4 @@ flavour hashes this header, as `bts_view_probe.h`. It is plain C (`tests/c_heade
 | Script version | Change |
 |---|---|
 | 1 | First version (2026-12-16). |
+| 2 | The parameters' values come with every picture's state (`value_bytes`, `values_cut`, `values[]`: records of an id, flags, a length and the text); the VALUES request and `BTS_SCRIPT_STALE` go, `req_frame` is reserved (2026-12-16). |

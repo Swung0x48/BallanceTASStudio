@@ -119,7 +119,7 @@ struct bts_view {
     // Scripts (bts_view_script.h): a request to the exact engine and its answer, the scripts watched, and their
     // activity with the picture of the last poll.
     void set_script_watch(const std::vector<uint32_t>& scripts);
-    void script_request(int32_t kind, uint32_t arg, int64_t frame);
+    void script_request(int32_t kind, uint32_t arg);
     void script_result(bts_view_script_answer& out);
     const bts_view_script_state* script_state() const;
     void poll(bts_session* session, bts_view_status* out);

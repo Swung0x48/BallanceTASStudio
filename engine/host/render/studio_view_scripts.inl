@@ -21,6 +21,14 @@ void json_str(std::string &out, const char *s) {
     out += '"';
 }
 void json_num(std::string &out, long long v) { out += std::to_string(v); }
+// The game's Latin-1 text as UTF-8.
+std::string utf8(const std::string &latin1) {
+    std::string out;
+    for (const unsigned char c : latin1)
+        if (c < 0x80) out += char(c);
+        else out += char(0xC0 | (c >> 6)), out += char(0x80 | (c & 0x3F));
+    return out;
+}
 
 // ---- Reading without side effects -----------------------------------------------------------------------------------
 
@@ -54,8 +62,8 @@ const char *object_name(CKContext *ctx, CK_ID id) {
     return o && o->GetName() ? o->GetName() : "";
 }
 
-// A parameter's value as text, from its buffer: numbers, vectors, colours, strings, an object by its name, an
-// enumeration or flags by their names; anything else by its size.
+// A parameter's value as text (Latin-1, as the game's names), from its buffer: numbers, vectors, colours, strings, an
+// object by its name, an enumeration or flags by their names; anything else by its size.
 std::string value_text(CKContext *ctx, CKParameter *p) {
     if (!p) return "";
     const void *d = buffer_of(p);
@@ -75,7 +83,7 @@ std::string value_text(CKContext *ctx, CKParameter *p) {
         return s;
     };
     if (g == CKPGUID_FLOAT || g == CKPGUID_TIME) return size >= 4 ? floats(1) : "";
-    if (g == CKPGUID_ANGLE) return size >= 4 ? (std::snprintf(t, sizeof t, "%g°", f[0] * 57.29577951308232), t) : "";
+    if (g == CKPGUID_ANGLE) return size >= 4 ? (std::snprintf(t, sizeof t, "%g\xb0", f[0] * 57.29577951308232), t) : "";
     if (g == CKPGUID_PERCENTAGE) return size >= 4 ? (std::snprintf(t, sizeof t, "%g%%", f[0] * 100.0), t) : "";
     if (g == CKPGUID_BOOL) return size >= 4 ? (i[0] ? "TRUE" : "FALSE") : "";
     if (g == CKPGUID_INT || g == CKPGUID_KEY) return size >= 4 ? std::to_string(i[0]) : "";
@@ -284,24 +292,10 @@ bool graph_answer(CKContext *ctx, CK_ID id, std::string &out) {
     return true;
 }
 
-// VALUES: {"script":id,"frame":f,"values":[[id,text,computed]]}: every parameter of the script (each input's value is
-// its real source's; computed: an operation's output, as last computed).
-bool values_answer(CKContext *ctx, CK_ID id, long long frame, std::string &out) {
-    CKBehavior *script = script_of(ctx, id);
-    if (!script) return false;
-    out = "{\"script\":";
-    json_num(out, id);
-    out += ",\"frame\":", json_num(out, frame);
-    out += ",\"values\":[";
-    bool first = true;
-    const auto value = [&](CKObject *owner, CKParameter *p) {
-        if (!owner || !p) return;
-        out += first ? "[" : ",[";
-        first = false;
-        json_num(out, owner->GetID()), out += ',';
-        json_str(out, value_text(ctx, p).c_str()), out += ',';
-        json_num(out, (p->GetObjectFlags() & CK_PARAMETEROUT_PARAMOP) ? 1 : 0), out += ']';
-    };
+// Every parameter of a script and the parameter that holds its value: each input (its real source), output, local
+// parameter and operation parameter, in the graphs' order.
+template <class F>
+void each_parameter(CKBehavior *script, F &&value) {
     const auto value_in = [&](CKParameterIn *in) {
         if (in) value(in, in->GetRealSource());
     };
@@ -316,26 +310,44 @@ bool values_answer(CKContext *ctx, CK_ID id, long long frame, std::string &out) 
                 value(op->GetOutParameter(), op->GetOutParameter());
             }
     });
-    out += "]}";
-    return true;
 }
 
-// The request the core asked, answered at `frame` (the frame just played, or the one the engine waits at): LIST and
-// GRAPH at any frame, VALUES at its own (earlier: it waits; later: STALE).
+// The values of the scripts in `ids` as bts_view_script_state's records: false when they did not all fit.
+bool script_values(CKContext *ctx, const uint32_t *ids, int n, unsigned char *out, uint32_t capacity, uint32_t &used) {
+    used = 0;
+    bool all = true;
+    for (int w = 0; w < n; ++w)
+        if (CKBehavior *script = script_of(ctx, ids[w]))
+            each_parameter(script, [&](CKObject *owner, CKParameter *p) {
+                if (!owner || !p) return;
+                const std::string plain = utf8(value_text(ctx, p));
+                size_t len = std::min<size_t>(plain.size(), 255);
+                while (len < plain.size() && len > 0 && (static_cast<unsigned char>(plain[len]) & 0xC0) == 0x80) --len;
+                if (used + 6 + len > capacity) {
+                    all = false;
+                    return;
+                }
+                const uint32_t id = owner->GetID();
+                std::memcpy(out + used, &id, 4);
+                out[used + 4] = (p->GetObjectFlags() & CK_PARAMETEROUT_PARAMOP) ? BTS_SCRIPT_VALUE_COMPUTED : 0;
+                out[used + 5] = static_cast<unsigned char>(len);
+                std::memcpy(out + used + 6, plain.data(), len);
+                used += uint32_t(6 + len);
+            });
+    return all;
+}
+
+// The request the core asked, answered at `frame` (the frame just played, or the one the engine waits at).
 void answer_script(long long frame) {
     if (!g_script || !g_engine) return;
     const uint64_t seq = at(g_script->req_seq).load(std::memory_order_acquire);
     if (seq == at(g_script->done).load(std::memory_order_acquire)) return;
     const uint32_t kind = g_script->req_kind;
     const CK_ID arg = g_script->req_arg;
-    if (kind == BTS_SCRIPT_VALUES && g_script->req_frame > frame) return;  // not there yet
     CKContext *ctx = g_engine->context();
     std::string text;
     uint32_t status = BTS_SCRIPT_OK;
-    if (kind == BTS_SCRIPT_VALUES && g_script->req_frame != frame) status = BTS_SCRIPT_STALE;
-    else if (!(kind == BTS_SCRIPT_LIST ? list_answer(ctx, arg, text)
-               : kind == BTS_SCRIPT_GRAPH ? graph_answer(ctx, arg, text)
-               : kind == BTS_SCRIPT_VALUES && values_answer(ctx, arg, frame, text)))
+    if (!(kind == BTS_SCRIPT_LIST ? list_answer(ctx, arg, text) : kind == BTS_SCRIPT_GRAPH && graph_answer(ctx, arg, text)))
         status = BTS_SCRIPT_NOT_FOUND;
     if (text.size() > BTS_VIEW_SCRIPT_ANSWER_BYTES) status = BTS_SCRIPT_TOO_BIG, text.clear();
     std::memcpy(g_script->answer, text.data(), text.size());
@@ -360,10 +372,11 @@ void read_script_watches(uint32_t out[BTS_VIEW_SCRIPT_WATCHES]) {
 }
 
 // The activity of the scripts in `ids` at the frame the world is at: every behavior's flags and its active inputs and
-// outputs, every link that fired this frame (its graph ran and set it) or waits out a delay.
+// outputs, every link that fired this frame (its graph ran and set it) or waits out a delay, every parameter's value.
 void script_activity(CKContext *ctx, const uint32_t *ids, int n, long long frame, bts_view_script_state &s) {
     s.frame = frame;
     s.behavior_count = s.link_count = s.behavior_total = s.link_total = 0;
+    s.values_cut = script_values(ctx, ids, n, s.values, BTS_VIEW_SCRIPT_VALUE_BYTES, s.value_bytes) ? 0 : 1;
     for (int w = 0; w < n; ++w)
         each_behavior(script_of(ctx, ids[w]), [&](CKBehavior *b) {
             const CKDWORD flags = b->GetFlags();
@@ -398,7 +411,7 @@ void write_scripts(long long frame, bool world, bts_view_script_state &s) {
     uint32_t watch[BTS_VIEW_SCRIPT_WATCHES];
     read_script_watches(watch);
     s.frame = frame;
-    s.behavior_count = s.link_count = s.behavior_total = s.link_total = 0;
+    s.behavior_count = s.link_count = s.behavior_total = s.link_total = s.value_bytes = s.values_cut = 0;
     CKContext *ctx = g_engine ? g_engine->context() : nullptr;
     if (!world || !ctx) return;
     int n = 0;
@@ -407,8 +420,8 @@ void write_scripts(long long frame, bool world, bts_view_script_state &s) {
     script_activity(ctx, watch, n, frame, s);
 }
 
-// --view-script-test (batch): every frame drawn, every script's graph, values and activity, as the debugger would ask
-// them; on the frames saved, the sizes and the time printed.
+// --view-script-test (batch): every frame drawn, every script's graph, and the activity and values of every script, 16
+// at a time as a picture carries them; on the frames saved, the sizes and the time printed.
 void script_test(CKContext *ctx, long long frame) {
     const auto t0 = clock_type::now();
     std::string list;
@@ -424,14 +437,13 @@ void script_test(CKContext *ctx, long long frame) {
         graph_answer(ctx, id, text);
         graph_sum += text.size();
         if (text.size() > graph_max) graph_max = text.size(), biggest = object_name(ctx, id);
-        values_answer(ctx, id, frame, text);
-        values_max = std::max(values_max, text.size());
     }
     static bts_view_script_state state;
     uint32_t links = 0, behaviors = 0, waiting = 0, fired = 0, executed = 0;
     for (size_t k = 0; k < scripts.size(); k += BTS_VIEW_SCRIPT_WATCHES) {
         const int n = int(std::min<size_t>(BTS_VIEW_SCRIPT_WATCHES, scripts.size() - k));
         script_activity(ctx, scripts.data() + k, n, frame, state);
+        values_max = std::max<size_t>(values_max, state.value_bytes);
         behaviors += state.behavior_total, links += state.link_total;
         for (uint32_t b = 0; b < state.behavior_count; ++b) executed += (state.behaviors[b].flags & BTS_SCRIPT_EXECUTED) != 0;
         for (uint32_t l = 0; l < state.link_count; ++l)
@@ -440,7 +452,7 @@ void script_test(CKContext *ctx, long long frame) {
     if (!o.frames.count(frame)) return;
     std::fprintf(stderr,
                  "render: view: script test at frame %lld: %zu scripts, %u behaviors (%u ran), %u links (%u fired, %u "
-                 "waiting); list %zu B, graphs %zu B (largest %zu B, %s), values at most %zu B; %.1f ms\n",
+                 "waiting); list %zu B, graphs %zu B (largest %zu B, %s), values of 16 scripts at most %zu B; %.1f ms\n",
                  frame, scripts.size(), behaviors, executed, links, fired, waiting, list.size(), graph_sum, graph_max,
                  biggest.c_str(), values_max, std::chrono::duration<double, std::milli>(clock_type::now() - t0).count());
 }

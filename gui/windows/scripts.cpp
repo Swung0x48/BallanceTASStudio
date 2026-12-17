@@ -5,16 +5,19 @@
 // are active, which inputs, outputs and links are set. Each graph is one row of the tree, drawn with imnodes: the
 // graph's own inputs and parameters on a node at its left, its outputs on one at its right, the building blocks,
 // parameter operations and local parameters between them, laid out once along the links.
+#define IMGUI_DEFINE_MATH_OPERATORS  // (ImVec2 arithmetic: before imgui.h)
 #include "windows/windows.hpp"
 
 #include "app.hpp"
 #include "shell.hpp"
 #include "ui.hpp"
 
+#include <imgui_internal.h>  // SetKeyOwner: the wheel zooms a row instead of scrolling the list
 #include <imnodes.h>
 #include <yyjson.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -78,6 +81,15 @@ struct Row {
     std::vector<Node> nodes;
     std::vector<DrawLink> links;
     bool placed = false;
+    // The zoom (imnodes has none: the row draws at a font size and with style sizes times it, the nodes at their
+    // places times it; logical: each node's place at zoom 1, read back after a drag), and what the toolbar asked:
+    // the whole graph in view, or a node large in the middle.
+    float zoom = 1.0f;
+    std::vector<ImVec2> logical;
+    bool fit = false;
+    int focus = 0;
+    int selected = 0;  // the node selected last frame (0: none)
+    bool actual = false;  // back to 100 %, about the view's centre
     ~Row() {
         if (editor) ImNodes::EditorContextFree(editor);
     }
@@ -168,15 +180,14 @@ struct Script {
     int behaviors = 0;
     bool active = false;
 };
+// The parameters' values that came with a picture: parameter id -> its text, and whether an operation computed it.
 struct Values {
-    int64_t frame = -1;
-    std::unordered_map<uint32_t, std::pair<std::string, bool>> v;  // parameter id -> its text, computed by an operation
+    std::unordered_map<uint32_t, std::pair<std::string, bool>> v;
 };
 
 struct Request {
     int32_t kind = 0;
     uint32_t arg = 0;
-    int64_t frame = -1;
 };
 
 struct State {
@@ -191,7 +202,6 @@ struct State {
     char filter[64] = "";
     std::map<uint32_t, std::shared_ptr<Graph>> graphs;  // by script
     std::map<uint32_t, std::string> graph_errors;
-    std::map<uint32_t, Values> values;                  // by script
     std::set<uint32_t> open;                            // scripts whose node was open last UI frame
     bool pending = false;
     Request asked;
@@ -206,7 +216,6 @@ void forget_level() {
     g.scripts.clear();
     g.graphs.clear();
     g.graph_errors.clear();
-    g.values.clear();
     g.pending = false;
     g.note.clear();
 }
@@ -264,34 +273,21 @@ void requests(App& app, bts_view* view) {
             std::shared_ptr<Graph> graph = ok ? parse_graph(text.data(), text.size(), error) : nullptr;
             if (graph) g.graphs[g.asked.arg] = graph;
             else g.graph_errors[g.asked.arg] = error;
-        } else if (g.asked.kind == BTS_SCRIPT_VALUES) {
-            Values& vals = g.values[g.asked.arg];
-            vals.frame = g.asked.frame;  // (asked: a stale answer is not asked again at this frame)
-            vals.v.clear();
-            if (yyjson_doc* doc = ok ? yyjson_read(text.data(), text.size(), 0) : nullptr) {
-                size_t i, n;
-                yyjson_val* v;
-                yyjson_arr_foreach(yyjson_obj_get(yyjson_doc_get_root(doc), "values"), i, n, v)
-                    vals.v[u32(yyjson_arr_get(v, 0))] = {str(yyjson_arr_get(v, 1)), u32(yyjson_arr_get(v, 2)) != 0};
-                yyjson_doc_free(doc);
-            }
         }
         return;
     }
     if (ImGui::GetTime() < g.retry_at) return;
     Request r;
-    if (!g.listed) r = {BTS_SCRIPT_LIST, g.object, -1};
+    if (!g.listed) r = {BTS_SCRIPT_LIST, g.object};
     for (uint32_t s : g.open)
-        if (!r.kind && !g.graphs.count(s) && !g.graph_errors.count(s)) r = {BTS_SCRIPT_GRAPH, s, -1};
+        if (!r.kind && !g.graphs.count(s) && !g.graph_errors.count(s)) r = {BTS_SCRIPT_GRAPH, s};
     int64_t frame = -1;
     uint32_t flags = 0;
     const bool standing = !app.playing && win::game_view_picture(frame, flags) && frame == app.frame &&
                           (flags & BTS_VIEW_EXACT) && !(flags & BTS_VIEW_OLD);
-    if (!r.kind && standing && g.list_frame != frame) r = {BTS_SCRIPT_LIST, g.object, frame};
-    for (uint32_t s : g.open)
-        if (!r.kind && standing && g.graphs.count(s) && g.values[s].frame != frame) r = {BTS_SCRIPT_VALUES, s, frame};
+    if (!r.kind && standing && g.list_frame != frame) r = {BTS_SCRIPT_LIST, g.object};
     if (!r.kind) return;
-    if (bts_view_script_request(view, r.kind, r.arg, r.frame) != BTS_OK) return;
+    if (bts_view_script_request(view, r.kind, r.arg) != BTS_OK) return;
     g.asked = r;
     g.pending = true;
 }
@@ -474,6 +470,7 @@ constexpr uint32_t kRan = 0xe0a030, kActive = 0x5ec962, kSet = 0xffd166, kWaitin
 struct Activity {
     std::unordered_map<uint32_t, bts_view_script_behavior> b;
     std::unordered_map<uint32_t, bts_view_script_link> l;
+    Values values;
     int64_t frame = -1;
     bool have = false;
 };
@@ -511,9 +508,73 @@ void draw_row(Graph& gr, int gi, const Activity& act, const Values* vals, float 
     ImGui::PushID(int(G.id));
     ImGui::BeginChild("##row", ImVec2(-1, height), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY);
     ImNodes::EditorContextSet(row.editor);
-    if (!row.placed)
-        for (const Node& nd : row.nodes) ImNodes::SetNodeGridSpacePos(nd.id, nd.pos);
+    if (!row.placed) {
+        row.logical.clear();
+        for (const Node& nd : row.nodes) row.logical.push_back(nd.pos);
+    }
+    // the toolbar: the whole graph, the selected node, 100 %, the zoom
+    {
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, 1.0f));
+        if (ImGui::SmallButton(tr("Whole graph", "展示全图"))) row.fit = true;
+        ui::tip(tr("Zoom and move the view so the whole graph fits.", "缩放并移动视图，让整张图放得下。"));
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!row.selected);
+        if (ImGui::SmallButton(tr("Go to the selected block", "定位到选中的模块"))) row.focus = row.selected;
+        ImGui::EndDisabled();
+        ui::tip(tr("Zoom in on the block selected (click it first) and centre it. A double click on a block does the same.",
+                   "放大并居中显示选中的模块（先单击选中它）。双击模块也一样。"));
+        ImGui::SameLine();
+        if (ImGui::SmallButton("100%")) row.actual = true;
+        ImGui::SameLine();
+        ImGui::TextDisabled(tr("zoom %.0f%% · wheel: zoom · middle drag (or Alt and drag): move", "缩放 %.0f%% · 滚轮缩放 · 中键拖动（或按住 Alt 拖动）平移"),
+                            row.zoom * 100.0f);
+        ImGui::PopStyleVar();
+    }
+    const ImVec2 origin = ImGui::GetCursorScreenPos(), canvas = ImGui::GetContentRegionAvail();
+    // a request of the toolbar (or a double click): the zoom and the panning for it, the nodes' sizes from the last
+    // frame's draw
+    const auto node_size = [&](size_t k) { return ImNodes::GetNodeDimensions(row.nodes[k].id) / row.zoom; };
+    if (row.placed && row.fit && !row.nodes.empty()) {
+        ImVec2 lo(1e9f, 1e9f), hi(-1e9f, -1e9f);
+        for (size_t k = 0; k < row.nodes.size(); ++k) {
+            lo = ImMin(lo, row.logical[k]);
+            hi = ImMax(hi, row.logical[k] + node_size(k));
+        }
+        const ImVec2 size = hi - lo;
+        row.zoom = std::clamp(std::min(canvas.x / std::max(size.x, 1.0f), canvas.y / std::max(size.y, 1.0f)) * 0.95f, 0.1f, 2.0f);
+        ImNodes::EditorContextResetPanning(canvas * 0.5f - (lo + size * 0.5f) * row.zoom);
+        row.fit = false;
+    } else if (row.actual) {
+        const ImVec2 c = canvas * 0.5f, pan = ImNodes::EditorContextGetPanning();
+        ImNodes::EditorContextResetPanning(c - (c - pan) * (1.0f / row.zoom));
+        row.zoom = 1.0f;
+        row.actual = false;
+    } else if (row.placed && row.focus) {
+        for (size_t k = 0; k < row.nodes.size(); ++k)
+            if (row.nodes[k].id == row.focus) {
+                const ImVec2 size = node_size(k);
+                row.zoom = std::clamp(std::min(canvas.x * 0.6f / std::max(size.x, 1.0f), canvas.y * 0.7f / std::max(size.y, 1.0f)), 0.8f, 2.5f);
+                ImNodes::EditorContextResetPanning(canvas * 0.5f - (row.logical[k] + size * 0.5f) * row.zoom);
+            }
+        row.focus = 0;
+    }
+    for (size_t k = 0; k < row.nodes.size(); ++k) ImNodes::SetNodeGridSpacePos(row.nodes[k].id, row.logical[k] * row.zoom);
     row.placed = true;
+    // the sizes times the zoom: the font, the item spacing, imnodes' own
+    const float z = row.zoom;
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * z);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImGui::GetStyle().ItemSpacing * z);
+    const ImNodesStyle& base = ImNodes::GetStyle();
+    ImNodes::PushStyleVar(ImNodesStyleVar_GridSpacing, base.GridSpacing * z);
+    ImNodes::PushStyleVar(ImNodesStyleVar_NodeCornerRounding, base.NodeCornerRounding * z);
+    ImNodes::PushStyleVar(ImNodesStyleVar_NodePadding, base.NodePadding * z);
+    ImNodes::PushStyleVar(ImNodesStyleVar_PinCircleRadius, base.PinCircleRadius * z);
+    ImNodes::PushStyleVar(ImNodesStyleVar_PinQuadSideLength, base.PinQuadSideLength * z);
+    ImNodes::PushStyleVar(ImNodesStyleVar_PinTriangleSideLength, base.PinTriangleSideLength * z);
+    ImNodes::PushStyleVar(ImNodesStyleVar_PinOffset, base.PinOffset * z);
+    ImNodes::PushStyleVar(ImNodesStyleVar_PinHoverRadius, base.PinHoverRadius * z);
+    ImNodes::PushStyleVar(ImNodesStyleVar_LinkHoverDistance, base.LinkHoverDistance * z);
+    constexpr int kScaledVars = 9;
     ImNodes::BeginNodeEditor();
     const float fs = ImGui::GetFontSize(), value_w = ImGui::CalcTextSize("M").x * kValueChars;
     const auto beh_state = [&](uint32_t id) -> const bts_view_script_behavior* {
@@ -645,13 +706,40 @@ void draw_row(Graph& gr, int gi, const Activity& act, const Values* vals, float 
                 else if (it->second.flags & BTS_SCRIPT_LINK_WAITING) c = kWaiting, thick = 3.0f;
             }
         ImNodes::PushColorStyle(ImNodesCol_Link, ui::col::rgb(c, l.blink ? 255 : 150));
-        ImNodes::PushStyleVar(ImNodesStyleVar_LinkThickness, thick);
+        ImNodes::PushStyleVar(ImNodesStyleVar_LinkThickness, thick * z);
         ImNodes::Link(l.id, l.from, l.to);
         ImNodes::PopStyleVar();
         ImNodes::PopColorStyle();
     }
     ImNodes::MiniMap(0.15f, ImNodesMiniMapLocation_BottomRight);
     ImNodes::EndNodeEditor();
+    ImNodes::PopStyleVar(kScaledVars);
+    ImGui::PopStyleVar();
+    ImGui::PopFont();
+    // the nodes' places at zoom 1 again (a drag moved some), what is selected, the wheel's zoom about the mouse, a
+    // double click's focus
+    for (size_t k = 0; k < row.nodes.size(); ++k) row.logical[k] = ImNodes::GetNodeGridSpacePos(row.nodes[k].id) / z;
+    row.selected = 0;
+    if (ImNodes::NumSelectedNodes() > 0) {
+        std::vector<int> sel(static_cast<size_t>(ImNodes::NumSelectedNodes()));
+        ImNodes::GetSelectedNodes(sel.data());
+        row.selected = sel.front();
+    }
+    // (over the canvas: the mouse in its rectangle and this row, or a window in it, hovered)
+    const ImVec2 mp = ImGui::GetIO().MousePos;
+    const bool over = mp.x >= origin.x && mp.y >= origin.y && mp.x < origin.x + canvas.x && mp.y < origin.y + canvas.y &&
+                      ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+    if (over) {
+        ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGui::GetID("##zoom"));  // (the list does not scroll under the wheel)
+        if (const float wheel = ImGui::GetIO().MouseWheel; wheel != 0) {
+            const float to = std::clamp(z * std::pow(1.15f, wheel), 0.1f, 3.0f);
+            const ImVec2 m = ImGui::GetIO().MousePos - origin, pan = ImNodes::EditorContextGetPanning();
+            ImNodes::EditorContextResetPanning(m - (m - pan) * (to / z));  // the point under the mouse stays there
+            row.zoom = to;
+        }
+        int dbl = 0;
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ImNodes::IsNodeHovered(&dbl)) row.focus = dbl;
+    }
     // what is under the mouse: a building block, a pin, a link
     int hovered = 0;
     if (ImNodes::IsNodeHovered(&hovered)) {
@@ -810,6 +898,16 @@ void win::scripts(App& app) {
         act.frame = st->frame;
         for (uint32_t k = 0; k < st->behavior_count; ++k) act.b[st->behaviors[k].id] = st->behaviors[k];
         for (uint32_t k = 0; k < st->link_count; ++k) act.l[st->links[k].id] = st->links[k];
+        // the values: records of an id, flags, a length and the text (bts_view_script.h)
+        for (uint32_t at = 0; at + 6 <= st->value_bytes;) {
+            uint32_t id = 0;
+            std::memcpy(&id, st->values + at, 4);
+            const uint32_t len = st->values[at + 5];
+            if (at + 6 + len > st->value_bytes) break;
+            act.values.v[id] = {std::string(reinterpret_cast<const char*>(st->values + at + 6), len),
+                                (st->values[at + 4] & BTS_SCRIPT_VALUE_COMPUTED) != 0};
+            at += 6 + len;
+        }
     }
     {
         std::string line;
@@ -826,6 +924,7 @@ void win::scripts(App& app) {
                           static_cast<long long>(act.frame));
             line = t;
             if (st && st->behavior_total > st->behavior_count) line += tr(" (too many behaviors open: some have no activity)", "（打开的行为太多：部分没有活动数据）");
+            if (st && st->values_cut) line += tr(" (too many values: some are not shown)", "（参数值太多：部分没有显示）");
         } else if (!g.open.empty()) line = tr("Waiting for the Game View's picture of this frame…", "等待游戏画面这一帧的画面…");
         ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", line.c_str());
     }
@@ -863,9 +962,7 @@ void win::scripts(App& app) {
         if (auto e = g.graph_errors.find(s.id); e != g.graph_errors.end()) ImGui::TextColored(ui::col::vec(ui::col::error), "%s", e->second.c_str());
         else if (!gr) ImGui::TextDisabled("%s", tr("Reading the graph…", "正在读取行为图…"));
         else {
-            const Values* vals = nullptr;
-            if (auto it = g.values.find(s.id); it != g.values.end() && it->second.frame == app.frame) vals = &it->second;
-            graph_tree(*g.graphs[s.id], 0, act, vals, true);
+            graph_tree(*g.graphs[s.id], 0, act, act.have ? &act.values : nullptr, true);
         }
         ImGui::TreePop();
     }

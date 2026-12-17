@@ -899,8 +899,12 @@ picture shows. Everything comes from the Game View's render engine (x87-soft, wh
   pin), its parameter operations and its local parameters (one line each). Behavior links are grey, parameter links
   blue. The layout is computed once per graph: columns along the links from the inputs (a loop's link back is left
   out), each parameter source just left of what reads it, the nodes of a column in the order their sources sit. A
-  drag on the background (middle button, or Alt and the left button) pans the row; nodes can be dragged; the mini
-  map at the bottom right shows the whole graph.
+  drag on the background (middle button, or Alt and the left button) pans the row; the wheel over it zooms (10 % to
+  300 %, about the mouse; the list then does not scroll under it: the wheel over the tree's lines or the scroll bar
+  scrolls it); nodes can be dragged; the mini map at the bottom right shows the whole graph. A row's toolbar: **Whole
+  graph** zooms and moves the view so the whole graph fits; **Go to the selected block** (a block clicked first) zooms
+  in on it and centres it, as a double click on a block does; **100%**; and the zoom. imnodes has no zoom of its own:
+  a row draws at its font size, item spacing and imnodes' sizes times the zoom, and its nodes at their places times it.
 - **Activity** (of the picture shown; the line under the object says its frame): a building block that ran this frame
   has an orange title, one that stays active a green one; a set behavior input or output is a filled yellow pin; a
   link that carried an activation this frame is orange, one waiting out its delay violet (none was seen waiting at the
@@ -908,10 +912,9 @@ picture shows. Everything comes from the Game View's render engine (x87-soft, wh
   consumed by then, so the pins show what waits for the next frame and the titles what ran. A force block
   (SetPhysicsForce) runs only when switched on or off: its force stays on the body between. Previews and the
   original game have none.
-- **Values.** While the playhead stands on the Game View's exact picture, each open script's parameter values are
-  asked once for that frame and shown in a fixed slot at the end of each parameter's line (cut to 14 characters; the
-  whole value in the pin's tooltip). An operation's output is shown as last computed (the engine never computes it
-  again). While playing, values are not shown.
+- **Values.** Each exact picture carries the open scripts' parameter values with their activity, while playing too;
+  each is shown in a fixed slot at the end of its parameter's line (cut to 14 characters; the whole value, up to 255
+  bytes, in the pin's tooltip). An operation's output is shown as last computed (the engine never computes it again).
 - **Tooltips**: over a building block its prototype, target and what it did this frame; over a parameter pin its
   type and whole value; over a behavior link its delay and whether it fired or waits.
 

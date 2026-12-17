@@ -1059,10 +1059,10 @@ BTS_API bts_status bts_view_set_watch(bts_view* v, const uint32_t* objects, int3
         v->set_watch(std::vector<uint32_t>(objects, objects + count));
     });
 }
-BTS_API bts_status bts_view_script_request(bts_view* v, int32_t kind, uint32_t arg, int64_t frame) {
+BTS_API bts_status bts_view_script_request(bts_view* v, int32_t kind, uint32_t arg) {
     return guard([&] {
         need(v, "view");
-        v->script_request(kind, arg, frame);
+        v->script_request(kind, arg);
     });
 }
 BTS_API bts_status bts_view_script_result(bts_view* v, bts_view_script_answer* out) {

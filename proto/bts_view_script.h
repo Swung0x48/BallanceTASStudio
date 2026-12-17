@@ -17,11 +17,11 @@
  *    behavior of a script; 0: none). The core folds them into the ghost block's serial, so a change draws the target
  *    again (bts_view_ghosts.h).
  *  - states (engine): before it publishes a picture into slot i (inside the slot's odd seq) it writes states[i]: the
- *    activity of every behavior and link of the watched scripts at that picture's frame. A posed picture's is empty.
- *  - requests (core): req_kind, req_arg, req_frame, then req_seq raised. (engine) between two ticks, and while it waits
- *    at its last played frame, it answers: status, answer_kind, answer_frame, answer_bytes and the answer's UTF-8 JSON
- *    text (docs/engine.md 11.8 gives its fields) in answer[], then done = req_seq. A VALUES request is answered only at
- *    its frame (else BTS_SCRIPT_STALE); a LIST or GRAPH request at any frame.
+ *    activity of every behavior and link of the watched scripts at that picture's frame, and every parameter's value
+ *    as text. A posed picture's is empty.
+ *  - requests (core): req_kind, req_arg, then req_seq raised. (engine) between two ticks, and while it waits at its
+ *    last played frame, it answers: status, answer_kind, answer_frame, answer_bytes and the answer's UTF-8 JSON text
+ *    (docs/engine.md 11.8 gives its fields) in answer[], then done = req_seq.
  */
 #ifndef BTS_VIEW_SCRIPT_H
 #define BTS_VIEW_SCRIPT_H
@@ -33,10 +33,11 @@ extern "C" {
 #endif
 
 #define BTS_VIEW_SCRIPT_MAGIC 0x54504353u /* "SCPT" */
-#define BTS_VIEW_SCRIPT_VERSION 1u
+#define BTS_VIEW_SCRIPT_VERSION 2u
 #define BTS_VIEW_SCRIPT_WATCHES 16           /* scripts watched at most */
 #define BTS_VIEW_SCRIPT_BEHAVIORS 8192       /* behaviors in one picture's state at most */
 #define BTS_VIEW_SCRIPT_LINKS 8192           /* links in one picture's state at most */
+#define BTS_VIEW_SCRIPT_VALUE_BYTES (512u << 10)  /* one picture's parameter values at most */
 #define BTS_VIEW_SCRIPT_ANSWER_BYTES (2u << 20)  /* the largest graph of the 13 levels is 158 kB */
 /* The block's offset in the view block: after the probe block, rounded up to 64 bytes. */
 #define BTS_VIEW_SCRIPT_OFFSET ((BTS_VIEW_PROBE_OFFSET + sizeof(bts_view_probe_block) + 63u) & ~(size_t)63u)
@@ -44,14 +45,12 @@ extern "C" {
 enum bts_view_script_request_kind {
     BTS_SCRIPT_LIST = 1,    /* arg: an object id: the scripts it owns and those with a block that targets it; 0: every
                                script of the world */
-    BTS_SCRIPT_GRAPH = 2,   /* arg: a script id: its behaviors, their inputs, outputs and parameters, links and
+    BTS_SCRIPT_GRAPH = 2    /* arg: a script id: its behaviors, their inputs, outputs and parameters, links and
                                parameter operations (static) */
-    BTS_SCRIPT_VALUES = 3   /* arg: a script id: the value of every parameter in it at req_frame */
 };
 
 enum bts_view_script_status {
     BTS_SCRIPT_OK = 0,
-    BTS_SCRIPT_STALE = 1,      /* VALUES: the engine no longer stands at req_frame */
     BTS_SCRIPT_NOT_FOUND = 2,  /* no such object or script in the engine's world */
     BTS_SCRIPT_TOO_BIG = 3     /* the answer did not fit answer[] */
 };
@@ -59,6 +58,10 @@ enum bts_view_script_status {
 enum bts_view_script_behavior_flags {
     BTS_SCRIPT_ACTIVE = 1u << 0,    /* active (it runs again next frame) */
     BTS_SCRIPT_EXECUTED = 1u << 1   /* it ran during this frame */
+};
+
+enum bts_view_script_value_flags {
+    BTS_SCRIPT_VALUE_COMPUTED = 1u << 0  /* an operation's output, as last computed (never computed for the reading) */
 };
 
 enum bts_view_script_link_flags {
@@ -80,15 +83,20 @@ typedef struct bts_view_script_link {
 } bts_view_script_link;          /* 8 bytes */
 
 /* The watched scripts at a picture's frame: every behavior (the scripts' roots and every behavior in their graphs)
- * and every link of their graphs, in no fixed order (find them by id). */
+ * and every link of their graphs that fired or waits, in no fixed order (find them by id); and every parameter's
+ * value: records of a uint32_t id (the parameter input, output or local's), a uint8_t bts_view_script_value_flags,
+ * a uint8_t length and that many bytes of UTF-8 text (cut to 255 at a character's start), packed, little-endian. */
 typedef struct bts_view_script_state {
     int64_t frame;               /* the picture's frame */
     uint32_t behavior_count;     /* stored */
     uint32_t link_count;
     uint32_t behavior_total;     /* in the watched scripts (more than stored: they did not fit) */
     uint32_t link_total;
+    uint32_t value_bytes;        /* of values[] used */
+    uint32_t values_cut;         /* 1: the values did not all fit */
     bts_view_script_behavior behaviors[BTS_VIEW_SCRIPT_BEHAVIORS];
     bts_view_script_link links[BTS_VIEW_SCRIPT_LINKS];
+    unsigned char values[BTS_VIEW_SCRIPT_VALUE_BYTES];
 } bts_view_script_state;
 
 typedef struct bts_view_script_block {
@@ -102,7 +110,7 @@ typedef struct bts_view_script_block {
     uint64_t req_seq;
     uint32_t req_kind;           /* bts_view_script_request_kind */
     uint32_t req_arg;
-    int64_t req_frame;           /* VALUES: the frame asked for */
+    int64_t reserved1;
     /* answer, engine -> core */
     uint64_t done;               /* the req_seq answered */
     uint32_t status;             /* bts_view_script_status */

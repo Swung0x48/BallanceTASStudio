@@ -538,8 +538,14 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 
 ### 5.1 Latest results
 
+The render build `bts-render-275831ae-25aaa788`, 2026-12-16 (script block version 2: the parameters' values come with
+every picture, 11.8), the same gate as below on it: 37/37 byte-equal with every fifth frame reading every script's
+graph, activity and values, GATE X 37/37, GATE R 32/32, GATE B 32/32; 16/16 pictures byte-equal with and without the
+tests; SR06's snapshot gate the same with and without them (24 622 frames, TraceHash c10b0c9c4699e916, 46 states;
+50 restores, 49 pass, 1 restored, 0 differ).
+
 The render build `bts-render-275831ae-1d4502dc`, 2026-12-16 (`runtime/engine/store10`; the Script debugger's look into
-the scripts, 11.8): `gate_host.py` drawing every fifth frame at 640x480 with `--view-probe-test --view-script-test`
+the scripts, 11.8; superseded the same day by the build above): `gate_host.py` drawing every fifth frame at 640x480 with `--view-probe-test --view-script-test`
 (every moving body reported and every script's graph, values and activity read on each frame drawn) against store9's
 x64soft run made the same day: `trace.bin`, `events.bin` and `level.bin` byte-equal on 37/37, GATE X 37/37, GATE R
 32/32, GATE B 32/32; the pictures of frames 1 500, 3 000, 6 000 and 9 000 of SR02, SR05, SR09 and HS12, with and
@@ -1556,7 +1562,9 @@ and reads only (`engine/host/render/studio_view_scripts.inl`).
   `PreProcess`, so after a tick it marks what ran during that frame; `CKBEHAVIOR_ACTIVE` what stays active.
   `CKBL_OLD_TRIGGERED_THIS_FRAME` is cleared and set again each time a graph parses its links, so it counts only when
   the link's graph ran this frame; `CKBL_OLD_IN_DELAYED_LIST` marks a link waiting out its delay (the frames left:
-  `GetActivationDelay`). The watched scripts' state is written with each exact picture (none with a posed one).
+  `GetActivationDelay`). The watched scripts' state is written with each exact picture (none with a posed one), with
+  every parameter's value as text (records of an id, flags, a length and the text, at most 512 KiB; the parameters
+  as the graph lists them: each input's real source, each output, local parameter and operation parameter).
 - **Requests**, answered at the end of every tick and while the engine waits at its last played frame, as JSON:
   - LIST (arg: an object, 0: the world): `{"object","scripts":[{"id","name","owner","owner_id","active","behaviors",
     "relation"}]}`; relation `own` (the object's scripts), `targets` (a script with a block whose target is the
@@ -1566,15 +1574,13 @@ and reads only (`engine/host/render/studio_view_scripts.inl`).
     name,type,setting]],"links":[[id,from,to,delay]],"ops":[[id,name,pin1,pin2,pout]]}]}`, every behavior of the
     script depth first, the root first; a pin's source is its direct source or the input it shares, a link goes from
     its "in" IO (a block's output or the graph's input) to its "out" IO, with its initial delay.
-  - VALUES (arg: a script, at a frame): `{"script","frame","values":[[id,text,computed]]}` for every parameter input
-    (its real source's value), output, local parameter and operation parameter of the script; computed: an
-    operation's output.
-- **Check (`--view-script-test`).** In batch mode every frame drawn lists the world's scripts and builds every
-  script's graph, values and activity, as the debugger asks them; on the frames saved it prints the sizes. On
-  SR02_1_28_992_264: 142 scripts, 4 765 behaviors, 6 891 links; the graphs 2.2 MB together, the largest 158 kB
-  (Gameplay_Tutorial); values at most 37 kB; about 10 ms a frame for all of it (HS12: 172 scripts, 5 088 behaviors,
-  14 to 19 ms).
-- **Gate.** 5.1 (`bts-render-275831ae-1d4502dc`): with `--view-script-test` on every fifth frame the 37 records' traces,
+- **Check (`--view-script-test`).** In batch mode every frame drawn lists the world's scripts, builds every script's
+  graph, and reads every script's activity and values 16 scripts at a time as a picture carries them; on the frames
+  saved it prints the sizes. On SR02_1_28_992_264: 142 scripts, 4 765 behaviors, 6 891 links; the graphs 2.2 MB
+  together, the largest 158 kB (Gameplay_Tutorial); the values of 16 scripts at most 82 kB; about 9 ms a frame for
+  all of it (HS12: 172 scripts, 5 088 behaviors, 11 to 19 ms).
+- **Gate.** 5.1 (`bts-render-275831ae-1d4502dc`, then `25aaa788` with the values in the pictures): with
+  `--view-script-test` on every fifth frame the 37 records' traces,
   events and level data are byte-equal to the x64soft engine's, the pictures with and without it too, and SR06's
   snapshot gate is the same. In the GUI (SR02 and HS08) the bridge's script (`P_Modul_25 script`, through a pick of
   the plank: "acts on it"), the swing's (`P_Modul_08_MF Script`: its nested graph "Physicalize and Swing" ran at frame

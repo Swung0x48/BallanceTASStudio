@@ -817,12 +817,12 @@ TEST_CASE("view: script requests and watches with an engine without them") {
     ViewHarness h;
     h.until([&] { return bts_session_busy(h.s) == 0; });
     h.exact(400);
-    REQUIRE_OK(bts_view_script_request(h.v, BTS_SCRIPT_LIST, 0, 400));
+    REQUIRE_OK(bts_view_script_request(h.v, BTS_SCRIPT_LIST, 0));
     bts_view_script_answer a{};
     REQUIRE_OK(bts_view_script_result(h.v, &a));
     CHECK(a.state == BTS_VIEW_SCRIPT_FAILED);
     CHECK(std::string(a.message).find("cannot show scripts") != std::string::npos);
-    REQUIRE_OK(bts_view_script_request(h.v, 9, 0, 400));
+    REQUIRE_OK(bts_view_script_request(h.v, 9, 0));
     REQUIRE_OK(bts_view_script_result(h.v, &a));
     CHECK(a.state == BTS_VIEW_SCRIPT_FAILED);
     const uint32_t watch[] = {55, 0, 55};
