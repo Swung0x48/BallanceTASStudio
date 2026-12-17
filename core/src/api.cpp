@@ -1059,6 +1059,32 @@ BTS_API bts_status bts_view_set_watch(bts_view* v, const uint32_t* objects, int3
         v->set_watch(std::vector<uint32_t>(objects, objects + count));
     });
 }
+BTS_API bts_status bts_view_script_request(bts_view* v, int32_t kind, uint32_t arg, int64_t frame) {
+    return guard([&] {
+        need(v, "view");
+        v->script_request(kind, arg, frame);
+    });
+}
+BTS_API bts_status bts_view_script_result(bts_view* v, bts_view_script_answer* out) {
+    return guard([&] {
+        need(v, "view"), need(out, "out");
+        v->script_result(*out);
+    });
+}
+BTS_API bts_status bts_view_set_script_watch(bts_view* v, const uint32_t* scripts, int32_t count) {
+    return guard([&] {
+        need(v, "view");
+        if (count < 0 || (count > 0 && !scripts)) fail(BTS_E_ARG, "script watch: a count below 0, or no array");
+        v->set_script_watch(std::vector<uint32_t>(scripts, scripts + count));
+    });
+}
+BTS_API bts_status bts_view_script_state_get(bts_view* v, const bts_view_script_state** out) {
+    return guard([&] {
+        need(v, "view"), need(out, "out");
+        *out = v->script_state();
+        if (!*out) fail(BTS_E_NOT_FOUND, "no script activity with this picture");
+    });
+}
 BTS_API bts_status bts_view_body_get(bts_view* v, uint32_t object, bts_view_body* out) {
     return guard([&] {
         need(v, "view"), need(out, "out");

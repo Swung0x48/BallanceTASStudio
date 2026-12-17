@@ -538,6 +538,14 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 
 ### 5.1 Latest results
 
+The render build `bts-render-275831ae-1d4502dc`, 2026-12-16 (`runtime/engine/store10`; the Script debugger's look into
+the scripts, 11.8): `gate_host.py` drawing every fifth frame at 640x480 with `--view-probe-test --view-script-test`
+(every moving body reported and every script's graph, values and activity read on each frame drawn) against store9's
+x64soft run made the same day: `trace.bin`, `events.bin` and `level.bin` byte-equal on 37/37, GATE X 37/37, GATE R
+32/32, GATE B 32/32; the pictures of frames 1 500, 3 000, 6 000 and 9 000 of SR02, SR05, SR09 and HS12, with and
+without both tests: 16/16 byte-equal; SR06's snapshot gate with and without them: the same straight run (24 622
+frames, TraceHash c10b0c9c4699e916, 46 states) and the same gate (50 restores, 49 pass, 1 restored, 0 differ).
+
 The render build `bts-render-275831ae-ceb66fe7`, 2026-12-16 (`runtime/engine/store10`; a body's joints in its report,
 probe version 2, 11.7): `gate_host.py` drawing every fifth frame at 640x480 with `--view-probe-test` (every moving
 body reported, joints included) against store9's x64soft run made the same day: `trace.bin`, `events.bin` and
@@ -1529,3 +1537,47 @@ block (`proto/bts_view_probe.h`, proto/README.md), and reads only.
   between them at (940, 64) the floor, each as the picture's pixel there shows, so the lens holds to the edges. Not
   checked: a 2002 project (its Game View is x87-soft as always), a mechanism made of
   several bodies, the Mac build.
+
+### 11.8 Scripts (2026-12-16)
+
+The Script debugger (docs/gui.md) shows the level's Virtools scripts as their behavior graphs with each frame's
+activity. The render engine answers through a block of the view block (`proto/bts_view_script.h`, proto/README.md)
+and reads only (`engine/host/render/studio_view_scripts.inl`).
+
+- **Read only.** Flags (`CKBehavior::GetFlags`, `CKBehaviorIO::IsActive`), links' runtime bits and parameter buffers.
+  A value is read with `GetReadDataPtr(FALSE)` from the parameter (an input: from its real source), never with
+  `GetValue`, `GetStringValue` or `GetInputParameterObject`, which compute an operation's output again when it is
+  one (`CKParameterOut::Update`: a Random operation would draw from the generator); a block's target likewise, from
+  its target parameter's buffer, not `GetTarget`. A value is turned into text by the engine from the buffer: numbers,
+  angles (degrees), percentages, vectors, colours, strings, an object by its name, enumerations and flags by the
+  parameter manager's descriptions, anything else by its size. A link's runtime bits are protected members of
+  `CKBehaviorLink`, read through a member pointer taken as the joints' are (11.7).
+- **Activity.** `CKBEHAVIOR_EXECUTEDLASTFRAME` is set when a behavior runs and cleared at the behavior manager's next
+  `PreProcess`, so after a tick it marks what ran during that frame; `CKBEHAVIOR_ACTIVE` what stays active.
+  `CKBL_OLD_TRIGGERED_THIS_FRAME` is cleared and set again each time a graph parses its links, so it counts only when
+  the link's graph ran this frame; `CKBL_OLD_IN_DELAYED_LIST` marks a link waiting out its delay (the frames left:
+  `GetActivationDelay`). The watched scripts' state is written with each exact picture (none with a posed one).
+- **Requests**, answered at the end of every tick and while the engine waits at its last played frame, as JSON:
+  - LIST (arg: an object, 0: the world): `{"object","scripts":[{"id","name","owner","owner_id","active","behaviors",
+    "relation"}]}`; relation `own` (the object's scripts), `targets` (a script with a block whose target is the
+    object) or `all`.
+  - GRAPH (arg: a script): `{"script","behaviors":[{"id","parent","name","proto","graph","flags","target","ins":[[id,
+    name]],"outs":[[id,name]],"pins":[[id,name,type,source]],"pouts":[[id,name,type,[destinations]]],"locals":[[id,
+    name,type,setting]],"links":[[id,from,to,delay]],"ops":[[id,name,pin1,pin2,pout]]}]}`, every behavior of the
+    script depth first, the root first; a pin's source is its direct source or the input it shares, a link goes from
+    its "in" IO (a block's output or the graph's input) to its "out" IO, with its initial delay.
+  - VALUES (arg: a script, at a frame): `{"script","frame","values":[[id,text,computed]]}` for every parameter input
+    (its real source's value), output, local parameter and operation parameter of the script; computed: an
+    operation's output.
+- **Check (`--view-script-test`).** In batch mode every frame drawn lists the world's scripts and builds every
+  script's graph, values and activity, as the debugger asks them; on the frames saved it prints the sizes. On
+  SR02_1_28_992_264: 142 scripts, 4 765 behaviors, 6 891 links; the graphs 2.2 MB together, the largest 158 kB
+  (Gameplay_Tutorial); values at most 37 kB; about 10 ms a frame for all of it (HS12: 172 scripts, 5 088 behaviors,
+  14 to 19 ms).
+- **Gate.** 5.1 (`bts-render-275831ae-1d4502dc`): with `--view-script-test` on every fifth frame the 37 records' traces,
+  events and level data are byte-equal to the x64soft engine's, the pictures with and without it too, and SR06's
+  snapshot gate is the same. In the GUI (SR02 and HS08) the bridge's script (`P_Modul_25 script`, through a pick of
+  the plank: "acts on it"), the swing's (`P_Modul_08_MF Script`: its nested graph "Physicalize and Swing" ran at frame
+  43 000 of HS08-5753) and the sacks' (`P_Modul_26_MF Script`, nested "Swing": Delayer, Sequencer and two
+  SetPhysicsForce blocks with their values) were drawn with their activity and values. Not seen: a link waiting out a
+  delay at the end of a frame (the tests counted none), a script larger than 2 MiB.

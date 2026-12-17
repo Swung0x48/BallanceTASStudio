@@ -322,6 +322,8 @@ void update_view(App& app) {
     {
         const std::vector<uint32_t> watch = win::force_watches();
         bts_view_set_watch(g.view, watch.data(), int32_t(watch.size()));
+        // (the Script debugger sets its scripts while it is drawn; closed, none)
+        if (!shell::window_open("scripts")) bts_view_set_script_watch(g.view, nullptr, 0);
     }
     if (app.record) bts_view_set_target(g.view, app.project, app.record, app.frame, app.playing ? BTS_VIEW_FOLLOW : 0);
     g.st.struct_size = sizeof g.st;
@@ -837,8 +839,9 @@ void head_over(App& app, ImVec2 corner, float width) {
 // The answer to a pick sent: a mechanism (or the ball) goes to the window that asked; anything else leaves a note and
 // the pick mode on.
 void pick_update(App& app) {
-    if (pk.window < 0) return;
-    if (!shell::window_open(win::force_window_id(pk.window)) || app.original_game()) {
+    if (pk.window < 0 && pk.window != win::kScriptPick) return;
+    const char* asker = pk.window == win::kScriptPick ? "scripts" : win::force_window_id(pk.window);
+    if (!shell::window_open(asker) || app.original_game()) {
         pk = Pick{};
         return;
     }
@@ -853,6 +856,9 @@ void pick_update(App& app) {
     const std::string name = r.name ? r.name : "";
     if (r.state != BTS_VIEW_PICK_DONE) {
         pk.note = std::string(tr("The pick failed: ", "点选失败：")) + (r.message ? r.message : "");
+    } else if (pk.window == win::kScriptPick && (r.kind == BTS_PICK_MECHANISM || r.kind == BTS_PICK_BALL || r.kind == BTS_PICK_FIXED)) {
+        win::scripts_set_object(app, r.object, name);  // the Script debugger: any body
+        pk = Pick{};
     } else if (r.kind == BTS_PICK_MECHANISM || r.kind == BTS_PICK_BALL) {
         win::force_set_target(app, pk.window, r.kind == BTS_PICK_MECHANISM ? r.object : 0u, name);
         pk = Pick{};
@@ -869,10 +875,14 @@ void pick_update(App& app) {
 void pick_input(App& app, ImVec2 p, ImVec2 size, ImVec2 pic_at, ImVec2 pic) {
     char head[160];
     const int n = pk.window + 1;
-    std::snprintf(head, sizeof head,
-                  n > 1 ? tr("Click a mechanism to analyse it in Force analysis %d · Esc cancels", "点一个机关，在受力分析 %d 中分析它 · Esc 取消")
-                        : tr("Click a mechanism to analyse it in Force analysis · Esc cancels", "点一个机关，在受力分析中分析它 · Esc 取消"),
-                  n);
+    if (pk.window == win::kScriptPick)
+        std::snprintf(head, sizeof head, "%s", tr("Click an object to see its scripts in the Script debugger · Esc cancels",
+                                                  "点一个物体，在脚本调试器中查看它的脚本 · Esc 取消"));
+    else
+        std::snprintf(head, sizeof head,
+                      n > 1 ? tr("Click a mechanism to analyse it in Force analysis %d · Esc cancels", "点一个机关，在受力分析 %d 中分析它 · Esc 取消")
+                            : tr("Click a mechanism to analyse it in Force analysis · Esc cancels", "点一个机关，在受力分析中分析它 · Esc 取消"),
+                      n);
     float fx = 0, fy = 0;
     if (win::pick_overlay("##gv_pick", p, size, pic_at, pic, head, pk.sent ? tr("Looking…", "查找中…") : pk.note, fx, fy) && g.view) {
         if ((g.flags & BTS_VIEW_EXACT) && !(g.flags & BTS_VIEW_OLD) && g.texture.width() > 0) {
@@ -969,7 +979,7 @@ void picture_area(App& app, ImVec2 size, bool full = false) {
         head_over(app, ImVec2(pic_at.x + em * 0.5f, pic_at.y + em * 0.5f), std::max(em * 12, std::min(pic.x - em, em * 36)));
         ImGui::SetCursorScreenPos(p);
     }
-    if (have && !original && pk.window >= 0) {
+    if (have && !original && pk.window != -1) {
         pick_input(app, p, size, pic_at, pic);
     } else if (have && !original) {
         bts_trace_record fr{};
@@ -1148,6 +1158,13 @@ bool win::game_view_can_pick(const App& app, std::string* why) {
                                : nullptr;
     if (why) *why = no ? no : "";
     return !no;
+}
+
+bts_view* win::game_view_handle() { return g.view && g.drawn_frame >= ImGui::GetFrameCount() - 1 ? g.view : nullptr; }
+bool win::game_view_picture(int64_t& frame, uint32_t& flags) {
+    if (!game_view_handle() || g.serial == ~0ull) return false;
+    frame = g.shown, flags = g.flags;
+    return true;
 }
 
 bool win::game_view_body(uint32_t object, bts_view_body& out) {

@@ -540,6 +540,15 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   picture then carries a `bts_view_body` per watch, copied with the picture and kept with it in the cache: the body's
   motion, contacts, the split of its acceleration and its joints (`bts_view_joint`: hinge, ball joint, slider, fixed
   or spring, with its points, axis, limits or a spring's values).
+- **Scripts** (`proto/bts_view_script.h`, docs/engine.md 11.8). `bts_view_script_request(view, kind, arg, frame)` asks
+  the exact engine for the scripts of an object (or of the world: arg 0), a script's graph or its parameters' values
+  at `frame`; it is refused at once (`BTS_VIEW_SCRIPT_FAILED` with the reason) when there is no exact engine, it is
+  still starting, or it does not read the script block. `bts_view_script_result` gives the JSON answer once the
+  engine has written it (a new exact engine, or no answer within 5 s, fails it); one request at a time, a new one
+  replaces the one pending. `bts_view_set_script_watch` names up to 16 scripts; they are written to every engine of the
+  view and hashed into the ghost serial, and each exact picture then carries the watched scripts' activity
+  (`bts_view_script_state`), copied with the picture and kept with it in the cache; `bts_view_script_state_get` gives
+  that of the picture of the last poll.
   `bts_view_body_get` reads the one of the picture the last poll returned (`BTS_E_NOT_FOUND`: not watched then, a
   preview, an engine without the block); `bts_view_body_shape` the collision shape the exact engine wrote (copied and
   kept per object). The objects are the render engine's: the id is the CK object's in its world, the same in every

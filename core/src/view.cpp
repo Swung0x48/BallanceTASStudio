@@ -116,8 +116,9 @@ void bts_view::engines(std::vector<bts_engine_state>& out) {
 std::unique_ptr<ViewProc> bts_view::launch() {
     auto p = std::make_unique<ViewProc>();
     const uint64_t pixels = uint64_t(spec_.width) * uint64_t(spec_.height) * 4;
-    // the header, the ghost block (bts_view_ghosts.h), the probe block (bts_view_probe.h), then the picture slots
-    const uint64_t first = align64(BTS_VIEW_PROBE_OFFSET + sizeof(bts_view_probe_block)), slot = align64(pixels);
+    // the header, the ghost block (bts_view_ghosts.h), the probe block (bts_view_probe.h), the script block
+    // (bts_view_script.h), then the picture slots
+    const uint64_t first = align64(BTS_VIEW_SCRIPT_OFFSET + sizeof(bts_view_script_block)), slot = align64(pixels);
     const uint64_t total = first + slot * BTS_VIEW_SLOTS;
     p->mem = os::create_shared_memory(os::unique_name() + "-v", static_cast<size_t>(total));
     bts_view_header* h = p->h();
@@ -140,6 +141,11 @@ std::unique_ptr<ViewProc> bts_view::launch() {
     pb->magic = BTS_VIEW_PROBE_MAGIC;
     pb->version = BTS_VIEW_PROBE_VERSION;
     write_watch(*p);
+    bts_view_script_block* sb = p->script();
+    std::memset(sb, 0, offsetof(bts_view_script_block, states));  // (the rest is the engine's, zero as made)
+    sb->magic = BTS_VIEW_SCRIPT_MAGIC;
+    sb->version = BTS_VIEW_SCRIPT_VERSION;
+    write_script_watch(*p);
     p->id = ++next_proc_;
     EngineSpec es = spec_.engine;
     es.extra_args.insert(es.extra_args.end(), {"--render", std::to_string(spec_.width) + "x" + std::to_string(spec_.height),
@@ -661,6 +667,11 @@ void bts_view::extras_changed() {
         serial = hash_mix(serial ? serial : input_hash_start(), watch_.data(), sizeof watch_);
         if (!serial) serial = 1;
     }
+    // and the scripts watched: their activity comes with the pictures too
+    if (std::any_of(script_watch_.begin(), script_watch_.end(), [](uint32_t w) { return w != 0; })) {
+        serial = hash_mix(serial ? serial : input_hash_start(), script_watch_.data(), sizeof script_watch_);
+        if (!serial) serial = 1;
+    }
     ghost_serial_ = serial;
     for (ViewProc* p : {exact_.get(), poser_.get(), spare_.get()})
         if (p) write_ghosts(*p);
@@ -735,6 +746,87 @@ void bts_view::pick_result(bts_view_pick_info& out) {
     out = pick_;
     out.name = pick_name_.c_str();
     out.message = pick_message_.c_str();
+}
+
+void bts_view::set_script_watch(const std::vector<uint32_t>& scripts) {
+    std::array<uint32_t, BTS_VIEW_SCRIPT_WATCHES> w{};
+    size_t n = 0;
+    for (uint32_t o : scripts)
+        if (o && n < w.size() && std::find(w.begin(), w.begin() + static_cast<std::ptrdiff_t>(n), o) == w.begin() + static_cast<std::ptrdiff_t>(n))
+            w[n++] = o;
+    std::sort(w.begin(), w.begin() + static_cast<std::ptrdiff_t>(n));  // the same set, the same serial
+    if (w == script_watch_) return;
+    script_watch_ = w;
+    for (ViewProc* p : {exact_.get(), poser_.get(), spare_.get()})
+        if (p) write_script_watch(*p);
+    extras_changed();
+}
+
+void bts_view::write_script_watch(ViewProc& p) {
+    bts_view_script_block* sb = p.script();
+    at(sb->seq).fetch_add(1, std::memory_order_acq_rel);  // odd: being written
+    for (int k = 0; k < BTS_VIEW_SCRIPT_WATCHES; ++k) at(sb->watch[k]).store(script_watch_[size_t(k)]);
+    at(sb->seq).fetch_add(1, std::memory_order_release);
+}
+
+void bts_view::script_request(int32_t kind, uint32_t arg, int64_t frame) {
+    script_ = bts_view_script_answer{};
+    script_text_.clear();
+    script_message_.clear();
+    script_engine_ = 0;
+    script_.kind = kind;
+    script_.arg = arg;
+    script_.frame = frame;
+    ViewProc* e = exact_.get();
+    if (kind < BTS_SCRIPT_LIST || kind > BTS_SCRIPT_VALUES) {
+        script_.state = BTS_VIEW_SCRIPT_FAILED;
+        script_message_ = "no such request";
+        return;
+    }
+    if (!e || !at(e->script()->engine_reads).load(std::memory_order_acquire)) {
+        script_.state = BTS_VIEW_SCRIPT_FAILED;
+        script_message_ = !e ? "no render engine"
+                          : !at(e->h()->attached).load(std::memory_order_acquire) ? "the render engine is starting"
+                                                                                   : "this render engine cannot show scripts (an older engine)";
+        return;
+    }
+    bts_view_script_block* sb = e->script();
+    sb->req_kind = static_cast<uint32_t>(kind);
+    sb->req_arg = arg;
+    sb->req_frame = frame;
+    script_seq_ = at(sb->req_seq).fetch_add(1, std::memory_order_acq_rel) + 1;
+    script_engine_ = e->id;
+    script_at_ = Clock::now();
+    script_.state = BTS_VIEW_SCRIPT_PENDING;
+}
+
+void bts_view::script_result(bts_view_script_answer& out) {
+    if (script_.state == BTS_VIEW_SCRIPT_PENDING) {
+        ViewProc* e = exact_.get();
+        if (!e || e->id != script_engine_ || !e->error.empty() || at(e->h()->failed).load()) {
+            script_.state = BTS_VIEW_SCRIPT_FAILED;
+            script_message_ = "the render engine changed before it answered";
+        } else if (bts_view_script_block* sb = e->script(); at(sb->done).load(std::memory_order_acquire) == script_seq_) {
+            script_.state = BTS_VIEW_SCRIPT_DONE;
+            script_.status = static_cast<int32_t>(sb->status);
+            script_.frame = sb->answer_frame;
+            const uint64_t n = std::min<uint64_t>(sb->answer_bytes, BTS_VIEW_SCRIPT_ANSWER_BYTES);
+            script_text_.assign(sb->answer, static_cast<size_t>(n));
+        } else if (Clock::now() - script_at_ > std::chrono::seconds(5)) {
+            script_.state = BTS_VIEW_SCRIPT_FAILED;  // (it answers between ticks and while it waits: it is stuck)
+            script_message_ = "the render engine did not answer";
+        }
+    }
+    out = script_;
+    out.text = script_text_.c_str();
+    out.bytes = static_cast<int64_t>(script_text_.size());
+    out.message = script_message_.c_str();
+}
+
+const bts_view_script_state* bts_view::script_state() const {
+    // (a posed preview's world is another frame's: it has none)
+    if (!shown_ || shown_->kind != BTS_VIEW_PIC_EXACT || !shown_->scripts) return nullptr;
+    return shown_->scripts.get();
 }
 
 bool bts_view::body(uint32_t object, bts_view_body& out) const {
@@ -870,6 +962,20 @@ bool bts_view::copy_picture(ViewProc& p, ViewPicture& out) {
     // the bodies the engine wrote with it (inside the slot's seq), when it reads the probe block
     if (at(p.probe()->engine_reads).load(std::memory_order_acquire))
         std::memcpy(out.bodies.data(), p.probe()->bodies[(n - 1) % BTS_VIEW_SLOTS], sizeof(bts_view_body) * BTS_VIEW_WATCHES);
+    // and the scripts' activity, when scripts are watched and the engine reports them (only the entries stored)
+    if (std::any_of(script_watch_.begin(), script_watch_.end(), [](uint32_t w) { return w != 0; }) &&
+        at(p.script()->engine_reads).load(std::memory_order_acquire)) {
+        const bts_view_script_state& in = p.script()->states[(n - 1) % BTS_VIEW_SLOTS];
+        auto st = std::make_shared<bts_view_script_state>();
+        st->frame = in.frame;
+        st->behavior_count = std::min<uint32_t>(in.behavior_count, BTS_VIEW_SCRIPT_BEHAVIORS);
+        st->link_count = std::min<uint32_t>(in.link_count, BTS_VIEW_SCRIPT_LINKS);
+        st->behavior_total = in.behavior_total;
+        st->link_total = in.link_total;
+        std::memcpy(st->behaviors, in.behaviors, sizeof(bts_view_script_behavior) * st->behavior_count);
+        std::memcpy(st->links, in.links, sizeof(bts_view_script_link) * st->link_count);
+        out.scripts = std::move(st);
+    }
     std::atomic_thread_fence(std::memory_order_acquire);
     if (at(s.seq).load() != seq) return false;
     p.seen = n;

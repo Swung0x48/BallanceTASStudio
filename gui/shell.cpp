@@ -1130,6 +1130,7 @@ std::vector<Window>& windows() {
         {"records", "Records", "记录", win::records, 0, true},
         {"log", "Log", "日志", win::log, 0, true},
         {"engines", "Engines", "引擎", win::engines, 0, false},
+        {"scripts", "Script debugger", "脚本调试器", win::scripts, 0, false},
         {"settings", "Settings", "设置", win::settings, 0, false},
         {"accuracy", "Accuracy", "精确度", win::accuracy, 0, false},
         // the Compare workspace

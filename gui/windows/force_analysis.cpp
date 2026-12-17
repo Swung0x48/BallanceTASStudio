@@ -759,28 +759,13 @@ void view_menu(Pane& pane, Look& look, const std::vector<Subject>& subs, int k, 
 // window (index -1); again: cancel), what the window analyses, and the button back to the player ball. While picking it
 // says so.
 void target_row(App& app, Pane& pane, int index) {
-    const float fs = ImGui::GetFontSize(), h = ImGui::GetFrameHeight();
+    const float fs = ImGui::GetFontSize();
     const bool compare = index < 0;
     const bool picking = compare ? win::compare_view_picking() : win::game_view_picking() == index;
     std::string why;
     const bool can = compare ? win::compare_view_can_pick(app, &why) : win::game_view_can_pick(app, &why);
-    ImGui::BeginDisabled(!can && !picking);
-    const bool clicked = ImGui::InvisibleButton("##aim", ImVec2(h, h));
-    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-    ImGui::EndDisabled();
-    {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax(), c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
-        const ImU32 bg = ui::col::rgb(picking ? ui::col::warn_bg : hovered && can ? ui::col::field : ui::col::well);
-        dl->AddRectFilled(a, b, bg, 4.0f);
-        const ImU32 col = ui::col::rgb(picking ? ui::col::warn : can ? ui::col::text : ui::col::faint);
-        const float r = h * 0.3f;
-        dl->AddCircle(c, r, col, 24, 1.5f);
-        dl->AddLine(ImVec2(c.x - r * 1.5f, c.y), ImVec2(c.x - r * 0.45f, c.y), col, 1.5f);
-        dl->AddLine(ImVec2(c.x + r * 0.45f, c.y), ImVec2(c.x + r * 1.5f, c.y), col, 1.5f);
-        dl->AddLine(ImVec2(c.x, c.y - r * 1.5f), ImVec2(c.x, c.y - r * 0.45f), col, 1.5f);
-        dl->AddLine(ImVec2(c.x, c.y + r * 0.45f), ImVec2(c.x, c.y + r * 1.5f), col, 1.5f);
-    }
+    bool hovered = false;
+    const bool clicked = ui::aim_button("##aim", picking, can, &hovered);
     if (clicked) compare ? win::compare_view_pick_start(app) : win::game_view_pick_start(app, index);
     if (hovered)
         ui::tip(!can && !picking ? why.c_str()

@@ -47,6 +47,7 @@
 #include "bts_proto.h"
 #include "bts_view_ghosts.h"
 #include "bts_view_probe.h"
+#include "bts_view_script.h"
 #include "headless_engine.hpp"
 
 #include "CKAll.h"
@@ -100,12 +101,16 @@ struct options {
     // --view-pick-test X,Y[;X,Y...] (diagnostic, batch mode): every frame drawn, each of these pixels picked, the
     // three nearest hits printed with their distances
     std::vector<std::pair<float, float>> pick_points;
+    // --view-script-test (diagnostic, batch mode): every frame drawn, every script's graph, values and activity read as
+    // the Script debugger asks them (a check that reading scripts leaves the world as it is)
+    bool script_test = false;
     std::filesystem::path dir;
 } o;
 
 bts_view_header *g_view = nullptr;
 bts_view_ghost_block *g_ghosts = nullptr;   // in the view block, when the core made it
 bts_view_probe_block *g_probe = nullptr;     // likewise (bts_view_probe.h)
+bts_view_script_block *g_script = nullptr;   // likewise (bts_view_script.h)
 headless_engine *g_engine = nullptr;
 int g_frame0 = 0;
 long long g_drawn_frame = -1;   // the last frame drawn (exact) and the ghosts' serial it was drawn with
@@ -132,6 +137,7 @@ std::atomic_ref<T> at(T &v) {
 }
 
 void write_bodies(long long frame, bool world, bts_view_body *out);
+void write_scripts(long long frame, bool world, bts_view_script_state &s);
 
 void publish(long long frame, uint32_t kind, int width, int height, const std::vector<unsigned char> &rgba, double ms,
              uint64_t ghost_serial) {
@@ -144,6 +150,7 @@ void publish(long long frame, uint32_t kind, int width, int height, const std::v
     if (g_ghosts) at(g_ghosts->slot_serial[n % BTS_VIEW_SLOTS]).store(ghost_serial);
     // the watched bodies at this frame; a posed picture's world is another frame's: none
     if (g_probe) write_bodies(frame, kind == BTS_VIEW_PIC_EXACT, g_probe->bodies[n % BTS_VIEW_SLOTS]);
+    if (g_script) write_scripts(frame, kind == BTS_VIEW_PIC_EXACT, g_script->states[n % BTS_VIEW_SLOTS]);
     s.frame = frame;
     s.width = static_cast<uint32_t>(width);
     s.height = static_cast<uint32_t>(height);
@@ -806,6 +813,9 @@ void write_bodies(long long frame, bool world, bts_view_body *out) {
     }
 }
 
+// ---- Scripts (bts_view_script.h) -------------------------------------------------------------------------------------
+#include "studio_view_scripts.inl"
+
 // The nearest entity with a physics body on the ray through picture pixel (x, y) of the last picture drawn.
 uint32_t pick_at(CKContext *ctx, float x, float y, uint32_t &object, std::string &name,
                  std::vector<std::pair<double, std::string>> *hits = nullptr) {
@@ -1072,6 +1082,7 @@ void after_tick(headless_engine &engine) {
         if (read && g_view) g_drawn_frame = frame, g_drawn_serial = serial;
         if (!g_view && o.probe_test) probe_test(ctx, frame);
         if (!g_view && read && !o.pick_points.empty()) pick_test(ctx, frame);
+        if (!g_view && o.script_test) script_test(ctx, frame);
         if (read) {
             std::vector<unsigned char> rgba;
             int w = 0, h = 0;
@@ -1092,6 +1103,7 @@ void after_tick(headless_engine &engine) {
         }
     }
     if (g_view) at(g_view->engine_frame).store(frame, std::memory_order_release);
+    if (g_script) answer_script(frame);  // a script request, at the frame just played
 }
 
 // While a run waits for input: the frame last played drawn again when it is the target and the ghosts changed since it
@@ -1102,6 +1114,7 @@ void waiting() {
         return;
     answer_pick();
     const long long frame = static_cast<long long>(at(g_view->engine_frame).load(std::memory_order_acquire));
+    if (frame >= 0) answer_script(frame);
     if (frame < 0 || at(g_view->target).load(std::memory_order_acquire) != frame) return;
     Extras extras;
     const uint64_t serial = read_extras(extras);
@@ -1141,6 +1154,7 @@ bool studio_view_take_options(std::vector<char *> &args) {
         else if (a == "--view-ghost-test") o.ghost_test = true;
         else if (a == "--view-camera-object") o.camera_object = true;
         else if (a == "--view-probe-test") o.probe_test = true;
+        else if (a == "--view-script-test") o.script_test = true;
         else if (a == "--view-pick-test" && has) {
             for (const char *p = args[++i]; p && *p;) {
                 float x = 0, y = 0;
@@ -1198,6 +1212,14 @@ void studio_view_install(int frame0_tick) {
             if (pb->magic == BTS_VIEW_PROBE_MAGIC && pb->version == BTS_VIEW_PROBE_VERSION) {
                 g_probe = pb;
                 at(g_probe->engine_reads).store(1, std::memory_order_release);
+            }
+        }
+        // and the script block (bts_view_script.h)
+        if (g_probe && g_view->total_size >= BTS_VIEW_SCRIPT_OFFSET + sizeof(bts_view_script_block)) {
+            auto *sb = reinterpret_cast<bts_view_script_block *>(block + BTS_VIEW_SCRIPT_OFFSET);
+            if (sb->magic == BTS_VIEW_SCRIPT_MAGIC && sb->version == BTS_VIEW_SCRIPT_VERSION) {
+                g_script = sb;
+                at(g_script->engine_reads).store(1, std::memory_order_release);
             }
         }
         // After a restore to state s the next frame ticked is s: engine_frame goes back to s - 1 (it may go down), so

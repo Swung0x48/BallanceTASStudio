@@ -533,3 +533,23 @@ void transport(App& app, const char* id) {
 }
 
 }  // namespace ui
+
+bool ui::aim_button(const char* id, bool picking, bool can, bool* hovered_out) {
+    const float h = ImGui::GetFrameHeight();
+    ImGui::BeginDisabled(!can && !picking);
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(h, h));
+    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    ImGui::EndDisabled();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax(), c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+    dl->AddRectFilled(a, b, col::rgb(picking ? col::warn_bg : hovered && can ? col::field : col::well), 4.0f);
+    const ImU32 ink = col::rgb(picking ? col::warn : can ? col::text : col::faint);
+    const float r = h * 0.3f;
+    dl->AddCircle(c, r, ink, 24, 1.5f);
+    dl->AddLine(ImVec2(c.x - r * 1.5f, c.y), ImVec2(c.x - r * 0.45f, c.y), ink, 1.5f);
+    dl->AddLine(ImVec2(c.x + r * 0.45f, c.y), ImVec2(c.x + r * 1.5f, c.y), ink, 1.5f);
+    dl->AddLine(ImVec2(c.x, c.y - r * 1.5f), ImVec2(c.x, c.y - r * 0.45f), ink, 1.5f);
+    dl->AddLine(ImVec2(c.x, c.y + r * 0.45f), ImVec2(c.x, c.y + r * 1.5f), ink, 1.5f);
+    if (hovered_out) *hovered_out = hovered;
+    return clicked;
+}

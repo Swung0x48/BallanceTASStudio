@@ -24,6 +24,7 @@
 
 #include "bts_proto.h"
 #include "bts_view_probe.h"
+#include "bts_view_script.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -958,6 +959,37 @@ BTS_API bts_status bts_view_body_get(bts_view* view, uint32_t object, bts_view_b
  * for a sphere (the report's radius). */
 BTS_API bts_status bts_view_body_shape(bts_view* view, uint32_t object, const float** points, int32_t* point_count,
                                        const uint16_t** triangles, int32_t* triangle_count);
+/* Scripts (bts_view_script.h, docs/core.md "Game view"): the render engine answers requests about its world's Virtools
+ * scripts (the scripts of an object or of the world, a script's graph, its parameters' values at a frame) as JSON
+ * text, and reports the activity of the watched scripts (which behaviors ran, are active, which inputs, outputs and
+ * links are set) with every exact picture. Ids are the render engine's CK object ids. One request at a time: a new
+ * one replaces the one pending. */
+enum bts_view_script_answer_state {
+    BTS_VIEW_SCRIPT_NONE = 0,     /* nothing asked */
+    BTS_VIEW_SCRIPT_PENDING = 1,  /* asked; the render engine answers between two ticks (VALUES: at its frame) */
+    BTS_VIEW_SCRIPT_DONE = 2,     /* status, frame and text are its answer */
+    BTS_VIEW_SCRIPT_FAILED = 3    /* message says why */
+};
+typedef struct bts_view_script_answer {
+    int32_t state;               /* bts_view_script_answer_state */
+    int32_t status;              /* DONE: bts_view_script_status */
+    int32_t kind;                /* the request's bts_view_script_request_kind */
+    uint32_t arg;                /* the request's object or script */
+    int64_t frame;               /* DONE: the frame the engine stood at */
+    const char* text;            /* DONE, OK: the JSON answer (docs/engine.md 11.8), NUL-terminated; valid until the
+                                    next request or close */
+    int64_t bytes;
+    const char* message;         /* FAILED: why */
+} bts_view_script_answer;
+/* kind LIST: arg an object id (0: every script); GRAPH: a script id; VALUES: a script id, at frame (the picture's). */
+BTS_API bts_status bts_view_script_request(bts_view* view, int32_t kind, uint32_t arg, int64_t frame);
+BTS_API bts_status bts_view_script_result(bts_view* view, bts_view_script_answer* out);
+/* The scripts whose activity comes with the pictures from now on (at most BTS_VIEW_SCRIPT_WATCHES; 0 entries
+ * ignored; count 0: none). As a change of the ghosts, a change draws the target again. */
+BTS_API bts_status bts_view_set_script_watch(bts_view* view, const uint32_t* scripts, int32_t count);
+/* The watched scripts' activity that came with the picture of the last poll; valid until the next poll
+ * (BTS_E_NOT_FOUND: none: no script watched then, a preview, or an engine that does not report scripts). */
+BTS_API bts_status bts_view_script_state_get(bts_view* view, const bts_view_script_state** out);
 /* The trace records the view's render engine has played of the current record version (record i = frame i): the
  * current run's, and, when that run continued from a snapshot, the records before its state and those of earlier
  * runs past it that it has not played again yet. Valid until the next poll or set_target. */

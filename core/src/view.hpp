@@ -77,6 +77,7 @@ struct ViewProc {
     uint64_t id = 0;          // this process's number in the view (a pick names the engine it went to)
     bts_view_header* h() { return reinterpret_cast<bts_view_header*>(mem->data()); }
     bts_view_probe_block* probe() { return reinterpret_cast<bts_view_probe_block*>(mem->data() + BTS_VIEW_PROBE_OFFSET); }
+    bts_view_script_block* script() { return reinterpret_cast<bts_view_script_block*>(mem->data() + BTS_VIEW_SCRIPT_OFFSET); }
 };
 
 struct ViewPicture {
@@ -88,6 +89,9 @@ struct ViewPicture {
     std::vector<uint8_t> rgba;
     // the watched bodies at its frame (bts_view_probe.h), from an engine that reports them
     std::array<bts_view_body, BTS_VIEW_WATCHES> bodies{};
+    // the watched scripts' activity at its frame (bts_view_script.h; none: no script watched, or an engine that does
+    // not report them)
+    std::shared_ptr<bts_view_script_state> scripts;
 };
 
 }  // namespace bts
@@ -112,6 +116,12 @@ struct bts_view {
     void pick_result(bts_view_pick_info& out);
     bool body(uint32_t object, bts_view_body& out) const;
     bool shape(uint32_t object, const std::vector<float>*& points, const std::vector<uint16_t>*& triangles);
+    // Scripts (bts_view_script.h): a request to the exact engine and its answer, the scripts watched, and their
+    // activity with the picture of the last poll.
+    void set_script_watch(const std::vector<uint32_t>& scripts);
+    void script_request(int32_t kind, uint32_t arg, int64_t frame);
+    void script_result(bts_view_script_answer& out);
+    const bts_view_script_state* script_state() const;
     void poll(bts_session* session, bts_view_status* out);
     const std::vector<bts_trace_record>& records() const;
     void engines(std::vector<bts_engine_state>& out);  // bts_view_engines
@@ -158,6 +168,13 @@ private:
     bool copy_picture(bts::ViewProc& p, bts::ViewPicture& out);
     void write_ghosts(bts::ViewProc& p);  // the ghosts and the camera set now into its block
     void write_watch(bts::ViewProc& p);   // the watches into its probe block
+    void write_script_watch(bts::ViewProc& p);  // the script watches into its script block
+    std::array<uint32_t, BTS_VIEW_SCRIPT_WATCHES> script_watch_{};
+    // The script request asked: the engine it went to, its number, when, and its answer.
+    uint64_t script_engine_ = 0, script_seq_ = 0;
+    Clock::time_point script_at_{};
+    bts_view_script_answer script_{};
+    std::string script_text_, script_message_;
     // The pick asked (pick()): the engine it went to (its id; 0: none), its request number, and its answer.
     uint64_t pick_engine_ = 0, pick_seq_ = 0, next_proc_ = 0;
     Clock::time_point pick_at_{};

@@ -31,6 +31,10 @@ void compare_force_analysis(App& app);
 // A view cube turned a view in this UI frame or the last: it eases over several frames, so keep drawing.
 bool force_moving();
 void dashboard(App& app);
+// The Script debugger (gui/windows/scripts.cpp, docs/gui.md "Script debugger"): the scripts of an object picked in the
+// Game View, or of the whole level, drawn as their behavior graphs with each frame's activity; the object a pick gave.
+void scripts(App& app);
+void scripts_set_object(App& app, uint32_t object, const std::string& name);
 void compare(App& app);
 // The Compare workspace (docs/gui.md, "Compare workspace"): every window shows the reference and the compared records
 // at the shared axis' playhead (App::compare_axis).
@@ -115,12 +119,18 @@ std::string game_view_report(App& app);  // the source's state, picture frame an
 // (its aim button; the same window again cancels; the Game View comes to the front and playback stops), whether the
 // Game View can pick now (why not), the note the pick left (a click on a floor, ...), and a watched body's report with
 // the picture shown and its collision shape (core space; a sphere has none).
+// window kScriptPick: the Script debugger's pick (any body; its scripts)
+constexpr int kScriptPick = -2;
 void game_view_pick_start(App& app, int window);
 void game_view_pick_cancel();
 int game_view_picking();  // the window picking, -1 none
 const std::string& game_view_pick_note();
 bool game_view_can_pick(const App& app, std::string* why);
 bool game_view_body(uint32_t object, bts_view_body& out);
+// The Game View's render view while it is drawn (null: closed, a hidden tab, the original game) and the frame and
+// flags of the picture it shows.
+bts_view* game_view_handle();
+bool game_view_picture(int64_t& frame, uint32_t& flags);
 bool game_view_shape(uint32_t object, const float*& points, int32_t& point_count, const uint16_t*& triangles,
                      int32_t& triangle_count);
 // The objects the open Edit Force analysis windows analyse (none for the ball: the Game View watches these), and a

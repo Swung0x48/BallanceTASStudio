@@ -48,7 +48,7 @@ void standard_edit(ImGuiID d) {
     for (const char* id : {"game_view", "settings", "accuracy"}) dock(id, game);
     for (const char* id : {"map", "force"}) dock(id, map);
     dock("dashboard", dash);
-    for (const char* id : {"timeline", "records", "log", "engines"}) dock(id, timeline);
+    for (const char* id : {"timeline", "records", "log", "engines", "scripts"}) dock(id, timeline);
     dock("frame_inspector", inspector);
 }
 
@@ -94,7 +94,7 @@ void compact_edit(ImGuiID d) {
     ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.40f, &timeline, &game);
     ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.50f, &lower, &upper);
     for (const char* id : {"game_view", "settings", "accuracy"}) dock(id, game);
-    for (const char* id : {"timeline", "records", "log", "engines"}) dock(id, timeline);
+    for (const char* id : {"timeline", "records", "log", "engines", "scripts"}) dock(id, timeline);
     for (const char* id : {"dashboard", "map", "force"}) dock(id, upper);
     dock("frame_inspector", lower);
 }
@@ -121,7 +121,7 @@ void analysis_edit(ImGuiID d) {
     dock("dashboard", dash);
     dock("map", map);
     dock("force", force);
-    for (const char* id : {"timeline", "records", "log", "engines"}) dock(id, timeline);
+    for (const char* id : {"timeline", "records", "log", "engines", "scripts"}) dock(id, timeline);
     dock("frame_inspector", inspector);
 }
 

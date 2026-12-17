@@ -810,3 +810,28 @@ TEST_CASE("view: picks and watches with an engine without them") {
     h.exact(300);
     h.checked();
 }
+
+// Scripts with an engine that does not read the script block: a request fails at once and says why, a watch leaves
+// the pictures exact and reports nothing, and bad arguments are refused.
+TEST_CASE("view: script requests and watches with an engine without them") {
+    ViewHarness h;
+    h.until([&] { return bts_session_busy(h.s) == 0; });
+    h.exact(400);
+    REQUIRE_OK(bts_view_script_request(h.v, BTS_SCRIPT_LIST, 0, 400));
+    bts_view_script_answer a{};
+    REQUIRE_OK(bts_view_script_result(h.v, &a));
+    CHECK(a.state == BTS_VIEW_SCRIPT_FAILED);
+    CHECK(std::string(a.message).find("cannot show scripts") != std::string::npos);
+    REQUIRE_OK(bts_view_script_request(h.v, 9, 0, 400));
+    REQUIRE_OK(bts_view_script_result(h.v, &a));
+    CHECK(a.state == BTS_VIEW_SCRIPT_FAILED);
+    const uint32_t watch[] = {55, 0, 55};
+    REQUIRE_OK(bts_view_set_script_watch(h.v, watch, 3));
+    h.exact(400);
+    const bts_view_script_state* st = nullptr;
+    CHECK(bts_view_script_state_get(h.v, &st) == BTS_E_NOT_FOUND);
+    CHECK(bts_view_set_script_watch(h.v, nullptr, 2) == BTS_E_ARG);
+    REQUIRE_OK(bts_view_set_script_watch(h.v, nullptr, 0));
+    h.exact(300);
+    h.checked();
+}

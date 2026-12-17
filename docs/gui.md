@@ -875,6 +875,49 @@ Heading) and tilt (above the horizontal, ±90° straight up or down). The spin i
 own direction. Notes say when the
 engine has no forces (the 2002 engine: the total only) or the frame ran two or more PSIs (no damping or contact).
 
+### Script debugger
+
+The Script debugger (`gui/windows/scripts.cpp`, window id `scripts`, in the View menu; closed at first, docked with the
+Timeline) shows the level's Virtools scripts as their behavior graphs, with the activity of the frame the Game View's
+picture shows. Everything comes from the Game View's render engine (x87-soft, whatever the project's backend; docs/core.md
+"Game view", docs/engine.md 11.8), which only reads: no building block or parameter operation runs for it.
+
+- **Which scripts.** At first every script of the level. The aim button (as Force analysis's) stops playback and picks
+  in the Game View's picture: a click on any physics body (a mechanism, the ball, a floor) lists that object's own
+  scripts and every script with a building block that acts on it (its target), marked "its own" or "acts on it";
+  **Whole level** lists every script again. The filter keeps the scripts whose name or owner holds its text. The
+  pick only hits physics bodies; an object without one is reached through the whole level's list. The list is asked
+  again at each frame the playhead stands on (a level's own scripts, its modules', exist only once it has loaded).
+- **The tree.** A node per script: its name, its owner and its number of behaviors, orange when it ran this frame,
+  dim when inactive. Open, it shows the script's graph as one row the window's width, and under the row a node per
+  nested behavior graph that has building blocks of its own, with its own row (and so on down). Rows are 22 em high
+  and can be made higher or lower by dragging their bottom edge. Up to 16 scripts can be open at once; their activity
+  is reported with every exact picture.
+- **A row** (imnodes, `third_party/imnodes`, MIT) draws the graph: its own inputs and input parameters on a node at
+  its left ("In"), its outputs and output parameters on one at its right ("Out"), and between them its building
+  blocks and nested graphs (their parameter inputs, then their behavior inputs, outputs and parameter outputs, each a
+  pin), its parameter operations and its local parameters (one line each). Behavior links are grey, parameter links
+  blue. The layout is computed once per graph: columns along the links from the inputs (a loop's link back is left
+  out), each parameter source just left of what reads it, the nodes of a column in the order their sources sit. A
+  drag on the background (middle button, or Alt and the left button) pans the row; nodes can be dragged; the mini
+  map at the bottom right shows the whole graph.
+- **Activity** (of the picture shown; the line under the object says its frame): a building block that ran this frame
+  has an orange title, one that stays active a green one; a set behavior input or output is a filled yellow pin; a
+  link that carried an activation this frame is orange, one waiting out its delay violet (none was seen waiting at the
+  end of a frame in the checks). It is the state at the end of the frame's processing: a block's inputs are usually
+  consumed by then, so the pins show what waits for the next frame and the titles what ran. A force block
+  (SetPhysicsForce) runs only when switched on or off: its force stays on the body between. Previews and the
+  original game have none.
+- **Values.** While the playhead stands on the Game View's exact picture, each open script's parameter values are
+  asked once for that frame and shown in a fixed slot at the end of each parameter's line (cut to 14 characters; the
+  whole value in the pin's tooltip). An operation's output is shown as last computed (the engine never computes it
+  again). While playing, values are not shown.
+- **Tooltips**: over a building block its prototype, target and what it did this frame; over a parameter pin its
+  type and whole value; over a behavior link its delay and whether it fired or waits.
+
+The ids are the render engine's world's: another record or level lists the scripts again. The Compare workspace has no
+Script debugger.
+
 ### Map
 
 The Map (`gui/windows/map.cpp`, design 12.2, 13) draws from above with x to the right and z upward, as the core's

@@ -107,6 +107,9 @@ void mark(bool ok);
 // dim text when off (the Timeline's drag mode, as the Main mockup draws it).
 enum class Toggle { chip, segment, quiet };
 bool toggle_button(const char* label, bool on, Toggle look = Toggle::chip);
+// The aim button (a ring with a cross) that starts a pick in the Game View's picture: amber while picking, greyed when
+// it cannot pick (the caller's tooltip says why). True when clicked; hovered: over it (also while greyed).
+bool aim_button(const char* id, bool picking, bool can, bool* hovered = nullptr);
 
 // The playback buttons (to start, previous frame, play / pause, next frame, to end) of the toolbar and the Game View.
 void transport(App& app, const char* id);

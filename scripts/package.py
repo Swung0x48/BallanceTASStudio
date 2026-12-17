@@ -70,6 +70,7 @@ LICENSES = [
     ("imgui.txt", "third_party/imgui/LICENSE.txt"),
     ("implot.txt", "third_party/implot/LICENSE"),
     ("ImGuizmo.txt", "third_party/ImGuizmo/LICENSE"),
+    ("imnodes.txt", "third_party/imnodes/LICENSE.md"),
     ("miniz.txt", "third_party/miniz/LICENSE"),
     ("yyjson.txt", "third_party/yyjson/LICENSE"),
     ("BallanceMMO.txt", "third_party/BallanceMMO/LICENSE"),
