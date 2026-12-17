@@ -506,12 +506,15 @@ void param_line(const Param& p, const Values* vals, float width) {
     }
 }
 
-// Follow: the blocks of the row that ran within kRanHold seconds framed, the zoom and the view's centre eased toward
-// that (exponentially, time constant kEase). It moves only when a block that ran is out of the view or the view is
-// zoomed out to less than half the zoom that would fit them, and then goes on until there; the zoom changes only when
+// Follow: the blocks of the row that ran within kRanHold seconds framed, or, when those would need a zoom below
+// kReadable (the chain ran from one end of the graph back to the other), those of the latest frame any ran only; the
+// zoom and the view's centre eased toward that (exponentially, time constant kEase). The zoom is never taken below
+// kReadable (blocks of one frame far apart: the view centred on them, some out of it, the text still readable). It
+// moves only when a framed block is out of the view (and the view is not centred on them already) or the view is
+// zoomed out below kZoomIn of the zoom that would fit them, and then goes on until there; the zoom changes only when
 // the blocks do not fit or are that small (the zoom stays while the blocks running pass along a chain: the view pans).
 constexpr double kRanHold = 0.6;
-constexpr float kEase = 0.18f;
+constexpr float kEase = 0.18f, kReadable = 0.6f, kZoomIn = 0.45f;
 void follow_view(const Graph& gr, const Activity& act, Row& row, ImVec2 canvas) {
     const double now = ImGui::GetTime();
     row.ran_at.resize(row.nodes.size(), -1e9);
@@ -520,28 +523,36 @@ void follow_view(const Graph& gr, const Activity& act, Row& row, ImVec2 canvas) 
             if (auto it = act.b.find(gr.b[size_t(row.nodes[k].index)].id); it != act.b.end() && (it->second.flags & BTS_SCRIPT_EXECUTED))
                 row.ran_at[k] = now;
     if (!row.follow || !row.placed || canvas.x < 8 || canvas.y < 8) return row.chasing = false, void();
-    ImVec2 lo(1e9f, 1e9f), hi(-1e9f, -1e9f);
-    bool any = false;
-    for (size_t k = 0; k < row.nodes.size(); ++k)
-        if (now - row.ran_at[k] < kRanHold) {
-            lo = ImMin(lo, row.logical[k]);
-            hi = ImMax(hi, row.logical[k] + ImNodes::GetNodeDimensions(row.nodes[k].id) / row.zoom);
-            any = true;
-        }
-    if (!any) return row.chasing = false, void();  // nothing runs: the view stays
+    double newest = -1e9;
+    for (size_t k = 0; k < row.nodes.size(); ++k) newest = std::max(newest, row.ran_at[k]);
+    if (now - newest >= kRanHold) return row.chasing = false, void();  // nothing runs: the view stays
     const float margin = ImGui::GetFontSize() * 2.0f;
-    const ImVec2 size = hi - lo, centre = (lo + hi) * 0.5f;
-    const float fit = std::clamp(std::min((canvas.x - 2 * margin) / std::max(size.x, 1.0f),
-                                          (canvas.y - 2 * margin) / std::max(size.y, 1.0f)), 0.3f, 1.25f);
+    ImVec2 lo, hi;
+    float fit = 1.0f;
+    for (const bool latest : {false, true}) {  // the blocks of the last kRanHold seconds, else of the latest frame
+        lo = ImVec2(1e9f, 1e9f), hi = ImVec2(-1e9f, -1e9f);
+        for (size_t k = 0; k < row.nodes.size(); ++k)
+            if (latest ? row.ran_at[k] == newest : now - row.ran_at[k] < kRanHold) {
+                lo = ImMin(lo, row.logical[k]);
+                hi = ImMax(hi, row.logical[k] + ImNodes::GetNodeDimensions(row.nodes[k].id) / row.zoom);
+            }
+        const ImVec2 size = hi - lo;
+        fit = std::min({(canvas.x - 2 * margin) / std::max(size.x, 1.0f), (canvas.y - 2 * margin) / std::max(size.y, 1.0f), 1.25f});
+        if (fit >= kReadable) break;
+    }
+    fit = std::max(fit, kReadable);
+    const ImVec2 centre = (lo + hi) * 0.5f;
     const ImVec2 pan = ImNodes::EditorContextGetPanning();
     const ImVec2 at = (canvas * 0.5f - pan) / row.zoom;  // the view's centre now, at zoom 1
     if (!row.chasing) {
         const ImVec2 a = lo * row.zoom + pan, b = hi * row.zoom + pan;  // the blocks in the canvas now
-        const bool inside = a.x >= margin * 0.5f && a.y >= margin * 0.5f && b.x <= canvas.x - margin * 0.5f && b.y <= canvas.y - margin * 0.5f;
-        if (!row.start && inside && row.zoom >= fit * 0.5f) return;
+        const ImVec2 off = (centre - at) * row.zoom;
+        const bool inside = (a.x >= margin * 0.5f && a.y >= margin * 0.5f && b.x <= canvas.x - margin * 0.5f && b.y <= canvas.y - margin * 0.5f) ||
+                            std::fabs(off.x) + std::fabs(off.y) < 1.0f;  // (or larger than the view and centred)
+        if (!row.start && inside && row.zoom >= fit * kZoomIn) return;
         row.start = false;
         row.chasing = true;
-        row.to_zoom = row.zoom <= fit && row.zoom >= fit * 0.5f ? row.zoom : fit;
+        row.to_zoom = row.zoom <= fit && row.zoom >= fit * kZoomIn ? row.zoom : fit;
     }
     row.to_zoom = std::min(row.to_zoom, fit);  // (more blocks ran since)
     const float to_zoom = row.to_zoom;

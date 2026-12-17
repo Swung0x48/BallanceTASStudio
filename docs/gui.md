@@ -908,9 +908,12 @@ picture shows. Everything comes from the Game View's render engine (x87-soft, wh
   places times it.
 - **Follow** (a row's, ticked: a new row starts as the last one ticked or unticked) keeps the blocks running in view:
   the blocks of the row that ran in the last 0.6 s (UI time; one frame's set changes from frame to frame, that union
-  much less) are framed, and the view glides there (the zoom and the centre eased exponentially, time constant
-  0.18 s). It moves only when one of them is out of the view or the view is zoomed out below half the zoom that
-  would fit them, then goes on until there; the zoom changes only when they do not fit (or are that small), so along a
+  much less) are framed, or only those of the latest frame any ran when the union would need a zoom below 60 % (a
+  chain that went from one end of the graph back to the other), and the view glides there (the zoom and the centre
+  eased exponentially, time constant 0.18 s). Following never zooms out below 60 % (blocks of one frame far apart:
+  centred, some out of the view, the text readable). It moves only when one of them is out of the view (and the view
+  is not centred on them already) or the view is zoomed out below 45 % of the zoom that would fit them, then goes on
+  until there; the zoom changes only when they do not fit (or are that small), so along a
   chain of blocks the view pans at one zoom. While no block of the row runs (paused, or none ran) it stays still.
   Zooming, panning (a drag, the mini map) or a toolbar button turns it off; the main loop keeps drawing while it moves.
 - **Activity** (of the picture shown; the line under the object says its frame): a building block that ran this frame
