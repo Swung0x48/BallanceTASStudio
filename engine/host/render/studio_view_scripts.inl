@@ -221,7 +221,7 @@ bool graph_answer(CKContext *ctx, CK_ID id, std::string &out) {
         out += ",\"name\":", json_str(out, b->GetName());
         out += ",\"proto\":", json_str(out, b->GetPrototypeName());
         out += ",\"graph\":", json_num(out, (b->GetFlags() & CKBEHAVIOR_USEFUNCTION) ? 0 : 1);
-        out += ",\"flags\":", json_num(out, static_cast<long long>(b->GetFlags()));
+        out += ",\"flags\":", json_num(out, static_cast<CKDWORD>(b->GetFlags()));  // the bits, unsigned on every compiler
         out += ",\"target\":", json_str(out, b->GetTargetParameter() ? object_name(ctx, target_of(b)) : "");
         out += ",\"ins\":[";
         for (int k = 0; k < b->GetInputCount(); ++k) {

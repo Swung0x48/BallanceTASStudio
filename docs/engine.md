@@ -1572,8 +1572,9 @@ and reads only (`engine/host/render/studio_view_scripts.inl`).
   - GRAPH (arg: a script): `{"script","behaviors":[{"id","parent","name","proto","graph","flags","target","ins":[[id,
     name]],"outs":[[id,name]],"pins":[[id,name,type,source]],"pouts":[[id,name,type,[destinations]]],"locals":[[id,
     name,type,setting]],"links":[[id,from,to,delay]],"ops":[[id,name,pin1,pin2,pout]]}]}`, every behavior of the
-    script depth first, the root first; a pin's source is its direct source or the input it shares, a link goes from
-    its "in" IO (a block's output or the graph's input) to its "out" IO, with its initial delay.
+    script depth first, the root first; flags is the behavior's CK flags as an unsigned 32-bit number; a pin's
+    source is its direct source or the input it shares, a link goes from its "in" IO (a block's output or the graph's
+    input) to its "out" IO, with its initial delay.
 - **Check (`--view-script-test`).** In batch mode every frame drawn lists the world's scripts, builds every script's
   graph, and reads every script's activity and values 16 scripts at a time as a picture carries them; on the frames
   saved it prints the sizes. On SR02_1_28_992_264: 142 scripts, 4 765 behaviors, 6 891 links; the graphs 2.2 MB
