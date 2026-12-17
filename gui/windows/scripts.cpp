@@ -892,8 +892,10 @@ void win::scripts(App& app) {
 
     // the activity of the picture shown, and what it is of
     Activity act;
-    const bts_view_script_state* st = nullptr;
-    if (view && bts_view_script_state_get(view, &st) == BTS_OK && st) {
+    bts_view_script_activity sa{};
+    const bts_view_script_activity* st = nullptr;
+    if (view && bts_view_script_state_get(view, &sa) == BTS_OK) {
+        st = &sa;
         act.have = true;
         act.frame = st->frame;
         for (uint32_t k = 0; k < st->behavior_count; ++k) act.b[st->behaviors[k].id] = st->behaviors[k];

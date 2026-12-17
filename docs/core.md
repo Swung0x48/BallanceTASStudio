@@ -547,8 +547,9 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   engine has written it (a new exact engine, or no answer within 5 s, fails it); one request at a time, a new one
   replaces the one pending. `bts_view_set_script_watch` names up to 16 scripts; they are written to every engine of the
   view and hashed into the ghost serial, and each exact picture then carries the watched scripts' activity and
-  parameter values (`bts_view_script_state`), copied with the picture and kept with it in the cache;
-  `bts_view_script_state_get` gives that of the picture of the last poll.
+  parameter values, copied with the picture (only the entries the engine filled: a few kB to some tens of kB, where
+  the block's state has room for 0.7 MB) and kept with it in the cache; `bts_view_script_state_get` gives that of the
+  picture of the last poll (`bts_view_script_activity`: the counts and pointers to the arrays as long as they are filled).
   `bts_view_body_get` reads the one of the picture the last poll returned (`BTS_E_NOT_FOUND`: not watched then, a
   preview, an engine without the block); `bts_view_body_shape` the collision shape the exact engine wrote (copied and
   kept per object). The objects are the render engine's: the id is the CK object's in its world, the same in every

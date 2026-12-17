@@ -828,7 +828,7 @@ TEST_CASE("view: script requests and watches with an engine without them") {
     const uint32_t watch[] = {55, 0, 55};
     REQUIRE_OK(bts_view_set_script_watch(h.v, watch, 3));
     h.exact(400);
-    const bts_view_script_state* st = nullptr;
+    bts_view_script_activity st{};
     CHECK(bts_view_script_state_get(h.v, &st) == BTS_E_NOT_FOUND);
     CHECK(bts_view_set_script_watch(h.v, nullptr, 2) == BTS_E_ARG);
     REQUIRE_OK(bts_view_set_script_watch(h.v, nullptr, 0));

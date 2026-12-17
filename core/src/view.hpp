@@ -91,7 +91,14 @@ struct ViewPicture {
     std::array<bts_view_body, BTS_VIEW_WATCHES> bodies{};
     // the watched scripts' activity at its frame (bts_view_script.h; none: no script watched, or an engine that does
     // not report them)
-    std::shared_ptr<bts_view_script_state> scripts;
+    struct Scripts {
+        int64_t frame = -1;
+        uint32_t behavior_total = 0, link_total = 0, values_cut = 0;
+        std::vector<bts_view_script_behavior> behaviors;  // as many as the engine stored (no fixed arrays: a picture
+        std::vector<bts_view_script_link> links;          // in the cache holds only what came with it)
+        std::vector<unsigned char> values;
+    };
+    std::shared_ptr<const Scripts> scripts;
 };
 
 }  // namespace bts
@@ -121,7 +128,7 @@ struct bts_view {
     void set_script_watch(const std::vector<uint32_t>& scripts);
     void script_request(int32_t kind, uint32_t arg);
     void script_result(bts_view_script_answer& out);
-    const bts_view_script_state* script_state() const;
+    bool script_state(bts_view_script_activity& out) const;
     void poll(bts_session* session, bts_view_status* out);
     const std::vector<bts_trace_record>& records() const;
     void engines(std::vector<bts_engine_state>& out);  // bts_view_engines

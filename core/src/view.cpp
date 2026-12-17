@@ -822,10 +822,22 @@ void bts_view::script_result(bts_view_script_answer& out) {
     out.message = script_message_.c_str();
 }
 
-const bts_view_script_state* bts_view::script_state() const {
+bool bts_view::script_state(bts_view_script_activity& out) const {
     // (a posed preview's world is another frame's: it has none)
-    if (!shown_ || shown_->kind != BTS_VIEW_PIC_EXACT || !shown_->scripts) return nullptr;
-    return shown_->scripts.get();
+    if (!shown_ || shown_->kind != BTS_VIEW_PIC_EXACT || !shown_->scripts) return false;
+    const ViewPicture::Scripts& s = *shown_->scripts;
+    out = bts_view_script_activity{};
+    out.frame = s.frame;
+    out.behavior_count = static_cast<uint32_t>(s.behaviors.size());
+    out.link_count = static_cast<uint32_t>(s.links.size());
+    out.behavior_total = s.behavior_total;
+    out.link_total = s.link_total;
+    out.value_bytes = static_cast<uint32_t>(s.values.size());
+    out.values_cut = s.values_cut;
+    out.behaviors = s.behaviors.data();
+    out.links = s.links.data();
+    out.values = s.values.data();
+    return true;
 }
 
 bool bts_view::body(uint32_t object, bts_view_body& out) const {
@@ -965,17 +977,17 @@ bool bts_view::copy_picture(ViewProc& p, ViewPicture& out) {
     if (std::any_of(script_watch_.begin(), script_watch_.end(), [](uint32_t w) { return w != 0; }) &&
         at(p.script()->engine_reads).load(std::memory_order_acquire)) {
         const bts_view_script_state& in = p.script()->states[(n - 1) % BTS_VIEW_SLOTS];
-        auto st = std::make_shared<bts_view_script_state>();
+        auto st = std::make_shared<ViewPicture::Scripts>();
         st->frame = in.frame;
-        st->behavior_count = std::min<uint32_t>(in.behavior_count, BTS_VIEW_SCRIPT_BEHAVIORS);
-        st->link_count = std::min<uint32_t>(in.link_count, BTS_VIEW_SCRIPT_LINKS);
         st->behavior_total = in.behavior_total;
         st->link_total = in.link_total;
-        st->value_bytes = std::min<uint32_t>(in.value_bytes, BTS_VIEW_SCRIPT_VALUE_BYTES);
         st->values_cut = in.values_cut;
-        std::memcpy(st->behaviors, in.behaviors, sizeof(bts_view_script_behavior) * st->behavior_count);
-        std::memcpy(st->links, in.links, sizeof(bts_view_script_link) * st->link_count);
-        std::memcpy(st->values, in.values, st->value_bytes);
+        const uint32_t nb = std::min<uint32_t>(in.behavior_count, BTS_VIEW_SCRIPT_BEHAVIORS),
+                       nl = std::min<uint32_t>(in.link_count, BTS_VIEW_SCRIPT_LINKS),
+                       nv = std::min<uint32_t>(in.value_bytes, BTS_VIEW_SCRIPT_VALUE_BYTES);
+        st->behaviors.assign(in.behaviors, in.behaviors + nb);
+        st->links.assign(in.links, in.links + nl);
+        st->values.assign(in.values, in.values + nv);
         out.scripts = std::move(st);
     }
     std::atomic_thread_fence(std::memory_order_acquire);

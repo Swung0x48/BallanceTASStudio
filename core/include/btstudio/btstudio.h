@@ -987,9 +987,20 @@ BTS_API bts_status bts_view_script_result(bts_view* view, bts_view_script_answer
 /* The scripts whose activity comes with the pictures from now on (at most BTS_VIEW_SCRIPT_WATCHES; 0 entries
  * ignored; count 0: none). As a change of the ghosts, a change draws the target again. */
 BTS_API bts_status bts_view_set_script_watch(bts_view* view, const uint32_t* scripts, int32_t count);
-/* The watched scripts' activity and values that came with the picture of the last poll; valid until the next poll
+/* The watched scripts' activity and values that came with the picture of the last poll, as the engine wrote them
+ * (bts_view_script_state's fields, the arrays only as long as they are filled); valid until the next poll
  * (BTS_E_NOT_FOUND: none: no script watched then, a preview, or an engine that does not report scripts). */
-BTS_API bts_status bts_view_script_state_get(bts_view* view, const bts_view_script_state** out);
+typedef struct bts_view_script_activity {
+    int64_t frame;                               /* the picture's frame */
+    uint32_t behavior_count, link_count;         /* stored */
+    uint32_t behavior_total, link_total;         /* in the watched scripts */
+    uint32_t value_bytes;                        /* of values */
+    uint32_t values_cut;                         /* 1: not all values fitted */
+    const bts_view_script_behavior* behaviors;   /* behavior_count of them */
+    const bts_view_script_link* links;           /* link_count of them */
+    const unsigned char* values;                 /* value_bytes: records as bts_view_script_state's */
+} bts_view_script_activity;
+BTS_API bts_status bts_view_script_state_get(bts_view* view, bts_view_script_activity* out);
 /* The trace records the view's render engine has played of the current record version (record i = frame i): the
  * current run's, and, when that run continued from a snapshot, the records before its state and those of earlier
  * runs past it that it has not played again yet. Valid until the next poll or set_target. */
