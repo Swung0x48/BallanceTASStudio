@@ -372,10 +372,11 @@ void build_route(App& app, Route& r, const bts_trace* t, const bts_trace_info& t
         v.resize(size_t(n));
         bts_trace_channel(t, channel.c_str(), 0, n, v.data());
         for (int64_t i = 0; i < n; ++i)
-            r.value[i] = channel == "keys" ? (std::isnan(v[i]) ? kNaN : float(key_state(uint32_t(v[i])))) : float(v[i]);
+            r.value[i] = channel == "keys" ? (std::isnan(v[i]) ? kNaN : float(key_state(uint32_t(v[i]))))
+                                           : float(ui::in_time_unit(channel, v[i]));  // speeds per the time unit
     }
     if (categories(channel)) return;
-    // The project's colour rule for the channel, if any (design 12.2).
+    // The project's colour rule for the channel, if any (design 12.2); its range is kept per physics second.
     const bts_colour_rule* rules = nullptr;
     int32_t count = 0;
     bts_colour_rule_list(app.project, &rules, &count);
@@ -384,7 +385,8 @@ void build_route(App& app, Route& r, const bts_trace* t, const bts_trace_info& t
         if (rules[i].channel && channel == rules[i].channel) {
             r.palette = rules[i].palette ? rules[i].palette : "";
             if (rules[i].range_max > rules[i].range_min)
-                r.lo = float(rules[i].range_min), r.hi = float(rules[i].range_max), ranged = true;
+                r.lo = float(ui::in_time_unit(channel, rules[i].range_min)),
+                r.hi = float(ui::in_time_unit(channel, rules[i].range_max)), ranged = true;
         }
     r.scaled = ranged || auto_range(r.value, r.lo, r.hi, channel.rfind("velocity.", 0) == 0 || channel.rfind("accel.", 0) == 0);
 }
@@ -902,8 +904,8 @@ static void draw_map(App& app) {
         // Which colouring this route gets: the current record (or the compared one in Δt mode) the chosen one.
         std::string ch = dt ? (id == app.compare_other ? "dt" : "") : (id == app.record ? channel : "");
         char key[256];
-        std::snprintf(key, sizeof key, "%llu:%lld:%lld:%d:%s:%s", (unsigned long long)ti.version, (long long)ti.frames,
-                      (long long)ti.valid_frames, ti.state, ch.c_str(), rules_key(app, ch).c_str());
+        std::snprintf(key, sizeof key, "%llu:%lld:%lld:%d:%s:%s:%d", (unsigned long long)ti.version, (long long)ti.frames,
+                      (long long)ti.valid_frames, ti.state, ch.c_str(), rules_key(app, ch).c_str(), int(ui::game_seconds()));
         std::string k = key;
         if (ch == "dt") k += ":" + std::to_string(cmp ? cmp_serial : 0);
         // While the trace runs, rebuild at most four times a second; once more when it ends (the key changes).

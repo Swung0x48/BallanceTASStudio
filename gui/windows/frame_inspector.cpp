@@ -118,12 +118,13 @@ std::string number(double v, bool full) {
     return buf;
 }
 
-// A row's values at the reading's frame; "…" for a derived row the reading has not copied for this frame yet.
+// A row's values at the reading's frame, speeds and accelerations per the time unit (ui::rate_power); "…" for a
+// derived row the reading has not copied for this frame yet.
 std::string values(const Reading& o, const Row& row, bool full) {
     if (row.is_derived && !o.derived_ready()) return "…";
     std::string s;
     for (size_t i = 0; i < row.channels.size(); ++i)
-        s += (i ? (full ? "\t" : "  ") : "") + number(o.value(row.channels[i]), full);
+        s += (i ? (full ? "\t" : "  ") : "") + number(ui::in_time_unit(row.name, o.value(row.channels[i])), full);
     return s;
 }
 
@@ -363,7 +364,10 @@ void fields(App& app) {
                 ImGui::PushID(int(i));
                 ImGui::Selectable(row.name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns);
                 if (!row.description.empty() || !row.unit.empty())
-                    ui::tip((row.description + (row.unit.empty() ? "" : " [" + row.unit + "]")).c_str());
+                    ui::tip((row.description + (row.unit.empty() ? "" : " [" + row.unit + "]") +
+                             (ui::rate_power(row.name) ? std::string(tr("; shown per ", "；显示为按")) + ui::second_name() +
+                                                             tr("", "计")
+                                                       : "")).c_str());
                 if (ImGui::BeginPopupContextItem("##copy")) {
                     if (ImGui::MenuItem(tr("Copy value", "复制值")))
                         ImGui::SetClipboardText(values(o, row, true).c_str());

@@ -38,6 +38,21 @@ constexpr uint32_t app_bg = 0x101216, menu_bg = 0x0b0c0f, panel = 0x171a20, titl
 bool chinese();
 inline const char* tr(const char* en, const char* zh) { return chinese() ? zh : en; }
 
+// The second that speeds, spins and accelerations are shown per: the user setting "time_unit", "game" or "physics"
+// (the default). Every value is kept per physics second, as IVP and the trace have it, and converted where it is
+// shown. The level runs the physics at a time factor of 2 (a physics second is half a game second), so per game
+// second, as the game's own speedometer (TT SpeedOMeter) measures, a speed or a spin is twice as large and an
+// acceleration four times.
+bool game_seconds();
+void set_game_seconds(bool on);
+inline double per_s(double v) { return game_seconds() ? 2 * v : v; }   // a speed or a spin
+inline double per_s2(double v) { return game_seconds() ? 4 * v : v; }  // an acceleration
+const char* second_name();  // "game second" / "physics second", for the texts that name the unit
+// How a channel's or a trace field's value scales with the time unit, by its name ("speed", "velocity.x",
+// "acc.total.y", "gravity"): 1 a speed or a spin, 2 an acceleration, 0 anything else (spin_heading included).
+int rate_power(const std::string& name);
+double in_time_unit(const std::string& name, double v);  // v converted by its rate_power
+
 // Names of the game's things, one wording each (Chinese per docs/design.md 2).
 const char* ball_name(int type);        // bts_ball_type: "wood ball" / 木球
 const char* contact_name(int kind);     // bts_contact_kind: "floor", "rail", "stopper" / 地面, 钢轨, Stopper ...

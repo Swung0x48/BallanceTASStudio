@@ -154,6 +154,31 @@ void apply_colours() {
 bool load_cjk();  // merges the CJK font once; setup and set_chinese call it
 
 bool chinese() { return g_chinese; }
+
+namespace {
+bool g_game_seconds = false;
+}
+bool game_seconds() { return g_game_seconds; }
+void set_game_seconds(bool on) { g_game_seconds = on; }
+const char* second_name() { return g_game_seconds ? tr("game second", "游戏秒") : tr("physics second", "物理秒"); }
+
+int rate_power(const std::string& name) {
+    if (name.rfind("acc.", 0) == 0) return 2;  // the split of the acceleration: acc.<term>[.x]
+    const std::string base = name.substr(0, name.find('.'));
+    for (const char* n : {"speed", "hspeed", "vspeed", "velocity", "angular_velocity", "spin", "push_keys", "push_other"})
+        if (base == n) return 1;
+    for (const char* n : {"accel", "accel_long", "accel_lat", "accel_vert", "gravity"})
+        if (base == n) return 2;
+    return 0;
+}
+
+double in_time_unit(const std::string& name, double v) {
+    switch (rate_power(name)) {
+        case 1: return per_s(v);
+        case 2: return per_s2(v);
+        default: return v;
+    }
+}
 ImFont* font_ui() { return g_ui; }
 ImFont* font_mono() { return g_mono ? g_mono : g_ui; }
 

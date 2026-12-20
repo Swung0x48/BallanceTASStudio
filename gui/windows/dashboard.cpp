@@ -268,7 +268,7 @@ void speed_row(const Gauges& o) {
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const char* heading_label = tr("Heading", "朝向");
     const std::string dt_widest = std::string("+0.000 s") + tr(" vs ref", " 对比参考");
-    const float speed_w = text_width(true, big, "00.0") + fs * 0.4f + text_width(false, 1.0f, "u/s");
+    const float speed_w = text_width(true, big, ui::game_seconds() ? "000.0" : "00.0") + fs * 0.4f + text_width(false, 1.0f, "u/s");
     const float heading_w = text_width(true, big, "000°") + fs * 0.4f + text_width(false, 1.0f, heading_label);
     const float dt_w = o.compared ? text_width(true, 1.0f, dt_widest) + gap : 0;
     const bool one_line = speed_w + gap + heading_w + dt_w <= w;
@@ -280,7 +280,7 @@ void speed_row(const Gauges& o) {
         const float base = at.y + fs * big * 0.78f;  // baseline of the big number, roughly
         text(dl, false, 1.0f, ImVec2(at.x + text_width(true, big, v) + fs * 0.4f, base - fs * 0.75f), ui::col::dim, word);
     };
-    big_value(p, dfmt("%.1f", o.speed), "u/s");
+    big_value(p, dfmt("%.1f", ui::per_s(o.speed)), "u/s");
     const ImVec2 h = one_line ? ImVec2(p.x + w - dt_w - heading_w, p.y) : ImVec2(p.x, p.y + row);
     big_value(h, dfmt("%.0f°", o.heading), heading_label);
 
@@ -320,11 +320,19 @@ void g_circle(const Gauges& o) {
     if (std::isfinite(o.accel[0]) && std::isfinite(o.accel[2]))
         dl->AddCircleFilled(at(ImVec2(float(o.accel[0]), float(o.accel[2]))), fs * 0.38f, colour(ui::col::accent));
     ImGui::Dummy(ImVec2(d, d));
-    ui::tip(tr("The acceleration in the horizontal plane, in u/s² (per physics second, as the speed), turned as the map "
-               "is: x to the right, z up. Averaged over 0.1 s of game time; rings at 10 and 20 u/s². The raw per-PSI "
-               "values are the channels accel.x, accel.y and accel.z.",
-               "水平面内的加速度，单位 u/s²（按物理秒计，和速度一致），方向和地图一样：x 向右，z 向上。"
-               "取 0.1 秒游戏时间内的平均值；内圈 10 u/s²，外圈 20 u/s²。逐 PSI 的原始值见通道 accel.x、accel.y 和 accel.z。"));
+    ui::tip(ui::game_seconds()
+                ? tr("The acceleration in the horizontal plane, in u/s² (per game second, as the speed), turned as the "
+                     "map is: x to the right, z up. Averaged over 0.1 s of game time; rings at 40 and 80 u/s² (gravity's "
+                     "size). The raw per-PSI values are the channels accel.x, accel.y and accel.z, per physics second.",
+                     "水平面内的加速度，单位 u/s²（按游戏秒计，和速度一致），方向和地图一样：x 向右，z 向上。"
+                     "取 0.1 秒游戏时间内的平均值；内圈 40 u/s²，外圈 80 u/s²（重力的大小）。逐 PSI 的原始值见通道 "
+                     "accel.x、accel.y 和 accel.z，按物理秒计。")
+                : tr("The acceleration in the horizontal plane, in u/s² (per physics second, as the speed), turned as the "
+                     "map is: x to the right, z up. Averaged over 0.1 s of game time; rings at 10 and 20 u/s² (gravity's "
+                     "size). The raw per-PSI values are the channels accel.x, accel.y and accel.z.",
+                     "水平面内的加速度，单位 u/s²（按物理秒计，和速度一致），方向和地图一样：x 向右，z 向上。"
+                     "取 0.1 秒游戏时间内的平均值；内圈 10 u/s²，外圈 20 u/s²（重力的大小）。逐 PSI 的原始值见通道 "
+                     "accel.x、accel.y 和 accel.z。"));
 }
 
 // Quantities in world axes, a tile each as wide as the window, drawn as the tiles below them: the label at the top,
@@ -503,8 +511,8 @@ void body(const Gauges& o, int32_t level, double scale) {
         const bool ivp = o.have && (o.r.flags & BTS_TF_IVP);
         XyzTile rows[2] = {{tr("Velocity u/s", "速度 u/s"), {}}, {tr("Acceleration u/s²", "加速度 u/s²"), {}}};
         for (int c = 0; c < 3; ++c) {
-            rows[0].v[c] = ivp ? fmt("%+.1f", double(o.r.velocity[c])) : std::string("–");
-            rows[1].v[c] = dfmt("%+.1f", o.accel[c]);
+            rows[0].v[c] = ivp ? fmt("%+.1f", ui::per_s(double(o.r.velocity[c]))) : std::string("–");
+            rows[1].v[c] = dfmt("%+.1f", ui::per_s2(o.accel[c]));
         }
         xyz_tiles(rows, 2);
         ImGui::Spacing();
@@ -537,11 +545,17 @@ void body(const Gauges& o, int32_t level, double scale) {
         {tr("Height", "高度"), dfmt("%.1f", o.height),
          tr("Touching: centre to the lowest contact under the ball. In the air: centre above the floor below.",
             "接触时：球心到下方最低接触点；空中：球心到下方地面的高度。")},
-        {tr("Spin rad/s", "转速 rad/s"), dfmt("%.1f", o.spin),
-         tr("How fast the ball turns: its angular velocity in radians per physics second (as the speed; 6.28 is one "
-            "turn). A wood or stone ball rolling without slipping turns at its speed / 2. The channel spin.",
-            "球转得多快：角速度，单位为弧度每物理秒（和速度一样按物理秒计；6.28 是一圈）。"
-            "木球或石球不打滑地滚动时，转速等于速度 / 2。通道 spin。")},
+        {tr("Spin rad/s", "转速 rad/s"), dfmt("%.1f", ui::per_s(o.spin)),
+         ui::game_seconds()
+             ? tr("How fast the ball turns: its angular velocity in radians per game second (as the speed; 6.28 is one "
+                  "turn). A wood or stone ball rolling without slipping turns at its speed / 2. The channel spin, per "
+                  "physics second.",
+                  "球转得多快：角速度，单位为弧度每游戏秒（和速度一样按游戏秒计；6.28 是一圈）。"
+                  "木球或石球不打滑地滚动时，转速等于速度 / 2。通道 spin，按物理秒计。")
+             : tr("How fast the ball turns: its angular velocity in radians per physics second (as the speed; 6.28 is one "
+                  "turn). A wood or stone ball rolling without slipping turns at its speed / 2. The channel spin.",
+                  "球转得多快：角速度，单位为弧度每物理秒（和速度一样按物理秒计；6.28 是一圈）。"
+                  "木球或石球不打滑地滚动时，转速等于速度 / 2。通道 spin。")},
         {tr("Spin axis", "转轴"),
          !std::isfinite(o.spin_tilt) ? "–"
          : !std::isfinite(o.spin_heading) ? fmt("%+.0f°", o.spin_tilt)

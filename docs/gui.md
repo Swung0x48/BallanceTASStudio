@@ -1198,6 +1198,17 @@ empty game folder or scratch folder row says "not set" once, in its field. Every
   `--render-engine` on the render engine row) first shows the option's value greyed with a "given on the command line"
   mark and its own status, then the line "This run uses the value of --engine. The setting below takes effect in a run
   started without it.", then the setting's field as usual.
+- *Time unit*, above it: **Game time** or **Physics time** (the default), the user setting `time_unit` (`game` /
+  `physics`), applied at once. The level runs the physics at a time factor of 2 (a physics second is half a game
+  second), so a speed per game second, as the game's own speedometer (TT SpeedOMeter: the position change over the
+  frame's game time) and community speedometer mods measure, is twice the speed per physics second that IVP and the
+  trace keep, and an acceleration four times (gravity 80 u/s² instead of 20). Every value stays per physics second in
+  the core and the GUI and is converted where it is shown (`ui::per_s`, `ui::per_s2`, `ui::in_time_unit` by the
+  channel's name): the Dashboard's speed, velocity, acceleration (its circle's rings with it) and spin, the Map's
+  colourings by speed, velocity and acceleration with their legend, the Compare workspace's speed chart, Force
+  analysis (the terms' values, the spin, the arrows' length label) and the Frame Inspector's speed, velocity, spin,
+  push, gravity and acceleration fields (Copy too). A colour rule's range is kept per physics second and shown and
+  typed in the time unit. Unchanged: positions, times, the channels' own descriptions and the joints' constants.
 - *Interface scale*, the last row: a slider from 75 % to 200 % for the size of the text and the controls, applied
   when it is let go; 100 % removes the setting.
 - **When a change takes effect: the engines restart only on the user's word.** The session reads the engine

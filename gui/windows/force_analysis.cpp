@@ -50,9 +50,10 @@ const Term kTerms[] = {
     {"other", "Other push", "其他推力", 0xb083ff, "Forces of the level on the ball, such as a fan's.",
      "关卡施加在球上的其他力，比如风扇。"},
     {"gravity", "Gravity", "重力", 0x8a93a3,
-     "Gravity: the level sets it to 20 u/s² (Set Physics Globals), the same acceleration for every ball whatever its "
-     "mass; the heavier ball weighs more, but falls as fast.",
-     "重力：关卡把它设为 20 u/s²（Set Physics Globals），每种球的重力加速度都一样，与质量无关；重的球更重，但下落一样快。"},
+     "Gravity: the level sets it to 20 u/s² per physics second (Set Physics Globals; 80 u/s² per game second), the same "
+     "acceleration for every ball whatever its mass; the heavier ball weighs more, but falls as fast.",
+     "重力：关卡把它设为按物理秒计 20 u/s²（Set Physics Globals；按游戏秒计 80 u/s²），每种球的重力加速度都一样，"
+     "与质量无关；重的球更重，但下落一样快。"},
     {"damping", "Damping", "阻尼", 0xff6b6b,
      "The speed damping: always against the motion and growing with the speed; it is what limits the top speed.",
      "速度阻尼：总是和运动方向相反，速度越大越大；顶速就是它限制的。"},
@@ -74,8 +75,9 @@ const Term kBodyTerms[] = {
     {"other", "Push", "推力", 0xb083ff, "Forces the level puts on this body (Set Physics Force), divided by its mass.",
      "关卡施加在这个物体上的力（Set Physics Force），除以它的质量。"},
     {"gravity", "Gravity", "重力", 0x8a93a3,
-     "Gravity, 20 u/s² down while the body moves; a body the physics has put to rest does not fall.",
-     "重力，物体运动时向下 20 u/s²；被物理引擎置为静止的物体不受重力。"},
+     "Gravity, down while the body moves: 20 u/s² per physics second, 80 u/s² per game second; a body the physics has "
+     "put to rest does not fall.",
+     "重力，物体运动时向下：按物理秒计 20 u/s²，按游戏秒计 80 u/s²；被物理引擎置为静止的物体不受重力。"},
     {"damping", "Damping", "阻尼", 0xff6b6b, "The body's speed damping: always against its motion, growing with the speed.",
      "物体的速度阻尼：总是和运动方向相反，速度越大越大。"},
     {"contact", "Contacts and joints", "接触与约束", 0x5ec962,
@@ -876,7 +878,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     // The legend: a chip per term and one for the spin, each a swatch (filled while its arrow shows), the name and,
     // in the Edit window, the value in a fixed-width slot; the chips flow along the lines the window's width allows.
     // Their widths come from the names and a fixed value slot alone, so nothing moves as the values change.
-    const float sw = fs * 0.62f, pad = fs * 0.35f, value_w = compare ? 0.0f : ui::font_mono()->CalcTextSizeA(fs, 1e9f, 0, "-000.0").x;
+    const float sw = fs * 0.62f, pad = fs * 0.35f, value_w = compare ? 0.0f : ui::font_mono()->CalcTextSizeA(fs, 1e9f, 0, ui::game_seconds() ? "-0000.0" : "-000.0").x;
     const auto chip = [&](int id, const char* name, uint32_t colour, bool& on, bool faint, const char* value,
                           const char* tip_en, const char* tip_zh) {
         const float name_w = ImGui::CalcTextSize(name).x;
@@ -907,7 +909,7 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         const double* a = acc[t];
         const bool none = !compare && (std::isnan(a[0]) || (id == "contact" && magnitude(a) < kNothing));
         char value[32] = "–";
-        if (!compare && !none) std::snprintf(value, sizeof value, along ? "%+.1f" : "%.1f", term_value(a, along));
+        if (!compare && !none) std::snprintf(value, sizeof value, along ? "%+.1f" : "%.1f", ui::per_s2(term_value(a, along)));
         const Term& term = term_of(pane, t);
         chip(t, tr(term.en, term.zh), term.colour, pane.shown[t], none, value, term.tip_en, term.tip_zh);
     }
@@ -915,14 +917,23 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
         const double* w = lead->spin;
         const double size = std::isnan(w[0]) ? std::nan("") : std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
         char value[32] = "–";
-        if (!compare && !std::isnan(size)) std::snprintf(value, sizeof value, "%.1f", size);
-        chip(kTermCount, tr("Spin", "旋转"), kSpinColour, pane.spin, std::isnan(size), value,
-             "The ball's rotation in rad/s (radians per physics second): the faint line is its axis; the bright bar along it "
-             "is as long as the spin, 0.5 u each side of the centre per rad/s; the ring's arrowhead shows which way the "
-             "ball's surface turns. A wood or stone ball rolling without slipping turns at its speed / 2. A click shows or "
-             "hides them.",
-             "球的旋转，单位 rad/s（弧度每物理秒）：淡色的线是转轴；沿转轴的亮色线段长度表示转速，每 rad/s 在球心两侧"
-             "各画 0.5 u；圆环上的箭头表示球面朝哪个方向转。木球或石球不打滑地滚动时，转速等于速度 / 2。点击显示或隐藏。");
+        if (!compare && !std::isnan(size)) std::snprintf(value, sizeof value, "%.1f", ui::per_s(size));
+        if (ui::game_seconds())
+            chip(kTermCount, tr("Spin", "旋转"), kSpinColour, pane.spin, std::isnan(size), value,
+                 "The ball's rotation in rad/s (radians per game second): the faint line is its axis; the bright bar along "
+                 "it is as long as the spin, 0.25 u each side of the centre per rad/s; the ring's arrowhead shows which "
+                 "way the ball's surface turns. A wood or stone ball rolling without slipping turns at its speed / 2. A "
+                 "click shows or hides them.",
+                 "球的旋转，单位 rad/s（弧度每游戏秒）：淡色的线是转轴；沿转轴的亮色线段长度表示转速，每 rad/s 在球心两侧"
+                 "各画 0.25 u；圆环上的箭头表示球面朝哪个方向转。木球或石球不打滑地滚动时，转速等于速度 / 2。点击显示或隐藏。");
+        else
+            chip(kTermCount, tr("Spin", "旋转"), kSpinColour, pane.spin, std::isnan(size), value,
+                 "The ball's rotation in rad/s (radians per physics second): the faint line is its axis; the bright bar "
+                 "along it is as long as the spin, 0.5 u each side of the centre per rad/s; the ring's arrowhead shows "
+                 "which way the ball's surface turns. A wood or stone ball rolling without slipping turns at its speed / "
+                 "2. A click shows or hides them.",
+                 "球的旋转，单位 rad/s（弧度每物理秒）：淡色的线是转轴；沿转轴的亮色线段长度表示转速，每 rad/s 在球心两侧"
+                 "各画 0.5 u；圆环上的箭头表示球面朝哪个方向转。木球或石球不打滑地滚动时，转速等于速度 / 2。点击显示或隐藏。");
     }
     // Which direction the terms are shown in: whole, or along x, y, z or an axis of the user's.
     {
@@ -956,11 +967,18 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
     }
     same_line_if_fits(fs * 13, fs);
     ImGui::SetNextItemWidth(fs * 13);
-    ImGui::SliderFloat("##arrow_scale", &pane.scale, 0.01f, 0.8f, tr("Arrows: 1 u/s² is %.2f u long", "箭头：1 u/s² 画成 %.2f u 长"),
-                       ImGuiSliderFlags_Logarithmic);
-    ui::tip(tr("How long the arrows are drawn, in the views' own units (the ball's radius is 2 u); the values do not "
-               "change. The values are in u/s², per physics second (as the speed).",
-               "箭头画多长，用和视图相同的长度单位（球的半径是 2 u）；不改变数值。数值的单位是 u/s²，按物理秒计（和速度一样）。"));
+    // pane.scale is per u/s² per physics second; the label names the length of 1 u/s² in the time unit
+    char arrow_label[96];
+    std::snprintf(arrow_label, sizeof arrow_label, tr("Arrows: 1 u/s² is %.3g u long", "箭头：1 u/s² 画成 %.3g u 长"),
+                  pane.scale / ui::per_s2(1.0));
+    ImGui::SliderFloat("##arrow_scale", &pane.scale, 0.01f, 0.8f, arrow_label, ImGuiSliderFlags_Logarithmic);
+    ui::tip(ui::game_seconds()
+                ? tr("How long the arrows are drawn, in the views' own units (the ball's radius is 2 u); the values do "
+                     "not change. The values are in u/s², per game second (as the speed).",
+                     "箭头画多长，用和视图相同的长度单位（球的半径是 2 u）；不改变数值。数值的单位是 u/s²，按游戏秒计（和速度一样）。")
+                : tr("How long the arrows are drawn, in the views' own units (the ball's radius is 2 u); the values do "
+                     "not change. The values are in u/s², per physics second (as the speed).",
+                     "箭头画多长，用和视图相同的长度单位（球的半径是 2 u）；不改变数值。数值的单位是 u/s²，按物理秒计（和速度一样）。"));
     };
     // A body's joints (while a body is analysed): a node that folds (open at first), with whether the views draw them,
     // and a node per joint, numbered as the views draw them, folded at first, its details inside.
@@ -1234,12 +1252,14 @@ void force_window(App& app, Pane& pane, const std::vector<Subject>& subs, bool c
                 if (pane.shown[t] && listed_term(pane, t)) {
                     const Term& term = term_of(pane, t);
                     row(tr(term.en, term.zh), term.colour,
-                        drawn_term(s.acc, pane.shown, t) ? term_value(s.acc[t], along) : std::nan(""), along != nullptr);
+                        drawn_term(s.acc, pane.shown, t) ? ui::per_s2(term_value(s.acc[t], along)) : std::nan(""),
+                        along != nullptr);
                 }
             if (pane.spin)
                 row(tr("Spin rad/s", "旋转 rad/s"), kSpinColour,
-                    std::isnan(s.spin[0]) ? std::nan("")
-                                          : std::sqrt(s.spin[0] * s.spin[0] + s.spin[1] * s.spin[1] + s.spin[2] * s.spin[2]),
+                    std::isnan(s.spin[0])
+                        ? std::nan("")
+                        : ui::per_s(std::sqrt(s.spin[0] * s.spin[0] + s.spin[1] * s.spin[1] + s.spin[2] * s.spin[2])),
                     false);
         }
     }

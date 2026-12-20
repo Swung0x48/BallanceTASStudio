@@ -297,14 +297,18 @@ void project_tab(App& app) {
                                                       list[i].range_max), "colour rule");
                 ImGui::EndCombo();
             }
-            double lo = list[i].range_min, hi = list[i].range_max;
+            // the range is kept per physics second and shown in the time unit
+            const double unit = ui::in_time_unit(channels[i], 1.0);
+            double lo = list[i].range_min * unit, hi = list[i].range_max * unit;
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1);
             bool edit = ImGui::InputDouble("##lo", &lo, 0, 0, "%g", ImGuiInputTextFlags_EnterReturnsTrue);
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1);
             edit |= ImGui::InputDouble("##hi", &hi, 0, 0, "%g", ImGuiInputTextFlags_EnterReturnsTrue);
-            if (edit) app.edited(bts_colour_rule_set(app.project, channels[i].c_str(), palettes[i].c_str(), lo, hi), "colour rule");
+            if (edit)
+                app.edited(bts_colour_rule_set(app.project, channels[i].c_str(), palettes[i].c_str(), lo / unit, hi / unit),
+                           "colour rule");
             ImGui::TableNextColumn();
             if (ImGui::SmallButton("x")) app.edited(bts_colour_rule_remove(app.project, channels[i].c_str()), "colour rule");
             ImGui::PopID();
@@ -479,6 +483,22 @@ void user_tab(App& app) {
         if (ImGui::RadioButton("English", !app.chinese)) app.chinese = false, set_user_setting(app, "language", "en");
         ImGui::SameLine();
         if (ImGui::RadioButton(ui::cjk() ? "中文" : "Chinese", app.chinese)) app.chinese = true, set_user_setting(app, "language", "zh");
+        row_label(tr("Time unit", "时间单位"));
+        const char* unit_tip = tr("The second speeds, spins and accelerations are shown per, everywhere. The level runs "
+                                  "the physics at twice the game's time, so per game second, as the game's own "
+                                  "speedometer and the community's speedometer mods measure, a speed is twice the "
+                                  "physics one and an acceleration four times (gravity 80 instead of 20). Never "
+                                  "changes the result. Default: physics time.",
+                                  "速度、转速和加速度按哪种秒显示，所有窗口都按这个设置。关卡让物理时间以游戏时间的两倍运行，"
+                                  "所以按游戏秒计（游戏自带的速度计和社区的速度计 mod 都这样算），速度是按物理秒计的两倍，"
+                                  "加速度是四倍（重力是 80 而不是 20）。不会改变结果。默认：物理时间。");
+        if (ImGui::RadioButton(tr("Game time", "游戏时间"), ui::game_seconds()))
+            ui::set_game_seconds(true), set_user_setting(app, "time_unit", "game");
+        long_tip(unit_tip);
+        ImGui::SameLine();
+        if (ImGui::RadioButton(tr("Physics time", "物理时间"), !ui::game_seconds()))
+            ui::set_game_seconds(false), set_user_setting(app, "time_unit", "physics");
+        long_tip(unit_tip);
         row_label(tr("Interface scale", "界面缩放"));
         const char* scale_tip = tr("The size of the text and the controls, on top of the display's own scaling. Applied when "
                                    "the slider is let go. Default 100%.",

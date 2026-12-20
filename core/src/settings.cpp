@@ -14,6 +14,7 @@ const char* const kKeys[] = {"game_root.x87soft", "game_root.phys2002", "engine.
                              "scratch_dir",       "language",
                              "engine.render",     "view.size",   // the Game View's render engine and picture size
                              "ui.scale",          // the GUI's interface scale: a factor, 0.75 to 2 (default 1)
+                             "time_unit",         // the GUI's rates per "game" or "physics" second (default physics)
                              "retail.copy",       "retail.mod",  // the game copy for retail runs; the mod ("" = bundled)
                              // Snapshots: seconds of game time between states (default 2) or "off"; the states of a
                              // session's engines together in MB (default 1024); idle home engines kept (default 2).

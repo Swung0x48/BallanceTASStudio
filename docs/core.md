@@ -435,7 +435,8 @@ never flipped).
   or `$XDG_CONFIG_HOME` (or `~/.config`)`/BallanceTASStudio`, or the directory given to `bts_init`. It is a flat JSON
   object of strings. Keys: `game_root.<backend>`, `engine.<backend>`, `pool_size`, `scratch_dir`,
   `language`, `engine.render` and `view.size` (the game view's render engine and the GUI's picture size), `ui.scale`
-  (the GUI's interface scale, a factor from 0.75 to 2; the core only stores it),
+  (the GUI's interface scale, a factor from 0.75 to 2; the core only stores it), `time_unit` (`game` or `physics`,
+  the second the GUI shows speeds and accelerations per; the core only stores it),
   `key.<action>`, and the snapshot keys `snapshots` (seconds of game time between states, or `off`; unset, empty
   and `on` are 2; any other value that is not a positive number is off), `snapshot_budget_mb` (the size the snapshot folder is held to,
   default 1024), `snapshot_dir` (the folder; default `snapshots` in the settings' folder) and `snapshot_homes` (idle

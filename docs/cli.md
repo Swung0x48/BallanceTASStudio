@@ -439,7 +439,8 @@ for completeness and cannot be set.
 The user settings (per machine, never in a project; docs/core.md). `btstudio settings` lists them, `settings KEY`
 shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` removes one (one of these per line). Keys: `game_root.x87soft`,
 `game_root.phys2002`, `engine.x87soft`, `engine.phys2002`, `pool_size`, `scratch_dir`, `language`,
-`engine.render` and `view.size` (the GUI's Game View), `ui.scale` (the GUI's interface scale, 0.75 to 2), `key.*`,
+`engine.render` and `view.size` (the GUI's Game View), `ui.scale` (the GUI's interface scale, 0.75 to 2),
+`time_unit` (`game` or `physics`: the second the GUI's speeds and accelerations are shown per), `key.*`,
 `snapshots` (seconds of game time between
 snapshots, or `off`; unset or `on`: 2), `snapshot_budget_mb` (the size the snapshot folder is held to), `snapshot_dir` (the folder; default `snapshots` in the
 settings' folder), `snapshot_homes` (idle engines kept with a record's level loaded, default 2). Result: `path` (the settings file), `version` (the version the file is marked with, "" when none; docs/core.md), `values`, and in a REPL with an open session `note` when the line

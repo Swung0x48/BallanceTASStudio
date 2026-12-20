@@ -203,6 +203,8 @@ App::App(AppOptions options) : opt_(std::move(options)) {
     bts_project_new(&project);
     const char* lang = nullptr;
     chinese = bts_settings_get("language", &lang) == BTS_OK && lang && std::string(lang) == "zh";
+    const char* unit = nullptr;
+    ui::set_game_seconds(bts_settings_get("time_unit", &unit) == BTS_OK && unit && std::string(unit) == "game");
     if (const char* v = nullptr; bts_settings_get("ui.scale", &v) == BTS_OK && v && *v) {
         float f = float(std::atof(v));
         if (f >= kMinScale * 100 && f <= kMaxScale * 100) f /= 100;  // a percent, as the slider shows it

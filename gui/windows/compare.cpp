@@ -50,7 +50,7 @@ struct Split {
 // line, the range or the width changes.
 struct Plotted {
     uint64_t version = 0;
-    double x0 = 0, x1 = 0;
+    double x0 = 0, x1 = 0, scale = 1;  // the factor the values are shown at (the speed's time unit)
     int width = 0;
     std::vector<double> x, y;
 };
@@ -185,16 +185,16 @@ void update_line(App& app, Line& l) {
 // Fills `p` with what a plot `width` pixels wide over [x0, x1] can show of the line (xs ascending), unless it holds
 // that already. Below four samples a column the samples are taken as they are.
 const Plotted& plot_points(Plotted& p, uint64_t version, const std::vector<double>& xs, const std::vector<double>& ys,
-                           double x0, double x1, int width) {
-    if (p.version == version && p.x0 == x0 && p.x1 == x1 && p.width == width) return p;
-    p.version = version, p.x0 = x0, p.x1 = x1, p.width = width;
+                           double x0, double x1, int width, double scale = 1) {
+    if (p.version == version && p.x0 == x0 && p.x1 == x1 && p.width == width && p.scale == scale) return p;
+    p.version = version, p.x0 = x0, p.x1 = x1, p.width = width, p.scale = scale;
     p.x.clear(), p.y.clear();
     size_t n = std::min(xs.size(), ys.size());
     size_t a = size_t(std::lower_bound(xs.begin(), xs.begin() + std::ptrdiff_t(n), x0) - xs.begin());
     size_t b = size_t(std::upper_bound(xs.begin(), xs.begin() + std::ptrdiff_t(n), x1) - xs.begin());
     a = a > 0 ? a - 1 : 0, b = std::min(b + 1, n);
     double per = (x1 - x0) / double(std::max(width, 1));
-    auto take = [&](size_t i) { p.x.push_back(xs[i]), p.y.push_back(ys[i]); };
+    auto take = [&](size_t i) { p.x.push_back(xs[i]), p.y.push_back(ys[i] * scale); };
     if (b - a <= size_t(width) * 4 || !(per > 0)) {
         for (size_t i = a; i < b; ++i) take(i);
         return p;
@@ -692,6 +692,7 @@ void charts(App& app, const std::vector<Row>& rows, float height, double& hover_
     for (int c = 0; c < 4; ++c) {
         const Chart& d = defs[c];
         bool last = c == 3, speed = d.y == &Line::speed;
+        const double unit = speed ? ui::per_s(1.0) : 1.0;  // the speed per the time unit
         ImGui::TextColored(ui::col::vec(ui::col::bright), "%s", d.title);
         ImGui::SameLine();
         ImGui::TextColored(ui::col::vec(ui::col::dim), "%s", d.sub);
@@ -733,7 +734,7 @@ void charts(App& app, const std::vector<Row>& rows, float height, double& hover_
             spec.LineWeight = 1.5f;
             if (speed) {
                 const Plotted& p = plot_points(g.ref_plotted, g.ref_version, g.ref_s, g.ref_speed, range.X.Min,
-                                               range.X.Max, width);
+                                               range.X.Max, width, unit);
                 ImPlot::PlotLine("##ref", p.x.data(), p.y.data(), int(p.x.size()), spec);
             } else {
                 double zero = 0;
@@ -746,7 +747,7 @@ void charts(App& app, const std::vector<Row>& rows, float height, double& hover_
                 spec.LineColor = ui::col::vec(colour_of(k));
                 spec.LineWeight = k == 0 ? 2.0f : 1.5f;
                 ImGui::PushID(int(k));
-                const Plotted& p = plot_points(l.plotted[c], l.serial, l.s, l.*d.y, range.X.Min, range.X.Max, width);
+                const Plotted& p = plot_points(l.plotted[c], l.serial, l.s, l.*d.y, range.X.Min, range.X.Max, width, unit);
                 ImPlot::PlotLine("##line", p.x.data(), p.y.data(), int(p.x.size()), spec);
                 ImGui::PopID();
             }
@@ -769,9 +770,9 @@ void charts(App& app, const std::vector<Row>& rows, float height, double& hover_
                     else axis_format(v, buf, sizeof buf, const_cast<char*>(d.format));
                     ImGui::TextColored(ui::col::vec(colour), "%s  %s", buf, name.c_str());
                 };
-                if (speed) row(kRefColour, app.trace_name(g.ref), value_at(g.ref_s, g.ref_speed, s));
-                for (size_t k = 0; k < g.lines.size(); ++k)
-                    row(colour_of(k), app.trace_name(g.lines[k].id), value_at(g.lines[k].s, g.lines[k].*d.y, s));
+                if (speed) row(kRefColour, app.trace_name(g.ref), value_at(g.ref_s, g.ref_speed, s) * unit);
+                for (size_t i = 0; i < g.lines.size(); ++i)
+                    row(colour_of(i), app.trace_name(g.lines[i].id), value_at(g.lines[i].s, g.lines[i].*d.y, s) * unit);
                 ImGui::EndTooltip();
             }
             ImPlot::EndPlot();
