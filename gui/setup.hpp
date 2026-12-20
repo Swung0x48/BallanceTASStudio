@@ -193,6 +193,7 @@ private:
     bool open_ = false, entered_ = false;  // entered_: the page is drawn for the first time (focus its field)
     bool go_when_checked_ = false;         // Enter in a field: Next as soon as the folder's check has passed
     bool scale_changed_ = false;           // the first page's slider moved the interface scale: Finish keeps it
+    bool unit_changed_ = false;            // the first page's time unit was chosen: Finish keeps it
     void enter_pressed(App& app);
     std::function<void()> then_;
     std::string root_, root2002_;             // as typed

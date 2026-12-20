@@ -521,6 +521,7 @@ void Wizard::finish(App& app) {
     };
     set("language", app.chinese ? "zh" : "en");
     if (scale_changed_) set("ui.scale", scale_setting(app.ui_scale));
+    if (unit_changed_) set("time_unit", ui::game_seconds() ? "game" : "physics");
     set("game_root.x87soft", absolute(root_));
     // The 2002 folder only when its probe passed: a folder that failed would make every 2002 run fail.
     if (probed_[BTS_ENGINE_KIND_PHYS2002] && probes_[BTS_ENGINE_KIND_PHYS2002].result().state == BTS_PROBE_OK)
@@ -602,8 +603,21 @@ void Wizard::page_language(App& app) {
     ui::tip(tr("The size of the text and the controls. Applied when the slider is let go.",
                "文字和控件的大小。松开滑块后生效。"));
     if (scaled) scale_changed_ = true;
+    heading(tr("Time unit", "时间单位"));
+    // Applied at once, kept with the rest at Finish (as the Settings row, the user setting time_unit).
+    const char* unit_tip = tr("The second speeds, spins and accelerations are shown per. The level runs the physics at "
+                              "twice the game's time, so per game second, as the game's own speedometer and the "
+                              "community's speedometer mods measure, a speed is twice the physics one and an "
+                              "acceleration four times. Never changes the result.",
+                              "速度、转速和加速度按哪种秒显示。关卡让物理时间以游戏时间的两倍运行，所以按游戏秒计（游戏自带的"
+                              "速度计和社区的速度计 mod 都这样算），速度是按物理秒计的两倍，加速度是四倍。不会改变结果。");
+    if (ui::toggle_button(tr("Game time", "游戏时间"), ui::game_seconds())) ui::set_game_seconds(true), unit_changed_ = true;
+    ui::tip(unit_tip);
+    ImGui::SameLine();
+    if (ui::toggle_button(tr("Physics time", "物理时间"), !ui::game_seconds())) ui::set_game_seconds(false), unit_changed_ = true;
+    ui::tip(unit_tip);
     ImGui::Spacing();
-    ui::note(tr("Both can be changed later in Settings.", "语言和缩放以后都可以在“设置”里更改。"));
+    ui::note(tr("All three can be changed later in Settings.", "语言、缩放和时间单位以后都可以在“设置”里更改。"));
 }
 
 void Wizard::page_game(App& app) {

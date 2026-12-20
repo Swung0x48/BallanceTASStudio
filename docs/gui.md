@@ -1127,7 +1127,8 @@ the bottom; Enter is Next when Next is enabled):
 
 1. Welcome (called "Language" until 2026-12-10): the language, English or Chinese, applied at once, and the
    interface scale, the slider Settings has (75 % to 200 % in steps of 5, `setup::scale_slider`): the scale is applied
-   when the slider is let go and Finish writes `ui.scale` when the slider moved it. When the settings have no
+   when the slider is let go and Finish writes `ui.scale` when the slider moved it, and the time unit, Game time or
+   Physics time as in Settings (applied at once; Finish writes `time_unit` when one was chosen). When the settings have no
    `language` and no `--lang` is given, the default follows the system's UI language: Chinese when the first entry of
    `SDL_GetPreferredLocales` is `zh` (Windows: `GetUserPreferredUILanguages`; elsewhere `LANG`, then `LANGUAGE`). Only
    an opening of the wizard at start applies this default, so every other run keeps English unless set.
@@ -1199,7 +1200,7 @@ empty game folder or scratch folder row says "not set" once, in its field. Every
   mark and its own status, then the line "This run uses the value of --engine. The setting below takes effect in a run
   started without it.", then the setting's field as usual.
 - *Time unit*, above it: **Game time** or **Physics time** (the default), the user setting `time_unit` (`game` /
-  `physics`), applied at once. The level runs the physics at a time factor of 2 (a physics second is half a game
+  `physics`), applied at once; the setup wizard's Welcome page has the same choice. The level runs the physics at a time factor of 2 (a physics second is half a game
   second), so a speed per game second, as the game's own speedometer (TT SpeedOMeter: the position change over the
   frame's game time) and community speedometer mods measure, is twice the speed per physics second that IVP and the
   trace keep, and an acceleration four times (gravity 80 u/s² instead of 20). Every value stays per physics second in
