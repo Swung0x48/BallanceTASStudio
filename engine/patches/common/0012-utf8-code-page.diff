@@ -1,0 +1,14 @@
+diff --git a/BallanceMMOServer/CMakeLists.txt b/BallanceMMOServer/CMakeLists.txt
+index 0fb5c63..9b51971 100644
+--- a/BallanceMMOServer/CMakeLists.txt
++++ b/BallanceMMOServer/CMakeLists.txt
+@@ -206,6 +206,9 @@ if (BMMO_BUILD_SIM)
+         # The one translation unit holds every mode of the tool: past MSVC's
+         # default section limit since step RO1 (C1128).
+         target_compile_options(BallanceMMOSimTool PRIVATE /bigobj)
++        # Ballance TAS Studio: the process code page is UTF-8 (sim/studio_utf8.manifest), so paths the system's
++        # code page cannot hold reach the game's narrow file calls whole.
++        target_sources(BallanceMMOSimTool PRIVATE sim/studio_utf8.manifest)
+     endif ()
+     if (WIN32)
+         target_link_libraries(BallanceMMOSimTool PRIVATE dbghelp)

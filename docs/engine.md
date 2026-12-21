@@ -129,6 +129,15 @@ their fields, and the Calculator's node export, which writes a float node's floa
 union (they were whatever the memory held, so two processes exported different bytes for one expression). Neither
 changes what the game computes.
 
+`engine/patches/common/0012-utf8-code-page.diff` adds `engine/host/studio_utf8.manifest` to the SimTool executable
+on MSVC: the engine process's code page is UTF-8 (`activeCodePage`, Windows 10 1903 and later). The engine reads its
+arguments as narrow strings and the game's code (the path manager, the level and data loads, the 2002 DLL's load)
+opens files through narrow strings, so before this a game folder whose name the system's code page cannot hold (a
+Chinese folder on a Western system, a Korean one on a Chinese system) reached the engine as question marks: "game root
+does not contain base.cmo", and for the 2002 physics "sha256 none". The core always passed the path whole (UTF-16 on
+the command line). With the manifest the narrow strings are UTF-8 and such a path works (`native_to_utf8`, which reads
+the path arguments, converts from that code page). Other platforms are unchanged (their paths are UTF-8 already).
+
 The impact system's push limit (section 7) was patch `0011` from 2026-12-16 until the same day's move into the
 pinned tree: source-physics `bmmo-x87-soft` 96f294d (CKBuildingBlocks 15ffead, Ballanced 899db89, BallanceMMO
 x87-soft `275831ae`). There the source physics' impact system ends as the 2002 physics_RT.dll's does (RVA
@@ -537,6 +546,18 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   `drive_host.py`'s, another process's files `gate_snapshot_files.py`'s.)
 
 ### 5.1 Latest results
+
+Builds with patch `0012` (section 1, the UTF-8 process code page) `bts-x64soft-275831ae-52aa73be`,
+`bts-x86p2002-275831ae-5b110cb2` and `bts-render-275831ae-6f6ef556`, 2026-12-21: they replace `...-ac635513`,
+`...-1ce18a75` and `...-aab40fdd` as the product's engines. `gate_host.py` against the old x64soft build's run of the
+same day: x64soft, x86 source and render (every fifth frame drawn at 640x480 with `--view-probe-test
+--view-script-test`) `trace.bin`, `events.bin` and `level.bin` byte-equal on 37/37, GATE X 37/37, GATE R 32/32,
+GATE B 32/32; x86 with the 2002 DLL against the old x86 build's 2002 run: the same, 37/37; the pictures of frames
+1 500, 3 000, 6 000 and 9 000 of SR02, SR05, SR09 and HS12, old render build against new: 16/16 byte-equal. SR01 from
+a game folder named in Hangul on a GBK system (the old builds: "game root does not contain base.cmo", "sha256 none")
+with each engine and physics: the same trace and events as from the ASCII folder. Not rerun: the snapshot gates,
+anything on Linux or macOS (the manifest is Windows only; the host file is in every flavour's hash, so a new macOS
+build gets a new id with the same code).
 
 The render build `bts-render-275831ae-25aaa788`, 2026-12-16 (script block version 2: the parameters' values come with
 every picture, 11.8), the same gate as below on it: 37/37 byte-equal with every fifth frame reading every script's
