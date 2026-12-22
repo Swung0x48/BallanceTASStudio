@@ -315,8 +315,10 @@ private:
     CKContext *ctx_ = nullptr;
     CKIpionManager *phys_ = nullptr;   // the source physics' manager; null with the 2002 DLL
     // Every SetPhysicsForce block of the scene, and whether its root script is Gameplay_Ingame (the keys' forces);
-    // taken with the level blob, the scripts are all loaded then.
+    // taken with the level blob, the scripts are all loaded then, and again (due) when the player enters a level later
+    // in the run, whose modules are other objects, and after a restore, which may go back past such an entry.
     std::vector<std::pair<CK_ID, bool>> force_blocks_;
+    bool force_census_due_ = false;
     bool p2002_ = false;               // the 2002 DLL runs the physics
     int codes_[6] = {CKKEY_UP, CKKEY_DOWN, CKKEY_LEFT, CKKEY_RIGHT, CKKEY_LSHIFT, CKKEY_SPACE};
     double boot_seconds_ = 0;
@@ -357,10 +359,6 @@ private:
           cam_ref_id_ = 0, active_param_id_ = 0, floors_id_ = 0, rails_id_ = 0, stoppers_id_ = 0;
     CK_ID active_ball_id_ = 0;
     std::unordered_map<std::string, uint32_t> name_index_;
-    std::unordered_map<CK_ID, uint32_t> name_of_;
-    std::unordered_map<CK_ID, uint8_t> kind_of_;
-    std::unordered_set<const void *> entities_;   // live_entity's 3D entities, made again when their count changes
-    int entity_count_ = -1;
     // followers()'s score ball objects by instance: ids (0 where the object is missing) and the names they had. A
     // cache of the scene, made again from the scene alone (followers()).
     struct score_ball {
@@ -386,9 +384,12 @@ private:
 #endif
 };
 
+// An object by name, its id kept in `id`. The kept id is taken only while it still names that object: when the player
+// leaves a level its objects go, and CK gives their ids to the objects made next.
 CKObject *Host::cached(CK_ID &id, const char *name, CK_CLASSID cid) {
     if (id)
-        if (CKObject *o = ctx_->GetObject(id)) return o;
+        if (CKObject *o = ctx_->GetObject(id); o && CKIsChildClassOf(o, cid) && o->GetName() && !std::strcmp(o->GetName(), name))
+            return o;
     CKObject *o = ctx_->GetObjectByNameAndParentClass(const_cast<CKSTRING>(name), cid, nullptr);
     id = o ? o->GetID() : 0;
     return o;
@@ -431,47 +432,34 @@ CK3dEntity *Host::active_ball() {
 CK3dEntity *Host::live_entity(const void *p) {
     if (!p) return nullptr;
     const XObjectPointerArray &all = ctx_->GetObjectListByType(CKCID_3DENTITY, TRUE);
-    if (all.Size() != entity_count_) {
-        entities_.clear();
-        for (int k = 0; k < all.Size(); ++k) entities_.insert(all[k]);
-        entity_count_ = all.Size();
-    }
-    return entities_.count(p) ? static_cast<CK3dEntity *>(const_cast<void *>(p)) : nullptr;
+    for (int k = 0; k < all.Size(); ++k)
+        if (all[k] == p) return static_cast<CK3dEntity *>(all[k]);
+    return nullptr;
 }
 
 uint32_t Host::name_index(CKObject *o) {
-    if (!o) return kNoName;
-    auto it = name_of_.find(o->GetID());
-    if (it != name_of_.end()) return it->second;
-    uint32_t index = kNoName;
-    if (o->GetName()) {
-        auto n = name_index_.find(o->GetName());
-        if (n != name_index_.end()) index = n->second;
-    }
-    if (!level_.empty()) name_of_.emplace(o->GetID(), index);   // before the table exists nothing is final
-    return index;
+    if (!o || !o->GetName()) return kNoName;
+    auto it = name_index_.find(o->GetName());
+    return it != name_index_.end() ? it->second : kNoName;
 }
 
 // The partner's kind from the level's physics groups (Ballrain docs/state-spec.md: Phys_Floors, Phys_FloorRails,
-// Phys_FloorStopper) and from the names of the gameplay objects.
+// Phys_FloorStopper) and from the names of the gameplay objects. Found anew for every contact: an answer kept by CK id
+// would be another object's after the player leaves the level and enters one again.
 uint8_t Host::contact_kind(CK3dEntity *e) {
     if (!e) return BTS_CONTACT_UNKNOWN;
-    auto it = kind_of_.find(e->GetID());
-    if (it != kind_of_.end()) return it->second;
     auto in = [&](CK_ID &id, const char *group) {
         auto *g = static_cast<CKGroup *>(cached(id, group, CKCID_GROUP));
         return g && e->IsInGroup(g);
     };
     const char *n = e->GetName();
-    uint8_t kind = BTS_CONTACT_UNKNOWN;
-    if (in(floors_id_, "Phys_Floors")) kind = BTS_CONTACT_FLOOR;
-    else if (in(rails_id_, "Phys_FloorRails")) kind = BTS_CONTACT_RAIL;
-    else if (in(stoppers_id_, "Phys_FloorStopper")) kind = BTS_CONTACT_STOPPER;
-    else if (n && std::strstr(n, "Modul")) kind = BTS_CONTACT_MODULE;   // P_Modul_*, and Modul17_* parts
-    else if (starts_with(n, "Ball_") || starts_with(n, "P_Ball_")) kind = BTS_CONTACT_BALL;
-    else if (starts_with(n, "P_Box")) kind = BTS_CONTACT_WOOD;
-    if (floors_id_) kind_of_.emplace(e->GetID(), kind);   // the level's groups exist: the answer is final
-    return kind;
+    if (in(floors_id_, "Phys_Floors")) return BTS_CONTACT_FLOOR;
+    if (in(rails_id_, "Phys_FloorRails")) return BTS_CONTACT_RAIL;
+    if (in(stoppers_id_, "Phys_FloorStopper")) return BTS_CONTACT_STOPPER;
+    if (n && std::strstr(n, "Modul")) return BTS_CONTACT_MODULE;   // P_Modul_*, and Modul17_* parts
+    if (starts_with(n, "Ball_") || starts_with(n, "P_Ball_")) return BTS_CONTACT_BALL;
+    if (starts_with(n, "P_Box")) return BTS_CONTACT_WOOD;
+    return BTS_CONTACT_UNKNOWN;
 }
 
 // Small score balls in flight (Ballrain's Agent::CountFollowers, docs/engine.md 3.2): the visible small balls of every
@@ -840,6 +828,7 @@ void Host::apply(msg_code code) {
             event(BTS_EV_PAUSE, 0);
             break;
         case M_START_LEVEL:
+            force_census_due_ |= level_started_;   // not the run's first level start: left and entered again
             level_started_ = true;
             event(BTS_EV_LEVEL_START, scheme_.level);
             break;
@@ -1130,9 +1119,10 @@ void Host::read_piece(IVP_Synapse_Friction *partner, bts_trace_piece &out) {
     if (piece_sink_ && pieces_sent_.insert(id).second) piece_sink_(msg);
 }
 
-// The SetPhysicsForce blocks of the scene, read once with the level blob: which blocks there are does not change in
-// play (a block makes and deletes its controller, not itself).
+// The SetPhysicsForce blocks of the scene: which blocks there are does not change while a level is played (a block
+// makes and deletes its controller, not itself).
 void Host::force_census() {
+    force_census_due_ = false;
     force_blocks_.clear();
     const int count = ctx_->GetObjectsCountByClassID(CKCID_BEHAVIOR);
     CK_ID *ids = ctx_->GetObjectsListByClassID(CKCID_BEHAVIOR);
@@ -1154,9 +1144,10 @@ bool Host::read_forces(CK3dEntity *ball, IVP_Core *core, bts_trace_record &r) {
     if (!phys_ || !core) return false;
     IVP_Environment *env = core->get_environment();
     if (!env) return false;
+    if (force_census_due_) force_census();
     for (const auto &[id, keys] : force_blocks_) {
         auto *b = CKBehavior::Cast(ctx_->GetObject(id));
-        if (!b || b->GetTarget() != ball) continue;
+        if (!b || !bmmo::game::script_replay::is_force_block(b) || b->GetTarget() != ball) continue;
         bmmo_physics_force_block f{};
         std::string error;
         if (!bmmo::physics::force_block_get(phys_, static_cast<uint32_t>(id), f, error) || !f.exists) continue;
@@ -1306,11 +1297,7 @@ bool Host::load_host(const std::vector<uint8_t> &in, std::string &error) {
     if (!error.empty()) return false;
     events_.assign(in.begin() + static_cast<std::ptrdiff_t>(events_at),
                    in.begin() + static_cast<std::ptrdiff_t>(events_at + events));
-    // Caches keyed by CK id: made again on use (entity_count_ -1, so live_entity rebuilds its set).
-    kind_of_.clear();
-    name_of_.clear();
-    entities_.clear();
-    entity_count_ = -1;
+    force_census_due_ = true;
     score_balls_.clear();   // followers()'s cache: found again from the restored scene
     score_entities_ = -1;
     return true;
@@ -1541,7 +1528,6 @@ void Host::export_level() {
     put(w.objects.data(), w.objects.size() * sizeof(bts_level_object));
     put(w.meshes.data(), w.meshes.size());
     name_index_ = std::move(w.index);
-    name_of_.clear();
     say("level %d blob at frame %lld: %u names, %u objects, %u meshes, %zu bytes", scheme_.level,
         static_cast<long long>(frame_), h.name_count, h.object_count, h.mesh_count, level_.size());
 }

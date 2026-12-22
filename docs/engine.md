@@ -438,6 +438,20 @@ changes no other output: on all 37 records `trace.bin` with byte 51 masked, `eve
 and `done.json` (timings aside) are byte-equal to those of the builds before it (5.1), for x64soft, render, and x86p2002 with
 the source physics and with the 2002 DLL, and the count is the same in all four. Cost: section 6.
 
+### 3.3 A level left and one entered again in one run
+
+A record can leave the level from the pause menu and enter one again from the main menu (the same level or another).
+The game deletes the level's objects then, and CK gives their ids to the objects made next, so the host keeps no answer
+under a CK id alone: a named object's kept id is taken only while that object still has the class and the name
+(`Host::cached`), a contact's name and kind are worked out anew for every contact, the 2002 DLL's partner pointers are
+looked up in the live objects, and the SetPhysicsForce blocks are listed again after a later Start Level and after a
+restore. Until 2026-12-22 these were kept by id: in the second level the floor, rail and stopper groups' ids belonged
+to other objects, which were read as groups, so every contact with them had a wrong kind and, depending on what the
+memory held, the engine crashed (`CKBeObject::IsInGroup` under `contact_kind`).
+
+What stays the first level's: the level blob is sent once, so the names are its names (an object of another level whose
+name it does not hold has `other` 0xFFFFFFFF), and LEVEL_START's `a` is the level the run was loaded with.
+
 ## 4. The level blob
 
 The level file is loaded a few frames after frame 0, and Gameplay_Init fills the `PH` array over the next frames;
@@ -546,6 +560,22 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   `drive_host.py`'s, another process's files `gate_snapshot_files.py`'s.)
 
 ### 5.1 Latest results
+
+Builds with the level caches checked (3.3) `bts-x64soft-275831ae-d410c4a2`, `bts-x86p2002-275831ae-1d1f812a` and
+`bts-render-275831ae-c29a848a`, 2026-12-22: they replace the builds below as the product's engines. `gate_host.py`
+against the old builds' runs of the same day, as below: x64soft, x86 source, x86 with the 2002 DLL and render byte-equal
+on 37/37, GATE X 37/37, GATE R 32/32, GATE B 32/32; 16/16 pictures byte-equal; SR06's snapshot gate on x64soft
+and render (every fifth frame drawn): 50 restores, 49 pass, 1 restored, 0 differ on each.
+A level left and one entered again: six records (SR01 to frame 6 000 or SR12 to 6 000, out by the pause menu, then
+level 1, 2, 5 or 6 from the main menu; one that restarts the level twice) on all four engine and physics pairs: 24 runs,
+no crash, x64soft, x86 source and render byte-equal; the old x64soft build crashes on the one that enters level 2 and on
+the one that plays level 6. Contacts of the second level whose name the blob holds: all of the mesh's own kind (the old
+build: none of 1 298). Level 6 entered second and played with SR06's keys up to its first fan: the fan's `push_other`
+from the same frame of the level as in a fresh run (1 766), 57 frames against 56; the old build reads none, and apart
+from the kinds and that force its trace is byte-equal to the new one's. Snapshots: `--ss-gate` on three of the records:
+every restore across the level load is refused (on the level 2 record every restore) and none differs. The macOS builds of the same
+source, `bts-x64soft-275831ae-efd43507` and `bts-render-275831ae-3edffe4c`: the 37 references and seven leave-and-enter
+records byte-equal to the Windows x64soft build's.
 
 Builds with patch `0012` (section 1, the UTF-8 process code page) `bts-x64soft-275831ae-52aa73be`,
 `bts-x86p2002-275831ae-5b110cb2` and `bts-render-275831ae-6f6ef556`, 2026-12-21: they replace `...-ac635513`,
