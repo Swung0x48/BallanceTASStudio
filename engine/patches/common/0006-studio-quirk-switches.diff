@@ -229,9 +229,9 @@ index 4b2f51e..209dafc 100644
 +        std::optional<IVP_X87_Arithmetic> x87;
 +        if (x87Game)
 +            x87.emplace(IVP_X87_Control::current());
-+        if (x87 ? X87WithinSquare(*x87, pos, ballPos, collDistance) : SquareMagnitude(ballPos - pos) <= collDistance)
++        if (x87 ? X87WithinSquare(*x87, pos, ballPos, collDistance) : !(SquareMagnitude(ballPos - pos) > collDistance))
  #else
-         if (SquareMagnitude(ballPos - pos) <= collDistance)
+         if (!(SquareMagnitude(ballPos - pos) > collDistance)) // the original skips only if greater: a NaN is within
  #endif
 @@ -848,17 +880,21 @@ int ExecuteExtraOnHit(const CKBehaviorContext &behcontext)
              VxVector oldPos = node->position;

@@ -188,7 +188,7 @@ index d8a26d0..1535b2e 100644
 +        IVP_X87_Arithmetic x(IVP_X87_Control::current());
 +        if (X87WithinSquare(x, pos, ballPos, collDistance))
 +#else
-         if (SquareMagnitude(ballPos - pos) <= collDistance)
+         if (!(SquareMagnitude(ballPos - pos) > collDistance)) // the original skips only if greater: a NaN is within
 +#endif
          {
              ++activatedBallCount;
