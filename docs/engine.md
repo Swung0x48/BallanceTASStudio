@@ -1,6 +1,6 @@
 # The engine host (x64 x87-soft, and x86 with the 2002 physics_RT.dll)
 
-The Studio's engine is BallanceMMO's headless SimTool (pinned at the x87-soft commit `275831ae`) plus a host that
+The Studio's engine is BallanceMMO's headless SimTool (pinned at the x87-soft commit `2ef2a9cc`) plus a host that
 plays one level per process with SimTool `--tas`'s frame scheme and writes one `bts_trace_record` per input frame,
 the events and the level blob of `proto/bts_proto.h` (design sections 8.1, 8.2, 8.6, 9). Sections 1-7 describe the
 host on the x64 x87-soft build; section 8 the Windows x86 build `x86p2002`, which runs the same host on the original
@@ -143,6 +143,11 @@ pinned tree: source-physics `bmmo-x87-soft` 96f294d (CKBuildingBlocks 15ffead, B
 x87-soft `275831ae`). There the source physics' impact system ends as the 2002 physics_RT.dll's does (RVA
 0x243FD-0x2442B): it stops after its 5001st push, not its 5000th, and deletes the mindist whose impact started it,
 which the reconstruction kept.
+
+The pin moved once more, to BallanceMMO x87-soft `2ef2a9cc` (source-physics `bmmo-x87-soft` 2f33d87, CKBuildingBlocks
+a4609d4, Ballanced 5b22bd9): three compares of the x87 physics and two of TT Extra's plain form now send a NaN the way
+the 2002 DLLs do; every ordered compare decides as before. The builds listed in the build records below are from
+`275831ae`; engines from the new pin have not been built as product engines yet.
 
 Host sources (`engine/host/`): `studio_host.h` (arguments, entry, IPC functions), `studio_host.cpp` (the run, the
 readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or Unix socket, shared block mapping),
