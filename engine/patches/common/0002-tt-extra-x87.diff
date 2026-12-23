@@ -52,7 +52,7 @@ index d8a26d0..1535b2e 100644
 +    const F dz = x.subtract(x.load(b.z), x.load(a.z));
 +    const F d2 = x.add(x.add(x.multiply(dz, dz), x.multiply(dy, dy)), x.multiply(dx, dx));
 +    const IVP_X87_Arithmetic::Relation r = x.compare(d2, x.load(limit));
-+    return r == IVP_X87_Arithmetic::LESS || r == IVP_X87_Arithmetic::EQUAL;   // test ah,0x41
++    return r != IVP_X87_Arithmetic::GREATER;   // test ah,0x41: a NaN counts as within
 +}
 +
 +// The idle rotation axis of small ball i (0x100026C6) as the 2002 VxMath.dll's VxVector::Normalize leaves it: on an SSE
@@ -121,7 +121,7 @@ index d8a26d0..1535b2e 100644
      {
          float rotationSpeed;
          beh->GetInputParameterValue(ROTATION_SPEED, &rotationSpeed);
-@@ -527,11 +584,35 @@ int ExecuteExtraOnIdle(const CKBehaviorContext &behcontext)
+@@ -527,11 +584,36 @@ int ExecuteExtraOnIdle(const CKBehaviorContext &behcontext)
              }
  
              node->ball->GetPosition(&pos, target);
@@ -140,7 +140,8 @@ index d8a26d0..1535b2e 100644
 +                newPos.Set(row(0), row(1), row(2));
 +                const F nx = x.load(newPos.x), ny = x.load(newPos.y), nz = x.load(newPos.z);
 +                const F m = x.square_root(x.add(x.add(x.multiply(nz, nz), x.multiply(ny, ny)), x.multiply(nx, nx)));
-+                if (x.compare(m, x.load(2.0f)) != IVP_X87_Arithmetic::EQUAL)
++                const IVP_X87_Arithmetic::Relation r2 = x.compare(m, x.load(2.0f));
++                if (r2 == IVP_X87_Arithmetic::LESS || r2 == IVP_X87_Arithmetic::GREATER)   // test ah,0x40: a NaN is left alone
 +                {
 +                    const F r = x.divide(x.load(1.0f), m);
 +                    const F hx = f(x.multiply(r, nx)), hy = f(x.multiply(ny, r)), hz = x.multiply(r, nz);
@@ -157,7 +158,7 @@ index d8a26d0..1535b2e 100644
              node->ball->SetPosition(&newPos, target);
          }
      }
-@@ -641,7 +722,21 @@ int ExecuteExtraOnActivated(const CKBehaviorContext &behcontext)
+@@ -641,7 +723,21 @@ int ExecuteExtraOnActivated(const CKBehaviorContext &behcontext)
          node->ball->GetPosition(&pos);
          node->position = pos;
  
@@ -179,7 +180,7 @@ index d8a26d0..1535b2e 100644
          node->ball->SetPosition(&newPos);
      }
  
-@@ -697,7 +792,12 @@ int ExecuteExtraOnHit(const CKBehaviorContext &behcontext)
+@@ -697,7 +793,12 @@ int ExecuteExtraOnHit(const CKBehaviorContext &behcontext)
  
          float collDistance = 2.0f;
          beh->GetInputParameterValue(EXTRA_POINTS_COLLDISTANCE, &collDistance);
@@ -192,7 +193,7 @@ index d8a26d0..1535b2e 100644
          {
              ++activatedBallCount;
              node->flag = false;
-@@ -748,7 +848,17 @@ int ExecuteExtraOnHit(const CKBehaviorContext &behcontext)
+@@ -748,7 +849,17 @@ int ExecuteExtraOnHit(const CKBehaviorContext &behcontext)
              VxVector oldPos = node->position;
              node->position = pos;
  
