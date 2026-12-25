@@ -81,6 +81,7 @@ LICENSES = [
     ("Ballanced-BuildingBlocks.txt", BALLANCED + "Source/BuildingBlocks/LICENSE"),
     ("Ballanced-ParameterOperations.txt", BALLANCED + "Source/Managers/ParameterOperations/LICENSE"),
     ("Ballanced-Plugins.txt", BALLANCED + "Source/Plugins/LICENSE"),
+    ("libx87.txt", BALLANCED + "Source/VxMath/deps/libx87/LICENSE"),
     ("SoftFloat-3e.txt", BALLANCED + "Source/BuildingBlocks/physics_RT/ivp/third_party/softfloat/cpu/softfloat3e/COPYING.txt"),
     ("Bochs-LICENSE.txt", BALLANCED + "Source/BuildingBlocks/physics_RT/ivp/third_party/softfloat/BOCHS-LICENSE"),
     ("Bochs-COPYING-LGPL-2.1.txt", BALLANCED + "Source/BuildingBlocks/physics_RT/ivp/third_party/softfloat/BOCHS-COPYING"),

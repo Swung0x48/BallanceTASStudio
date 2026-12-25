@@ -1,6 +1,6 @@
 # The engine host (x64 x87-soft, and x86 with the 2002 physics_RT.dll)
 
-The Studio's engine is BallanceMMO's headless SimTool (pinned at the x87-soft commit `2ef2a9cc`) plus a host that
+The Studio's engine is BallanceMMO's headless SimTool (pinned at the x87-soft commit `63b47785`) plus a host that
 plays one level per process with SimTool `--tas`'s frame scheme and writes one `bts_trace_record` per input frame,
 the events and the level blob of `proto/bts_proto.h` (design sections 8.1, 8.2, 8.6, 9). Sections 1-7 describe the
 host on the x64 x87-soft build; section 8 the Windows x86 build `x86p2002`, which runs the same host on the original
@@ -83,10 +83,10 @@ entry in `sim_tool.cpp`'s `main` that runs SimTool's own `parse()` on the argume
 `--boot-ticks`, `--tas` and every `--tas-*` flag keep SimTool's meaning and defaults) and hands them, with SimTool's
 `apply_tas_legacy_edit`, to the host; and the CMake line adding the host sources to `BallanceMMOSim`.
 
-`engine/patches/common/0002-tt-extra-x87.diff` changes the game side, not the host: TT Extra (the score ball and its
-six small balls, `TT_Gravity_RT/Behaviors/Extra.cpp`) computes as the 2002 `TT_Gravity_RT.dll` does, on the IVP x87
-model like the existing `VX_X87_GAME` routines, with the 2002 `Vx3DMatrixFromRotation` added to `VxMathX87Game.cpp`
-and `TT_Gravity_RTStatic` linked to `ivp_x87_arithmetic` (section 7).
+TT Extra (the score ball and its six small balls, `TT_Gravity_RT/Behaviors/Extra.cpp`) computes as the 2002
+`TT_Gravity_RT.dll` does, on the x87 model like the other `VX_X87_GAME` routines, with the 2002
+`Vx3DMatrixFromRotation` in `VxMathX87Game.cpp` (section 7). This was common patch `0002` until 2026-12-24 and is in the
+pinned tree since `63b47785`; the number is not used again.
 
 `engine/patches/common/0003-null-display-modes.diff` and `0004-default-mat-at-load.diff` keep the game's CK ids
 independent of what is linked into the engine and of whether it draws (section 9): `TT List ScreenModes` lists the
@@ -96,7 +96,7 @@ the composition is loaded.
 `engine/patches/common/0005-physicalize-legacy-local.diff`: the source physics' Physicalize reads at most an int's
 bytes of its local 2, which the paper ball's block on every level holds as a 12-byte vector (sections 8.5, 9.5).
 
-`engine/patches/common/0006-studio-quirk-switches.diff` makes `0002`, `0003` and `0004` switchable per run (section
+`engine/patches/common/0006-studio-quirk-switches.diff` makes TT Extra's x87 form (once `0002`), `0003` and `0004` switchable per run (section
 10). `engine_options` gains `screen_mode_rows`, `extra_x87` and `default_mat_at_load`. `create()` puts the first two
 on the context's TT Interface Manager (`TTStudioSwitches`), where both `TT List ScreenModes` copies and TT Extra read
 them, and `finish_load` makes the Default Mat only when the third is on. The compiled code of the three patches stays.
@@ -147,7 +147,14 @@ which the reconstruction kept.
 The pin moved once more, to BallanceMMO x87-soft `2ef2a9cc` (source-physics `bmmo-x87-soft` 2f33d87, CKBuildingBlocks
 a4609d4, Ballanced 5b22bd9): three compares of the x87 physics and two of TT Extra's plain form now send a NaN the way
 the 2002 DLLs do; every ordered compare decides as before. The builds listed in the build records below are from
-`275831ae`; engines from the new pin have not been built as product engines yet.
+`275831ae`; no product engine was built from this pin.
+
+The pin moved to BallanceMMO x87-soft `63b47785` on 2026-12-24 (source-physics `bmmo-x87-soft` 6aaf7d7, VxMath
+`bmmo-x87-soft` 5cfd380, CKBuildingBlocks b7c20ab, Ballanced 52f56ec). The x87 arithmetic of the physics and of VxMath
+comes from libx87 (`VxMath/deps/libx87`; one copy is built for both), and on 64-bit targets the physics computes in
+hardware double where a certificate shows that the stored result is the x87 model's, and in the model otherwise. No
+result changes. The CMake cache variable `IVP_X87_CERTIFICATES=CHECK` builds an engine that computes both and stops at a
+difference; `OFF` builds the model only.
 
 Host sources (`engine/host/`): `studio_host.h` (arguments, entry, IPC functions), `studio_host.cpp` (the run, the
 readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or Unix socket, shared block mapping),
@@ -566,6 +573,13 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 
 ### 5.1 Latest results
 
+Builds from the pin `63b47785` (section 1: libx87, the certified double arithmetic, TT Extra in the pinned tree)
+`bts-x64soft-63b47785-8e355dc8`, `bts-x86p2002-63b47785-82fbbaa0` and `bts-render-63b47785-2ac110b0`, 2026-12-24.
+`gate_host.py` against the builds below, run the same day: x64soft, x86 source, x86 with the 2002 DLL and render (every
+fifth frame drawn at 640x480 with `--view-probe-test --view-script-test`) `trace.bin`, `events.bin` and `level.bin`
+byte-equal on 37/37, GATE X 37/37, GATE R 32/32, GATE B 32/32; 16/16 pictures byte-equal; SR06's snapshot gate on
+x64soft and render: 50 restores, 49 pass, 1 restored, 0 differ on each. Not built or run: the macOS engines.
+
 Builds with the level caches checked (3.3) `bts-x64soft-275831ae-d410c4a2`, `bts-x86p2002-275831ae-1d1f812a` and
 `bts-render-275831ae-c29a848a`, 2026-12-22: they replace the builds below as the product's engines. `gate_host.py`
 against the old builds' runs of the same day, as below: x64soft, x86 source, x86 with the 2002 DLL and render byte-equal
@@ -848,7 +862,7 @@ disturbed pair: 5 068-5 401 / 5 101-5 379); x86 with the 2002 DLL 3 runs each 11
     step (0x10002400: length on the stack, x and y times 1/length stored before doubling), the fly-away step
     (0x10002870), the follow step and the collection test (0x10002A50, 0x10002360: the squared distance compared on
     the stack) and the force spread at initialisation (0x10001AC0), each read from the DLL with capstone.
-  - Fix: `engine/patches/common/0002-tt-extra-x87.diff` (section 1) runs those steps as the DLL does on the IVP x87
+  - Fix: common patch `0002`, in the pinned tree since `63b47785` (section 1), runs those steps as the DLL does on the IVP x87
     model under `VX_X87_GAME`, so only the headless engine changes; the generic `Vx3DMatrixFromRotation` is left as
     it is for its other callers (below).
   - Assumption: `rsqrtss` gives different bits on different CPU vendors, so retail's own orbits depend on the CPU.
@@ -1295,7 +1309,7 @@ is with them.
 | `legacy_edit` | on | Before the level loads, the first `Set Position` of `Ball_Explosion_Wood`, `_Paper` and `_Stone` is deactivated and its links go to one Nop, so the old ball's pieces are never physicalized (TASSupport legacy mode's `OnLoadScript`, SimTool's `apply_tas_legacy_edit`). | SimTool `--tas`'s default; the reference records pass with it (5.1). Off is the game without TASSupport's legacy mode. | `BTS_LOAD_LEGACY_EDIT`; `--tas-no-legacy` |
 | `reset_precision` | off | The x87 model is reset to 24-bit precision at every level load, as BallanceMMO's hosts do. | Off is the 2002 game: 24 bits until the process's first hull, then 64 (BallanceMMO's TASX notes, `set_reset_precision_on_load`). | `BTS_LOAD_RESET_PRECISION`; `--tas-reset-precision` |
 | `orig_random` | off | Keeps the engine's own `Random` blocks in the trafo explosion scripts instead of BallanceMMO's deterministic one (BallanceMMO design 9.10). The 2002 backend never patches them, so the switch applies to the source physics only. | Off is SimTool `--tas`'s default; the reference records pass with it. | `BTS_LOAD_ORIG_RANDOM`; `--tas-orig-random` |
-| `extra_x87` | on | TT Extra (the score ball's six small balls) computes as the 2002 `TT_Gravity_RT.dll`'s x87 code on the IVP x87 model (`0002`, section 7); off runs the Ballanced float code, the engine before `0002`. | The DLL read with capstone; ExtraPoint events equal retail on 32/32 judged records on, 13/32 off (section 7). Assumption: the retail machines had Intel CPUs, whose `rsqrtss` the orbit axes use. | `BTS_LOAD_EXTRA_X87`; `--no-extra-x87` |
+| `extra_x87` | on | TT Extra (the score ball's six small balls) computes as the 2002 `TT_Gravity_RT.dll`'s x87 code on the x87 model (section 7); off runs the Ballanced float code, the engine before `0002`. | The DLL read with capstone; ExtraPoint events equal retail on 32/32 judged records on, 13/32 off (section 7). Assumption: the retail machines had Intel CPUs, whose `rsqrtss` the orbit axes use. | `BTS_LOAD_EXTRA_X87`; `--no-extra-x87` |
 | `default_mat` | on | The render manager's Default Mat is made when the composition loads (`0004`); off makes it only at the first draw of a mesh without a material, so never in an engine that does not draw. | Assumption: retail makes it at its first draw, which was not measured (9.2). On and off are byte-equal at 18 rows on the 37 records (the quirk switches' gate runs, 37 records, 2026-12-07). | `BTS_LOAD_DEFAULT_MAT`; `--no-default-mat` |
 | `screen_modes` | 18 | Rows of the `ScreenModes` list that `TT List ScreenModes` writes (`0003`, 9.1). Each row uses up one CK id, so the count moves every later id and the order of equal-priority scripts. | Retail lists the player's own D3D8 driver modes, so the count is per machine and unknown for the reference records (9.4). 18, the NULL rasterizer's list, keeps SR08 on retail to its last line; 5 loses it at 7171; 28 with the Default Mat follows HS09 to its end, which 18 leaves at 7565 (9.2). 1..1024. | `screen_modes` in LOAD; `--screen-modes N` |
 

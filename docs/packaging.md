@@ -164,7 +164,8 @@ Open points, as THIRD_PARTY_NOTICES.md states them:
 - **IVP (note 1):** settled on 2026-12-08 by the maintainer's decision: the IVP source, which carries "All rights
   reserved" and no license file of its own, is treated as the `physics_RT` source it is a part of (the license of
   Ballanced BuildingBlocks, Apache-2.0). Every engine contains IVP; this point no longer blocks a package.
-- **LGPL-2.1 (note 2):** the Bochs numerics are statically linked into every engine; a binary must be accompanied by
+- **LGPL-2.1 (note 2):** the Bochs numerics are statically linked into every engine up to v1.12.2 (since the pin
+  `63b47785` the engines use libx87 instead; the offer below stays, see the note); a binary must be accompanied by
   the corresponding source and the means to relink. Settled for v1.0: a published package names where its source
   is (the package's `README.md`: the repository, at the commit `MANIFEST.json` records, which the release's tag
   points at); that tree, with the engine source its submodule pins and `engine/patches/` and `engine/host/`, is

@@ -278,7 +278,7 @@ rendering skipped (§11.3).
 
 ### 8.1 The engine host
 
-`bts-engine` is built from the pinned BallanceMMO x87-soft tree (pinned at `2ef2a9cc`; Ballrain pins `ba5ba279`) plus `engine/` and
+`bts-engine` is built from the pinned BallanceMMO x87-soft tree (pinned at `63b47785`; Ballrain pins `ba5ba279`) plus `engine/` and
 `engine/patches/`. It runs a level exactly as SimTool's `--tas` mode does:
 
 1. Boot: 400 fixed ticks to the main menu.

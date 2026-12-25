@@ -9,7 +9,7 @@ authoritative.
 
 | Component | Upstream | Pinned version | License | License file |
 |---|---|---|---|---|
-| BallanceMMO | https://github.com/Swung0x48/BallanceMMO.git | `275831ae` (v3.2.9-beta12-1035) | BSD 3-Clause | `third_party/BallanceMMO/LICENSE` |
+| BallanceMMO | https://github.com/Swung0x48/BallanceMMO.git | `63b47785` (v3.2.9-beta12-1038) | BSD 3-Clause | `third_party/BallanceMMO/LICENSE` |
 | SDL | https://github.com/libsdl-org/SDL.git | `96292a5b` (release-3.2.20) | zlib | `third_party/SDL/LICENSE.txt` |
 | Dear ImGui (docking branch) | https://github.com/ocornut/imgui.git | `144727fa` (v1.93.1-docking) | MIT | `third_party/imgui/LICENSE.txt` |
 | ImPlot | https://github.com/epezent/implot.git | `72de2783` (v1.1-1) | MIT | `third_party/implot/LICENSE` |
@@ -39,14 +39,15 @@ parts below. Paths are relative to `third_party/BallanceMMO/submodule/Ballanced/
 
 | Component | Pinned version | License | License file |
 |---|---|---|---|
-| Ballanced (open reimplementation of the Virtools engine; top-level repository) | `b70ab01b` | MIT | `LICENSE` |
+| Ballanced (open reimplementation of the Virtools engine; top-level repository) | `52f56ece` | MIT | `LICENSE` |
 | Ballanced CK2 (`Source/CK2`) | `a8211358` | Apache-2.0 | `Source/CK2/LICENSE` |
-| Ballanced VxMath (`Source/VxMath`) | `1b07da5b` | Apache-2.0 | `Source/VxMath/LICENSE` |
+| Ballanced VxMath (`Source/VxMath`) | `5cfd380c` | Apache-2.0 | `Source/VxMath/LICENSE` |
 | Ballanced RenderEngine (`Source/RenderEngine`; null rasterizer in sim-only, bgfx rasterizer in the render flavour) | `cd6f55a8` | Apache-2.0 | `Source/RenderEngine/LICENSE` |
-| Ballanced BuildingBlocks (`Source/BuildingBlocks`, including `physics_RT` source) | `2f1cdbdb` | Apache-2.0 | `Source/BuildingBlocks/LICENSE` |
+| Ballanced BuildingBlocks (`Source/BuildingBlocks`, including `physics_RT` source) | `b7c20abe` | Apache-2.0 | `Source/BuildingBlocks/LICENSE` |
 | Ballanced ParameterOperations (`Source/Managers/ParameterOperations`) | `85767ad` | Apache-2.0 | `Source/Managers/ParameterOperations/LICENSE` |
 | Ballanced Plugins (`Source/Plugins`: Virtools loader, WAV reader, and in the render flavour the image reader) | `78ba36e` | Apache-2.0 | `Source/Plugins/LICENSE` |
-| IVP physics source (`Source/BuildingBlocks/physics_RT/ivp`, nested submodule, with the x87 model) | `bbd137ac` | treated as physics_RT's (Apache-2.0) by the maintainer's decision, see note 1 | none of its own; `Source/BuildingBlocks/LICENSE` |
+| IVP physics source (`Source/BuildingBlocks/physics_RT/ivp`, nested submodule, with the x87 model) | `6aaf7d72` | treated as physics_RT's (Apache-2.0) by the maintainer's decision, see note 1 | none of its own; `Source/BuildingBlocks/LICENSE` |
+| libx87 (`Source/VxMath/deps/libx87`, the x87 arithmetic of the physics and of VxMath; the same commit is `.../ivp/third_party/libx87`) | `47cf8dc6` | MIT, see note 2 | `Source/VxMath/deps/libx87/LICENSE` |
 | Berkeley SoftFloat 3e and Bochs x87 numerics (`.../ivp/third_party/softfloat`) | imported at Bochs `0e850b79` | SoftFloat: BSD 3-Clause style; Bochs parts: LGPL-2.1, see note 2 | `.../softfloat/cpu/softfloat3e/COPYING.txt`, `.../softfloat/BOCHS-LICENSE`, `.../softfloat/BOCHS-COPYING` |
 | Qhull 8.1-alpha6 (`Source/BuildingBlocks/3DTrans/qhull`, reentrant library) | `d1c2fc0c` | Qhull license (BSD-style) | `Source/BuildingBlocks/3DTrans/qhull/COPYING.txt` |
 | miniz 3.1.1 (`Source/CK2/deps/miniz`) | `d10b03cc` | MIT | `Source/CK2/deps/miniz/LICENSE` |
@@ -74,7 +75,11 @@ Notes.
    binary documentation. The imported Bochs files (x87 transcendental functions) are released under the GNU LGPL 2.1
    as a whole (`BOCHS-LICENSE`), with per-file notices that must be kept. A statically linked engine binary that
    contains them has to be accompanied by the corresponding source and the means to relink (LGPL-2.1 section 6);
-   the pinned submodule plus `engine/patches/` and `engine/host/` are that source.
+   the pinned submodule plus `engine/patches/` and `engine/host/` are that source. Since the pin `63b47785` the engines
+   no longer compile these files (only IVP's own tests do): the x87 arithmetic comes from libx87, which is under the MIT
+   license and whose README says that the steps and coefficients of its transcendental functions are taken from the
+   Bochs sources, no code. Until its author has answered what that means for the license, this project keeps the
+   Bochs notices, license texts and source offer with every package.
 3. The pinned versions of nested submodules above come from `git submodule status --recursive` inside the BallanceMMO
    submodule at the pinned commit. Components that bgfx's own build tree bundles (shader tools, third-party
    dependencies of bgfx examples) are not compiled by Studio's recipe; this was not checked file by file (assumption).
