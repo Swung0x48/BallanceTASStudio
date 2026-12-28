@@ -570,7 +570,9 @@ bool Host::load(const frame_scheme &s, std::string &error) {
     std::srand(1);
     ctx_ = engine_->context();
     if (!args_.unwatched.empty())
-        unwatched::install(ctx_, args_.unwatched == "none" ? unwatched::PARTICLES_NONE : unwatched::PARTICLES_AGE);
+        unwatched::install(ctx_, args_.unwatched == "none"    ? unwatched::PARTICLES_NONE
+                                 : args_.unwatched == "draws" ? unwatched::PARTICLES_DRAWS
+                                                              : unwatched::PARTICLES_AGE);
     if (!args_.hull_store.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(args_.hull_store, ec);
@@ -3152,8 +3154,8 @@ int studio_host_main(const studio_host_args &args) {
     else if (!host.script_profile.empty() && host.script_profile != "total" && host.script_profile != "scripts")
         log("--script-profile is total or scripts");
     else if (!host.script_profile.empty() && !host.batch) log("--script-profile is a batch option");
-    else if (!host.unwatched.empty() && host.unwatched != "age" && host.unwatched != "none")
-        log("--unwatched is age or none");
+    else if (!host.unwatched.empty() && host.unwatched != "age" && host.unwatched != "draws" && host.unwatched != "none")
+        log("--unwatched is age, draws or none");
     else if (!host.unwatched.empty() && !host.batch) log("--unwatched is a batch option");
     else if (host.unwatched == "none" && host.orig_random) log("--unwatched none: not with --tas-orig-random");
     else if (host.activity_log && !host.batch) log("--activity-log is a batch option");

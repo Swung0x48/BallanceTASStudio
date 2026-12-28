@@ -66,8 +66,9 @@
 //                         level load on (CKScriptProfile.h); scripts: also every root script, its hull building and its
 //                         file loading. It changes no result; the total alone costs no clock read
 //   --unwatched MODE      batch only: nobody sees or hears this run, blocks that only draw or sound do nothing
-//                         (unwatched_blocks.h). age: particles keep their random draws; none: no particles either, not
-//                         with --tas-orig-random, whose scripts share the random numbers
+//                         (unwatched_blocks.h). age: particles keep their random draws; draws: the same draws, but of a
+//                         particle only its life is kept; none: no particles either, not with --tas-orig-random, whose
+//                         scripts share the random numbers
 //   --activity-log        batch only: write OUT/activity.txt, which objects' scripts run, in what order, tick by tick
 //   --hull-store DIR      keep the level's collision hulls in DIR (made if missing), so the next load of the level reads
 //                         them instead of computing them (PhysicsHullStore.h). It changes no result; engines may share
@@ -131,7 +132,7 @@ struct studio_host_args {
     bool ss_keep_stale = false; // --ss-keep-stale
     bool rand_selftest = false; // --rand-selftest
     std::string script_profile; // --script-profile total|scripts
-    std::string unwatched;      // --unwatched age|none
+    std::string unwatched;      // --unwatched age|draws|none
     std::filesystem::path hull_store;   // --hull-store DIR, absolute
     bool activity_log = false;  // --activity-log
 };
