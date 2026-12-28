@@ -630,6 +630,7 @@ bool Host::load(const frame_scheme &s, std::string &error) {
     bts_rand_bind(&rand_state_);
     bts_srand(1);
     std::srand(1);
+    engine_->context()->SetRandomSeed(1);   // CK2 draws from a stream of its own, seeded with the time as well
     ctx_ = engine_->context();
     if (!args_.unwatched.empty())
         unwatched::install(ctx_, args_.unwatched == "none"    ? unwatched::REPLAY

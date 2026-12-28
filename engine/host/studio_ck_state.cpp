@@ -711,7 +711,7 @@ uint64_t argument_code(const void *arg) {
         g_codec.objects_made = true;
         CKObjectManager *om = g_codec.ctx->m_ObjectManager;
         for (int id = 1; id <= om->m_ObjectCount; ++id)
-            if (om->m_Objects[id]) g_codec.objects.emplace(om->m_Objects[id], static_cast<uint32_t>(id));
+            if (om->GetObject(id)) g_codec.objects.emplace(om->GetObject(id), static_cast<uint32_t>(id));
     }
     if (auto o = g_codec.objects.find(arg); o != g_codec.objects.end()) return 1ull << 56 | o->second;
     // an address nothing here can name: only this process reads its number back (capture marks such a state)
@@ -961,7 +961,7 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
     CKObjectManager *om = ctx->m_ObjectManager;
     // The object set: one pass over the id table (ids 1..m_ObjectCount).
     std::vector<uint64_t> objects(static_cast<size_t>(om->m_ObjectCount) + 1, 0);
-    for (int id = 1; id <= om->m_ObjectCount; ++id) objects[id] = entry_of(om->m_Objects[id]);
+    for (int id = 1; id <= om->m_ObjectCount; ++id) objects[id] = entry_of(om->GetObject(id));
     std::shared_ptr<ck_baseline> fresh;   // the baseline this capture makes (the engine's first state)
     if (!base) {
         auto b = std::make_shared<ck_baseline>();
@@ -981,7 +981,7 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
         const uint64_t was = id < base->objects.size() ? base->objects[id] : 0;
         if (objects[id] != was) s.object_diff.emplace_back(id, objects[id]);
         if (objects[id] && !same_object(objects[id], was))
-            s.names.emplace_back(id, om->m_Objects[id]->GetName() ? om->m_Objects[id]->GetName() : "");
+            s.names.emplace_back(id, om->GetObject(id)->GetName() ? om->GetObject(id)->GetName() : "");
     }
     for (uint32_t id = static_cast<uint32_t>(objects.size()); id < base->objects.size(); ++id)
         if (base->objects[id]) s.object_diff.emplace_back(id, 0);
@@ -1010,6 +1010,7 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
     }
     {
         writer w{s.parts[CK_TIME]};
+        w.put(ctx->GetRandomSeed());
         CKTimeManager *tm = ctx->GetTimeManager();
         // m_LastTime, m_CurrentTime, m_DeltaTimeFree and the chronometers are wall clock: live, not carried.
         w.put(tm->m_MainTickCount), w.put(tm->m_PlayTime), w.put(tm->m_DeltaTime), w.put(tm->m_LimitFrameRate);
@@ -1452,7 +1453,7 @@ void BtsCkAccess::witness(CKContext *ctx, ck_witness &out) {
     CKObjectManager *om = ctx->m_ObjectManager;
     std::vector<uint8_t> buf;
     for (int id = 1; id <= om->m_ObjectCount; ++id) {
-        CKObject *o = om->m_Objects[id];
+        CKObject *o = om->GetObject(id);
         if (!o) continue;
         if (witness_skips(ctx, o)) {
             ++out.skipped;
@@ -1954,7 +1955,7 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
     std::string not_made;
     const int top = std::max<int>(om->m_ObjectCount, s.object_count);
     for (int id = 1; id <= top; ++id) {
-        CKObject *now = id <= om->m_ObjectCount ? om->m_Objects[id] : nullptr;
+        CKObject *now = id <= om->m_ObjectCount ? om->GetObject(id) : nullptr;
         const uint64_t was = id <= s.object_count ? s.object_entry(static_cast<uint32_t>(id)) : 0;
         const uint64_t is = entry_of(now);
         if (was && is && same_object(was, is)) continue;
@@ -2290,12 +2291,11 @@ CKParameterOut *make_at(CKContext *ctx, uint32_t old_id, const CKGUID &type, boo
     // object made cannot get it.
     for (int k = om->m_FreeObjectIDs.Size() - 1; k >= 0; --k)
         if (static_cast<uint32_t>(om->m_FreeObjectIDs[k]) == old_id) om->m_FreeObjectIDs.RemoveAt(k);
-    if (old_id == 0 || static_cast<int>(old_id) >= om->m_AllocatedObjectCount || om->m_Objects[old_id]) return nullptr;
+    if (old_id == 0 || static_cast<int>(old_id) >= om->m_AllocatedObjectCount || om->GetObject(old_id)) return nullptr;
     CKParameterOut *p = ctx->CreateCKParameterOut(nullptr, type, dynamic ? TRUE : FALSE);
     if (!p) return nullptr;
     const CK_ID fresh = p->GetID();
-    om->m_Objects[fresh] = nullptr;
-    om->m_Objects[old_id] = p;
+    om->MoveSlot(fresh, old_id);
     p->m_ID = old_id;
     // Its class list names it by its id until the allocator's write, for whoever lists the parameters before.
     XObjectArray &cells = om->m_ClassLists[CKCID_PARAMETEROUT];
@@ -2397,20 +2397,14 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
         CKObjectManager *om = ctx->m_ObjectManager;
         if (s.object_count + 1 >= om->m_AllocatedObjectCount) {
             const int grown = s.object_count + 101;
-            auto **table = new CKObject *[grown];
-            std::memset(table, 0, sizeof(CKObject *) * static_cast<size_t>(grown));
-            if (om->m_Objects) {
-                std::memcpy(table, om->m_Objects, sizeof(CKObject *) * static_cast<size_t>(om->m_AllocatedObjectCount));
-                delete[] om->m_Objects;
-            }
-            om->m_Objects = table;
-            om->m_AllocatedObjectCount = grown;
+            om->ReserveSlots(grown);
         }
         if (om->m_ObjectCount < s.object_count) om->m_ObjectCount = s.object_count;
         om->m_FreeObjectIDs.Resize(0);
     }
     if (!o.omits(CK_TIME)) {   // C1 time
         reader r{s.parts[CK_TIME]};
+        r.get<CKDWORD>();   // the random sequence goes last: a block a later step calls may draw from it
         CKTimeManager *tm = ctx->GetTimeManager();
         tm->m_MainTickCount = r.get<CKDWORD>();
         tm->m_PlayTime = r.get<float>();
@@ -2513,8 +2507,7 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
                 CKMaterial *mat = BtsShadowMakeMaterial(b);
                 if (!mat) return fail("tt_shadow");
                 const CK_ID fresh = mat->GetID();
-                om->m_Objects[fresh] = nullptr;
-                om->m_Objects[want.matID] = mat;
+                om->MoveSlot(fresh, want.matID);
                 mat->m_ID = want.matID;
                 // Its class list still names the fresh id until the allocator's write (E): name the old one, so the
                 // passes that list objects by class before it (the picture records at C7) reach the material.
@@ -3095,7 +3088,7 @@ bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_opti
         CKObjectManager *om = ctx->m_ObjectManager;
         if (om->m_ObjectCount > s.object_count)
             for (int id = s.object_count + 1; id <= om->m_ObjectCount; ++id)
-                if (om->m_Objects[id]) {
+                if (om->GetObject(id)) {
                     error = "an object above the state's last id is still alive";
                     return false;
                 }
@@ -3105,7 +3098,7 @@ bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_opti
         }
         om->m_ObjectCount = s.object_count;
         for (int id = 1; id <= s.object_count; ++id)
-            if (CKObject *o = om->m_Objects[id]) put_flags(o, static_cast<CKDWORD>(s.object_entry(id)));
+            if (CKObject *o = om->GetObject(id)) put_flags(o, static_cast<CKDWORD>(s.object_entry(id)));
         reader r{s.parts[CK_ALLOCATOR]};
         const int free_count = r.get<int>();
         om->m_FreeObjectIDs.Resize(0);
@@ -3124,6 +3117,7 @@ bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_opti
         get_list(om->m_DynamicObjects, s.base->dynamic);
         if (!r.done()) return fail("allocator");
     }
+    ctx->SetRandomSeed(reader{s.parts[CK_TIME]}.get<CKDWORD>());
     if (scripts) {   // again, for the reason above; the parts before wrote without a word, so all is read again
         scripts->image.Restored();
         if (!scripts->image.Restore(s.scripts, error)) return false;
@@ -3162,7 +3156,7 @@ bool BtsCkAccess::unborn(CKContext *ctx, const ck_state &s, std::vector<uint32_t
     }
     for (int id = 1; id <= s.object_count; ++id) {
         const uint64_t was = s.object_entry(static_cast<uint32_t>(id));
-        CKObject *now = id <= om->m_ObjectCount ? om->m_Objects[id] : nullptr;
+        CKObject *now = id <= om->m_ObjectCount ? om->GetObject(id) : nullptr;
         if (!was || (now && same_object(was, entry_of(now)))) continue;
         const CK_CLASSID c = class_of(was);
         if (!(c == CKCID_2DENTITY || (c == CKCID_MATERIAL && !shadow_materials.count(static_cast<uint32_t>(id)))))
@@ -3180,21 +3174,14 @@ bool BtsCkAccess::make_unborn(CKContext *ctx, const ck_state &s, const std::vect
     // every object made here gets an id past the state's last one first, then moves to its own
     if (om->m_AllocatedObjectCount <= s.object_count + 1 + static_cast<int>(ids.size())) {
         const int grown = s.object_count + 4096 + static_cast<int>(ids.size());
-        auto **table = new CKObject *[grown];
-        std::memset(table, 0, sizeof(CKObject *) * static_cast<size_t>(grown));
-        if (om->m_Objects) {
-            std::memcpy(table, om->m_Objects, sizeof(CKObject *) * static_cast<size_t>(om->m_AllocatedObjectCount));
-            delete[] om->m_Objects;
-        }
-        om->m_Objects = table;
-        om->m_AllocatedObjectCount = grown;
+        om->ReserveSlots(grown);
     }
     if (om->m_ObjectCount < s.object_count) om->m_ObjectCount = s.object_count;
     om->m_FreeObjectIDs.Resize(0);
     {   // the objects sitting at their ids go first (their array cells cleared, as before any destruction)
         ck_plan gone;
         for (uint32_t id : ids)
-            if (static_cast<int>(id) <= om->m_ObjectCount && om->m_Objects[id]) gone.born.push_back(id);
+            if (static_cast<int>(id) <= om->m_ObjectCount && om->GetObject(id)) gone.born.push_back(id);
         if (!gone.born.empty()) {
             clear_born_cells(ctx, gone);
             destroy_born(ctx, gone);
@@ -3209,10 +3196,9 @@ bool BtsCkAccess::make_unborn(CKContext *ctx, const ck_state &s, const std::vect
         const std::string &name = names[id];
         CKObject *o = ctx->CreateObject(class_of(was), name.empty() ? nullptr : const_cast<CKSTRING>(name.c_str()),
                                         dynamic ? CK_OBJECTCREATION_DYNAMIC : CK_OBJECTCREATION_NONAMECHECK);
-        if (!o || om->m_Objects[id]) return error = "an object of the state could not be made", false;
+        if (!o || om->GetObject(id)) return error = "an object of the state could not be made", false;
         const CK_ID fresh = o->GetID();
-        om->m_Objects[fresh] = nullptr;
-        om->m_Objects[id] = o;
+        om->MoveSlot(fresh, id);
         o->m_ID = id;
         // the lists that name it by id (the steps before the allocator's final write walk them)
         for (int c = 0; c < om->m_ClassLists.Size(); ++c)
