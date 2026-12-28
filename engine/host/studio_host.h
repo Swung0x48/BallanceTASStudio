@@ -77,6 +77,11 @@
 //   --activity-log        batch only: write OUT/activity.txt, which objects' scripts run, in what order, tick by tick
 //   --script-notify-stats batch only: write OUT/script_notify.json, what CK2 told about every root script while the
 //                         frames were played (script_notify_stats.h). It changes no result
+//   --kernels             blocks that have a kernel (reck2/blocks/links.hpp: the block's own source, reaching its
+//                         parameters by address) run it in the place of their function. It changes no result
+//   --no-kernels          every block runs its own function. Without either option the build's default holds
+//   --kernels-check N     batch only, test: before every N-th tick compare every link with one made anew, and count the
+//                         kernels' calls
 //   --hull-store DIR      keep the level's collision hulls in DIR (made if missing), so the next load of the level reads
 //                         them instead of computing them (PhysicsHullStore.h). It changes no result; engines may share
 //                         DIR, and it can be emptied whenever none runs. Not with the 2002 physics, which computes its own
@@ -144,6 +149,8 @@ struct studio_host_args {
     std::filesystem::path hull_store;   // --hull-store DIR, absolute
     bool activity_log = false;  // --activity-log
     bool script_notify_stats = false;   // --script-notify-stats
+    int kernels = -1;           // --kernels: 1, --no-kernels: 0; -1: the build's default
+    unsigned kernels_check = 0; // --kernels-check N
 };
 
 // The render build's batch pictures (render/studio_view.cpp fills this at install when --view-frames is given; it

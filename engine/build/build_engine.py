@@ -7,6 +7,8 @@ Steps:
   1. Export the submodule and its nested submodules at their checked-out commits with `git archive`
      (core.autocrlf=false, so the sources are the repositories' own LF bytes) into OUT/src. Submodules that
      are not checked out (vcpkg, GameNetworkingSockets) are left out and listed in OUT/commits.txt.
+     Unless --plain, export reCK2 (third_party/reCK2, a clone of the public repository) at RECK2_COMMIT into
+     OUT/src/reck2: the engine compiles its block kernels.
   2. Unless --plain: apply engine/patches/common/*.diff and engine/patches/<flavour>/*.diff in name order,
      then copy engine/host/*, engine/host/<flavour>/* and proto/bts_proto.h into OUT/src/BallanceMMOServer/sim/.
   3. Configure and build BallanceMMOSimTool with the sim-only, x87 SOFT recipe in OUT/build. SDL is compiled in place
@@ -30,7 +32,7 @@ with, and a run whose recipe differs (or an OUT/build without the stamp) is refu
 choose another --out.
 
 Build id: bts-<flavour>[-plain]-<BallanceMMO commit, 8 hex>-<hash, 8 hex>. The hash covers RECIPE_VERSION, the commit
-of third_party/SDL, the patches, the host files and proto/bts_proto.h (and on macOS the SDL patches). It does not cover
+of third_party/SDL, RECK2_COMMIT, the patches, the host files and proto/bts_proto.h (and on macOS the SDL patches). It does not cover
 the compiler, the vcpkg packages, the environment or the platform: the same tree gives the same id on Windows and Linux.
 
 Linux needs GCC 13 or newer (GCC 11 refuses BallanceMMO's -fexcess-precision=standard for C++) and CMake 3.24 or newer;
@@ -66,6 +68,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BMMO = REPO / "third_party" / "BallanceMMO"
 SDL = REPO / "third_party" / "SDL"
+RECK2 = REPO / "third_party" / "reCK2"
+RECK2_COMMIT = "c9138243839e5da03dc6c4e8727b2726e296f20d"   # its src/blocks and src/lean/block_table.cpp are compiled
 MACOS = sys.platform == "darwin"
 FLAVOURS = {"x64soft": "x64", "x86p2002": "x86", "render": "x64"}
 FLAVOUR_CMAKE = {"render": ["-DBMMO_SIM_RENDER=ON"]}   # the option engine/patches/render adds
@@ -184,6 +188,8 @@ def main() -> int:
         sys.exit(f"cannot read the commit of {SDL} (git submodule update --init third_party/SDL)")
     # The recipe and SDL go into the last field: core/src/view.cpp commit_of() reads the field before it.
     id_prefix = f"recipe {RECIPE_VERSION}\nsdl {sdl_commit}\n".encode()
+    if not a.plain:
+        id_prefix += f"reck2 {RECK2_COMMIT}\n".encode()
     build_id = (f"bts-{a.flavour}{'-plain' if a.plain else ''}-{bmmo_commit[:8]}-"
                 f"{tree_hash(patches + host_files + sdl_patches, id_prefix)}")
 
@@ -222,6 +228,10 @@ def main() -> int:
             env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(src.parent))
             subprocess.run(["git", "apply", "-p1", "--whitespace=nowarn", str(p)], cwd=src, check=True, env=env)
         patch_stamp.write_text(patch_hash + "\n")
+    if not a.plain:   # on every build, as the host files
+        if (src / "reck2").exists():
+            shutil.rmtree(src / "reck2")
+        export_tree(RECK2, RECK2_COMMIT, src, "reck2", [])
     for f in host_files:
         shutil.copy2(f, src / "BallanceMMOServer" / "sim" / f.name)
     sdl_dir = SDL
@@ -253,6 +263,9 @@ def main() -> int:
     bld = [cmake, "--build", str(build), "--target", "BallanceMMOSimTool", "--", "-j", str(a.jobs)]
 
     if os.name == "nt":
+        # CMake's own is /INCREMENTAL, whose jump table slows the scripts by a tenth; a full link takes half a second more.
+        # Given at every configure, not once as the recipe, so a build directory made before goes on being used.
+        cfg.append("-DCMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO=/debug /INCREMENTAL:NO")
         vcpkg = env_path("BTS_VCPKG_ROOT")
         installed = env_path(f"BTS_VCPKG_INSTALLED_{arch.upper()}")
         cfg += [f"-DCMAKE_TOOLCHAIN_FILE={vcpkg}/scripts/buildsystems/vcpkg.cmake",
