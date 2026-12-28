@@ -14,6 +14,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "reck2/own/engine_snapshot.hpp"
+
 class CKContext;
 class CKObject;
 class CKMessage;
@@ -27,18 +29,15 @@ namespace bts_ss {
 
 using bytes = std::vector<uint8_t>;
 
-// The parts, in the order a capture writes them. The names are what size reports and a failed verify print.
+// The parts, in the order a capture writes them. Behaviors, links, plain parameter values and the behavior manager's
+// lists are none of them: reCK2 keeps those itself (ck_state::scripts). The names are what size reports and a failed verify print.
 enum ck_part : int {
-    CK_TIME,        // CK time manager (deterministic fields)
+    CK_TIME,        // CK time manager (deterministic fields), the context's random sequence
     CK_TT_TIME,     // the TT_Toolbox chronometer
-    CK_BEHAVIOURS,  // behaviour flags, IO flags, each graph's delayed-link list
-    CK_LINKS,       // link delays and old flags
-    CK_PARAMS,      // parameter values (plain bytes)
     CK_BEOBJECTS,   // waiting flag, priority, last execution time, last-frame messages
     CK_MESSAGES,    // message manager: wait lists, messages received this frame, last-frame objects
-    CK_BEHMANAGER,  // behaviour manager: object order, next-frame table, executed list
     CK_SCENES,      // scene descriptor flags
-    CK_ARRAYS,      // data arrays: rows and cells (parameter cells by id with their value)
+    CK_ARRAYS,      // data arrays: rows and cells (parameter cells by id)
     CK_ENTITIES,    // 3D entities: parent, children order, matrices, flags, boxes
     CK_RENDER,      // render manager: moved entities, last frame's entities
     CK_2D,          // 2D entities: rects, flags, parent, children order, material, z order
@@ -96,6 +95,8 @@ struct ck_options {
 // The first state's object table and lists, shared by every later state of the engine (states store differences).
 struct ck_baseline {
     std::vector<uint64_t> objects;                 // by id: fingerprint << 32 | object flags; 0: no object
+    std::vector<uint64_t> lifetimes;               // by id: the one CKObjectHandle names (CKObjectManager)
+    std::vector<std::string> names;                // by id
     std::unordered_map<uint32_t, bytes> picture;   // by id: the picture record of every material, light, camera,
                                                    // texture, scene and mesh at the first state
     std::vector<std::vector<uint32_t>> class_lists;
@@ -107,11 +108,15 @@ struct ck_state {
     int32_t object_count = 0;                       // the allocator's last id
     std::vector<std::pair<uint32_t, uint64_t>> object_diff;   // ids whose entry differs from the baseline's
     bytes parts[CK_PART_COUNT];
+    std::vector<std::pair<uint32_t, uint64_t>> lifetime_diff;   // the same for the lifetimes. Not compared: what a run
+                                                                // makes again after a restore has new ones
+    reck2::own::EngineSnapshot scripts;
     std::vector<CKMessage *> messages;              // held (AddRef) for the restore, in the order the parts name them
     std::vector<bmmo::sim::null_sound_source> sources;   // the wave sounds' null sources, in the sound part's order
     std::vector<bmmo::sim::null_sound_minion> minions;   // the sound minions (sources named again at the restore)
     std::string unrestorable;                       // why no restore can be exact to this state ("": it can)
-    // The names of the state's objects the first state did not have (a restore forward makes them by class and name).
+    // The names of the state's objects the first state did not have (a restore forward makes them by class and name; an
+    // object made again is known by them), in id order.
     std::vector<std::pair<uint32_t, std::string>> names;
     // The identity of every scene object's initial conditions (the chunks TT Save IC and Set IC write and Restore IC
     // reads): per scene and object, the chunk's address and size, hashed in id order. Checked at a restore, not
@@ -123,6 +128,11 @@ struct ck_state {
     ck_state &operator=(const ck_state &) = delete;
     ~ck_state();
     uint64_t object_entry(uint32_t id) const;      // the entry of id at this state
+    uint64_t object_lifetime(uint32_t id) const;
+    const std::string &object_name(uint32_t id) const;
+    // Whether `now` is the object the state has at its id: the very same, or one of its class (with a parameter's type,
+    // a behavior's prototype) and name made again there since. The number alone says nothing: it is given out again.
+    bool has(CKContext *ctx, CKObject *now) const;
     size_t size() const;
 };
 
@@ -163,7 +173,8 @@ struct ck_witness {
 class BtsCkAccess {
 public:
     // Reads every part. base: the engine's baseline, made from this capture when null.
-    static void capture(CKContext *ctx, bts_ss::ck_state &out, std::shared_ptr<const bts_ss::ck_baseline> &base);
+    static void capture(CKContext *ctx, bts_ss::ck_state &out, std::shared_ptr<const bts_ss::ck_baseline> &base,
+                        reck2::own::EngineSnapshots &scripts);
     static uint32_t message_recipient(CKMessage *m);
     // The live members of a state read from a file (its messages, sound sources and minions), made from its parts.
     static bool revive(CKContext *ctx, bts_ss::ck_state &s, std::string &error);
@@ -187,7 +198,7 @@ public:
     // attribute lists differ from the world's once the objects born since are left out; touches nothing. `ahead`: the
     // state is later than the world (a restore forward), so an object of the state missing now has not been made yet.
     static bool check(CKContext *ctx, const bts_ss::ck_state &s, bts_ss::ck_plan &plan, std::string &why,
-                      bool ahead = false);
+                      reck2::own::EngineSnapshots &scripts, bool ahead = false);
     // T0: data-array cells pointing at a born parameter set to 0, so nothing reads a destroyed object.
     static void clear_born_cells(CKContext *ctx, const bts_ss::ck_plan &plan);
     // T1: every TT Simple Shadow whose struct is not the state's reset (its material and struct go).
@@ -198,17 +209,18 @@ public:
     // behaviours, links, parameters, BeObjects and messages, TT Extra, hierarchy, input).
     // `parsed` (optional) counts the Calculators whose expression the restore changed and parsed again.
     static bool restore_ck(CKContext *ctx, const bts_ss::ck_state &s, const bts_ss::ck_options &o, std::string &error,
-                           int *parsed = nullptr);
+                           reck2::own::EngineSnapshots &scripts, int *parsed = nullptr);
     // E: the final raw write that no API call follows (entities, render and behaviour manager lists, behaviour flags,
     // object flags, the allocator).
     static bool restore_final(CKContext *ctx, const bts_ss::ck_state &s, const bts_ss::ck_options &o,
-                              std::string &error);
+                              std::string &error, reck2::own::EngineSnapshots &scripts);
     // The first compared part in which two states differ, with the first differing byte offset; empty when equal.
     // Parts the options omit are left out.
     static std::string compare(const bts_ss::ck_state &a, const bts_ss::ck_state &b,
-                               const bts_ss::ck_options &o = {});
+                               const reck2::own::EngineSnapshots &scripts, const bts_ss::ck_options &o = {});
     // Every part in which two states differ, by name ("a, b, c"); empty when equal.
-    static std::string differing_parts(const bts_ss::ck_state &a, const bts_ss::ck_state &b);
+    static std::string differing_parts(const bts_ss::ck_state &a, const bts_ss::ck_state &b,
+                                       const reck2::own::EngineSnapshots &scripts);
 
     // The render build, around every Render() (render/studio_render.cpp). A draw keeps the transparent objects it sees
     // in a list that outlives it and stamps each with the render context's draw count; the next draw keeps the listed

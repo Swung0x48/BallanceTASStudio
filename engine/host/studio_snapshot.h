@@ -44,6 +44,8 @@ struct config {
                                  //   omit-globals   restores leave out the physics globals (a negative control)
                                  //   tamper         the first restore first checks the state with each of five stored
                                  //                  fields altered; each must be refused with the world unchanged
+                                 //   reuse          before the first restore: a state is refused when an object's
+                                 //                  number is another's since
                                  //   omit-surfaces  restores leave the named collision surfaces as they are (neither
                                  //                  dropped nor made again) and do not compare them (a negative control)
                                  //   lose           every restore fails after its apply, so the engine is lost (a
@@ -67,6 +69,7 @@ struct capture_info {
     double ms = 0;
     size_t host = 0, ck = 0, blob = 0, physics = 0, total = 0;
     size_t ck_parts[CK_PART_COUNT] = {};
+    size_t scripts = 0;
 };
 
 struct restore_info {
@@ -207,6 +210,7 @@ private:
     CKIpionManager *phys_;
     uint32_t *rand_state_;
     host_half host_;
+    reck2::own::EngineSnapshots scripts_;   // reCK2's half of every state
     std::shared_ptr<const ck_baseline> base_;
     std::map<int64_t, std::unique_ptr<state>> states_;
     std::vector<int64_t> dropped_;
@@ -247,12 +251,10 @@ private:
         double factor;
     };
     std::vector<globals_change> globals_changes_;
-    bool omit_globals_ = false, tamper_ = false, omit_surfaces_ = false, test_lose_ = false;
+    bool omit_globals_ = false, tamper_ = false, reuse_ = false, omit_surfaces_ = false, test_lose_ = false;
     void test_hooks(int64_t frame);
     void tamper_check(const state &s);
-    // The gate's census (with the witness) of the blocks that read or write a scene's initial conditions: per
-    // prototype the frames after the first state in which one executed (reported once per prototype).
-    std::map<std::string, int64_t> ic_seen_;
+    void reuse_check();
 };
 
 }  // namespace bts_ss

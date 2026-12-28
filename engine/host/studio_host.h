@@ -38,7 +38,8 @@
 //   --ss-test LIST        test only, ";"-separated: globals@F=K/T (before frame F the gravity times K and the time
 //                         factor T, T < 0 kept), omit-globals (restores leave out the physics globals), tamper (the
 //                         first restore first checks the state with each of five stored fields altered: each must be
-//                         refused and the world must not change), omit-surfaces (restores leave the named collision
+//                         refused and the world must not change), reuse (before the
+//                         first restore: a state is refused when an object's number is another's since), omit-surfaces (restores leave the named collision
 //                         surfaces as they are and do not compare them), lose (every restore fails after its apply,
 //                         so the engine is lost). Also accepted in IPC mode, without --snapshots
 //   --ss-edit RAW         after the run, the edited continuation: restore the newest state at or before the first
@@ -121,7 +122,9 @@
 //                         in the folder reck2-hulls beside that of --print-modules, and any other reads those in the
 //                         folder reck2-hulls beside this program, if there is one, and writes nothing
 //   --no-hull-store       compute every hull
-// This player keeps no snapshots yet (BTS_NO_SNAPSHOTS): it refuses a run with one of the options for them.
+// A snapshot of this player is reCK2's snapshot of the scripts beside the Studio's parts of the world. It has no written
+// form yet: --ss-export, --ss-cold-import and --ss-census are refused, and in IPC mode the player keeps no snapshots.
+// With --script-profile runs a restore puts the counts back too, and --ss-gate compares them.
 // Every other argument is SimTool's (--boot-ticks, --tas-offset, --tas-reset-frame, ...), parsed by SimTool's own
 // parse() in sim_tool.cpp (engine/patches/common/0001-studio-host-entry.diff), so the defaults are --tas's.
 

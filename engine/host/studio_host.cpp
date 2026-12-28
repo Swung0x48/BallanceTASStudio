@@ -369,6 +369,8 @@ public:
         next.PerBehavior = script_profile_.PerBehavior;
         return std::exchange(script_profile_, next);
     }
+    // With --script-profile runs: how often every behavior ran since then. A restore puts the state's counts back.
+    const auto &runs() const { return script_profile_.Runs; }
 #ifndef BTS_NO_SNAPSHOTS
     bts_ss::engine_states *states() { return ss_.get(); }
 #endif
@@ -1459,6 +1461,11 @@ void Host::save_host(std::vector<uint8_t> &out) const {
     uint64_t level_hash = 1469598103934665603ull;
     fnv(level_hash, level_.data(), level_.size());
     w.put(static_cast<uint64_t>(level_.size())), w.put(level_hash);
+    w.put(static_cast<uint32_t>(script_profile_.Runs.size()));
+    for (const auto &[behavior, n] : script_profile_.Runs) {
+        w.put(behavior.first), w.put(n), w.put(static_cast<uint32_t>(behavior.second.size()));
+        out.insert(out.end(), behavior.second.begin(), behavior.second.end());
+    }
 }
 
 bool Host::load_host(const std::vector<uint8_t> &in, std::string &error) {
@@ -1483,6 +1490,15 @@ bool Host::load_host(const std::vector<uint8_t> &in, std::string &error) {
     const uint64_t level_size = r.get<uint64_t>(), level_hash = r.get<uint64_t>();
     uint64_t now_hash = 1469598103934665603ull;
     fnv(now_hash, level_.data(), level_.size());
+    script_profile_.Runs.clear();
+    for (uint32_t left = r.get<uint32_t>(); left && !r.bad; --left) {
+        const CK_ID id = r.get<CK_ID>();
+        const uint64_t n = r.get<uint64_t>();
+        const uint32_t size = r.get<uint32_t>();
+        if (r.at + size > in.size()) r.bad = true;
+        else script_profile_.Runs.emplace(std::pair(id, std::string(in.begin() + r.at, in.begin() + r.at + size)), n);
+        r.at += size;
+    }
     if (r.bad || r.at != in.size()) error = "the host's part does not read back";
     else if (level_size != level_.size() || level_hash != now_hash) error = "the level blob differs from the state's";
     if (!error.empty()) return false;
@@ -1833,9 +1849,9 @@ bool write_states_report(const std::filesystem::path &out, Host &host, const std
     std::snprintf(line, sizeof(line),
                   "],\n \"total_bytes\": %zu,\n \"capture_ms_mean\": %.3f,\n \"capture_ms_max\": %.3f,\n"
                   " \"run_seconds\": %.3f,\n \"last_state\": {\"frame\": %lld, \"bytes\": %zu, \"host\": %zu,"
-                  " \"blob\": %zu, \"physics\": %zu, \"ck\": %zu, \"ck_parts\": {",
+                  " \"blob\": %zu, \"physics\": %zu, \"ck\": %zu, \"scripts\": %zu, \"ck_parts\": {",
                   ss.total_bytes(), capture_ms.empty() ? 0.0 : sum / capture_ms.size(), top, run_seconds,
-                  static_cast<long long>(c.frame), c.total, c.host, c.blob, c.physics, c.ck);
+                  static_cast<long long>(c.frame), c.total, c.host, c.blob, c.physics, c.ck, c.scripts);
     json += line;
     for (int p = 0; p < bts_ss::CK_PART_COUNT; ++p)
         json += std::string(p ? ", " : "") + "\"" + bts_ss::ck_part_name(p) + "\": " + std::to_string(c.ck_parts[p]);
@@ -2050,8 +2066,9 @@ bool picture_sink(int64_t frame, int width, int height, const std::vector<unsign
 // OUT/ss_gate.json holds one entry per restore.
 int snapshot_gate(const studio_host_args &a, const std::filesystem::path &out, Host &host,
                    const std::vector<bts_input_frame> &frames, const std::vector<bts_trace_record> &straight,
-                   const bts_msg_done &straight_done, const run_result &straight_run) {
+                   const bts_msg_done &straight_done, const run_result &straight_run, const CKScriptProfile &straight_profile) {
     bts_ss::engine_states &ss = *host.states();
+    const std::vector<uint8_t> straight_level = host.level_blob();
     const std::vector<uint8_t> straight_events = host.events();
     const std::vector<int64_t> states = ss.frames();
     std::vector<size_t> pick;
@@ -2159,6 +2176,8 @@ int snapshot_gate(const studio_host_args &a, const std::filesystem::path &out, H
             else if (rr.tail_frames != straight_run.tail_frames) end_diff = "SR tail frames";
             else if (std::memcmp(&rr.sr_at_finish, &straight_run.sr_at_finish, sizeof(double))) end_diff = "SR at finish";
             else if (host.events() != straight_events) end_diff = "events";
+            else if (host.level_blob() != straight_level) end_diff = "level blob";
+            else if (host.runs() != straight_profile.Runs) end_diff = "how often a behavior ran";
             if (!rr.error.empty() && end_diff.empty()) end_diff = "error: " + rr.error;
             if (first_bad >= 0 || !end_diff.empty()) outcome = "differs";
         }
@@ -2689,6 +2708,18 @@ bool is_checked(const studio_host_args &a) {
     std::_Exit(status);
 }
 
+// What printed code ran since `before`, script by script.
+void log_continued(Host &host, const std::map<std::string, reck2::blocks::GraphRunner::Runs> &before) {
+    const auto printed = [](const reck2::blocks::GraphRunner::Runs &runs) {
+        constexpr auto native = static_cast<size_t>(reck2::lean::Way::Native);
+        return static_cast<unsigned long long>(runs.first.by[native] + runs.edited.by[native]);
+    };
+    for (const auto &[name, runs] : host.runner().ran()) {
+        const auto then = before.find(name);
+        log("ss-gate: %s: %llu executions printed after a restore", name.c_str(), printed(runs) - (then == before.end() ? 0 : printed(then->second)));
+    }
+}
+
 int run_batch(const studio_host_args &a) {
     std::vector<bts_input_frame> frames;
     if (FILE *f = std::fopen(a.tas.c_str(), "rb")) {
@@ -2787,12 +2818,13 @@ int run_batch(const studio_host_args &a) {
         log("hulls: %d read, %d built, %d kept, %d kept ones not usable; the folder: %s", h->taken, h->built, h->written, h->refused,
             reinterpret_cast<const char *>(hulls_of(a).path.u8string().c_str()));
     else log("hulls: all built, %s", a.no_hull_store ? "--no-hull-store" : "there is no folder reck2-hulls beside this program");
-    if (a.script_profile == "runs") write_runs(out / "runs.tsv", level_load, host.take_script_profile());
+    const CKScriptProfile frames_profile = host.take_script_profile();
+    if (a.script_profile == "runs") write_runs(out / "runs.tsv", level_load, frames_profile);
     else if (!a.script_profile.empty()) {
         std::string json = "{\n";
         append_script_times(json, "hidden_ticks", level_load);
         json += ",\n";
-        append_script_times(json, "frames", host.take_script_profile());
+        append_script_times(json, "frames", frames_profile);
         json += ",\n \"clock_read_ns\": " + std::to_string(clock_read_ms() * 1e6) + "\n}\n";
         write_file(out / "script_profile.json", json.data(), json.size());
     }
@@ -2906,6 +2938,7 @@ int run_batch(const studio_host_args &a) {
         }
         played = again.read();
         ok &= write_file(out / "ss_edit.json", edit_json.data(), edit_json.size());
+        if (a.script_profile == "runs") write_runs(out / "runs.tsv", level_load, host.take_script_profile());
     }
 #endif
     // A failed continuation writes no edited outputs: nothing may pass for the edited run's.
@@ -2938,7 +2971,11 @@ int run_batch(const studio_host_args &a) {
                 ok &= write_file(out / ("ss_dump_" + std::to_string(a.ss_dump) + "_names.txt"), names.data(), names.size());
             }
         }
-        if (a.ss_gate) ok &= snapshot_gate(a, out, host, frames, records, straight_done, r) == 0;
+        if (a.ss_gate) {
+            const std::map<std::string, reck2::blocks::GraphRunner::Runs> straight = host.runner().ran();
+            ok &= snapshot_gate(a, out, host, frames, records, straight_done, r, frames_profile) == 0;
+            log_continued(host, straight);
+        }
         if (!a.ss_export.empty()) {
             std::string e;
             if (!host.states()->export_states(a.ss_export, e)) log("--ss-export: %s", e.c_str()), ok = false;
@@ -3086,7 +3123,8 @@ int run_ipc(const studio_host_args &a) {
     shared_block shm;
     const bool shm_ok = shm.open(a.shm, error);
     ipc_snapshots ss;
-    ss.capable = kHasSnapshots && !use_2002(a);
+    // Not yet: over the pipe a state goes to a file, and reCK2's half has no written form.
+    ss.capable = false;
     bts_msg_hello hello{};
     hello.proto_version = BTS_PROTO_VERSION;
     hello.engine_flags = (use_2002(a) ? BTS_ENGINE_PHYS2002 : BTS_ENGINE_X87_SOFT) | (ss.capable ? BTS_ENGINE_SNAPSHOTS : 0u);
@@ -3507,6 +3545,8 @@ int studio_host_main(const studio_host_args &args) {
     else if (!bad_test.empty()) log("--ss-test: %s", bad_test.c_str());
     else if (!bad_render.empty()) log("--ss-keep-render: %s is not groups, vertices or textures", bad_render.c_str());
     else if (ss_asked && !kHasSnapshots) log("--snapshots: this build keeps no snapshots");
+    else if (!host.ss_cold_import.empty() || !host.ss_export.empty() || !host.ss_census.empty())
+        log("--ss-export, --ss-cold-import and --ss-census: a state of this player has no written form yet");
     else if (ss_batch_only && !host.batch) log("--snapshots and --ss-* are batch options (IPC mode takes --ss-test alone)");
     else if (ss_asked && host.batch && !(host.snapshot_ms > 0)) log("the snapshot options need --snapshots MS (MS > 0)");
     else if (host.ss_pictures && !host.ss_gate) log("--ss-pictures is an option of --ss-gate");
