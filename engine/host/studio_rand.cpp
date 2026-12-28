@@ -21,4 +21,8 @@ extern "C" int bts_rand(void) {
 
 extern "C" void bts_srand(unsigned int seed) { state() = seed; }
 
-void bts_rand_bind(uint32_t *host_state) { t_state = host_state; }
+uint32_t *bts_rand_bind(uint32_t *host_state) {
+    uint32_t *previous = t_state;
+    t_state = host_state;
+    return previous;
+}

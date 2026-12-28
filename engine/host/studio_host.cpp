@@ -297,11 +297,23 @@ void log_missing_scripts(const studio_host_args &a, const reck2::blocks::Shelf &
 class Host {
 public:
     explicit Host(const studio_host_args &args) : args_(args) {}
-    // load() binds the game's rand generator to rand_state_ on this thread; nothing may draw through it afterwards.
     ~Host() {
+        const bts_rand_scope binding(rand_state_);
         write_kept();
-        bts_rand_bind(nullptr);
+#ifndef BTS_NO_SNAPSHOTS
+        ss_.reset();
+#endif
+        shelf_.reset();
+        runner_.reset();
+        engine_.reset();
     }
+
+    // A batch can keep the binding for its whole run. A pair hands it back after one input.
+    struct Turn {
+        explicit Turn(Host &host) : random(host.rand_state_), engine(*host.engine_) {}
+        bts_rand_scope random;
+        headless_engine::turn engine;
+    };
 
     // Boot to the main menu, apply the legacy edit, load the level and run the hidden offset ticks (run_tas).
     bool load(const frame_scheme &s, std::string &error, bool menu_only = false);
@@ -650,6 +662,7 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
 #ifdef BTS_PHYS2002_HOST
     if (use_2002(args_)) bts::phys2002::select(dll_path(args_));   // loaded while the engine registers its plugins
 #endif
+    const bts_rand_scope binding(rand_state_);
     engine_ = headless_engine::create(options, error);
     if (!engine_) return false;
 #ifdef BTS_PHYS2002_HOST
@@ -659,13 +672,8 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
         error = "the 2002 physics_RT.dll was selected but is not loaded";
         return false;
     }
-    // CKStartUp seeds the CRT rand() with time(); the ball does not depend on it (plain SimTool passes the reference
-    // gate with any seed), but the decorations do: a fixed seed makes every field repeatable (design 8.1, step 6).
-    // The game's calls are renamed to bts_rand (studio_rand.h), whose state is this host's; the C library's own
-    // state is seeded as before for whatever else draws from it.
-    bts_rand_bind(&rand_state_);
+    const auto turn = engine_->enter();
     bts_srand(1);
-    std::srand(1);
     engine_->context()->SetRandomSeed(1);   // CK2 draws from a stream of its own, seeded with the time as well
     ctx_ = engine_->context();
     ctx_->SetPartTimes(&part_times_);
@@ -2476,7 +2484,7 @@ bool edited_continuation(const studio_host_args &a, Host &host, const std::vecto
 // against the UCRT's known values instead.
 int rand_selftest() {
     uint32_t state = 0;
-    bts_rand_bind(&state);
+    const bts_rand_scope binding(state);
 #ifndef _WIN32
     bts_srand(1);
     for (int expected : {41, 18467, 6334, 26500, 19169, 15724, 11478, 29358})
@@ -2484,7 +2492,6 @@ int rand_selftest() {
             log("rand selftest: the draws after seed 1 are not the UCRT's");
             return 1;
         }
-    bts_rand_bind(nullptr);
     log("rand selftest: 8 draws after seed 1 equal to the UCRT's known values (%d-bit build)", static_cast<int>(sizeof(void *) * 8));
     return 0;
 #else
@@ -2497,7 +2504,6 @@ int rand_selftest() {
                 return 1;
             }
     }
-    bts_rand_bind(nullptr);
     log("rand selftest: 3 seeds x 1000000 draws equal (%d-bit build)", static_cast<int>(sizeof(void *) * 8));
     return 0;
 #endif
@@ -2799,9 +2805,10 @@ struct Movie {
         return true;
     }
 
-    bool advance(std::string &error) {
+    run_result next() {
+        const Host::Turn turn(*host);
         const uint32_t flags = BTS_RUN_STOP_AT_FINISH | (options.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u);
-        const run_result r = run(*host, flags, host->frames() + 1, kDefaultSrTail,
+        return run(*host, flags, host->frames() + 1, kDefaultSrTail,
             [&](int64_t f, bts_input_frame &in) {
                 if (static_cast<size_t>(f) >= input.size()) return 0;
                 in = input[static_cast<size_t>(f)];
@@ -2811,6 +2818,10 @@ struct Movie {
                 trace.push_back(rec);
                 return true;
             });
+    }
+
+    bool advance(std::string &error) {
+        const run_result r = next();
         if (r.end_reason == BTS_END_END_FRAME) return true;
         if (r.end_reason == BTS_END_ERROR) {
             error = r.error;
@@ -2836,6 +2847,16 @@ bool failed_start(const studio_host_args &a, std::string &error) {
     bad.composition = a.tas;
     auto engine = headless_engine::create(bad, error);
     if (!engine) return false;
+    const auto turn = engine->enter();
+#ifdef VX_X87_GAME
+    const IVP_X87_Control before_hull = IVP_X87_Control::current();
+    if (before_hull.precision != IVP_X87_Arithmetic::PRECISION_24 ||
+        before_hull.rounding != IVP_X87_Arithmetic::ROUND_NEAREST) {
+        error = "a new world inherited the previous control word";
+        return false;
+    }
+#endif
+    bmmo::physics::random_next(engine->physics());
     if (engine->load_composition(error)) {
         error = "unexpected success loading the raw input as a composition";
         return false;
@@ -2855,7 +2876,27 @@ bool play_pair(const studio_host_args &a, std::string &error) {
         return false;
     }
     if (!first.start(false, error)) return false;
-    if (a.pair_menu && !failed_start(first.options, error)) return false;
+    if (a.pair_menu) {
+        auto *physics = CKIpionManager::GetManager(first.host->context());
+        const int seed = bmmo::physics::random_get_state(physics);
+#ifdef VX_X87_GAME
+        const auto saved = IVP_X87_Control::current();
+        const bool selected = IVP_X87_Control::is_explicit();
+#endif
+        if (!failed_start(first.options, error)) return false;
+        if (bmmo::physics::random_get_state(physics) != seed) {
+            error = "a failed start changed another world's piece generator";
+            return false;
+        }
+#ifdef VX_X87_GAME
+        const auto current = IVP_X87_Control::current();
+        if (current.precision != saved.precision || current.rounding != saved.rounding ||
+            selected != IVP_X87_Control::is_explicit()) {
+            error = "a failed start changed the caller's control word";
+            return false;
+        }
+#endif
+    }
     if (!second.start(a.pair_menu, error)) return false;
     if (GetCKContext(0) != first.host->context() || GetCKContext(1) != second.host->context() || GetCKContext(2)) {
         error = "unexpected contexts after startup";
@@ -2903,6 +2944,7 @@ int run_batch(const studio_host_args &a) {
         log("load: %s", error.c_str());
         return 1;
     }
+    const Host::Turn turn(host);
     std::vector<double> capture_ms;   // per state taken by the straight run
     [[maybe_unused]] int64_t counted_frame = -1;
 #ifndef BTS_NO_SNAPSHOTS
@@ -3241,6 +3283,7 @@ int run_ipc(const studio_host_args &a) {
         return 2;
     }
     std::unique_ptr<Host> host;
+    std::optional<Host::Turn> turn;
     uint32_t sr_tail = kDefaultSrTail;
     bool export_level = false;
     bool ended = false;         // the level finished, ended in an error, or the run reached its stop condition
@@ -3322,7 +3365,11 @@ int run_ipc(const studio_host_args &a) {
                     host->set_saved_sink(send_saved);
                 }
                 if (!host->load(s, error)) host.reset();
-                else error.clear(), log_missing_scripts(a, host->shelf());
+                else {
+                    turn.emplace(*host);
+                    error.clear();
+                    log_missing_scripts(a, host->shelf());
+                }
                 apply_config();
             }
             // The level is not complete before frame ~23 (Host::level_complete), so LOADED carries no blob: LEVEL
