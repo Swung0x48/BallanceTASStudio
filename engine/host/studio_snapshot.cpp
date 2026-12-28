@@ -473,6 +473,7 @@ bool engine_states::capture_now(int64_t frame, std::string &error) {
     last_.host = s->host.size();
     last_.ck = s->ck.size();
     for (int p = 0; p < CK_PART_COUNT; ++p) last_.ck_parts[p] = s->ck.parts[p].size();
+    last_.script_image = s->ck.scripts.block.size();
     last_.blob = s->blob.size();
     last_.physics = s->physics_size();
     last_.total = last_.host + last_.ck + last_.blob + last_.physics;
@@ -544,6 +545,7 @@ std::string engine_states::dump(int64_t frame) const {
         }
     };
     hex("host", s.host);
+    if (s.ck.scripts.layout) hex("script_image", s.ck.scripts.block);
     for (int p = 0; p < CK_PART_COUNT; ++p) hex(ck_part_name(p), s.ck.parts[p]);
     char line[160];
     std::snprintf(line, sizeof(line), "rand state %08x, ticks %llu, last id %d, %zu ids differ from the first state\n",
@@ -579,7 +581,7 @@ bool engine_states::capture(state &s, int64_t frame, std::string &error, bool ch
     s.births = births_->size();
     s.lifetimes = lifetime_;
     ctx_->ScriptRead();
-    BtsCkAccess::capture(ctx_, s.ck, base_);
+    BtsCkAccess::capture(ctx_, s.ck, base_, scripts_);
     // physics
     s.handle_blocks = handle_blocks(ctx_);
     s.forces.clear();
@@ -853,6 +855,49 @@ std::string engine_states::compare(const state &a, const state &b, const ck_opti
     return "";
 }
 
+// Part of the test "tamper" with --script-image: an input of a block, a block's target input and a block's function each
+// changed and put back, with CK's own calls. The state is refused in between, because of that script, and accepted again.
+void engine_states::rewire_check(const ck_state &ck, bool ahead) {
+    enum { INPUT, TARGET, FUNCTION, KINDS };
+    const char *const names[KINDS] = {"an input", "the target input", "the function"};
+    bool done[KINDS] = {};
+    auto look = [&](int kind, CKBehavior *block, auto &&change, auto &&put_back) {
+        std::string first, second;
+        ck_plan plan;
+        change();
+        const bool changed = BtsCkAccess::check(ctx_, ck, plan, first, scripts_, ahead);
+        put_back();
+        const bool back = BtsCkAccess::check(ctx_, ck, plan, second, scripts_, ahead);
+        std::printf("snapshot test: change %s of %s: %s (%s); put back: %s (%s)\n", names[kind],
+                    block->GetName() ? block->GetName() : "?", changed ? "NOT REFUSED" : "refused", first.c_str(),
+                    back ? "accepted" : "REFUSED", second.c_str());
+        done[kind] = true;
+    };
+    const XObjectPointerArray ins = ctx_->GetObjectListByType(CKCID_PARAMETERIN, TRUE);
+    const XObjectPointerArray sources = ctx_->GetObjectListByType(CKCID_PARAMETER, TRUE);
+    for (int i = 0; i < ins.Size(); ++i) {
+        auto *in = static_cast<CKParameterIn *>(ins[i]);
+        CKBehavior *block = CKBehavior::Cast(in->GetOwner());
+        CKParameter *was = in->GetSharedSource() ? nullptr : in->GetDirectSource();
+        const int kind = block && block->GetTargetParameter() == in ? TARGET : INPUT;
+        if (!block || !was || done[kind]) continue;
+        for (int k = 0; k < sources.Size() && !done[kind]; ++k)
+            if (auto *other = static_cast<CKParameter *>(sources[k]); other != was && other->GetGUID() == was->GetGUID())
+                look(kind, block, [&] { in->SetDirectSource(other); }, [&] { in->SetDirectSource(was); });
+    }
+    const XObjectPointerArray blocks = ctx_->GetObjectListByType(CKCID_BEHAVIOR, TRUE);
+    CKBehavior *one = nullptr;
+    for (int i = 0; i < blocks.Size() && !done[FUNCTION]; ++i) {
+        auto *b = static_cast<CKBehavior *>(blocks[i]);
+        if (!b->GetFunction()) continue;
+        if (!one) one = b;
+        if (const CKBEHAVIORFCT was = one->GetFunction(); b->GetFunction() != was)
+            look(FUNCTION, one, [&] { one->SetFunction(b->GetFunction()); }, [&] { one->SetFunction(was); });
+    }
+    for (int k = 0; k < KINDS; ++k)
+        if (!done[k]) std::printf("snapshot test: change %s: NO CASE FOUND\n", names[k]);
+}
+
 // Test (config::test "tamper"): the check of a state with one stored field altered at a time, each of the five
 // conditions the check refuses before anything changes although only the apply could see them before (the message
 // type count, a behaviour's inputs, a 3D entity's parent made its own, its current mesh, its scene-graph node). Each
@@ -898,18 +943,20 @@ void engine_states::tamper_check(const state &s) {
     }
     const bool ahead = s.ticks > BtsHostAccess::ticks(engine_);
     for (const alteration &a : alterations) {
+        if (scripts_ && a.part == CK_BEHAVIOURS) continue;   // empty: see rewire below
         const bytes kept = ck.parts[a.part];
         std::string why;
         bool refused = false, altered = a.edit(ck.parts[a.part]);
         if (altered) {
             ck_plan plan;
-            refused = !BtsCkAccess::check(ctx_, ck, plan, why, ahead);
+            refused = !BtsCkAccess::check(ctx_, ck, plan, why, scripts_, ahead);
         }
         ck.parts[a.part] = kept;
         std::printf("snapshot test: tamper %s at state %lld: %s (%s)\n", a.what, static_cast<long long>(s.frame),
                     !altered ? "NOT ALTERED" : !refused ? "NOT REFUSED" : why.find(a.expect) != std::string::npos ? "refused" : "REFUSED FOR ANOTHER REASON",
                     why.c_str());
     }
+    if (scripts_) rewire_check(ck, ahead);
     if (!capture(after, s.frame, e)) {
         std::printf("snapshot test: tamper: the capture after failed: %s\n", e.c_str());
         return;
@@ -992,7 +1039,7 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
             if (!BtsCkAccess::make_unborn(ctx_, s.ck, unborn, out.reason)) return refuse();
         }
     }
-    if (!BtsCkAccess::check(ctx_, s.ck, plan, out.reason, ahead)) return refuse();
+    if (!BtsCkAccess::check(ctx_, s.ck, plan, out.reason, scripts_, ahead)) return refuse();
     bmmo::physics::physics_direct pd(phys_);
     std::set<std::string> then(s.bodies.begin(), s.bodies.end()), now;
     for (const auto &b : pd.list_bodies()) now.insert(b.name);
@@ -1180,7 +1227,7 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
         ++out.surfaces_made;
     }
     BtsCkAccess::destroy_born(ctx_, plan);                             // T3
-    if (!BtsCkAccess::restore_ck(ctx_, s.ck, config_.options, e, &out.calculators_parsed)) return lose(e);   // C1-C8
+    if (!BtsCkAccess::restore_ck(ctx_, s.ck, config_.options, e, scripts_, &out.calculators_parsed)) return lose(e);   // C1-C8
     for (auto &[n, b] : revive) {                                      // P1
         auto *ent = static_cast<CK3dEntity *>(
             ctx_->GetObjectByNameAndParentClass(const_cast<CKSTRING>(n.c_str()), CKCID_3DENTITY, nullptr));
@@ -1259,7 +1306,7 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
     next_mark_ = s.next_mark;
     lifetime_ = s.lifetimes;
     if (s.foreign) *births_ = s.birth_log;   // the engine's log is the restored world's from here on
-    if (!BtsCkAccess::restore_final(ctx_, s.ck, config_.options, e)) return lose(e);   // E
+    if (!BtsCkAccess::restore_final(ctx_, s.ck, config_.options, e, scripts_)) return lose(e);   // E
     if (!host_.load(s.host, e)) return lose(e);                       // H1
     *rand_state_ = s.rand_state;                                       // H2
     BtsHostAccess::ticks(engine_) = s.ticks;
@@ -1276,7 +1323,7 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
         b.position[0] = std::nextafter(b.position[0], 1e300);
         if (!pd.set_body_state(ball.c_str(), b.position, b.rotation, b.linear, b.angular,
                                bmmo::physics::wake_mode::keep, false, e) ||
-            !BtsCkAccess::restore_final(ctx_, s.ck, config_.options, e) ||
+            !BtsCkAccess::restore_final(ctx_, s.ck, config_.options, e, scripts_) ||
             !bmmo::physics::get_savestate(phys_, s.blob, e, nullptr))
             return lose("--ss-corrupt: " + e);
     }
@@ -1417,6 +1464,11 @@ void put_state(sput &w, const state &s, uint64_t base_hash) {
     w.pod(s.ck.object_count);
     w.vec(s.ck.object_diff);
     for (int p = 0; p < CK_PART_COUNT; ++p) w.buf(s.ck.parts[p]);
+    if (s.ck.scripts.layout) {   // --script-image: then CK_BEHAVIOURS is empty, which it never is otherwise
+        bytes layout;
+        s.ck.scripts.layout->write(layout);
+        w.buf(layout), w.buf(s.ck.scripts.block);
+    }
     w.str(s.ck.unrestorable);
     w.pod(static_cast<uint64_t>(s.ck.names.size()));
     for (auto &[id, n] : s.ck.names) w.pod(id), w.str(n);
@@ -1455,6 +1507,11 @@ bool get_state(sget &r, state &s, uint64_t &base_hash) {
     s.ck.object_count = r.pod<int32_t>();
     s.ck.object_diff = r.vec<std::pair<uint32_t, uint64_t>>();
     for (int p = 0; p < CK_PART_COUNT; ++p) s.ck.parts[p] = r.buf();
+    if (!r.bad && s.ck.parts[CK_BEHAVIOURS].empty()) {
+        s.ck.scripts.layout = reck2::image::Layout::read(r.buf());
+        s.ck.scripts.block = r.buf();
+        if (!s.ck.scripts.layout || s.ck.scripts.layout->bytes() != s.ck.scripts.block.size()) return false;
+    }
     s.ck.unrestorable = r.str();
     const uint64_t names = r.pod<uint64_t>();
     for (uint64_t i = 0; i < names && !r.bad; ++i) {

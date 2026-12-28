@@ -65,6 +65,10 @@
 //   --script-profile total|scripts  batch only: write OUT/script_profile.json, the time of the script phase from the
 //                         level load on (CKScriptProfile.h); scripts: also every root script, its hull building and its
 //                         file loading. It changes no result; the total alone costs no clock read
+//   --script-image MODE   batch only: the snapshots take the scripts' flags and values from one block that is kept
+//                         current (ck_script_image.h) instead of reading all objects. on; check: also compares the block
+//                         with CK's objects after every frame and ends the run at a difference; time: also saves,
+//                         compares and restores the scripts after every frame, both ways, into OUT/script_image.txt
 //   --unwatched MODE      batch only: nobody sees or hears this run, blocks that only draw or sound do nothing
 //                         (unwatched_blocks.h). age: particles keep their random draws; draws: the same draws, but of a
 //                         particle only its life is kept; none: no particles either, not with --tas-orig-random, whose
@@ -135,6 +139,7 @@ struct studio_host_args {
     bool rand_selftest = false; // --rand-selftest
     std::string script_profile; // --script-profile total|scripts
     std::string unwatched;      // --unwatched age|draws|none
+    std::string script_image;   // --script-image on|check|time
     std::filesystem::path hull_store;   // --hull-store DIR, absolute
     bool activity_log = false;  // --activity-log
     bool script_notify_stats = false;   // --script-notify-stats

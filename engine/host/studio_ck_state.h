@@ -14,6 +14,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "ck_script_image.h"
+
 class CKContext;
 class CKObject;
 class CKMessage;
@@ -107,6 +109,9 @@ struct ck_state {
     int32_t object_count = 0;                       // the allocator's last id
     std::vector<std::pair<uint32_t, uint64_t>> object_diff;   // ids whose entry differs from the baseline's
     bytes parts[CK_PART_COUNT];
+    // With --script-image, in place of the parts CK_BEHAVIOURS, CK_LINKS and CK_PARAMS, which are then empty; else no
+    // layout.
+    reck2::image::Saved scripts;
     std::vector<CKMessage *> messages;              // held (AddRef) for the restore, in the order the parts name them
     std::vector<bmmo::sim::null_sound_source> sources;   // the wave sounds' null sources, in the sound part's order
     std::vector<bmmo::sim::null_sound_minion> minions;   // the sound minions (sources named again at the restore)
@@ -124,6 +129,35 @@ struct ck_state {
     ~ck_state();
     uint64_t object_entry(uint32_t id) const;      // the entry of id at this state
     size_t size() const;
+};
+
+// The scripts' part of the states taken from CKScriptImage (--script-image). The blocks and values it leaves out are
+// listed when the image's layout is made, so a capture does not look for them among all objects.
+class script_source {
+public:
+    explicit script_source(CKContext *ctx);
+    ~script_source();
+    CKScriptImage image;
+    // Blocks with state outside plain values (an address or a buffer among their locals); parameters that own memory.
+    const XObjectPointerArray &blocks() { return list(), blocks_; }
+    const XObjectPointerArray &values() { return list(), values_; }
+    // The image against CK's objects, read by the captures' own code: empty when equal, else the first difference.
+    std::string check();
+    // One tick's times in ms, for the scripts' part alone: as the captures' own code does it, and from the image.
+    struct times {
+        double old_save = 0, old_compare = 0, old_restore = 0, refresh = 0, save = 0, compare = 0, restore = 0;
+        size_t items = 0, roots = 0, bytes = 0;   // read again
+    };
+    times measure();
+
+private:
+    void list();
+    CKContext *ctx_;
+    int listed_ = -1;   // the image's layout the lists were made for
+    XObjectPointerArray blocks_, values_;
+    std::unique_ptr<struct ck_state> before_;   // measure: the last tick's scripts, both ways
+    struct index;
+    std::unique_ptr<index> index_;              // check
 };
 
 // What a restore must do to the object set, found by check() before anything is touched.
@@ -163,7 +197,13 @@ struct ck_witness {
 class BtsCkAccess {
 public:
     // Reads every part. base: the engine's baseline, made from this capture when null.
-    static void capture(CKContext *ctx, bts_ss::ck_state &out, std::shared_ptr<const bts_ss::ck_baseline> &base);
+    // scripts: the image to take the scripts' part from, as in the functions below; null: read from CK's objects.
+    static void capture(CKContext *ctx, bts_ss::ck_state &out, std::shared_ptr<const bts_ss::ck_baseline> &base,
+                        bts_ss::script_source *scripts);
+    // The scripts' part of a capture and of restore_ck, read from and written to CK's objects.
+    static void capture_scripts(CKContext *ctx, bts_ss::ck_state &out);
+    static bool restore_scripts(CKContext *ctx, const bts_ss::ck_state &s, const bts_ss::ck_options &o,
+                                std::string &error);
     static uint32_t message_recipient(CKMessage *m);
     // The live members of a state read from a file (its messages, sound sources and minions), made from its parts.
     static bool revive(CKContext *ctx, bts_ss::ck_state &s, std::string &error);
@@ -187,7 +227,7 @@ public:
     // attribute lists differ from the world's once the objects born since are left out; touches nothing. `ahead`: the
     // state is later than the world (a restore forward), so an object of the state missing now has not been made yet.
     static bool check(CKContext *ctx, const bts_ss::ck_state &s, bts_ss::ck_plan &plan, std::string &why,
-                      bool ahead = false);
+                      bts_ss::script_source *scripts, bool ahead = false);
     // T0: data-array cells pointing at a born parameter set to 0, so nothing reads a destroyed object.
     static void clear_born_cells(CKContext *ctx, const bts_ss::ck_plan &plan);
     // T1: every TT Simple Shadow whose struct is not the state's reset (its material and struct go).
@@ -198,11 +238,11 @@ public:
     // behaviours, links, parameters, BeObjects and messages, TT Extra, hierarchy, input).
     // `parsed` (optional) counts the Calculators whose expression the restore changed and parsed again.
     static bool restore_ck(CKContext *ctx, const bts_ss::ck_state &s, const bts_ss::ck_options &o, std::string &error,
-                           int *parsed = nullptr);
+                           bts_ss::script_source *scripts, int *parsed = nullptr);
     // E: the final raw write that no API call follows (entities, render and behaviour manager lists, behaviour flags,
     // object flags, the allocator).
     static bool restore_final(CKContext *ctx, const bts_ss::ck_state &s, const bts_ss::ck_options &o,
-                              std::string &error);
+                              std::string &error, bts_ss::script_source *scripts);
     // The first compared part in which two states differ, with the first differing byte offset; empty when equal.
     // Parts the options omit are left out.
     static std::string compare(const bts_ss::ck_state &a, const bts_ss::ck_state &b,

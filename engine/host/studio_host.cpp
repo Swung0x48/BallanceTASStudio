@@ -285,6 +285,7 @@ public:
     }
 #ifndef BTS_PHYS2002_HOST
     bts_ss::engine_states *states() { return ss_.get(); }
+    const std::string &script_times() const { return script_times_; }
 #endif
 
 private:
@@ -396,7 +397,10 @@ private:
     std::function<void(const std::vector<uint8_t> &)> piece_sink_;
     std::unordered_set<uint64_t> pieces_sent_;
 #ifndef BTS_PHYS2002_HOST
+    std::unique_ptr<bts_ss::script_source> scripts_;   // --script-image
+    std::string script_times_;                         // --script-image time: a line per frame
     std::unique_ptr<bts_ss::engine_states> ss_;
+    bool look_at_scripts(std::string &error);
 #endif
 };
 
@@ -589,6 +593,7 @@ bool Host::load(const frame_scheme &s, std::string &error) {
         if (!engine_->tick(error)) return false;
     if (s.legacy && args_.legacy_edit) args_.legacy_edit(*engine_);
 #ifndef BTS_PHYS2002_HOST
+    if (!args_.script_image.empty()) scripts_ = std::make_unique<bts_ss::script_source>(ctx_);
     if ((ss_interval_ > 0 || ss_store_) && !p2002_) {   // the birth log listens before the level's bodies are made
         bts_ss::config c;
         c.interval_ms = ss_interval_;
@@ -608,7 +613,9 @@ bool Host::load(const frame_scheme &s, std::string &error) {
                               [this](const bts_ss::bytes &b, std::string &e) { return load_host(b, e); },
                               [this] { return ball_name_; }});
         // a world with other blocks refuses the states of this one, as it does another build's
-        ss_->set_build(BMMO_PHYSICS_BUILD_ID + (args_.unwatched.empty() ? "" : " --unwatched " + args_.unwatched));
+        ss_->set_build(BMMO_PHYSICS_BUILD_ID + (args_.unwatched.empty() ? "" : " --unwatched " + args_.unwatched) +
+                       (scripts_ ? " --script-image" : ""));
+        ss_->set_script_source(scripts_.get());
         ss_->start_birth_log();
     }
 #endif
@@ -727,10 +734,34 @@ bool Host::play(const bts_input_frame &in, bts_trace_record &rec, std::string &e
         export_level();
         level_new_ = true;
     }
+#ifndef BTS_PHYS2002_HOST
+    if (scripts_ && !look_at_scripts(error)) return false;
+#endif
     ++frame_;
     event_frame_ = frame_;
     return true;
 }
+
+#ifndef BTS_PHYS2002_HOST
+// --script-image check and time, after every frame.
+bool Host::look_at_scripts(std::string &error) {
+    if (args_.script_image == "check") {
+        const std::string why = scripts_->check();
+        if (!why.empty()) error = "--script-image: frame " + std::to_string(frame_) + ": not as in CK: " + why;
+        return why.empty();
+    }
+    if (args_.script_image == "time") {
+        const bts_ss::script_source::times t = scripts_->measure();
+        char line[256];
+        std::snprintf(line, sizeof(line), "%lld %zu %zu %zu %d %zu %.5f %.5f %.5f %.5f %.5f %.5f %.5f\n",
+                      static_cast<long long>(frame_), t.items, t.roots, t.bytes, scripts_->image.Relaid(),
+                      scripts_->image.Block().size(), t.refresh, t.save, t.compare, t.restore, t.old_save, t.old_compare,
+                      t.old_restore);
+        script_times_ += line;
+    }
+    return true;
+}
+#endif
 
 bool Host::tail_frame(std::string &error) {
     tick_inputs(last_delta_, 0);
@@ -1681,6 +1712,7 @@ bool write_states_report(const std::filesystem::path &out, Host &host, const std
     json += line;
     for (int p = 0; p < bts_ss::CK_PART_COUNT; ++p)
         json += std::string(p ? ", " : "") + "\"" + bts_ss::ck_part_name(p) + "\": " + std::to_string(c.ck_parts[p]);
+    if (c.script_image) json += ", \"script_image\": " + std::to_string(c.script_image);
     json += "}},\n \"baseline_bytes\": " + std::to_string(ss.baseline_bytes());
     json += ",\n \"captures_put_off\": " + std::to_string(ss.captures_put_off());
     json += ",\n \"dropped_for_budget\": [";
@@ -2470,6 +2502,13 @@ int run_batch(const studio_host_args &a) {
     if (const PhysicsHullStore *h = host.hull_store())
         log("--hull-store: %d hulls taken, %d kept, %d files not usable", h->m_Taken, h->m_Kept, h->m_Refused);
     if (notify_stats) notify_stats->write(out / "script_notify.json");
+#ifndef BTS_PHYS2002_HOST
+    if (a.script_image == "time") {
+        const std::string text = "frame items roots bytes layouts size refresh save compare restore old_save old_compare "
+                                 "old_restore (ms)\n" + host.script_times();
+        write_file(out / "script_image.txt", text.data(), text.size());
+    }
+#endif
     if (!a.script_profile.empty()) {
         std::string json = "{\n";
         append_script_times(json, "hidden_ticks", level_load);
@@ -3097,6 +3136,7 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--rand-selftest") host.rand_selftest = true;
         else if (arg == "--script-profile" && has_value) host.script_profile = argv[++i];
         else if (arg == "--unwatched" && has_value) host.unwatched = argv[++i];
+        else if (arg == "--script-image" && has_value) host.script_image = argv[++i];
         else if (arg == "--activity-log") host.activity_log = true;
         else if (arg == "--script-notify-stats") host.script_notify_stats = true;
         else if (arg == "--hull-store" && has_value)   // absolute before the load: the engine changes into <root>/Bin
@@ -3163,6 +3203,9 @@ int studio_host_main(const studio_host_args &args) {
     else if (!host.unwatched.empty() && host.unwatched != "age" && host.unwatched != "draws" && host.unwatched != "none")
         log("--unwatched is age, draws or none");
     else if (!host.unwatched.empty() && !host.batch) log("--unwatched is a batch option");
+    else if (!host.script_image.empty() && host.script_image != "on" && host.script_image != "check" && host.script_image != "time")
+        log("--script-image is on, check or time");
+    else if (!host.script_image.empty() && (!host.batch || use_2002(host))) log("--script-image is a batch option of the source physics");
     else if (host.unwatched == "none" && host.orig_random) log("--unwatched none: not with --tas-orig-random");
     else if (host.activity_log && !host.batch) log("--activity-log is a batch option");
     else if (host.script_notify_stats && !host.batch) log("--script-notify-stats is a batch option");

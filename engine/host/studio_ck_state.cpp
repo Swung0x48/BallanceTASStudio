@@ -24,10 +24,12 @@
 #include "null_managers.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <set>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -464,10 +466,9 @@ bool holds_opaque(CKBehavior *b) {
 // The dependency-option values (their type's save function cannot be called, dependency_type): per parameter its
 // flags and its per-class options, leaving out the ids in `skip`. Settings no block is known to change in play: a
 // restore refuses when they differ (checked, not written).
-void write_dependencies(CKContext *ctx, bytes &out, const std::unordered_set<uint32_t> &skip) {
+void write_dependencies(const XObjectPointerArray &ps, bytes &out, const std::unordered_set<uint32_t> &skip) {
     out.clear();
     writer w{out};
-    const XObjectPointerArray &ps = ctx->GetObjectListByType(CKCID_PARAMETER, TRUE);
     for (int i = 0; i < ps.Size(); ++i) {
         auto *p = static_cast<CKParameter *>(ps[i]);
         if (!dependency_type(p->GetGUID()) || skip.count(id_of(p))) continue;
@@ -481,10 +482,9 @@ void write_dependencies(CKContext *ctx, bytes &out, const std::unordered_set<uin
 // The blocks holding a set opaque local (holds_opaque), each with its kind of the table; a block of kind `constant`
 // with the bytes of its opaque locals as they are (compared: the claim that they do not change is checked). A block
 // of a prototype the table does not know makes the state unrestorable (`unrestorable` gets why, once).
-void write_opaque(CKContext *ctx, bytes &out, std::string &unrestorable) {
+void write_opaque(const XObjectPointerArray &bs, bytes &out, std::string &unrestorable) {
     out.clear();
     writer w{out};
-    const XObjectPointerArray &bs = ctx->GetObjectListByType(CKCID_BEHAVIOR, TRUE);
     for (int i = 0; i < bs.Size(); ++i) {
         auto *b = static_cast<CKBehavior *>(bs[i]);
         if (!holds_opaque(b)) continue;
@@ -860,7 +860,7 @@ uint64_t ck_state::object_entry(uint32_t id) const {
 }
 
 size_t ck_state::size() const {
-    size_t n = object_diff.size() * 12 + messages.size() * sizeof(void *);
+    size_t n = object_diff.size() * 12 + messages.size() * sizeof(void *) + scripts.block.size();
     for (const bytes &p : parts) n += p.size();
     return n;
 }
@@ -896,7 +896,57 @@ uint64_t BtsCkAccess::initial_conditions(CKContext *ctx, const std::unordered_se
 }
 
 
-void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_baseline> &base) {
+namespace {
+// Where the blocks and the values a state saves in ways of their own are looked for.
+const XObjectPointerArray &special_blocks(CKContext *ctx, script_source *scripts) {
+    return scripts ? scripts->blocks() : list(ctx, CKCID_BEHAVIOR);
+}
+const XObjectPointerArray &special_values(CKContext *ctx, script_source *scripts) {
+    return scripts ? scripts->values() : list(ctx, CKCID_PARAMETER);
+}
+bool plain_value(CKParameter *p) { return !dependency_type(p->GetGUID()) && !heap_type(p) && !opaque(p->GetGUID()); }
+}  // namespace
+
+void BtsCkAccess::capture_scripts(CKContext *ctx, ck_state &s) {
+    {
+        writer w{s.parts[CK_BEHAVIOURS]};
+        const XObjectPointerArray &bs = list(ctx, CKCID_BEHAVIOR);
+        w.put(bs.Size());
+        for (int i = 0; i < bs.Size(); ++i) {
+            auto *b = static_cast<CKBehavior *>(bs[i]);
+            w.put(id_of(b)), w.put(b->m_Flags), w.put(b->m_LastExecutionTime);
+            w.put(b->m_InputArray.Size());
+            for (int k = 0; k < b->m_InputArray.Size(); ++k) w.put(b->m_InputArray[k]->GetObjectFlags());
+            w.put(b->m_OutputArray.Size());
+            for (int k = 0; k < b->m_OutputArray.Size(); ++k) w.put(b->m_OutputArray[k]->GetObjectFlags());
+            const int delayed = b->m_GraphData ? b->m_GraphData->m_Links.Size() : -1;
+            w.put(delayed);
+            for (int k = 0; k < delayed; ++k) w.put(id_of(b->m_GraphData->m_Links[k]));
+        }
+    }
+    {
+        writer w{s.parts[CK_LINKS]};
+        const XObjectPointerArray &ls = list(ctx, CKCID_BEHAVIORLINK);
+        w.put(ls.Size());
+        for (int i = 0; i < ls.Size(); ++i) {
+            auto *l = static_cast<CKBehaviorLink *>(ls[i]);
+            w.put(id_of(l)), w.put(l->m_ActivationDelay), w.put(l->m_InitialActivationDelay), w.put(l->m_OldFlags);
+        }
+    }
+    // Plain values as bytes. A type with a save function (it owns heap memory: its bytes are an address) goes through
+    // that function (CK_HEAP_PARAMS); the opaque types are the blocks' business (CK_OPAQUE).
+    writer w{s.parts[CK_PARAMS]};
+    const XObjectPointerArray &ps = list(ctx, CKCID_PARAMETER);
+    for (int i = 0; i < ps.Size(); ++i) {
+        auto *p = static_cast<CKParameter *>(ps[i]);
+        if (!plain_value(p)) continue;
+        w.put(id_of(p));
+        w.put_bytes(p->m_Buffer, p->m_Buffer && p->m_Size > 0 ? static_cast<size_t>(p->m_Size) : 0);
+    }
+}
+
+void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_baseline> &base,
+                          script_source *scripts) {
     codec_reset(ctx);
     g_codec.local_written = 0;
     // A callback argument nothing can name (argument_code) would be another process's address in a state read from a
@@ -973,25 +1023,17 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
         w.put(static_cast<uint8_t>(tt ? 1 : 0));
         if (tt) w.put(tt->m_Timing), w.put(tt->m_Time);
     }
+    if (scripts) scripts->image.Save(s.scripts);
+    else capture_scripts(ctx, s);
     {
-        writer w{s.parts[CK_BEHAVIOURS]};
         writer x{s.parts[CK_EXTRA]};
         writer sh{s.parts[CK_SHADOW]};
         writer pa{s.parts[CK_PARTICLES]};
         writer sk{s.parts[CK_SKY]};
         XArray<CKBYTE> emitter;
-        const XObjectPointerArray &bs = list(ctx, CKCID_BEHAVIOR);
-        w.put(bs.Size());
+        const XObjectPointerArray &bs = special_blocks(ctx, scripts);
         for (int i = 0; i < bs.Size(); ++i) {
             auto *b = static_cast<CKBehavior *>(bs[i]);
-            w.put(id_of(b)), w.put(b->m_Flags), w.put(b->m_LastExecutionTime);
-            w.put(b->m_InputArray.Size());
-            for (int k = 0; k < b->m_InputArray.Size(); ++k) w.put(b->m_InputArray[k]->GetObjectFlags());
-            w.put(b->m_OutputArray.Size());
-            for (int k = 0; k < b->m_OutputArray.Size(); ++k) w.put(b->m_OutputArray[k]->GetObjectFlags());
-            const int delayed = b->m_GraphData ? b->m_GraphData->m_Links.Size() : -1;
-            w.put(delayed);
-            for (int k = 0; k < delayed; ++k) w.put(id_of(b->m_GraphData->m_Links[k]));
             if (ParticleEmitter *em = BtsParticleEmitterOf(b)) {
                 const bool known = BtsEmitterSave(em, emitter);
                 pa.put(id_of(b));
@@ -1021,36 +1063,18 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
         }
     }
     {
-        writer w{s.parts[CK_LINKS]};
-        const XObjectPointerArray &ls = list(ctx, CKCID_BEHAVIORLINK);
-        w.put(ls.Size());
-        for (int i = 0; i < ls.Size(); ++i) {
-            auto *l = static_cast<CKBehaviorLink *>(ls[i]);
-            w.put(id_of(l)), w.put(l->m_ActivationDelay), w.put(l->m_InitialActivationDelay), w.put(l->m_OldFlags);
-        }
-    }
-    {
-        // Plain values as bytes; a type with a save function (it owns heap memory: its bytes are an address) through
-        // that function; the opaque types are the blocks' business (CK_OPAQUE).
-        writer w{s.parts[CK_PARAMS]};
         writer h{s.parts[CK_HEAP_PARAMS]};
         bytes chunk;
-        const XObjectPointerArray &ps = list(ctx, CKCID_PARAMETER);
+        const XObjectPointerArray &ps = special_values(ctx, scripts);
         for (int i = 0; i < ps.Size(); ++i) {
             auto *p = static_cast<CKParameter *>(ps[i]);
-            if (dependency_type(p->GetGUID())) continue;
-            if (heap_type(p)) {
-                save_value(p, chunk);
-                h.put(id_of(p));
-                h.put_bytes(chunk.data(), chunk.size());
-                continue;
-            }
-            if (opaque(p->GetGUID())) continue;
-            w.put(id_of(p));
-            w.put_bytes(p->m_Buffer, p->m_Buffer && p->m_Size > 0 ? static_cast<size_t>(p->m_Size) : 0);
+            if (dependency_type(p->GetGUID()) || !heap_type(p)) continue;
+            save_value(p, chunk);
+            h.put(id_of(p));
+            h.put_bytes(chunk.data(), chunk.size());
         }
     }
-    write_opaque(ctx, s.parts[CK_OPAQUE], s.unrestorable);
+    write_opaque(special_blocks(ctx, scripts), s.parts[CK_OPAQUE], s.unrestorable);
     {   // groups: members in order (each member's group bit follows from the list)
         writer w{s.parts[CK_GROUPS]};
         const XObjectPointerArray &gs = list(ctx, CKCID_GROUP);
@@ -1064,7 +1088,7 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
     }
     write_attributes(ctx, s.parts[CK_ATTRIBUTES], {});
     s.initial_conditions = initial_conditions(ctx, {});
-    write_dependencies(ctx, s.parts[CK_DEPENDENCIES], {});
+    write_dependencies(special_values(ctx, scripts), s.parts[CK_DEPENDENCIES], {});
     {
         writer w{s.parts[CK_BEOBJECTS]};
         const XObjectPointerArray &os = list(ctx, CKCID_BEOBJECT);
@@ -1888,7 +1912,8 @@ bool BtsCkAccess::picture_write(CKContext *ctx, CKObject *o, int part, const uin
 
 // ------------------------------------------------------------------------------------------------- check
 
-bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::string &why, bool ahead) {
+bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::string &why, script_source *scripts,
+                        bool ahead) {
     codec_reset(ctx);
     CKObjectManager *om = ctx->m_ObjectManager;
     plan = ck_plan{};
@@ -2057,7 +2082,7 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
         // blocks whose opaque locals the table calls constant: a restore does not write them, so they must not have
         // changed (the same blocks holding them, the same bytes); the handled ones are made again by their handlers
         std::string unused;
-        write_opaque(ctx, now, unused);
+        write_opaque(special_blocks(ctx, scripts), now, unused);
         if (unused.find("the constant state") == 0) {
             why = unused;
             return false;
@@ -2080,7 +2105,7 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
             why += "; " + std::to_string(listed) + " in all";
             return false;
         }
-        write_dependencies(ctx, now, born);
+        write_dependencies(special_values(ctx, scripts), now, born);
         if (now != s.parts[CK_DEPENDENCIES]) {
             why = "a dependency option (the settings of an object copy or delete) changed after the state";
             return false;
@@ -2146,7 +2171,9 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
             return false;
         }
     }
-    {
+    if (scripts) {
+        if (!scripts->image.Accepts(s.scripts, why)) return false;
+    } else {
         reader r{s.parts[CK_BEHAVIOURS]};
         const int n = r.get<int>();
         for (int i = 0; i < n && !r.bad; ++i) {
@@ -2270,6 +2297,13 @@ CKParameterOut *make_at(CKContext *ctx, uint32_t old_id, const CKGUID &type, boo
     om->m_Objects[fresh] = nullptr;
     om->m_Objects[old_id] = p;
     p->m_ID = old_id;
+    // Its class list names it by its id until the allocator's write, for whoever lists the parameters before.
+    XObjectArray &cells = om->m_ClassLists[CKCID_PARAMETEROUT];
+    for (int k = cells.Size() - 1; k >= 0; --k)
+        if (cells[k] == fresh) {
+            cells[k] = old_id;
+            break;
+        }
     return p;
 }
 }  // namespace
@@ -2282,8 +2316,74 @@ void BtsCkAccess::write_param(CKParameter *p, const uint8_t *data, uint32_t n) {
     }
 }
 
+bool BtsCkAccess::restore_scripts(CKContext *ctx, const ck_state &s, const ck_options &o, std::string &error) {
+    auto fail = [&](const char *part) {
+        error = std::string("the stored part ") + part + " does not read back";
+        return false;
+    };
+    if (!o.omits(CK_BEHAVIOURS)) {   // C3 behaviours, IO flags, delayed-link lists (behaviour flags again at E)
+        reader r{s.parts[CK_BEHAVIOURS]};
+        const int n = r.get<int>();
+        for (int i = 0; i < n && !r.bad; ++i) {
+            auto *b = static_cast<CKBehavior *>(ctx->GetObject(r.get<uint32_t>()));
+            const CKDWORD flags = r.get<CKDWORD>();
+            const float last = r.get<float>();
+            if (!b) return fail("behaviours");
+            b->SetFlags(static_cast<CK_BEHAVIOR_FLAGS>(flags));   // says so, as put_flags does
+            b->m_LastExecutionTime = last;
+            const int ins = r.get<int>();
+            if (ins != b->m_InputArray.Size()) return fail("behaviours");
+            for (int k = 0; k < ins; ++k) put_flags(b->m_InputArray[k], r.get<CKDWORD>());
+            const int outs = r.get<int>();
+            if (outs != b->m_OutputArray.Size()) return fail("behaviours");
+            for (int k = 0; k < outs; ++k) put_flags(b->m_OutputArray[k], r.get<CKDWORD>());
+            const int delayed = r.get<int>();
+            if ((delayed < 0) != (b->m_GraphData == nullptr)) return fail("behaviours");
+            if (delayed >= 0) {
+                b->m_GraphData->m_Links.Resize(0);
+                for (int k = 0; k < delayed; ++k) {
+                    CKObject *l = ctx->GetObject(r.get<uint32_t>());
+                    if (!l) return fail("behaviours");
+                    b->m_GraphData->m_Links.PushBack(l);
+                }
+            }
+        }
+        if (!r.done()) return fail("behaviours");
+    }
+    if (!o.omits(CK_LINKS)) {
+        reader r{s.parts[CK_LINKS]};
+        const int n = r.get<int>();
+        for (int i = 0; i < n && !r.bad; ++i) {
+            auto *l = static_cast<CKBehaviorLink *>(ctx->GetObject(r.get<uint32_t>()));
+            const short delay = r.get<short>(), initial = r.get<short>();
+            const CKDWORD old = r.get<CKDWORD>();
+            if (!l) return fail("links");
+            l->m_ActivationDelay = delay;
+            if (l->m_InitialActivationDelay != initial) l->SetInitialActivationDelay(initial);   // it is part of the graph
+            l->m_OldFlags = old;
+        }
+        if (!r.done()) return fail("links");
+    }
+    if (!o.omits(CK_PARAMS)) {   // C4 parameter values, into their own buffers (no SetValue: it would copy into every destination)
+        reader r{s.parts[CK_PARAMS]};
+        while (!r.bad && r.at < r.b.size()) {
+            const uint32_t id = r.get<uint32_t>();
+            auto *p = static_cast<CKParameter *>(ctx->GetObject(id));
+            uint32_t len = 0;
+            const uint8_t *value = r.get_bytes(len);
+            if (!p) {
+                error = "the parameter " + std::to_string(id) + " of the state is gone";
+                return false;
+            }
+            write_param(p, value, len);
+        }
+        if (!r.done()) return fail("parameters");
+    }
+    return true;
+}
+
 bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options &o, std::string &error,
-                             int *parsed) {
+                             script_source *scripts, int *parsed) {
     codec_reset(ctx);
     auto fail = [&](const char *part) {
         error = std::string("the stored part ") + part + " does not read back";
@@ -2426,73 +2526,18 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
         }
         if (!r.done()) return fail("tt_shadow");
     }
-    if (!o.omits(CK_BEHAVIOURS)) {   // C3 behaviours, IO flags, delayed-link lists (behaviour flags again at E)
-        reader r{s.parts[CK_BEHAVIOURS]};
-        const int n = r.get<int>();
-        for (int i = 0; i < n && !r.bad; ++i) {
-            auto *b = static_cast<CKBehavior *>(ctx->GetObject(r.get<uint32_t>()));
-            const CKDWORD flags = r.get<CKDWORD>();
-            const float last = r.get<float>();
-            if (!b) return fail("behaviours");
-            b->SetFlags(static_cast<CK_BEHAVIOR_FLAGS>(flags));   // says so, as put_flags does
-            b->m_LastExecutionTime = last;
-            const int ins = r.get<int>();
-            if (ins != b->m_InputArray.Size()) return fail("behaviours");
-            for (int k = 0; k < ins; ++k) put_flags(b->m_InputArray[k], r.get<CKDWORD>());
-            const int outs = r.get<int>();
-            if (outs != b->m_OutputArray.Size()) return fail("behaviours");
-            for (int k = 0; k < outs; ++k) put_flags(b->m_OutputArray[k], r.get<CKDWORD>());
-            const int delayed = r.get<int>();
-            if ((delayed < 0) != (b->m_GraphData == nullptr)) return fail("behaviours");
-            if (delayed >= 0) {
-                b->m_GraphData->m_Links.Resize(0);
-                for (int k = 0; k < delayed; ++k) {
-                    CKObject *l = ctx->GetObject(r.get<uint32_t>());
-                    if (!l) return fail("behaviours");
-                    b->m_GraphData->m_Links.PushBack(l);
-                }
-            }
-        }
-        if (!r.done()) return fail("behaviours");
-    }
-    if (!o.omits(CK_LINKS)) {
-        reader r{s.parts[CK_LINKS]};
-        const int n = r.get<int>();
-        for (int i = 0; i < n && !r.bad; ++i) {
-            auto *l = static_cast<CKBehaviorLink *>(ctx->GetObject(r.get<uint32_t>()));
-            const short delay = r.get<short>(), initial = r.get<short>();
-            const CKDWORD old = r.get<CKDWORD>();
-            if (!l) return fail("links");
-            l->m_ActivationDelay = delay;
-            if (l->m_InitialActivationDelay != initial) l->SetInitialActivationDelay(initial);   // it is part of the graph
-            l->m_OldFlags = old;
-        }
-        if (!r.done()) return fail("links");
-    }
-    if (!o.omits(CK_PARAMS)) {   // C4 parameter values, into their own buffers (no SetValue: it would copy into every destination)
+    {   // C3 behaviours, IO flags, delayed-link lists (behaviour flags again at E), C4 parameter values
         // A Calculator's node stack was parsed from the expression its string local holds now: where the restore
         // writes another expression there, the node stack is parsed again from it (below).
         std::vector<std::pair<CKBehavior *, std::string>> calculators;
-        const XObjectPointerArray &bs = list(ctx, CKCID_BEHAVIOR);
+        const XObjectPointerArray &bs = special_blocks(ctx, scripts);
         for (int i = 0; i < bs.Size(); ++i) {
             auto *b = static_cast<CKBehavior *>(bs[i]);
             if (!is_calculator(b) || b->GetLocalParameterCount() < 2) continue;
             const char *e = static_cast<const char *>(b->GetLocalParameterReadDataPtr(0));
             calculators.emplace_back(b, e ? e : "");
         }
-        reader r{s.parts[CK_PARAMS]};
-        while (!r.bad && r.at < r.b.size()) {
-            const uint32_t id = r.get<uint32_t>();
-            auto *p = static_cast<CKParameter *>(ctx->GetObject(id));
-            uint32_t len = 0;
-            const uint8_t *value = r.get_bytes(len);
-            if (!p) {
-                error = "the parameter " + std::to_string(id) + " of the state is gone";
-                return false;
-            }
-            write_param(p, value, len);
-        }
-        if (!r.done()) return fail("parameters");
+        if (!(scripts ? scripts->image.Restore(s.scripts, error) : restore_scripts(ctx, s, o, error))) return false;
         for (auto &[b, was] : calculators) {
             const char *e = static_cast<const char *>(b->GetLocalParameterReadDataPtr(0));
             if ((e ? e : "") == was) continue;
@@ -2863,7 +2908,8 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
     return true;
 }
 
-bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_options &o, std::string &error) {
+bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_options &o, std::string &error,
+                                script_source *scripts) {
     codec_reset(ctx);
     auto fail = [&](const char *part) {
         error = std::string("the stored part ") + part + " does not read back";
@@ -3021,7 +3067,7 @@ bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_opti
         }
         if (!r.done()) return fail("behaviour_manager");
     }
-    if (!o.omits(CK_BEHAVIOURS)) {   // behaviour flags again: a call of phases T to P may have set or cleared one
+    if (!scripts && !o.omits(CK_BEHAVIOURS)) {   // behaviour flags again: a call of phases T to P may have set or cleared one
         reader r{s.parts[CK_BEHAVIOURS]};
         const int n = r.get<int>();
         for (int i = 0; i < n && !r.bad; ++i) {
@@ -3078,11 +3124,16 @@ bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_opti
         get_list(om->m_DynamicObjects, s.base->dynamic);
         if (!r.done()) return fail("allocator");
     }
+    if (scripts) {   // again, for the reason above; the parts before wrote without a word, so all is read again
+        scripts->image.Restored();
+        if (!scripts->image.Restore(s.scripts, error)) return false;
+    }
     return true;
 }
 
 std::string BtsCkAccess::differing_parts(const ck_state &a, const ck_state &b) {
     std::string out;
+    if (a.scripts.layout && b.scripts.layout && reck2::image::first_difference(a.scripts, b.scripts)) out = "script_image";
     for (int p = 0; p < CK_PART_COUNT; ++p)
         if (ck_part_compared(p) && a.parts[p] != b.parts[p]) out += std::string(out.empty() ? "" : ", ") + ck_part_name(p);
     return out;
@@ -3302,6 +3353,10 @@ std::string BtsCkAccess::compare(const ck_state &a, const ck_state &b, const ck_
 
 namespace {
 std::string compare_parts(const ck_state &a, const ck_state &b, const ck_options &o) {
+    if (a.scripts.layout && b.scripts.layout)
+        if (const auto item = reck2::image::first_difference(a.scripts, b.scripts))
+            return (item->kind == reck2::image::ItemKind::Value ? "parameters: id " : "behaviours: id ") +
+                   std::to_string(item->object) + (item->kind == reck2::image::ItemKind::Delayed ? " delayed links" : "");
     for (int p = 0; p < CK_PART_COUNT; ++p) {
         if (!ck_part_compared(p) || o.omits(p) || a.parts[p] == b.parts[p]) continue;
         size_t at = 0;
@@ -3475,5 +3530,170 @@ std::string compare_parts(const ck_state &a, const ck_state &b, const ck_options
     return "";
 }
 }  // namespace
+
+// ------------------------------------------------------------------------------------------------- --script-image
+
+namespace {
+double since(std::chrono::steady_clock::time_point &t) {
+    const auto now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - t).count();
+    t = now;
+    return ms;
+}
+}  // namespace
+
+void script_source::list() {
+    image.Refresh();
+    if (listed_ == image.Relaid()) return;
+    listed_ = image.Relaid();
+    blocks_.Resize(0), values_.Resize(0);
+    const XObjectPointerArray &bs = ::list(ctx_, CKCID_BEHAVIOR);
+    for (int i = 0; i < bs.Size(); ++i) {
+        auto *b = static_cast<CKBehavior *>(bs[i]);
+        bool special = false;
+        for (int k = 0; b->IsUsingFunction() && k < b->GetLocalParameterCount() && !special; ++k) {
+            CKParameter *p = b->GetLocalParameter(k);
+            special = p && (p->GetGUID() == CKPGUID_POINTER || p->GetGUID() == CKPGUID_VOIDBUF);
+        }
+        if (special) blocks_.PushBack(b);
+    }
+    const XObjectPointerArray &ps = ::list(ctx_, CKCID_PARAMETER);
+    for (int i = 0; i < ps.Size(); ++i)
+        if (auto *p = static_cast<CKParameter *>(ps[i]); dependency_type(p->GetGUID()) || heap_type(p)) values_.PushBack(p);
+}
+
+// Where the image holds what a capture writes: per kind and object the item, per link its 8 bytes in the block.
+struct script_source::index {
+    int made_for = -1;
+    std::vector<uint32_t> item[3], link;
+    size_t count[3] = {};
+};
+
+std::string script_source::check() {
+    using namespace reck2::image;
+    image.Refresh();
+    const std::vector<Item> &items = image.Layout()->items();
+    const std::vector<uint8_t> &block = image.Block();
+    if (!index_) index_ = std::make_unique<index>();
+    index &x = *index_;
+    constexpr uint32_t none = 0xFFFFFFFFu;
+    if (x.made_for != image.Relaid()) {
+        x = index{};
+        x.made_for = image.Relaid();
+        const size_t ids = static_cast<size_t>(ctx_->m_ObjectManager->GetObjectsCount()) + 1;
+        for (std::vector<uint32_t> *v : {&x.item[0], &x.item[1], &x.item[2], &x.link}) v->assign(ids, none);
+        for (uint32_t i = 0; i < items.size(); ++i) {
+            const int kind = static_cast<int>(items[i].kind);
+            x.item[kind][items[i].object] = i, ++x.count[kind];
+            if (items[i].kind != ItemKind::Behavior) continue;
+            auto *b = static_cast<CKBehavior *>(ctx_->GetObject(items[i].object));
+            const int links = b->GetSubBehaviorLinkCount();   // the last of the behaviour's bytes
+            for (int k = 0; k < links; ++k)
+                x.link[id_of(b->GetSubBehaviorLink(k))] =
+                    items[i].offset + 4 + items[i].capacity - 8 * static_cast<uint32_t>(links - k);
+        }
+    }
+    auto held = [&](ItemKind kind, uint32_t id) {
+        const uint32_t i = x.item[static_cast<int>(kind)][id];
+        return i == none ? std::span<const uint8_t>{} : value(items[i], block);
+    };
+    auto differs = [&](const char *what, uint32_t id) {   // with the names up to the root script
+        std::string out = std::string(what) + " id " + std::to_string(id);
+        CKObject *o = ctx_->GetObject(id);
+        for (const char *sep = ": "; o; sep = " < ") {
+            out += std::string(sep) + (o->GetName() ? o->GetName() : "?");
+            if (CKBehavior *b = CKBehavior::Cast(o)) o = b->GetParent();
+            else if (CKParameter *p = CKParameter::Cast(o)) o = p->GetOwner();
+            else if (CKParameterOperation *op = CKParameterOperation::Cast(o)) o = op->GetOwner();
+            else o = nullptr;
+        }
+        return out;
+    };
+    ck_state now;
+    BtsCkAccess::capture_scripts(ctx_, now);
+    size_t behaviours = 0, delayed = 0, values = 0;
+    bytes want;
+    for (reader r{now.parts[CK_BEHAVIOURS], 4}; r.at < r.b.size();) {
+        const uint32_t id = r.get<uint32_t>();
+        want.clear();
+        writer w{want};
+        w.put(r.get<CKDWORD>()), w.put(r.get<float>());
+        for (int side = 0; side < 2; ++side)
+            for (int k = r.get<int>(); k > 0; --k) w.put(r.get<CKDWORD>());
+        const auto have = held(ItemKind::Behavior, id);
+        if (have.size() < want.size() || std::memcmp(have.data(), want.data(), want.size())) return differs("behaviour", id);
+        ++behaviours;
+        const size_t waiting = 4 * static_cast<size_t>(std::max(r.get<int>(), 0));
+        const auto list = held(ItemKind::Delayed, id);
+        if (list.size() != waiting || (waiting && std::memcmp(list.data(), r.b.data() + r.at, waiting)))
+            return differs("delayed links of behaviour", id);
+        delayed += x.item[1][id] != none;
+        r.at += waiting;
+    }
+    for (reader r{now.parts[CK_LINKS], 4}; r.at < r.b.size(); r.at += 8) {
+        const uint32_t id = r.get<uint32_t>();
+        if (x.link[id] == none || std::memcmp(block.data() + x.link[id], r.b.data() + r.at, 8)) return differs("link", id);
+    }
+    for (reader r{now.parts[CK_PARAMS]}; r.at < r.b.size(); ++values) {
+        const uint32_t id = r.get<uint32_t>();
+        uint32_t n = 0;
+        const uint8_t *v = r.get_bytes(n);
+        const auto have = held(ItemKind::Value, id);
+        if (x.item[2][id] == none || have.size() != n || (n && std::memcmp(have.data(), v, n))) return differs("parameter", id);
+    }
+    if (x.count[0] != behaviours || x.count[1] != delayed || x.count[2] != values) return "an object of the image is in no capture";
+    return "";
+}
+
+script_source::script_source(CKContext *ctx) : image(ctx, plain_value), ctx_(ctx) {}
+script_source::~script_source() = default;
+
+// The tick's scripts saved both ways, compared with the last tick's, and written back to the last tick's and forward
+// again: half of the two writes is a restore over one tick. The world is as before afterwards.
+script_source::times script_source::measure() {
+    times t;
+    std::string e;
+    const ck_options all;
+    auto now = std::make_unique<ck_state>();
+    if (before_)   // the buffers a host would keep for it, so that the times hold no memory taken anew
+        for (int p : {CK_BEHAVIOURS, CK_LINKS, CK_PARAMS}) now->parts[p].reserve(before_->parts[p].size() + 4096);
+    if (before_) now->scripts.block.reserve(before_->scripts.block.size() + 4096);
+    auto at = std::chrono::steady_clock::now();
+    image.Refresh();
+    t.refresh = since(at);
+    t.items = image.LastRead().size();
+    std::vector<size_t> roots;
+    for (const uint32_t i : image.LastRead()) {
+        roots.push_back(image.Layout()->segment_of(i));
+        t.bytes += value(image.Layout()->items()[i], image.Block()).size();
+    }
+    std::sort(roots.begin(), roots.end());
+    t.roots = static_cast<size_t>(std::unique(roots.begin(), roots.end()) - roots.begin());
+    since(at);
+    now->scripts.layout = image.Layout();
+    now->scripts.block.assign(image.Block().begin(), image.Block().end());
+    t.save = t.refresh + since(at);
+    BtsCkAccess::capture_scripts(ctx_, *now);
+    t.old_save = since(at);
+    if (before_ && before_->scripts.layout == now->scripts.layout) {
+        // equal contents: the whole of both is looked at
+        const reck2::image::Saved copy = now->scripts;
+        const bytes parts[] = {now->parts[CK_BEHAVIOURS], now->parts[CK_LINKS], now->parts[CK_PARAMS]};
+        since(at);
+        bool equal = !reck2::image::first_difference(copy, now->scripts);
+        t.compare = since(at);
+        for (int p : {CK_BEHAVIOURS, CK_LINKS, CK_PARAMS}) equal = equal && parts[p - CK_BEHAVIOURS] == now->parts[p];
+        t.old_compare = since(at);
+        if (!equal) return t;
+        if (!image.Restore(before_->scripts, e) || !image.Restore(now->scripts, e)) return t;
+        t.restore = since(at) / 2;
+        BtsCkAccess::restore_scripts(ctx_, *before_, all, e), BtsCkAccess::restore_scripts(ctx_, *now, all, e);
+        t.old_restore = since(at) / 2;
+        image.Restored();   // the old way writes without a word
+        image.Refresh();
+    }
+    before_ = std::move(now);
+    return t;
+}
 
 #endif

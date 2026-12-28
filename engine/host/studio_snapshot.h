@@ -68,6 +68,7 @@ struct capture_info {
     double ms = 0;
     size_t host = 0, ck = 0, blob = 0, physics = 0, total = 0;
     size_t ck_parts[CK_PART_COUNT] = {};
+    size_t script_image = 0;
 };
 
 struct restore_info {
@@ -122,6 +123,8 @@ public:
     // ---- A state as a file any engine process of this build restores (docs/snapshots.md, "The store") ----
     // The build id written into every file and asked of every file read.
     void set_build(const std::string &id) { build_ = id; }
+    // The states' scripts come from this image and go back through it (--script-image); set before the first capture.
+    void set_script_source(script_source *source) { scripts_ = source; }
     // Store mode (IPC): every state taken is written to `dir` as <tag>-<n>.snap and not kept in memory, and the
     // first state is taken at the first frame the first-state rule allows, whatever the interval, and kept as the
     // baseline only. Every engine that plays the same input takes that first state at the same frame, so the
@@ -208,6 +211,7 @@ private:
     CKIpionManager *phys_;
     uint32_t *rand_state_;
     host_half host_;
+    script_source *scripts_ = nullptr;
     std::shared_ptr<const ck_baseline> base_;
     std::map<int64_t, std::unique_ptr<state>> states_;
     std::vector<int64_t> dropped_;
@@ -255,6 +259,7 @@ private:
     bool omit_globals_ = false, tamper_ = false, omit_surfaces_ = false, test_lose_ = false;
     void test_hooks(int64_t frame);
     void tamper_check(const state &s);
+    void rewire_check(const ck_state &ck, bool ahead);
     // The gate's census (with the witness) of the blocks that read or write a scene's initial conditions: per
     // prototype the frames after the first state in which one executed (reported once per prototype).
     std::map<std::string, int64_t> ic_seen_;
