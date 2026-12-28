@@ -348,6 +348,8 @@ public:
     void set_saved_sink(std::function<void()> sink) { saved_sink_ = std::move(sink); }
     // IPC: BTS_MSG_PIECE payloads, each piece once per process (the core keeps them by id).
     void set_piece_sink(std::function<void(const std::vector<uint8_t> &)> sink) { piece_sink_ = std::move(sink); }
+    // Nobody looks at the frames' records: of a frame only what the run itself needs is read from now on.
+    void keep_no_records() { records_ = false; }
     void set_cold_first() { ss_cold_ = true; }
     bool ss_cold_ = false, ss_cold_taken_ = false;
     bool snapshot_point(std::string &error);
@@ -450,6 +452,7 @@ private:
     int32_t extra_gain_ = 0;      // points risen since the last EXTRA_POINT event
     uint64_t hash_ = 1469598103934665603ull;
     std::string ball_name_;
+    bool records_ = true;         // false: see keep_no_records
     std::vector<msg_code> pending_;   // Switch On Message events of the next frame
     struct switch_watch {
         CK_ID script, block, owner;
@@ -1098,11 +1101,13 @@ void Host::fill(bts_trace_record &r, const bts_input_frame &in) {
         r.psi_count = clock_reset_ ? static_cast<uint32_t>(psi) : 0;
         psi_before_ = psi;
     }
-    r.sector = cell(ingame_id_, "IngameParameter", 0, 1);
     r.points = cell(energy_id_, "Energy", 0, 0);
-    r.lives = cell(energy_id_, "Energy", 0, 1);
-    r.life_bonus = cell(energy_id_, "Energy", 0, 5);
-    r.followers = followers();
+    if (records_) {
+        r.sector = cell(ingame_id_, "IngameParameter", 0, 1);
+        r.lives = cell(energy_id_, "Energy", 0, 1);
+        r.life_bonus = cell(energy_id_, "Energy", 0, 5);
+        r.followers = followers();
+    }
     if (r.points > points_before_) extra_gain_ += r.points - points_before_;   // a rise: pickup points
     points_before_ = r.points;
     r.ball_name = kNoName;
@@ -1113,13 +1118,13 @@ void Host::fill(bts_trace_record &r, const bts_input_frame &in) {
         r.ball_type = ball_type_of(ball->GetName());
         r.ball_name = name_index(ball);
         put_matrix(r.ball_matrix, ball->GetWorldMatrix());
-        if (read_ivp(ball, r)) {
+        if (records_ && read_ivp(ball, r)) {
             flags |= BTS_TF_IVP;
             if (r.contact_total == 0) flags |= BTS_TF_AIRBORNE;
             if (r.psi_dt > 0) flags |= BTS_TF_FORCES;
         }
     }
-    if (auto *cam = CK3dEntity::Cast(cached(cam_id_, "InGameCam", CKCID_3DENTITY))) {
+    if (auto *cam = records_ ? CK3dEntity::Cast(cached(cam_id_, "InGameCam", CKCID_3DENTITY)) : nullptr) {
         flags |= BTS_TF_CAMERA;
         const VxMatrix &m = cam->GetWorldMatrix();
         for (int k = 0; k < 3; ++k) {
@@ -2763,6 +2768,7 @@ int run_batch(const studio_host_args &a) {
     std::vector<bts_trace_record> records;
     const bool checked = is_checked(a);
     if (checked) records.reserve(frames.size());
+    else host.keep_no_records();
     const uint32_t flags = BTS_RUN_STOP_AT_FINISH | (a.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u);
     std::optional<activity_log> activity;
     if (a.activity_log) activity.emplace(out / "activity.txt");
