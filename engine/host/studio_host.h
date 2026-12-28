@@ -62,6 +62,66 @@
 //                         hardware buffer; textures: a texture's copy in video memory), so the picture comparison must
 //                         find it
 //   --rand-selftest       compare the game's rand generator with the C library's over 10^6 draws, and exit
+//   --script-profile total|scripts|runs  batch only, changes no result. total, scripts: write OUT/script_profile.json, the
+//                         time of the script phase from the level load on (CKScriptProfile.h); scripts: also every root
+//                         script, its hull building and its file loading; the total alone costs no clock read.
+//                         runs: write OUT/runs.tsv, how often every behavior ran from the engine's start on
+//   --needs SET           batch only: what this host needs of the game, of picture, sound, camera and random (the shared
+//                         random sequence), joined by +, or the word nothing; without the option all four. That stays as it is to the
+//                         byte, with the ball at every tick, the events and the finish, and work that only serves the rest
+//                         is left out (host_needs.h). Names of sets: client (all), timeline (camera+random), simulation
+//                         (random), replay (nothing). Without random not with --tas-orig-random
+//   --trace               batch only: write OUT/trace.bin, a record of every frame, and say in the log what ran the scripts.
+//                         --trace-text, --snapshots and the options for tests ask for it too; without it done.json still
+//                         has the hash of all records
+//   --end-after-flush     batch only: end the process as soon as the outputs are written, without taking the engine down.
+//                         Without it the engine is taken down first, as by a program that goes on without it
+//   --activity-log        batch only: write OUT/activity.txt, which objects' scripts run, in what order, tick by tick
+//   --dump-objects        batch only: write OUT/objects-load.txt, after the frame that completed the level, and
+//                         OUT/objects-end.txt, after the last: every object under its number, and what the CK API
+//                         answers of it (reCK2/tools/ck-load)
+//   --kernels             bodies run the blocks that have one by their kernel (reck2/blocks/kernels.hpp: the block's own
+//                         source, reaching its parameters by address) in the place of their function. It changes no result
+//   --no-kernels          every block runs its own function. Without either option the build's default holds
+//   --kernels-check N     batch only, test: at every N-th tick compare every address table with one made anew, and count
+//                         the kernels' calls
+//   --modules DIR         the libraries of compiled scripts that lie in DIR; may be given several times, and of two that
+//                         have a script the first stays. Without it: the folder CompiledBehaviors beside this program, if
+//                         there is one. Only those for the very needs of --needs are taken, and with --script-profile runs only
+//                         counted ones. They change no result
+//   --modules-late DIR    batch only: a folder that is looked in when a script comes that no library has, be it at the load
+//                         or in the middle of the run; may be given several times, one for each time that happens. The tick
+//                         waits for it, and the scripts it has run compiled from their first execution on
+//   --modules-at TICK DIR batch only, test: a folder that is handed in before the first tick of the engine that has this number
+//                         or a later one, whether a script waits or not: scripts that ran interpreted until then (--interpret)
+//                         run compiled from there on
+//   --interpret           batch only: a script that no library has, those of --modules-late neither, is put together here
+//                         from machine code that is in this program (reck2/blocks/stitch.hpp), and runs interpreted where
+//                         that cannot be; the log says which did. Without it such a run ends, with status 1, before the
+//                         script runs; a script that cannot be printed (reck2/lean/print_cpp.hpp) is none of these and
+//                         always runs interpreted. IPC mode always allows it. OUT/scripts.json has, either
+//                         way, the libraries that were there, why one was not taken, and the scripts without printed code with
+//                         the reason; the log names the tick that waited and what was chosen
+//   --interpret-only      the same, but such a script is not stitched: it runs interpreted. In IPC mode too
+//   --print-modules DIR   print every script into DIR, from which reck2_aot --compile makes a library (reCK2/tools/aot);
+//                         allows what --interpret does. DIR takes the scripts of any level, but for one set of needs, and either counted
+//                         ones (--script-profile runs) or not
+//   --leave-every N       batch only, test: printed code is left in the middle at every N-th return of a call, and generic
+//                         code ends the execution (GraphRunner::force_leave_every)
+//   --fault-every N       batch only, test: an exception out of every N-th call of a block that is done ends the execution
+//                         likewise (GraphRunner::force_fault_every)
+//   --edit-every K        batch only, test: before every K-th tick a script that had printed code gets an edit that changes
+//                         nothing, each such script in its turn. Neither changes a result
+//   --file-store DIR      keep the game's files that are loaded in DIR (made if missing), unpacked and checked, so the next run
+//                         need not do that again while a file has the same path, size and time (kept_stores.h). It changes
+//                         no result; engines may share DIR, and it can be emptied whenever none runs. Without it nothing is kept
+//   --hull-store DIR      keep the level's collision hulls in DIR (made if missing), so the next load of the level reads
+//                         them instead of computing them (kept_stores.h). It changes no result; engines may share
+//                         DIR, and it can be emptied whenever none runs. Without it a run that prints scripts keeps them
+//                         in the folder reck2-hulls beside that of --print-modules, and any other reads those in the
+//                         folder reck2-hulls beside this program, if there is one, and writes nothing
+//   --no-hull-store       compute every hull
+// This player keeps no snapshots yet (BTS_NO_SNAPSHOTS): it refuses a run with one of the options for them.
 // Every other argument is SimTool's (--boot-ticks, --tas-offset, --tas-reset-frame, ...), parsed by SimTool's own
 // parse() in sim_tool.cpp (engine/patches/common/0001-studio-host-entry.diff), so the defaults are --tas's.
 
@@ -69,6 +129,8 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+
+#include "host_needs.h"
 
 namespace bmmo::sim {
 class headless_engine;
@@ -88,7 +150,6 @@ struct studio_host_args {
     bool legacy = true;         // not --tas-no-legacy
     bool reset_precision = false;  // --tas-reset-precision
     bool orig_random = false;   // --tas-orig-random
-    void (*legacy_edit)(bmmo::sim::headless_engine &) = nullptr;   // SimTool's apply_tas_legacy_edit
     // the host's own options
     int screen_modes = -1;      // --screen-modes N: rows of the ScreenModes list; < 0: the NULL rasterizer's 18
     bool extra_x87 = true;      // not --no-extra-x87
@@ -120,6 +181,28 @@ struct studio_host_args {
     std::string ss_edit_stale;  // --ss-edit-stale A,P,Q[,T]
     bool ss_keep_stale = false; // --ss-keep-stale
     bool rand_selftest = false; // --rand-selftest
+    std::string script_profile; // --script-profile total|scripts|runs
+    std::string declared;       // --needs, as it was given
+    unsigned needs = host_needs::ALL;   // and the complete set
+    std::filesystem::path hull_store;   // --hull-store DIR, absolute
+    bool no_hull_store = false; // --no-hull-store
+    std::filesystem::path file_store;   // --file-store DIR, absolute
+    std::vector<std::filesystem::path> modules;   // --modules DIR, each absolute
+    std::vector<std::filesystem::path> modules_late;   // --modules-late DIR, the same
+    unsigned long long modules_at_tick = 0;     // --modules-at TICK DIR
+    std::filesystem::path modules_at;           // absolute; empty: none
+    bool interpret = false;     // --interpret
+    bool interpret_only = false;    // --interpret-only
+    std::filesystem::path print_modules;   // --print-modules DIR, absolute
+    unsigned leave_every = 0;   // --leave-every N
+    unsigned fault_every = 0;   // --fault-every N
+    unsigned edit_every = 0;    // --edit-every K
+    bool trace = false;         // --trace
+    bool end_after_flush = false;   // --end-after-flush
+    bool activity_log = false;  // --activity-log
+    bool dump_objects = false;  // --dump-objects
+    int kernels = -1;           // --kernels: 1, --no-kernels: 0; -1: the build's default
+    unsigned kernels_check = 0; // --kernels-check N
 };
 
 // The render build's batch pictures (render/studio_view.cpp fills this at install when --view-frames is given; it

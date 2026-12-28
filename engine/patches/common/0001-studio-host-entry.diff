@@ -7,10 +7,9 @@ diff --git a/BallanceMMOServer/CMakeLists.txt b/BallanceMMOServer/CMakeLists.txt
 +            sim/studio_host.cpp sim/studio_ipc.cpp sim/studio_host.h sim/bts_proto.h
              sim/host_needs.cpp sim/host_needs.h
 diff --git a/BallanceMMOServer/sim/sim_tool.cpp b/BallanceMMOServer/sim/sim_tool.cpp
-index 954c404..5ea40c2 100644
 --- a/BallanceMMOServer/sim/sim_tool.cpp
 +++ b/BallanceMMOServer/sim/sim_tool.cpp
-@@ -10229,11 +10229,38 @@ namespace {
+@@ -10229,11 +10229,37 @@ namespace {
  
  }
  
@@ -36,7 +35,6 @@ index 954c404..5ea40c2 100644
 +    host.seed = args.tas_seed;
 +    host.reset_precision = args.tas_reset_precision;
 +    host.orig_random = args.tas_orig_random;
-+    host.legacy_edit = &apply_tas_legacy_edit;
 +    return studio_host_main(host);
 +}
 +
