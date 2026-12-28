@@ -139,6 +139,9 @@ uint8_t *map_shared(const std::string &name, std::string &error) {
     void *view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0);   // the whole mapping
     if (!view) error = "cannot map the shared block " + name;
     return static_cast<uint8_t *>(view);
+#elif defined(__ANDROID__)
+    error = "cannot open the shared block " + name + ": this system has none";
+    return nullptr;
 #else
     const int fd = ::shm_open(name.c_str(), O_RDWR, 0);
     struct stat st{};
