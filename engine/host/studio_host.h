@@ -158,6 +158,9 @@ struct studio_host_args {
     bool extra_x87 = true;      // not --no-extra-x87
     bool default_mat = true;    // not --no-default-mat
     bool batch = false;
+    int pair_level = 0;         // --pair LEVEL RAW, alternate one input from each, second output in OUT/pair
+    std::string pair_tas;
+    bool pair_menu = false;     // --pair-menu, keep another world in the menu
     bool stop_at_gameover = false;
     std::string physics;        // --physics: "source" or "2002"; "" = the build's default
     std::string out_dir, trace_text, pipe, shm;

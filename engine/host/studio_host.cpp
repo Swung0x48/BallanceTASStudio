@@ -82,6 +82,7 @@ void reck2_all_kernels(std::vector<reck2::blocks::Kernel> &out);   // generated 
 #include <utility>
 #include <vector>
 
+int ivp_srand_read();
 void ivp_srand(int seed);   // ivu_os_dep.cxx, as sim_tool.cpp declares it
 
 namespace {
@@ -306,7 +307,7 @@ public:
     }
 
     // Boot to the main menu, apply the legacy edit, load the level and run the hidden offset ticks (run_tas).
-    bool load(const frame_scheme &s, std::string &error);
+    bool load(const frame_scheme &s, std::string &error, bool menu_only = false);
     // Plays one input frame; fills rec and appends the frame's events to events().
     bool play(const bts_input_frame &in, bts_trace_record &rec, std::string &error);
     // One frame of the SR tail after LevelFinish: the last delta, no keys, no trace record.
@@ -634,7 +635,7 @@ void Host::say(const char *fmt, ...) {
     if (sink_) sink_(1, std::string("studio-host: ") + text);
 }
 
-bool Host::load(const frame_scheme &s, std::string &error) {
+bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     scheme_ = s;
     const stopwatch watch(part_times_);
     bmmo::sim::engine_options options;
@@ -709,6 +710,7 @@ bool Host::load(const frame_scheme &s, std::string &error) {
     // run_tas from here on.
     for (int i = 0; i < s.boot_ticks; ++i)
         if (!tick(error)) return false;
+    if (menu_only) return true;
     if (error = changes.before_level(*ctx_); !error.empty()) return false;
 #ifndef BTS_NO_SNAPSHOTS
     if ((ss_interval_ > 0 || ss_store_) && !p2002_) {   // the birth log listens before the level's bodies are made
@@ -2725,14 +2727,164 @@ void log_continued(Host &host, const std::map<std::string, reck2::blocks::GraphR
     }
 }
 
+bool read_movie(const std::string &path, std::vector<bts_input_frame> &frames) {
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    bts_input_frame in;
+    while (std::fread(&in, sizeof(in), 1, f) == 1) frames.push_back(in);
+    const bool ok = !frames.empty() && !std::ferror(f);
+    std::fclose(f);
+    return ok;
+}
+
+bool write_batch(const studio_host_args &a, Host &host, const std::vector<bts_trace_record> &records,
+                 bool checked, const std::filesystem::path &dir, const run_result &rr, const stretch &run) {
+    const stretch &boot = host.boot();
+    std::filesystem::create_directories(dir);
+    bool written = true;
+    if (checked) {
+        const trace_file_header th{{'B', 'T', 'S', 'T', 'R', 'A', 'C', 'E'}, 1, BTS_TRACE_RECORD_VERSION,
+                                   sizeof(bts_trace_record), 0, records.size()};
+        std::ofstream file(dir / "trace.bin", std::ios::binary);
+        file.write(reinterpret_cast<const char *>(&th), sizeof(th));
+        file.write(reinterpret_cast<const char *>(records.data()),
+                   static_cast<std::streamsize>(records.size() * sizeof(bts_trace_record)));
+        written = !file.flush().fail();
+    } else {   // an earlier run's would pass for this one's
+        std::error_code ec;
+        std::filesystem::remove(dir / "trace.bin", ec);
+    }
+    written &= write_file(dir / "events.bin", host.events().data(), host.events().size());
+    written &= write_file(dir / "level.bin", host.level_blob().data(), host.level_blob().size());
+    bts_msg_done d;
+    fill_done(d, host, 0, rr);
+    std::string err;
+    for (const char *c = d.error; *c; ++c) err += (*c == '"' || *c == '\\') ? ' ' : *c;
+    auto tf = [](bool b) { return b ? "true" : "false"; };
+    char json[1536];
+    std::snprintf(json, sizeof(json),
+                  "{\n \"run_id\": %u,\n \"end_reason\": %d,\n \"frames_played\": %lld,\n \"finish_frame\": %lld,\n"
+                  " \"sr_ms\": %.17g,\n \"trace_hash\": \"%016llx\",\n \"error\": \"%s\",\n \"sr_at_finish\": %.17g,\n"
+                  " \"sr_tail_frames\": %d,\n \"boot_seconds\": %.6f,\n \"run_seconds\": %.6f,\n"
+                  " \"load_seconds\": %.6f,\n \"reset_seconds\": %.6f,\n \"host_seconds\": %.6f,\n \"frames_per_second\": %.1f,\n"
+                  " \"allocator\": \"%s\",\n \"physics\": \"%s\",\n \"physics_sha256\": \"%s\",\n"
+                  " \"quirks\": {\"legacy_edit\": %s, \"reset_precision\": %s, \"orig_random\": %s, \"extra_x87\": %s,"
+                  " \"default_mat\": %s, \"screen_modes\": %d},\n"
+                  " \"screen_mode_rows\": %d,\n \"default_mat_present\": %s\n}\n",
+                  d.run_id, d.end_reason, static_cast<long long>(d.frames_played),
+                  static_cast<long long>(d.finish_frame), d.sr_ms, static_cast<unsigned long long>(d.trace_hash),
+                  err.c_str(), rr.sr_at_finish, rr.tail_frames, boot.seconds, run.seconds,
+                  boot.files + run.files, boot.seconds - boot.files + run.hulls, run.seconds - run.files - run.hulls,
+                  run.seconds > 0 ? static_cast<double>(d.frames_played) / run.seconds : 0.0, allocator_name(), use_2002(a) ? "2002" : "source",
+                  physics_sha256(a).c_str(), tf(a.legacy), tf(a.reset_precision), tf(a.orig_random), tf(a.extra_x87),
+                  tf(a.default_mat), a.screen_modes, host.screen_mode_rows(), tf(host.default_mat_present()));
+    written &= write_file(dir / "done.json", json, std::strlen(json));
+    log("end %d at frame %lld, finish %lld, SR %.17g, %.0f frames/s", d.end_reason,
+        static_cast<long long>(d.frames_played), static_cast<long long>(d.finish_frame), d.sr_ms,
+        run.seconds > 0 ? static_cast<double>(d.frames_played) / run.seconds : 0.0);
+    if (!written) log("cannot write the outputs in %s", dir.string().c_str());
+    return written;
+}
+
+// A diagnostic drive of the same frame loop as --batch. The worlds meet only between complete calls.
+// Close a finished world immediately so the other can finish without it.
+struct Movie {
+    explicit Movie(const studio_host_args &a) : options(a) {}
+    studio_host_args options;
+    std::vector<bts_input_frame> input;
+    std::vector<bts_trace_record> trace;
+    std::unique_ptr<Host> host;
+    int movement_seed = 1;
+
+    bool start(bool menu, std::string &error) {
+        host = std::make_unique<Host>(options);
+        ivp_srand(movement_seed);
+        if (!host->load(scheme_from(options), error, menu)) return false;
+        movement_seed = ivp_srand_read();
+        trace.reserve(input.size());
+        return true;
+    }
+
+    bool advance(std::string &error) {
+        const uint32_t flags = BTS_RUN_STOP_AT_FINISH | (options.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u);
+        ivp_srand(movement_seed);
+        const run_result r = run(*host, flags, host->frames() + 1, kDefaultSrTail,
+            [&](int64_t f, bts_input_frame &in) {
+                if (static_cast<size_t>(f) >= input.size()) return 0;
+                in = input[static_cast<size_t>(f)];
+                return 1;
+            },
+            [&](const bts_trace_record &rec) {
+                trace.push_back(rec);
+                return true;
+            });
+        movement_seed = ivp_srand_read();
+        if (r.end_reason == BTS_END_END_FRAME) return true;
+        if (r.end_reason == BTS_END_ERROR) {
+            error = r.error;
+            return false;
+        }
+        // A pair has no meaningful per-movie wall clock.
+        const std::filesystem::path out(options.out_dir);
+        if (!write_batch(options, *host, trace, true, out, r, {})) {
+            error = "cannot write the pair's outputs";
+            return false;
+        }
+        log_missing_scripts(options, host->shelf());
+        host.reset();
+        return true;
+    }
+};
+
+// The raw input is a real file but cannot be loaded as a composition. Fail after creating the
+// context and check that destroying it leaves the first one registered.
+bool failed_start(const studio_host_args &a, std::string &error) {
+    bmmo::sim::engine_options bad;
+    bad.game_root = a.root;
+    bad.composition = a.tas;
+    auto engine = headless_engine::create(bad, error);
+    if (!engine) return false;
+    if (engine->load_composition(error)) {
+        error = "unexpected success loading the raw input as a composition";
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
+bool play_pair(const studio_host_args &a, std::string &error) {
+    Movie first{a}, second{a};
+    first.options.tas = std::filesystem::absolute(a.tas).string();
+    second.options.out_dir = (std::filesystem::path(a.out_dir) / "pair").string();
+    second.options.level = a.pair_level;
+    second.options.tas = a.pair_tas;
+    if (!read_movie(first.options.tas, first.input) || (!a.pair_menu && !read_movie(a.pair_tas, second.input))) {
+        error = "cannot read the pair's input";
+        return false;
+    }
+    if (!first.start(false, error)) return false;
+    if (a.pair_menu && !failed_start(first.options, error)) return false;
+    if (!second.start(a.pair_menu, error)) return false;
+    if (GetCKContext(0) != first.host->context() || GetCKContext(1) != second.host->context() || GetCKContext(2)) {
+        error = "unexpected contexts after startup";
+        return false;
+    }
+    while (first.host || second.host) {
+        if (first.host && !first.advance(error)) return false;
+        if (a.pair_menu) {
+            if (!first.host) second.host.reset();
+        } else if (second.host && !second.advance(error)) return false;
+    }
+    if (GetCKContext(0)) {
+        error = "a context survived its host";
+        return false;
+    }
+    return true;
+}
+
 int run_batch(const studio_host_args &a) {
     std::vector<bts_input_frame> frames;
-    if (FILE *f = std::fopen(a.tas.c_str(), "rb")) {
-        bts_input_frame in;
-        while (std::fread(&in, sizeof(in), 1, f) == 1) frames.push_back(in);
-        std::fclose(f);
-    }
-    if (frames.empty() || a.level <= 0 || a.out_dir.empty()) {
+    if (!read_movie(a.tas, frames) || a.level <= 0 || a.out_dir.empty()) {
         log("--batch needs --tas RAW (frames), --level N and --out DIR");
         return 2;
     }
@@ -2835,54 +2987,6 @@ int run_batch(const studio_host_args &a) {
         write_file(out / "script_profile.json", json.data(), json.size());
     }
     if (text) std::fclose(text);
-    // trace.bin if checked, events.bin, level.bin and done.json of the run that ended with rr (from frame 0), into dir
-    auto write_outputs = [&](const std::filesystem::path &dir, const run_result &rr, const stretch &run) {
-        const stretch &boot = host.boot();
-        std::filesystem::create_directories(dir);
-        bool written = true;
-        if (checked) {
-            const trace_file_header th{{'B', 'T', 'S', 'T', 'R', 'A', 'C', 'E'}, 1, BTS_TRACE_RECORD_VERSION,
-                                       sizeof(bts_trace_record), 0, records.size()};
-            std::ofstream file(dir / "trace.bin", std::ios::binary);
-            file.write(reinterpret_cast<const char *>(&th), sizeof(th));
-            file.write(reinterpret_cast<const char *>(records.data()),
-                       static_cast<std::streamsize>(records.size() * sizeof(bts_trace_record)));
-            written = !file.flush().fail();
-        } else {   // an earlier run's would pass for this one's
-            std::error_code ec;
-            std::filesystem::remove(dir / "trace.bin", ec);
-        }
-        written &= write_file(dir / "events.bin", host.events().data(), host.events().size());
-        written &= write_file(dir / "level.bin", host.level_blob().data(), host.level_blob().size());
-        bts_msg_done d;
-        fill_done(d, host, 0, rr);
-        std::string err;
-        for (const char *c = d.error; *c; ++c) err += (*c == '"' || *c == '\\') ? ' ' : *c;
-        auto tf = [](bool b) { return b ? "true" : "false"; };
-        char json[1536];
-        std::snprintf(json, sizeof(json),
-                      "{\n \"run_id\": %u,\n \"end_reason\": %d,\n \"frames_played\": %lld,\n \"finish_frame\": %lld,\n"
-                      " \"sr_ms\": %.17g,\n \"trace_hash\": \"%016llx\",\n \"error\": \"%s\",\n \"sr_at_finish\": %.17g,\n"
-                      " \"sr_tail_frames\": %d,\n \"boot_seconds\": %.6f,\n \"run_seconds\": %.6f,\n"
-                      " \"load_seconds\": %.6f,\n \"reset_seconds\": %.6f,\n \"host_seconds\": %.6f,\n \"frames_per_second\": %.1f,\n"
-                      " \"allocator\": \"%s\",\n \"physics\": \"%s\",\n \"physics_sha256\": \"%s\",\n"
-                      " \"quirks\": {\"legacy_edit\": %s, \"reset_precision\": %s, \"orig_random\": %s, \"extra_x87\": %s,"
-                      " \"default_mat\": %s, \"screen_modes\": %d},\n"
-                      " \"screen_mode_rows\": %d,\n \"default_mat_present\": %s\n}\n",
-                      d.run_id, d.end_reason, static_cast<long long>(d.frames_played),
-                      static_cast<long long>(d.finish_frame), d.sr_ms, static_cast<unsigned long long>(d.trace_hash),
-                      err.c_str(), rr.sr_at_finish, rr.tail_frames, boot.seconds, run.seconds,
-                      boot.files + run.files, boot.seconds - boot.files + run.hulls, run.seconds - run.files - run.hulls,
-                      run.seconds > 0 ? static_cast<double>(d.frames_played) / run.seconds : 0.0, allocator_name(), use_2002(a) ? "2002" : "source",
-                      physics_sha256(a).c_str(), tf(a.legacy), tf(a.reset_precision), tf(a.orig_random), tf(a.extra_x87),
-                      tf(a.default_mat), a.screen_modes, host.screen_mode_rows(), tf(host.default_mat_present()));
-        written &= write_file(dir / "done.json", json, std::strlen(json));
-        log("end %d at frame %lld, finish %lld, SR %.17g, %.0f frames/s", d.end_reason,
-            static_cast<long long>(d.frames_played), static_cast<long long>(d.finish_frame), d.sr_ms,
-            run.seconds > 0 ? static_cast<double>(d.frames_played) / run.seconds : 0.0);
-        if (!written) log("cannot write the outputs in %s", dir.string().c_str());
-        return written;
-    };
     bool ok = true;
     run_result end = r;   // the run OUT/'s outputs describe
 #ifndef BTS_NO_SNAPSHOTS
@@ -2935,7 +3039,7 @@ int run_batch(const studio_host_args &a) {
     fill_done(straight_done, host, 0, r);
     if (!a.ss_edit.empty() && r.end_reason != BTS_END_ERROR) {
         // The record's own run goes to OUT/record/, the edited run's to OUT/.
-        ok &= write_outputs(out / "record", r, played);
+        ok &= write_batch(a, host, records, checked, out / "record", r, played);
         std::string edit_json;
         const stopwatch again(host.part_times());
         if (!edited_continuation(a, host, frames, edit, records, end, edit_json)) {
@@ -2948,7 +3052,7 @@ int run_batch(const studio_host_args &a) {
     }
 #endif
     // A failed continuation writes no edited outputs: nothing may pass for the edited run's.
-    if (end.end_reason != BTS_END_ERROR || a.ss_edit.empty()) ok &= write_outputs(out, end, played);
+    if (end.end_reason != BTS_END_ERROR || a.ss_edit.empty()) ok &= write_batch(a, host, records, checked, out, end, played);
 #ifndef BTS_NO_SNAPSHOTS
     if (host.states() && end.end_reason != BTS_END_ERROR) {
         ok &= write_states_report(out, host, capture_ms, played.seconds);
@@ -3438,6 +3542,11 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         const std::string arg = argv[i];
         const bool has_value = i + 1 < argc;
         if (arg == "--batch") host.batch = true;
+        else if (arg == "--pair-menu") host.pair_menu = true;
+        else if (arg == "--pair" && i + 2 < argc) {
+            host.pair_level = std::atoi(argv[++i]);
+            host.pair_tas = argv[++i];
+        }
         else if (arg == "--stop-at-gameover") host.stop_at_gameover = true;
         else if (arg == "--out" && has_value) host.out_dir = argv[++i];
         else if (arg == "--trace-text" && has_value) host.trace_text = argv[++i];
@@ -3583,6 +3692,17 @@ int studio_host_main(const studio_host_args &args) {
         log("--physics %s: this build has %s", host.physics.c_str(), kHas2002 ? "2002 and source" : "source only");
     else if (host.screen_modes == 0 || host.screen_modes > kMaxScreenModes)
         log("--screen-modes is 1..%d", kMaxScreenModes);
+    else if (host.pair_menu || !host.pair_tas.empty()) {
+        if (!host.batch || ss_asked || use_2002(host) || !host.map.empty() || host.tas.empty() ||
+            host.level <= 0 || host.out_dir.empty() || (host.pair_menu ? !host.pair_tas.empty() : host.pair_level <= 0))
+            log("pair check needs a source-physics batch, two level inputs or a menu, and no snapshots");
+        else {
+            std::string error;
+            host.out_dir = std::filesystem::absolute(host.out_dir).string();
+            rc = play_pair(host, error) ? 0 : 1;
+            if (rc) log("pair: %s", error.c_str());
+        }
+    }
     else if (host.batch) rc = run_batch(host);
     else if (!host.pipe.empty() && !host.shm.empty()) rc = run_ipc(host);
     else log("give --batch or --pipe NAME --shm NAME");
