@@ -62,6 +62,10 @@
 //                         hardware buffer; textures: a texture's copy in video memory), so the picture comparison must
 //                         find it
 //   --rand-selftest       compare the game's rand generator with the C library's over 10^6 draws, and exit
+//   --lean                every graph runs as lean code (reCK2's compiler and executor), none in CK2's
+//                         interpreter; what the run gives is the same
+//   --no-lean             every graph runs in CK2's interpreter. Without either option the build's default holds
+//   --lean-check N        a test of --lean: compare the code with the live graphs at every N-th occasion
 //   --script-profile total|scripts  batch only: write OUT/script_profile.json, the time of the script phase from the
 //                         level load on (CKScriptProfile.h); scripts: also every root script, its hull building and its
 //                         file loading. It changes no result; the total alone costs no clock read
@@ -138,6 +142,8 @@ struct studio_host_args {
     double ss_budget_mb = 0;    // --snapshot-budget MB (0: no bound)
     int64_t ss_dump = -1;       // --ss-dump F
     std::string ss_test;        // --ss-test LIST
+    int lean = -1;              // --lean: 1, --no-lean: 0; -1: the build's default
+    unsigned long long lean_check = 0;   // --lean-check N
     std::string ss_edit;        // --ss-edit RAW
     int64_t ss_edit_from = -1;  // --ss-edit-from K (-1: the first frame RAW differs)
     std::string ss_edit_stale;  // --ss-edit-stale A,P,Q[,T]

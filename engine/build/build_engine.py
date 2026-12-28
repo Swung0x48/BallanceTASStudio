@@ -8,7 +8,7 @@ Steps:
      (core.autocrlf=false, so the sources are the repositories' own LF bytes) into OUT/src. Submodules that
      are not checked out (vcpkg, GameNetworkingSockets) are left out and listed in OUT/commits.txt.
      Unless --plain, export reCK2 (third_party/reCK2, a clone of the public repository) at RECK2_COMMIT into
-     OUT/src/reck2: the engine compiles its block kernels.
+     OUT/src/reck2: the engine compiles its block kernels and its lean code (hosts/lean).
   2. Unless --plain: apply engine/patches/common/*.diff and engine/patches/<flavour>/*.diff in name order,
      then copy engine/host/*, engine/host/<flavour>/* and proto/bts_proto.h into OUT/src/BallanceMMOServer/sim/.
   3. Configure and build BallanceMMOSimTool with the sim-only, x87 SOFT recipe in OUT/build. SDL is compiled in place
@@ -69,7 +69,7 @@ REPO = Path(__file__).resolve().parents[2]
 BMMO = REPO / "third_party" / "BallanceMMO"
 SDL = REPO / "third_party" / "SDL"
 RECK2 = REPO / "third_party" / "reCK2"
-RECK2_COMMIT = "c9138243839e5da03dc6c4e8727b2726e296f20d"   # its src/blocks and src/lean/block_table.cpp are compiled
+RECK2_COMMIT = "0c183291bfadec7c0d1301e046632a4dbd7f26f6"   # its src/blocks, src/lean and hosts/lean are compiled
 MACOS = sys.platform == "darwin"
 FLAVOURS = {"x64soft": "x64", "x86p2002": "x86", "render": "x64"}
 FLAVOUR_CMAKE = {"render": ["-DBMMO_SIM_RENDER=ON"]}   # the option engine/patches/render adds

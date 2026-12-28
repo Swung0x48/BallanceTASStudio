@@ -94,7 +94,7 @@ bool has_function(const char *) { return false; }
 // The functions a message passes through on its way out of the one that changes something.
 bool relay(const std::string &f) {
     if (f.find("script_notify_stats") != std::string::npos) return true;
-    for (const char *end : {"::ScriptMoved", "::ScriptRead", "::ScriptEdited", "::ScriptFlagsChange"})
+    for (const char *end : {"::ScriptMoved", "::ScriptAnswered", "::ScriptRead", "::ScriptEdited", "::ScriptFlagsChange"})
         if (const std::string e = end; f.size() > e.size() && f.compare(f.size() - e.size(), e.size(), e) == 0) return true;
     return false;
 }
