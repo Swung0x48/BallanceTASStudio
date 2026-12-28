@@ -62,6 +62,9 @@
 //                         hardware buffer; textures: a texture's copy in video memory), so the picture comparison must
 //                         find it
 //   --rand-selftest       compare the game's rand generator with the C library's over 10^6 draws, and exit
+//   --script-profile total|scripts  batch only: write OUT/script_profile.json, the time of the script phase from the
+//                         level load on (CKScriptProfile.h); scripts: also every root script, its hull building and its
+//                         file loading. It changes no result; the total alone costs no clock read
 // Every other argument is SimTool's (--boot-ticks, --tas-offset, --tas-reset-frame, ...), parsed by SimTool's own
 // parse() in sim_tool.cpp (engine/patches/common/0001-studio-host-entry.diff), so the defaults are --tas's.
 
@@ -120,6 +123,7 @@ struct studio_host_args {
     std::string ss_edit_stale;  // --ss-edit-stale A,P,Q[,T]
     bool ss_keep_stale = false; // --ss-keep-stale
     bool rand_selftest = false; // --rand-selftest
+    std::string script_profile; // --script-profile total|scripts
 };
 
 // The render build's batch pictures (render/studio_view.cpp fills this at install when --view-frames is given; it

@@ -28,6 +28,7 @@
 
 #include "CKAll.h"
 #include "CKIpionManager.h"
+#include "CKScriptProfile.h"
 #include "InterfaceManager.h"
 #include "ivp_environment.hxx"
 #include "ivp_compact_ledge.hxx"
@@ -269,6 +270,12 @@ public:
     bool ss_cold_ = false, ss_cold_taken_ = false;
     bool snapshot_point(std::string &error);
     CKContext *context() const { return ctx_; }
+    // --script-profile: the times measured since the last call (first: since the level load began).
+    CKScriptProfile take_script_profile() {
+        CKScriptProfile next;
+        next.PerScript = script_profile_.PerScript;
+        return std::exchange(script_profile_, next);
+    }
 #ifndef BTS_PHYS2002_HOST
     bts_ss::engine_states *states() { return ss_.get(); }
 #endif
@@ -324,6 +331,7 @@ private:
     double boot_seconds_ = 0;
     int screen_mode_rows_ = -1;
     bool default_mat_present_ = false;
+    CKScriptProfile script_profile_;
 
     int64_t frame_ = 0;            // the next input frame
     int64_t event_frame_ = 0;      // the frame the next events belong to (tail frames continue the count)
@@ -584,6 +592,10 @@ bool Host::load(const frame_scheme &s, std::string &error) {
     }
 #endif
     engine_->set_reset_precision_on_load(s.reset_precision);
+    if (!args_.script_profile.empty()) {
+        script_profile_.PerScript = args_.script_profile == "scripts";
+        ctx_->SetScriptProfile(&script_profile_);
+    }
     if (!engine_->load_level(s.level, error)) return false;
     for (int i = 0; i < s.offset; ++i) {
         if (!engine_->tick(error)) return false;
@@ -2289,6 +2301,35 @@ int rand_selftest() {
 #endif
 }
 
+// One stretch of the run in OUT/script_profile.json: the phase's total and one line per root script.
+void append_script_times(std::string &json, const char *stretch, const CKScriptProfile &p) {
+    auto quoted = [](const std::string &s) {
+        std::string out = "\"";
+        for (char c : s) out += (c == '"' || c == '\\' || static_cast<unsigned char>(c) < 32) ? '_' : c;
+        return out + "\"";
+    };
+    char line[256];
+    std::snprintf(line, sizeof(line), " \"%s\": {\"frames\": %d, \"phase_ms\": %.4f, \"scripts\": [", stretch, p.Frames, p.PhaseMs);
+    json += line;
+    const char *sep = "\n";
+    for (const auto &[id, t] : p.Scripts) {
+        json += sep + std::string("  {\"owner\": ") + quoted(t.Owner) + ", \"script\": " + quoted(t.Script);
+        std::snprintf(line, sizeof(line), ", \"executions\": %d, \"ms\": %.4f, \"hulls_ms\": %.4f, \"files_ms\": %.4f}",
+                      t.Executions, t.Ms, t.PartMs[CKSCRIPTPROFILE_HULLS], t.PartMs[CKSCRIPTPROFILE_FILES]);
+        json += line;
+        sep = ",\n";
+    }
+    json += "]}";
+}
+
+// What timing one execution of a script adds to its own time: one read of the clock.
+double clock_read_ms() {
+    const int reads = 1000000;
+    const double start = CKScriptProfile::Now();
+    for (int i = 0; i < reads; ++i) CKScriptProfile::Now();
+    return (CKScriptProfile::Now() - start) / reads;
+}
+
 int run_batch(const studio_host_args &a) {
     std::vector<bts_input_frame> frames;
     if (FILE *f = std::fopen(a.tas.c_str(), "rb")) {
@@ -2331,6 +2372,7 @@ int run_batch(const studio_host_args &a) {
     std::vector<bts_trace_record> records;
     records.reserve(frames.size());
     const uint32_t flags = BTS_RUN_STOP_AT_FINISH | (a.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u);
+    const CKScriptProfile level_load = host.take_script_profile();   // the hidden ticks before frame 0
     const auto t0 = std::chrono::steady_clock::now();
     const run_result r = run(
         host, flags, -1, kDefaultSrTail,
@@ -2360,6 +2402,14 @@ int run_batch(const studio_host_args &a) {
             return true;
         });
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (!a.script_profile.empty()) {
+        std::string json = "{\n";
+        append_script_times(json, "hidden_ticks", level_load);
+        json += ",\n";
+        append_script_times(json, "frames", host.take_script_profile());
+        json += ",\n \"clock_read_ns\": " + std::to_string(clock_read_ms() * 1e6) + "\n}\n";
+        write_file(out / "script_profile.json", json.data(), json.size());
+    }
     if (text) std::fclose(text);
     // trace.bin, events.bin, level.bin and done.json of the run that ended with rr (from frame 0), into dir
     auto write_outputs = [&](const std::filesystem::path &dir, const run_result &rr, double run_secs) {
@@ -2977,6 +3027,7 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--ss-edit-stale" && has_value) host.ss_edit_stale = argv[++i];
         else if (arg == "--ss-keep-stale") host.ss_keep_stale = true;
         else if (arg == "--rand-selftest") host.rand_selftest = true;
+        else if (arg == "--script-profile" && has_value) host.script_profile = argv[++i];
         else if (arg == "--map" && has_value) host.map = studio_ipc::native_to_utf8(argv[++i]);
         else rest.push_back(argv[i]);
     }
@@ -3033,6 +3084,9 @@ int studio_host_main(const studio_host_args &args) {
     else if (!host.ss_edit.empty() && (host.ss_gate || !host.trace_text.empty()))
         log("--ss-edit runs alone: not with --ss-gate or --trace-text");
     else if (ss_asked && use_2002(host)) log("--snapshots: the 2002 physics keeps no snapshots");
+    else if (!host.script_profile.empty() && host.script_profile != "total" && host.script_profile != "scripts")
+        log("--script-profile is total or scripts");
+    else if (!host.script_profile.empty() && !host.batch) log("--script-profile is a batch option");
     else if (host.root.empty()) log("--root GAME is required");
     else if (!host.physics.empty() && host.physics != "source" && (host.physics != "2002" || !kHas2002))
         log("--physics %s: this build has %s", host.physics.c_str(), kHas2002 ? "2002 and source" : "source only");
