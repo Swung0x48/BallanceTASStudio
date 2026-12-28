@@ -90,14 +90,8 @@ def git(repo: Path, *args: str) -> bytes:
                           check=True, capture_output=True).stdout
 
 
-def holds(clone: Path, commit: str) -> bool:
-    return (clone / ".git").exists() and not subprocess.run(["git", "-C", str(clone), "cat-file", "-e", commit + "^{commit}"],
-                                                            stderr=subprocess.DEVNULL).returncode
-
-
-def export_tree(repo: Path, commit: str, dest: Path, prefix: str, log: list[str], inputs: dict = {}) -> None:
-    """git archive of repo at commit into dest/prefix, then every checked-out submodule, recursively; one at a place of
-    inputs at the commit named there."""
+def export_tree(repo: Path, commit: str, dest: Path, prefix: str, log: list[str]) -> None:
+    """git archive of repo at commit into dest/prefix, then every checked-out submodule, recursively."""
     data = git(repo, "archive", "--format=tar", commit)
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         members = [m for m in tar.getmembers() if not (m.issym() or m.islnk())]   # test-tree symlinks only
@@ -111,18 +105,10 @@ def export_tree(repo: Path, commit: str, dest: Path, prefix: str, log: list[str]
         mode, kind, sub = meta.split()
         if kind != "commit":
             continue
+        sub_repo = repo / path
         child = f"{prefix}/{path}" if prefix else path
-        name, sub = inputs.get(child, (child, sub))
-        clones = [c for c in (REPO / "third_party" / name, repo / path, BMMO_X87 / child, BMMO / child)
-                  if (c / ".git").exists()]
-        if name == "HostPhysics":
-            clones = [BMMO_X87 / prefix, BMMO / prefix]
-        if sub_repo := next((c for c in clones if holds(c, sub)), None):
-            if name == "HostPhysics":
-                sub += ":physics_RT"
-            export_tree(sub_repo, sub, dest, child, log, inputs)
-        elif clones or child in inputs:
-            sys.exit(f"{name}: no clone in third_party holds {sub}")
+        if (sub_repo / ".git").exists():
+            export_tree(sub_repo, sub, dest, child, log)
         else:
             log.append(f"{child} {sub} NOT-CHECKED-OUT (left out)")
 
@@ -241,7 +227,11 @@ def main() -> int:
         if src.exists():
             shutil.rmtree(src)
         log: list[str] = []
-        export_tree(bmmo, bmmo_commit, src, "", log, {} if a.plain else INPUTS)
+        if a.plain:
+            export_tree(bmmo, bmmo_commit, src, "", log)
+        else:
+            from resolved import export_engine
+            export_engine(git, INPUTS, {"BallanceMMO": bmmo}, REPO / "third_party", src, log)
         (out / "commits.txt").write_text("\n".join(log) + "\n")
         for p in patches:
             print(f"applying {p.relative_to(REPO).as_posix()}")

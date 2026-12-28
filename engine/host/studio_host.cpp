@@ -79,7 +79,6 @@ void reck2_all_kernels(std::vector<reck2::blocks::Kernel> &out);   // generated 
 #include <utility>
 #include <vector>
 
-void ivp_srand(int seed);   // ivu_os_dep.cxx, as sim_tool.cpp declares it
 
 namespace {
 using bmmo::sim::headless_engine;
@@ -730,7 +729,7 @@ bool Host::load(const frame_scheme &s, std::string &error) {
     }
 #endif
     IVP_Environment *env = phys_ ? phys_->GetEnvironment() : nullptr;
-    if (!p2002_ && (!env || !env->bmmo_ball_order_key)) {
+    if (!p2002_ && (!env || !env->has_client_data_compare())) {
         error = "the physics environment has no ball-pair key (a build without VX_X87_GAME?)";
         return false;
     }
@@ -791,7 +790,7 @@ bool Host::reset_clock(std::string &error) {
     clock.time_of_last_psi = 0;
     clock.time_of_next_psi = 1.0 / 66;
     if (scheme_.movement_check >= 0) clock.next_movement_check = scheme_.movement_check;
-    ivp_srand(static_cast<int>(scheme_.seed));
+    bmmo::physics::set_movement_seed(phys_, static_cast<int>(scheme_.seed));
     if (!bmmo::physics::set_clock_state(phys_, clock, error)) return false;
     phys_->m_DeltaTime = delta;
     return true;
