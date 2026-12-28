@@ -1,0 +1,17 @@
+# Pinned sources for the reference player. The reCK2 export supplies this table.
+# name               repository on GitHub          commit                                    its place in the engine's sources
+BallanceMMO          Swung0x48/BallanceMMO         898ed7a87a10b441effc4eaf7d67a262e7990054  .
+Ballanced            Swung0x48/Ballanced           67a210afd0f63471d2c7587b70097e44f9a2411d  submodule/Ballanced
+CK2                  Swung0x48/CK2                 e21262b84e5e53ca4931452d02f8a420c24c6883  submodule/Ballanced/Source/CK2
+VxMath               Swung0x48/VxMath              424fd8c25134ac91e288cbc01f0cceeeaa3bf285  submodule/Ballanced/Source/VxMath
+# HostPhysics is the physics_RT subtree of the blocks that BallanceMMO's Ballanced pins.
+# Only that subtree and its IVP are still supplied by the host until the upstream physics migration.
+BuildingBlocks       Swung0x48/CKBuildingBlocks    67e0f7ad0dc7f69dc7ab595ee9497623c743e384  submodule/Ballanced/Source/BuildingBlocks
+HostPhysics          Swung0x48/CKBuildingBlocks    9592598a3e53e559ed290f3bc3d7f52f6b4ba4be  submodule/Ballanced/Source/BuildingBlocks/physics_RT
+RenderEngine         Swung0x48/CKRenderEngine      94147dc572793654988a8bf86e0b210ade82bfe8  submodule/Ballanced/Source/RenderEngine
+Player               doyaGu/BallancePlayer         b0453a77976cf364dd18f6d4c33b977789edc543  submodule/Ballanced/Source/Player
+Plugins              Swung0x48/CKPlugins           fea25142347104458e3c1f124123f7b89b931b11  submodule/Ballanced/Source/Plugins
+ParameterOperations  doyaGu/CKParameterOperations  ea94b36b86321063be449e5823ac089556de753c  submodule/Ballanced/Source/Managers/ParameterOperations
+SdlInputManager      doyaGu/SdlInputManager        e7ab0fd30e3b631f2c5f1b858e7476576c71f85a  submodule/Ballanced/Source/Managers/SdlInputManager
+SdlSoundManager      doyaGu/SdlSoundManager        cee42f947cc71fd82ccf553e9657f38f1ad76157  submodule/Ballanced/Source/Managers/SdlSoundManager
+mimalloc             microsoft/mimalloc            b6d7aea7fb5715860553ed358d8beccab6de7902  submodule/mimalloc

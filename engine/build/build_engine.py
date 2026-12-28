@@ -7,6 +7,9 @@ Steps:
   1. Export the submodule and its nested submodules at their checked-out commits with `git archive`
      (core.autocrlf=false, so the sources are the repositories' own LF bytes) into OUT/src. Submodules that
      are not checked out (vcpkg, GameNetworkingSockets) are left out and listed in OUT/commits.txt.
+     Unless --plain, the commits are those of inputs.txt beside this file, a copy of reCK2's sdk/inputs.txt. Each is taken
+     out of the first clone that holds it: third_party/<name> (BallanceMMO-x87 for BallanceMMO), the submodule within the
+     clone above it, the one within BallanceMMO-x87, the one within BallanceMMO.
      Unless --plain, export reCK2 (third_party/reCK2, a clone of the public repository) at RECK2_COMMIT into
      OUT/src/reck2: the engine compiles its block kernels and its lean code (hosts/lean).
   2. Unless --plain: apply engine/patches/common/*.diff and engine/patches/<flavour>/*.diff in name order,
@@ -32,7 +35,7 @@ with, and a run whose recipe differs (or an OUT/build without the stamp) is refu
 choose another --out.
 
 Build id: bts-<flavour>[-plain]-<BallanceMMO commit, 8 hex>-<hash, 8 hex>. The hash covers RECIPE_VERSION, the commit
-of third_party/SDL, RECK2_COMMIT, the patches, the host files and proto/bts_proto.h (and on macOS the SDL patches). It does not cover
+of third_party/SDL, those of inputs.txt, RECK2_COMMIT, the patches, the host files and proto/bts_proto.h (and on macOS the SDL patches). It does not cover
 the compiler, the vcpkg packages, the environment or the platform: the same tree gives the same id on Windows and Linux.
 
 Linux needs GCC 13 or newer (GCC 11 refuses BallanceMMO's -fexcess-precision=standard for C++) and CMake 3.24 or newer;
@@ -68,6 +71,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BMMO = REPO / "third_party" / "BallanceMMO"
 SDL = REPO / "third_party" / "SDL"
+BMMO_X87 = REPO / "third_party" / "BallanceMMO-x87"
+BMMO_HAS = {"0002-tt-extra-x87.diff"}   # patches of common/ whose change our BallanceMMO holds
+INPUTS = {place: (name, commit) for name, _, commit, place in (line.split() for line in Path(__file__).with_name(
+    "inputs.txt").read_text(encoding="utf-8").splitlines() if not line.startswith("#"))}
 RECK2 = REPO / "third_party" / "reCK2"
 RECK2_COMMIT = "0c183291bfadec7c0d1301e046632a4dbd7f26f6"   # its src/blocks, src/lean and hosts/lean are compiled
 MACOS = sys.platform == "darwin"
@@ -83,8 +90,14 @@ def git(repo: Path, *args: str) -> bytes:
                           check=True, capture_output=True).stdout
 
 
-def export_tree(repo: Path, commit: str, dest: Path, prefix: str, log: list[str]) -> None:
-    """git archive of repo at commit into dest/prefix, then every checked-out submodule, recursively."""
+def holds(clone: Path, commit: str) -> bool:
+    return (clone / ".git").exists() and not subprocess.run(["git", "-C", str(clone), "cat-file", "-e", commit + "^{commit}"],
+                                                            stderr=subprocess.DEVNULL).returncode
+
+
+def export_tree(repo: Path, commit: str, dest: Path, prefix: str, log: list[str], inputs: dict = {}) -> None:
+    """git archive of repo at commit into dest/prefix, then every checked-out submodule, recursively; one at a place of
+    inputs at the commit named there."""
     data = git(repo, "archive", "--format=tar", commit)
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         members = [m for m in tar.getmembers() if not (m.issym() or m.islnk())]   # test-tree symlinks only
@@ -98,16 +111,24 @@ def export_tree(repo: Path, commit: str, dest: Path, prefix: str, log: list[str]
         mode, kind, sub = meta.split()
         if kind != "commit":
             continue
-        sub_repo = repo / path
         child = f"{prefix}/{path}" if prefix else path
-        if (sub_repo / ".git").exists():
-            export_tree(sub_repo, sub, dest, child, log)
+        name, sub = inputs.get(child, (child, sub))
+        clones = [c for c in (REPO / "third_party" / name, repo / path, BMMO_X87 / child, BMMO / child)
+                  if (c / ".git").exists()]
+        if name == "HostPhysics":
+            clones = [BMMO_X87 / prefix, BMMO / prefix]
+        if sub_repo := next((c for c in clones if holds(c, sub)), None):
+            if name == "HostPhysics":
+                sub += ":physics_RT"
+            export_tree(sub_repo, sub, dest, child, log, inputs)
+        elif clones or child in inputs:
+            sys.exit(f"{name}: no clone in third_party holds {sub}")
         else:
             log.append(f"{child} {sub} NOT-CHECKED-OUT (left out)")
 
 
 def patch_list(flavour: str) -> list[Path]:
-    patches = sorted((REPO / "engine" / "patches" / "common").glob("*.diff"))
+    patches = sorted(p for p in (REPO / "engine" / "patches" / "common").glob("*.diff") if p.name not in BMMO_HAS)
     patches += sorted((REPO / "engine" / "patches" / flavour).glob("*.diff"))
     return patches
 
@@ -181,7 +202,8 @@ def main() -> int:
             host_files.append(REPO / "proto" / "bts_view_script.h")   # and looks into the scripts
     patches = [] if a.plain else patch_list(a.flavour)
     sdl_patches = sorted((REPO / "engine" / "patches" / "sdl-macos").glob("*.diff")) if MACOS else []
-    bmmo_commit = git(BMMO, "rev-parse", "HEAD").decode().strip()
+    ours = "".join(f"{name} {commit}\n" for name, commit in INPUTS.values())
+    bmmo, bmmo_commit = (BMMO, git(BMMO, "rev-parse", "HEAD").decode().strip()) if a.plain else (BMMO_X87, INPUTS["."][1])
     try:
         sdl_commit = git(SDL, "rev-parse", "HEAD").decode().strip()
     except subprocess.CalledProcessError:
@@ -189,7 +211,7 @@ def main() -> int:
     # The recipe and SDL go into the last field: core/src/view.cpp commit_of() reads the field before it.
     id_prefix = f"recipe {RECIPE_VERSION}\nsdl {sdl_commit}\n".encode()
     if not a.plain:
-        id_prefix += f"reck2 {RECK2_COMMIT}\n".encode()
+        id_prefix += f"{ours}reck2 {RECK2_COMMIT}\n".encode()
     build_id = (f"bts-{a.flavour}{'-plain' if a.plain else ''}-{bmmo_commit[:8]}-"
                 f"{tree_hash(patches + host_files + sdl_patches, id_prefix)}")
 
@@ -209,7 +231,7 @@ def main() -> int:
     # The patches OUT/src was made with, so that --reuse-src cannot stamp an id naming patches it does not contain
     # (the host files and the proto header are copied on every build).
     patch_stamp = out / "src_patches.txt"
-    patch_hash = tree_hash(patches) if patches else "none"
+    patch_hash = tree_hash(patches, ours.encode()) if patches else "none"
     if a.reuse_src and src.exists():
         made_with = patch_stamp.read_text().strip() if patch_stamp.exists() else "unknown"
         if made_with != patch_hash:
@@ -219,7 +241,7 @@ def main() -> int:
         if src.exists():
             shutil.rmtree(src)
         log: list[str] = []
-        export_tree(BMMO, bmmo_commit, src, "", log)
+        export_tree(bmmo, bmmo_commit, src, "", log, {} if a.plain else INPUTS)
         (out / "commits.txt").write_text("\n".join(log) + "\n")
         for p in patches:
             print(f"applying {p.relative_to(REPO).as_posix()}")
