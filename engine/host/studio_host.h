@@ -69,6 +69,9 @@
 //                         (unwatched_blocks.h). age: particles keep their random draws; none: no particles either, not
 //                         with --tas-orig-random, whose scripts share the random numbers
 //   --activity-log        batch only: write OUT/activity.txt, which objects' scripts run, in what order, tick by tick
+//   --hull-store DIR      keep the level's collision hulls in DIR (made if missing), so the next load of the level reads
+//                         them instead of computing them (PhysicsHullStore.h). It changes no result; engines may share
+//                         DIR, and it can be emptied whenever none runs. Not with the 2002 physics, which computes its own
 // Every other argument is SimTool's (--boot-ticks, --tas-offset, --tas-reset-frame, ...), parsed by SimTool's own
 // parse() in sim_tool.cpp (engine/patches/common/0001-studio-host-entry.diff), so the defaults are --tas's.
 
@@ -129,6 +132,7 @@ struct studio_host_args {
     bool rand_selftest = false; // --rand-selftest
     std::string script_profile; // --script-profile total|scripts
     std::string unwatched;      // --unwatched age|none
+    std::filesystem::path hull_store;   // --hull-store DIR, absolute
     bool activity_log = false;  // --activity-log
 };
 
