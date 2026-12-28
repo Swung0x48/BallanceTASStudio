@@ -764,7 +764,7 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     }
 #endif
     IVP_Environment *env = phys_ ? phys_->GetEnvironment() : nullptr;
-    if (!p2002_ && (!env || !env->bmmo_ball_order_key)) {
+    if (!p2002_ && (!env || !env->has_client_data_compare())) {
         error = "the physics environment has no ball-pair key (a build without VX_X87_GAME?)";
         return false;
     }
