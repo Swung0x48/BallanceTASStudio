@@ -39,6 +39,7 @@ struct config {
     ck_options options;          // parts a restore leaves out (negative controls)
     bool corrupt = false;        // every restore stores the ball one ulp off in its state (negative control)
     size_t budget_bytes = 0;     // the states' bytes an engine keeps at most (0: no bound); over it, see thin()
+    bool names = false;          // keep the names of the objects as every state found them, for export_states
     std::string test;            // test switches, ";"-separated (test_spec_ok):
                                  //   globals@F=K/T  before frame F: gravity times K, time factor T (T < 0: kept)
                                  //   omit-globals   restores leave out the physics globals (a negative control)
@@ -217,6 +218,10 @@ private:
     mutable std::set<std::string> surfaces_written_;
     mutable std::map<std::string, std::shared_ptr<const bytes>> surfaces_read_;
     int store_seq_ = 0;
+    // config::names: every object's path at the last state, and names.txt so far.
+    std::unordered_map<uint32_t, std::string> names_;
+    std::string names_text_;
+    void note_names(int64_t frame);
     saved_file saved_;
     std::map<std::string, size_t> lifetime_;   // per body name, the index of its current life's birth in births_
     std::set<std::string> surface_names_;   // every collision surface name a birth has used (the physics' cache keys)

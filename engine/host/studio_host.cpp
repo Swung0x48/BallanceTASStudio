@@ -28,6 +28,7 @@
 #include <bmmo_build_id.h>
 
 #include "CKAll.h"
+#include "CKBehaviorManager.h"
 #include "CKIpionManager.h"
 #include "CKScriptProfile.h"
 #include "InterfaceManager.h"
@@ -58,9 +59,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <unordered_map>
@@ -584,6 +587,7 @@ bool Host::load(const frame_scheme &s, std::string &error) {
                                                           : bts_ss::ck_options::RENDER_TEXTURES;
         c.budget_bytes = static_cast<size_t>(args_.ss_budget_mb * 1024 * 1024);
         c.test = args_.ss_test;
+        c.names = !args_.ss_export.empty();
         for (const std::string &item : split_list(args_.ss_omit)) c.options.omit.push_back(bts_ss::ck_part_of(item));
         ss_ = std::make_unique<bts_ss::engine_states>(
             c, *engine_, engine_->physics(), &rand_state_,
@@ -2334,6 +2338,43 @@ double clock_read_ms() {
     return (CKScriptProfile::Now() - start) / reads;
 }
 
+// OUT/activity.txt: the objects whose scripts run, in the order they run in, whenever that changed ("O frame id .."),
+// the root scripts of these that became active or inactive ("S frame id on|off script") and the objects' names ("N id name").
+class activity_log {
+public:
+    explicit activity_log(const std::filesystem::path &path) : file_(path, std::ios::binary) {}
+    void note(CKContext *ctx, int64_t frame) {
+        CKBehaviorManager *manager = ctx->GetBehaviorManager();
+        std::vector<CK_ID> order;
+        for (int i = 0; i < manager->GetObjectsCount(); ++i) {
+            CKBeObject *o = manager->GetObject(i);
+            if (!o) continue;
+            order.push_back(o->GetID());
+            const std::string name = o->GetName() ? o->GetName() : "";
+            if (auto [at, fresh] = names_.try_emplace(o->GetID(), name); fresh || at->second != name)
+                at->second = name, file_ << "N " << o->GetID() << ' ' << name << '\n';
+            for (int k = 0; k < o->GetScriptCount(); ++k) {
+                CKBehavior *s = o->GetScript(k);
+                const bool on = s->IsActive() != FALSE;
+                if (auto [at, fresh] = active_.try_emplace(s->GetID(), on); fresh || at->second != on)
+                    at->second = on, file_ << "S " << frame << ' ' << o->GetID() << (on ? " on " : " off ")
+                                           << (s->GetName() ? s->GetName() : "") << '\n';
+            }
+        }
+        if (order == order_) return;
+        order_ = std::move(order);
+        file_ << "O " << frame;
+        for (CK_ID id : order_) file_ << ' ' << id;
+        file_ << '\n';
+    }
+
+private:
+    std::ofstream file_;
+    std::vector<CK_ID> order_;
+    std::unordered_map<CK_ID, std::string> names_;
+    std::unordered_map<CK_ID, bool> active_;
+};
+
 int run_batch(const studio_host_args &a) {
     std::vector<bts_input_frame> frames;
     if (FILE *f = std::fopen(a.tas.c_str(), "rb")) {
@@ -2376,6 +2417,8 @@ int run_batch(const studio_host_args &a) {
     std::vector<bts_trace_record> records;
     records.reserve(frames.size());
     const uint32_t flags = BTS_RUN_STOP_AT_FINISH | (a.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u);
+    std::optional<activity_log> activity;
+    if (a.activity_log) activity.emplace(out / "activity.txt");
     const CKScriptProfile level_load = host.take_script_profile();   // the hidden ticks before frame 0
     const auto t0 = std::chrono::steady_clock::now();
     const run_result r = run(
@@ -2391,6 +2434,7 @@ int run_batch(const studio_host_args &a) {
         },
         [&](const bts_trace_record &rec) {
             records.push_back(rec);
+            if (activity) activity->note(host.context(), rec.frame);
 #ifndef BTS_PHYS2002_HOST
             // one entry per kept capture (a budget may since have dropped the state)
             if (host.states() && host.states()->last_capture().frame == rec.frame && counted_frame != rec.frame) {
@@ -3034,6 +3078,7 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--rand-selftest") host.rand_selftest = true;
         else if (arg == "--script-profile" && has_value) host.script_profile = argv[++i];
         else if (arg == "--unwatched" && has_value) host.unwatched = argv[++i];
+        else if (arg == "--activity-log") host.activity_log = true;
         else if (arg == "--map" && has_value) host.map = studio_ipc::native_to_utf8(argv[++i]);
         else rest.push_back(argv[i]);
     }
@@ -3097,6 +3142,7 @@ int studio_host_main(const studio_host_args &args) {
         log("--unwatched is age or none");
     else if (!host.unwatched.empty() && !host.batch) log("--unwatched is a batch option");
     else if (host.unwatched == "none" && host.orig_random) log("--unwatched none: not with --tas-orig-random");
+    else if (host.activity_log && !host.batch) log("--activity-log is a batch option");
     else if (host.root.empty()) log("--root GAME is required");
     else if (!host.physics.empty() && host.physics != "source" && (host.physics != "2002" || !kHas2002))
         log("--physics %s: this build has %s", host.physics.c_str(), kHas2002 ? "2002 and source" : "source only");

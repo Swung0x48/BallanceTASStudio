@@ -493,6 +493,7 @@ bool engine_states::capture_now(int64_t frame, std::string &error) {
         return true;
     }
     states_[frame] = std::move(s);   // a capture at a frame that holds a state replaces it
+    if (config_.names) note_names(frame);
     log_.push_back({'c', frame, last_.total});
     thin();
     last_.ms = ms_since(t0);
@@ -1598,8 +1599,64 @@ std::unique_ptr<state> engine_states::read_state_file(const std::string &path, s
     return s;
 }
 
-// Every state held into `dir` (state_<frame>.snap).
+namespace {
+
+// "Class name(prototype) < parent < ... < root script", for a report that names an object.
+std::string object_path(CKObject *o) {
+    std::string path;
+    for (int depth = 0; o && depth < 12; ++depth) {
+        path += (depth ? " < " : std::string(CKClassIDToString(o->GetClassID())) + " ") + (o->GetName() ? o->GetName() : "");
+        CKObject *up = nullptr;
+        if (CKIsChildClassOf(o, CKCID_BEHAVIOR)) {
+            auto *b = static_cast<CKBehavior *>(o);
+            if (b->IsUsingFunction() && b->GetPrototypeName()) path += std::string("(") + b->GetPrototypeName() + ")";
+            up = b->GetParent();
+        } else if (CKIsChildClassOf(o, CKCID_PARAMETER)) {
+            up = static_cast<CKParameter *>(o)->GetOwner();
+        } else if (o->GetClassID() == CKCID_PARAMETEROPERATION) {
+            up = static_cast<CKParameterOperation *>(o)->GetOwner();
+        } else if (o->GetClassID() == CKCID_BEHAVIORIO) {
+            up = static_cast<CKBehaviorIO *>(o)->GetOwner();
+        } else if (o->GetClassID() == CKCID_BEHAVIORLINK) {   // from the output it starts at
+            up = static_cast<CKBehaviorLink *>(o)->GetInBehaviorIO();
+        }
+        o = up;
+    }
+    for (char &c : path)
+        if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+    return path;
+}
+
+// What a reader outside the engine needs beside the states (hosts/tools/state_diff.py of reCK2): the sizes of the
+// two plain structs, the objects' paths, and the first state's picture records (a state holds only those changed since).
+bool write_state_key(const ck_baseline &base, const std::string &paths, const std::string &dir) {
+    const std::string names = "sizes " + std::to_string(sizeof(bmmo_physics_globals)) + " " + std::to_string(sizeof(IVP_X87_Control)) + "\n" + paths;
+    bytes picture;
+    sput w{picture};
+    for (auto &[id, record] : base.picture) w.pod(id), w.buf(record);
+    return write_all(dir + "/names.txt", bytes(names.begin(), names.end())) && write_all(dir + "/first_picture.bin", picture);
+}
+
+}  // namespace
+
+// A line "state F", then the objects that are new or have another path since the state before, "id<tab>path"; one that is
+// gone has no path. Ids are used again after a level is left or started again, so a name holds for its state only.
+void engine_states::note_names(int64_t frame) {
+    names_text_ += "state " + std::to_string(frame) + "\n";
+    std::unordered_map<uint32_t, std::string> now;
+    const XObjectPointerArray &all = ctx_->GetObjectListByType(CKCID_OBJECT, TRUE);
+    for (int i = 0; i < all.Size(); ++i) now[all[i]->GetID()] = object_path(all[i]);
+    for (const auto &[id, path] : now)
+        if (auto had = names_.find(id); had == names_.end() || had->second != path)
+            names_text_ += std::to_string(id) + "\t" + path + "\n";
+    for (const auto &[id, path] : names_)
+        if (!now.count(id)) names_text_ += std::to_string(id) + "\t\n";
+    names_ = std::move(now);
+}
+
+// Every state held into `dir` (state_<frame>.snap), with names.txt and first_picture.bin beside them.
 bool engine_states::export_states(const std::string &dir, std::string &error) const {
+    if (base_ && !write_state_key(*base_, names_text_, dir)) return error = "cannot write names.txt in " + dir, false;
     for (auto &[f, s] : states_) {
         size_t bytes = 0;
         if (!write_state_file(*s, dir + "/state_" + std::to_string(f) + ".snap", bytes, error)) return false;

@@ -68,6 +68,7 @@
 //   --unwatched MODE      batch only: nobody sees or hears this run, blocks that only draw or sound do nothing
 //                         (unwatched_blocks.h). age: particles keep their random draws; none: no particles either, not
 //                         with --tas-orig-random, whose scripts share the random numbers
+//   --activity-log        batch only: write OUT/activity.txt, which objects' scripts run, in what order, tick by tick
 // Every other argument is SimTool's (--boot-ticks, --tas-offset, --tas-reset-frame, ...), parsed by SimTool's own
 // parse() in sim_tool.cpp (engine/patches/common/0001-studio-host-entry.diff), so the defaults are --tas's.
 
@@ -128,6 +129,7 @@ struct studio_host_args {
     bool rand_selftest = false; // --rand-selftest
     std::string script_profile; // --script-profile total|scripts
     std::string unwatched;      // --unwatched age|none
+    bool activity_log = false;  // --activity-log
 };
 
 // The render build's batch pictures (render/studio_view.cpp fills this at install when --view-frames is given; it
