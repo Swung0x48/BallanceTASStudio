@@ -70,6 +70,8 @@
 //                         particle only its life is kept; none: no particles either, not with --tas-orig-random, whose
 //                         scripts share the random numbers
 //   --activity-log        batch only: write OUT/activity.txt, which objects' scripts run, in what order, tick by tick
+//   --script-notify-stats batch only: write OUT/script_notify.json, what CK2 told about every root script while the
+//                         frames were played (script_notify_stats.h). It changes no result
 //   --hull-store DIR      keep the level's collision hulls in DIR (made if missing), so the next load of the level reads
 //                         them instead of computing them (PhysicsHullStore.h). It changes no result; engines may share
 //                         DIR, and it can be emptied whenever none runs. Not with the 2002 physics, which computes its own
@@ -135,6 +137,7 @@ struct studio_host_args {
     std::string unwatched;      // --unwatched age|draws|none
     std::filesystem::path hull_store;   // --hull-store DIR, absolute
     bool activity_log = false;  // --activity-log
+    bool script_notify_stats = false;   // --script-notify-stats
 };
 
 // The render build's batch pictures (render/studio_view.cpp fills this at install when --view-frames is given; it

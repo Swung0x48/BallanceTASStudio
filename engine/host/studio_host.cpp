@@ -22,6 +22,7 @@
 #include "studio_host.h"
 #include "bts_proto.h"
 #include "bts_snapshot.h"
+#include "script_notify_stats.h"
 #include "unwatched_blocks.h"
 #include "headless_engine.hpp"
 #include "crash_report.hpp"
@@ -2431,6 +2432,8 @@ int run_batch(const studio_host_args &a) {
     const uint32_t flags = BTS_RUN_STOP_AT_FINISH | (a.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u);
     std::optional<activity_log> activity;
     if (a.activity_log) activity.emplace(out / "activity.txt");
+    std::optional<script_notify_stats> notify_stats;
+    if (a.script_notify_stats) notify_stats.emplace(host.context());
     const CKScriptProfile level_load = host.take_script_profile();   // the hidden ticks before frame 0
     const auto t0 = std::chrono::steady_clock::now();
     const run_result r = run(
@@ -2442,6 +2445,7 @@ int run_batch(const studio_host_args &a) {
             if (!a.ss_cold_import.empty() && host.states() && !host.states()->frames().empty()) return 0;
 #endif
             in = frames[static_cast<size_t>(f)];
+            if (notify_stats) notify_stats->before_frame();
             return 1;
         },
         [&](const bts_trace_record &rec) {
@@ -2465,6 +2469,7 @@ int run_batch(const studio_host_args &a) {
     if (const int left = unwatched::missed(host.context())) log("--unwatched: %d blocks were not replaced", left);
     if (const PhysicsHullStore *h = host.hull_store())
         log("--hull-store: %d hulls taken, %d kept, %d files not usable", h->m_Taken, h->m_Kept, h->m_Refused);
+    if (notify_stats) notify_stats->write(out / "script_notify.json");
     if (!a.script_profile.empty()) {
         std::string json = "{\n";
         append_script_times(json, "hidden_ticks", level_load);
@@ -3093,6 +3098,7 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--script-profile" && has_value) host.script_profile = argv[++i];
         else if (arg == "--unwatched" && has_value) host.unwatched = argv[++i];
         else if (arg == "--activity-log") host.activity_log = true;
+        else if (arg == "--script-notify-stats") host.script_notify_stats = true;
         else if (arg == "--hull-store" && has_value)   // absolute before the load: the engine changes into <root>/Bin
             host.hull_store = std::filesystem::absolute(studio_ipc::utf8_path(studio_ipc::native_to_utf8(argv[++i])));
         else if (arg == "--map" && has_value) host.map = studio_ipc::native_to_utf8(argv[++i]);
@@ -3159,6 +3165,9 @@ int studio_host_main(const studio_host_args &args) {
     else if (!host.unwatched.empty() && !host.batch) log("--unwatched is a batch option");
     else if (host.unwatched == "none" && host.orig_random) log("--unwatched none: not with --tas-orig-random");
     else if (host.activity_log && !host.batch) log("--activity-log is a batch option");
+    else if (host.script_notify_stats && !host.batch) log("--script-notify-stats is a batch option");
+    else if (const char *f = host.script_notify_stats ? script_notify_stats::missing_function() : nullptr)
+        log("--script-notify-stats: nothing names %s (it needs Windows and the program's .pdb beside it)", f);
     else if (!host.hull_store.empty() && use_2002(host)) log("--hull-store: the 2002 physics computes its own hulls");
     else if (host.root.empty()) log("--root GAME is required");
     else if (!host.physics.empty() && host.physics != "source" && (host.physics != "2002" || !kHas2002))
