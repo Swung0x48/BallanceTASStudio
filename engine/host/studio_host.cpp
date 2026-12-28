@@ -20,6 +20,7 @@
 // (x86p2002/phys2002.h): then the IVP fields, the clock and its reset go through the DLL's memory.
 
 #include "studio_host.h"
+#include "dump.hpp"   // reCK2/tools/ck-load
 #include "bts_proto.h"
 #include "bts_snapshot.h"
 #include "script_notify_stats.h"
@@ -334,6 +335,7 @@ public:
     CKScriptProfile take_script_profile() {
         CKScriptProfile next;
         next.PerScript = script_profile_.PerScript;
+        next.PerBehavior = script_profile_.PerBehavior;
         return std::exchange(script_profile_, next);
     }
 #ifndef BTS_PHYS2002_HOST
@@ -661,6 +663,10 @@ bool Host::load(const frame_scheme &s, std::string &error) {
         listeners_.add(lean_.get());
     }
     if (!listeners_.empty()) ctx_->SetScriptListener(&listeners_);
+    if (args_.script_profile == "runs") {   // the menu's scripts too
+        script_profile_.PerBehavior = true;
+        ctx_->SetScriptProfile(&script_profile_);
+    }
     if (!engine_->load_composition(error)) return false;
     // run_tas from here on. With the 2002 DLL no BMMO script patch runs: its blocks would reach the source manager
     // (Ballrain's hl-win recipe).
@@ -700,7 +706,7 @@ bool Host::load(const frame_scheme &s, std::string &error) {
     }
 #endif
     engine_->set_reset_precision_on_load(s.reset_precision);
-    if (!args_.script_profile.empty()) {
+    if (args_.script_profile == "total" || args_.script_profile == "scripts") {
         script_profile_.PerScript = args_.script_profile == "scripts";
         ctx_->SetScriptProfile(&script_profile_);
     }
@@ -2544,6 +2550,14 @@ void log_lean(Host &host, unsigned long long check) {
     if (check) log("--lean-check: %llu differences at %llu occasions, every %llu-th compared", c.disagreements, c.checks, check);
 }
 
+// OUT/runs.tsv: the id of every behaviour that ran, how often, and its name (hosts/own/runs_diff.py reads it).
+void write_runs(const std::filesystem::path &path, const CKScriptProfile &load, const CKScriptProfile &frames) {
+    std::map<std::pair<CK_ID, std::string>, uint64_t> runs = load.Runs;
+    for (const auto &[behavior, n] : frames.Runs) runs[behavior] += n;
+    std::ofstream file(path, std::ios::binary);
+    for (const auto &[behavior, n] : runs) file << behavior.first << '\t' << n << '\t' << behavior.second << '\n';
+}
+
 int run_batch(const studio_host_args &a) {
     std::vector<bts_input_frame> frames;
     if (FILE *f = std::fopen(a.tas.c_str(), "rb")) {
@@ -2592,6 +2606,7 @@ int run_batch(const studio_host_args &a) {
     if (a.script_notify_stats) notify_stats.emplace(host.context());
     const reck2::blocks::Links::Counts links_at_load = host.links() ? host.links()->counts() : reck2::blocks::Links::Counts{};
     const CKScriptProfile level_load = host.take_script_profile();   // the hidden ticks before frame 0
+    bool dumped = !a.dump_objects;   // objects-load.txt is there
     const auto t0 = std::chrono::steady_clock::now();
     const run_result r = run(
         host, flags, -1, kDefaultSrTail,
@@ -2608,6 +2623,8 @@ int run_batch(const studio_host_args &a) {
         [&](const bts_trace_record &rec) {
             records.push_back(rec);
             if (activity) activity->note(host.context(), rec.frame);
+            if (a.dump_objects && host.take_new_level())
+                dumped = ck_load::dump_file(*host.context(), out / "objects-load.txt", false);
 #ifndef BTS_PHYS2002_HOST
             // one entry per kept capture (a budget may since have dropped the state)
             if (host.states() && host.states()->last_capture().frame == rec.frame && counted_frame != rec.frame) {
@@ -2636,7 +2653,8 @@ int run_batch(const studio_host_args &a) {
         write_file(out / "script_image.txt", text.data(), text.size());
     }
 #endif
-    if (!a.script_profile.empty()) {
+    if (a.script_profile == "runs") write_runs(out / "runs.tsv", level_load, host.take_script_profile());
+    else if (!a.script_profile.empty()) {
         std::string json = "{\n";
         append_script_times(json, "hidden_ticks", level_load);
         json += ",\n";
@@ -2792,6 +2810,7 @@ int run_batch(const studio_host_args &a) {
         std::_Exit(ok && end.end_reason != BTS_END_ERROR ? 0 : 1);
     }
 #endif
+    if (a.dump_objects) ok &= dumped && ck_load::dump_file(*host.context(), out / "objects-end.txt", true);
     return ok && end.end_reason != BTS_END_ERROR ? 0 : 1;
 }
 
@@ -3269,6 +3288,7 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--unwatched" && has_value) host.unwatched = argv[++i];
         else if (arg == "--script-image" && has_value) host.script_image = argv[++i];
         else if (arg == "--activity-log") host.activity_log = true;
+        else if (arg == "--dump-objects") host.dump_objects = true;
         else if (arg == "--script-notify-stats") host.script_notify_stats = true;
         else if (arg == "--hull-store" && has_value)   // absolute before the load: the engine changes into <root>/Bin
             host.hull_store = std::filesystem::absolute(studio_ipc::utf8_path(studio_ipc::native_to_utf8(argv[++i])));
@@ -3335,8 +3355,9 @@ int studio_host_main(const studio_host_args &args) {
     else if (host.lean > 0 && !host.script_image.empty())
         log("--lean: not with --script-image, which hears of a script's state only from CK2's own interpreter");
     else if (host.lean_check && !use_lean(host)) log("--lean-check needs --lean");
-    else if (!host.script_profile.empty() && host.script_profile != "total" && host.script_profile != "scripts")
-        log("--script-profile is total or scripts");
+    else if (!host.script_profile.empty() && host.script_profile != "total" && host.script_profile != "scripts" &&
+             host.script_profile != "runs")
+        log("--script-profile is total, scripts or runs");
     else if (!host.script_profile.empty() && !host.batch) log("--script-profile is a batch option");
     else if (!host.unwatched.empty() && host.unwatched != "age" && host.unwatched != "draws" && host.unwatched != "none" &&
              host.unwatched != "skip")
@@ -3347,6 +3368,7 @@ int studio_host_main(const studio_host_args &args) {
     else if (!host.script_image.empty() && (!host.batch || use_2002(host))) log("--script-image is a batch option of the source physics");
     else if (host.unwatched == "none" && host.orig_random) log("--unwatched none: not with --tas-orig-random");
     else if (host.activity_log && !host.batch) log("--activity-log is a batch option");
+    else if (host.dump_objects && !host.batch) log("--dump-objects is a batch option");
     else if (host.script_notify_stats && !host.batch) log("--script-notify-stats is a batch option");
     else if (host.script_notify_stats && !host.script_image.empty()) log("--script-notify-stats: not with --script-image");
     else if (host.kernels > 0 && !may_use_kernels(host)) log("--kernels: not with the 2002 physics or --script-notify-stats");

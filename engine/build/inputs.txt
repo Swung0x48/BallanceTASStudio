@@ -1,6 +1,6 @@
 # Pinned sources for the reference player. The reCK2 export supplies this table.
 # name               repository on GitHub          commit                                    its place in the engine's sources
-BallanceMMO          Swung0x48/BallanceMMO         898ed7a87a10b441effc4eaf7d67a262e7990054  .
+BallanceMMO          Swung0x48/BallanceMMO         06f0fff8bab39bb382f00a0bb818ad4ecf530d2e  .
 Ballanced            Swung0x48/Ballanced           67a210afd0f63471d2c7587b70097e44f9a2411d  submodule/Ballanced
 CK2                  Swung0x48/CK2                 e21262b84e5e53ca4931452d02f8a420c24c6883  submodule/Ballanced/Source/CK2
 VxMath               Swung0x48/VxMath              424fd8c25134ac91e288cbc01f0cceeeaa3bf285  submodule/Ballanced/Source/VxMath

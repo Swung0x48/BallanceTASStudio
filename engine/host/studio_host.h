@@ -80,6 +80,9 @@
 //                         same, all that only draws or sounds is left out and the camera does not follow; not with
 //                         --tas-orig-random, whose scripts share the particles' random numbers
 //   --activity-log        batch only: write OUT/activity.txt, which objects' scripts run, in what order, tick by tick
+//   --dump-objects        batch only: write OUT/objects-load.txt, after the frame that completed the level, and
+//                         OUT/objects-end.txt, after the last: every object under its number, and what the CK API
+//                         answers of it (reCK2/tools/ck-load)
 //   --script-notify-stats batch only: write OUT/script_notify.json, what CK2 told about every root script while the
 //                         frames were played (script_notify_stats.h). It changes no result
 //   --kernels             blocks that have a kernel (reck2/blocks/links.hpp: the block's own source, reaching its
@@ -155,6 +158,7 @@ struct studio_host_args {
     std::string script_image;   // --script-image on|check|time
     std::filesystem::path hull_store;   // --hull-store DIR, absolute
     bool activity_log = false;  // --activity-log
+    bool dump_objects = false;  // --dump-objects
     bool script_notify_stats = false;   // --script-notify-stats
     int kernels = -1;           // --kernels: 1, --no-kernels: 0; -1: the build's default
     unsigned kernels_check = 0; // --kernels-check N
