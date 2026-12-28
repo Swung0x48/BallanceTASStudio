@@ -632,10 +632,10 @@ bool Host::load(const frame_scheme &s, std::string &error) {
     std::srand(1);
     ctx_ = engine_->context();
     if (!args_.unwatched.empty())
-        unwatched::install(ctx_, args_.unwatched == "none"    ? unwatched::PARTICLES_NONE
-                                 : args_.unwatched == "draws" ? unwatched::PARTICLES_DRAWS
-                                                              : unwatched::PARTICLES_AGE);
-    if (args_.unwatched == "skip") unwatched::skip(ctx_);
+        unwatched::install(ctx_, args_.unwatched == "none"    ? unwatched::REPLAY
+                                 : args_.unwatched == "skip"  ? unwatched::SKIP
+                                 : args_.unwatched == "draws" ? unwatched::DRAWS
+                                                              : unwatched::AGE);
     if (use_kernels(args_)) {
         std::vector<reck2::blocks::Kernel> kernels;
         reck2_all_kernels(kernels);

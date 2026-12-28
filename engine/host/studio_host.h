@@ -75,9 +75,10 @@
 //                         compares and restores the scripts after every frame, both ways, into OUT/script_image.txt
 //   --unwatched MODE      batch only: nobody sees or hears this run, blocks that only draw or sound do nothing
 //                         (unwatched_blocks.h). age: particles keep their random draws; draws: the same draws, but of a
-//                         particle only its life is kept; none: no particles either, not with --tas-orig-random, whose
-//                         scripts share the random numbers; skip: age, and the root scripts of kSkipped
-//                         (unwatched_blocks.cpp) are not executed
+//                         particle only its life is kept; skip: age, and scripts that only draw or sound are not executed;
+//                         none: for playing a TAS back. The ball at every tick, the events and the finish are the
+//                         same, all that only draws or sounds is left out and the camera does not follow; not with
+//                         --tas-orig-random, whose scripts share the particles' random numbers
 //   --activity-log        batch only: write OUT/activity.txt, which objects' scripts run, in what order, tick by tick
 //   --script-notify-stats batch only: write OUT/script_notify.json, what CK2 told about every root script while the
 //                         frames were played (script_notify_stats.h). It changes no result
