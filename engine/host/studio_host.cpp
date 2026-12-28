@@ -22,6 +22,7 @@
 #include "studio_host.h"
 #include "bts_proto.h"
 #include "bts_snapshot.h"
+#include "unwatched_blocks.h"
 #include "headless_engine.hpp"
 #include "crash_report.hpp"
 #include <bmmo_build_id.h>
@@ -561,8 +562,10 @@ bool Host::load(const frame_scheme &s, std::string &error) {
     bts_rand_bind(&rand_state_);
     bts_srand(1);
     std::srand(1);
-    if (!engine_->load_composition(error)) return false;
     ctx_ = engine_->context();
+    if (!args_.unwatched.empty())
+        unwatched::install(ctx_, args_.unwatched == "none" ? unwatched::PARTICLES_NONE : unwatched::PARTICLES_AGE);
+    if (!engine_->load_composition(error)) return false;
     // run_tas from here on. With the 2002 DLL no BMMO script patch runs: its blocks would reach the source manager
     // (Ballrain's hl-win recipe).
     engine_->set_random_patch(!s.orig_random && !p2002_);
@@ -587,7 +590,8 @@ bool Host::load(const frame_scheme &s, std::string &error) {
             bts_ss::host_half{[this](bts_ss::bytes &b) { save_host(b); },
                               [this](const bts_ss::bytes &b, std::string &e) { return load_host(b, e); },
                               [this] { return ball_name_; }});
-        ss_->set_build(BMMO_PHYSICS_BUILD_ID);
+        // a world with other blocks refuses the states of this one, as it does another build's
+        ss_->set_build(BMMO_PHYSICS_BUILD_ID + (args_.unwatched.empty() ? "" : " --unwatched " + args_.unwatched));
         ss_->start_birth_log();
     }
 #endif
@@ -2402,6 +2406,7 @@ int run_batch(const studio_host_args &a) {
             return true;
         });
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (const int left = unwatched::missed(host.context())) log("--unwatched: %d blocks were not replaced", left);
     if (!a.script_profile.empty()) {
         std::string json = "{\n";
         append_script_times(json, "hidden_ticks", level_load);
@@ -3028,6 +3033,7 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--ss-keep-stale") host.ss_keep_stale = true;
         else if (arg == "--rand-selftest") host.rand_selftest = true;
         else if (arg == "--script-profile" && has_value) host.script_profile = argv[++i];
+        else if (arg == "--unwatched" && has_value) host.unwatched = argv[++i];
         else if (arg == "--map" && has_value) host.map = studio_ipc::native_to_utf8(argv[++i]);
         else rest.push_back(argv[i]);
     }
@@ -3087,6 +3093,10 @@ int studio_host_main(const studio_host_args &args) {
     else if (!host.script_profile.empty() && host.script_profile != "total" && host.script_profile != "scripts")
         log("--script-profile is total or scripts");
     else if (!host.script_profile.empty() && !host.batch) log("--script-profile is a batch option");
+    else if (!host.unwatched.empty() && host.unwatched != "age" && host.unwatched != "none")
+        log("--unwatched is age or none");
+    else if (!host.unwatched.empty() && !host.batch) log("--unwatched is a batch option");
+    else if (host.unwatched == "none" && host.orig_random) log("--unwatched none: not with --tas-orig-random");
     else if (host.root.empty()) log("--root GAME is required");
     else if (!host.physics.empty() && host.physics != "source" && (host.physics != "2002" || !kHas2002))
         log("--physics %s: this build has %s", host.physics.c_str(), kHas2002 ? "2002 and source" : "source only");

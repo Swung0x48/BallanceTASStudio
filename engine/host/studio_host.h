@@ -65,6 +65,9 @@
 //   --script-profile total|scripts  batch only: write OUT/script_profile.json, the time of the script phase from the
 //                         level load on (CKScriptProfile.h); scripts: also every root script, its hull building and its
 //                         file loading. It changes no result; the total alone costs no clock read
+//   --unwatched MODE      batch only: nobody sees or hears this run, blocks that only draw or sound do nothing
+//                         (unwatched_blocks.h). age: particles keep their random draws; none: no particles either, not
+//                         with --tas-orig-random, whose scripts share the random numbers
 // Every other argument is SimTool's (--boot-ticks, --tas-offset, --tas-reset-frame, ...), parsed by SimTool's own
 // parse() in sim_tool.cpp (engine/patches/common/0001-studio-host-entry.diff), so the defaults are --tas's.
 
@@ -124,6 +127,7 @@ struct studio_host_args {
     bool ss_keep_stale = false; // --ss-keep-stale
     bool rand_selftest = false; // --rand-selftest
     std::string script_profile; // --script-profile total|scripts
+    std::string unwatched;      // --unwatched age|none
 };
 
 // The render build's batch pictures (render/studio_view.cpp fills this at install when --view-frames is given; it
