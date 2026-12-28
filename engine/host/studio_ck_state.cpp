@@ -243,10 +243,12 @@ uint32_t fingerprint(CKObject *o) {
     return (h ^ (h >> 16)) & 0xFFFFu;
 }
 
+void put_flags(CKObject *o, CKDWORD flags) { o->ModifyObjectFlags(flags, ~flags); }
+
 uint64_t entry_of(CKObject *o) {
     if (!o) return 0;
     const uint32_t print = (static_cast<uint32_t>(o->GetClassID() + 1) & 0xFFFFu) | (fingerprint(o) << 16);
-    return static_cast<uint64_t>(print) << 32 | o->m_ObjectFlags;
+    return static_cast<uint64_t>(print) << 32 | o->GetObjectFlags();
 }
 CK_CLASSID class_of(uint64_t entry) { return static_cast<CK_CLASSID>(((entry >> 32) & 0xFFFFu) - 1); }
 bool same_object(uint64_t a, uint64_t b) { return (a >> 32) == (b >> 32); }
@@ -984,9 +986,9 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
             auto *b = static_cast<CKBehavior *>(bs[i]);
             w.put(id_of(b)), w.put(b->m_Flags), w.put(b->m_LastExecutionTime);
             w.put(b->m_InputArray.Size());
-            for (int k = 0; k < b->m_InputArray.Size(); ++k) w.put(b->m_InputArray[k]->m_ObjectFlags);
+            for (int k = 0; k < b->m_InputArray.Size(); ++k) w.put(b->m_InputArray[k]->GetObjectFlags());
             w.put(b->m_OutputArray.Size());
-            for (int k = 0; k < b->m_OutputArray.Size(); ++k) w.put(b->m_OutputArray[k]->m_ObjectFlags);
+            for (int k = 0; k < b->m_OutputArray.Size(); ++k) w.put(b->m_OutputArray[k]->GetObjectFlags());
             const int delayed = b->m_GraphData ? b->m_GraphData->m_Links.Size() : -1;
             w.put(delayed);
             for (int k = 0; k < delayed; ++k) w.put(id_of(b->m_GraphData->m_Links[k]));
@@ -1456,7 +1458,7 @@ void BtsCkAccess::witness(CKContext *ctx, ck_witness &out) {
     for (int i = 0; i < es.Size(); ++i) {
         auto *e = static_cast<RCK3dEntity *>(es[i]);
         out.entity_at.emplace_back(id_of(e), out.entities.size());
-        w.put(id_of(e)), w.put(e->m_ObjectFlags), w.put(id_of(e->m_Parent));
+        w.put(id_of(e)), w.put(e->GetObjectFlags()), w.put(id_of(e->m_Parent));
         w.put(e->m_Meshes.Size());
         for (int k = 0; k < e->m_Meshes.Size(); ++k) w.put(id_of(e->m_Meshes[k]));
         w.put(id_of(reinterpret_cast<CKObject *>(e->m_CurrentMesh))), w.put(e->m_Place);
@@ -2432,14 +2434,14 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
             const CKDWORD flags = r.get<CKDWORD>();
             const float last = r.get<float>();
             if (!b) return fail("behaviours");
-            b->m_Flags = flags;
+            b->SetFlags(static_cast<CK_BEHAVIOR_FLAGS>(flags));   // says so, as put_flags does
             b->m_LastExecutionTime = last;
             const int ins = r.get<int>();
             if (ins != b->m_InputArray.Size()) return fail("behaviours");
-            for (int k = 0; k < ins; ++k) b->m_InputArray[k]->m_ObjectFlags = r.get<CKDWORD>();
+            for (int k = 0; k < ins; ++k) put_flags(b->m_InputArray[k], r.get<CKDWORD>());
             const int outs = r.get<int>();
             if (outs != b->m_OutputArray.Size()) return fail("behaviours");
-            for (int k = 0; k < outs; ++k) b->m_OutputArray[k]->m_ObjectFlags = r.get<CKDWORD>();
+            for (int k = 0; k < outs; ++k) put_flags(b->m_OutputArray[k], r.get<CKDWORD>());
             const int delayed = r.get<int>();
             if ((delayed < 0) != (b->m_GraphData == nullptr)) return fail("behaviours");
             if (delayed >= 0) {
@@ -2462,7 +2464,7 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
             const CKDWORD old = r.get<CKDWORD>();
             if (!l) return fail("links");
             l->m_ActivationDelay = delay;
-            l->m_InitialActivationDelay = initial;
+            if (l->m_InitialActivationDelay != initial) l->SetInitialActivationDelay(initial);   // it is part of the graph
             l->m_OldFlags = old;
         }
         if (!r.done()) return fail("links");
@@ -3026,17 +3028,17 @@ bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_opti
             auto *b = static_cast<CKBehavior *>(ctx->GetObject(r.get<uint32_t>()));
             const CKDWORD flags = r.get<CKDWORD>();
             r.get<float>();
-            if (b) b->m_Flags = flags;
+            if (b) b->SetFlags(static_cast<CK_BEHAVIOR_FLAGS>(flags));
             // IO flags again: a handler of phase P may have activated an output (a contact block's data, cleared)
             const int ins = r.get<int>();
             for (int k = 0; k < ins; ++k) {
                 const CKDWORD f = r.get<CKDWORD>();
-                if (b && k < b->m_InputArray.Size()) b->m_InputArray[k]->m_ObjectFlags = f;
+                if (b && k < b->m_InputArray.Size()) put_flags(b->m_InputArray[k], f);
             }
             const int outs = r.get<int>();
             for (int k = 0; k < outs; ++k) {
                 const CKDWORD f = r.get<CKDWORD>();
-                if (b && k < b->m_OutputArray.Size()) b->m_OutputArray[k]->m_ObjectFlags = f;
+                if (b && k < b->m_OutputArray.Size()) put_flags(b->m_OutputArray[k], f);
             }
             const int delayed = r.get<int>();
             if (delayed > 0) r.at += delayed * sizeof(uint32_t);
@@ -3057,7 +3059,7 @@ bool BtsCkAccess::restore_final(CKContext *ctx, const ck_state &s, const ck_opti
         }
         om->m_ObjectCount = s.object_count;
         for (int id = 1; id <= s.object_count; ++id)
-            if (CKObject *o = om->m_Objects[id]) o->m_ObjectFlags = static_cast<CKDWORD>(s.object_entry(id));
+            if (CKObject *o = om->m_Objects[id]) put_flags(o, static_cast<CKDWORD>(s.object_entry(id)));
         reader r{s.parts[CK_ALLOCATOR]};
         const int free_count = r.get<int>();
         om->m_FreeObjectIDs.Resize(0);

@@ -348,6 +348,7 @@ void engine_states::start_birth_log() {
 void engine_states::after_frame(int64_t f) {
     if (config_.witness && f >= 0 && !states_.empty()) {   // the gate's census of the initial-condition blocks
         CKBehaviorManager *bm = ctx_->GetBehaviorManager();
+        ctx_->ScriptRead();
         for (int k = 0; k < bm->m_Behaviors.Size(); ++k) {
             auto *b = static_cast<CKBehavior *>(bm->m_Behaviors[k]);
             const char *proto = b && b->GetPrototypeName() ? b->GetPrototypeName() : nullptr;
@@ -577,6 +578,7 @@ bool engine_states::capture(state &s, int64_t frame, std::string &error, bool ch
     s.ticks = BtsHostAccess::ticks(engine_);
     s.births = births_->size();
     s.lifetimes = lifetime_;
+    ctx_->ScriptRead();
     BtsCkAccess::capture(ctx_, s.ck, base_);
     // physics
     s.handle_blocks = handle_blocks(ctx_);
@@ -949,6 +951,7 @@ restore_info engine_states::restore_file(const std::string &path) {
 }
 
 restore_info engine_states::restore_state(state &s, restore_info out) {
+    if (CKScriptListener *listener = ctx_->GetScriptListener()) listener->Restored();
     const auto t0 = std::chrono::steady_clock::now();
     out.frame = s.frame;
     // The births the state's world has seen: its own log when it came from a file, else this engine's.
