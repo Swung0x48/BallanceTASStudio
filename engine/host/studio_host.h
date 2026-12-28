@@ -72,7 +72,8 @@
 //   --unwatched MODE      batch only: nobody sees or hears this run, blocks that only draw or sound do nothing
 //                         (unwatched_blocks.h). age: particles keep their random draws; draws: the same draws, but of a
 //                         particle only its life is kept; none: no particles either, not with --tas-orig-random, whose
-//                         scripts share the random numbers
+//                         scripts share the random numbers; skip: age, and the root scripts of kSkipped
+//                         (unwatched_blocks.cpp) are not executed
 //   --activity-log        batch only: write OUT/activity.txt, which objects' scripts run, in what order, tick by tick
 //   --script-notify-stats batch only: write OUT/script_notify.json, what CK2 told about every root script while the
 //                         frames were played (script_notify_stats.h). It changes no result
@@ -138,7 +139,7 @@ struct studio_host_args {
     bool ss_keep_stale = false; // --ss-keep-stale
     bool rand_selftest = false; // --rand-selftest
     std::string script_profile; // --script-profile total|scripts
-    std::string unwatched;      // --unwatched age|draws|none
+    std::string unwatched;      // --unwatched age|draws|none|skip
     std::string script_image;   // --script-image on|check|time
     std::filesystem::path hull_store;   // --hull-store DIR, absolute
     bool activity_log = false;  // --activity-log
