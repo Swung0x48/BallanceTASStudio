@@ -95,6 +95,7 @@ struct state {
     ck_state ck;
     // physics
     bytes blob;
+    int movement_seed = 0;   // local verification only, never an input to restore
     std::vector<bmmo_physics_callback> queue;
     std::vector<std::string> bodies;
     std::vector<std::pair<uint32_t, bmmo_physics_force_block>> forces;
@@ -635,6 +636,7 @@ bool engine_states::capture(state &s, int64_t frame, std::string &error, bool ch
     }
     if (!bmmo::physics::get_physics_globals(phys_, s.globals, error)) return false;
     if (!bmmo::physics::get_savestate(phys_, s.blob, error, nullptr)) return false;
+    s.movement_seed = bmmo::physics::movement_seed(phys_);
     if (config_.witness && !in_witness_check_) {
         // The witness last, then the whole state once more: CKSaveObjectState must not have changed the world.
         s.witness = std::make_unique<ck_witness>();
@@ -1298,6 +1300,9 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
 
     // ---- verify: a capture now must equal the stored state (skipped when the configuration turns it off)
     if (config_.verify) {
+        // A second capture cannot detect a field omitted by both captures.
+        if (!s.foreign && bmmo::physics::movement_seed(phys_) != s.movement_seed)
+            return lose("movement check seed differs after restore");
         const auto v0 = std::chrono::steady_clock::now();
         state again;
         std::shared_ptr<const ck_baseline> base = base_;

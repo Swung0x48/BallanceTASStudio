@@ -82,9 +82,6 @@ void reck2_all_kernels(std::vector<reck2::blocks::Kernel> &out);   // generated 
 #include <utility>
 #include <vector>
 
-int ivp_srand_read();
-void ivp_srand(int seed);   // ivu_os_dep.cxx, as sim_tool.cpp declares it
-
 namespace {
 using bmmo::sim::headless_engine;
 
@@ -821,7 +818,7 @@ bool Host::reset_clock(std::string &error) {
     clock.time_of_last_psi = 0;
     clock.time_of_next_psi = 1.0 / 66;
     if (scheme_.movement_check >= 0) clock.next_movement_check = scheme_.movement_check;
-    ivp_srand(static_cast<int>(scheme_.seed));
+    bmmo::physics::set_movement_seed(phys_, static_cast<int>(scheme_.seed));
     if (!bmmo::physics::set_clock_state(phys_, clock, error)) return false;
     phys_->m_DeltaTime = delta;
     return true;
@@ -2794,20 +2791,16 @@ struct Movie {
     std::vector<bts_input_frame> input;
     std::vector<bts_trace_record> trace;
     std::unique_ptr<Host> host;
-    int movement_seed = 1;
 
     bool start(bool menu, std::string &error) {
         host = std::make_unique<Host>(options);
-        ivp_srand(movement_seed);
         if (!host->load(scheme_from(options), error, menu)) return false;
-        movement_seed = ivp_srand_read();
         trace.reserve(input.size());
         return true;
     }
 
     bool advance(std::string &error) {
         const uint32_t flags = BTS_RUN_STOP_AT_FINISH | (options.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u);
-        ivp_srand(movement_seed);
         const run_result r = run(*host, flags, host->frames() + 1, kDefaultSrTail,
             [&](int64_t f, bts_input_frame &in) {
                 if (static_cast<size_t>(f) >= input.size()) return 0;
@@ -2818,7 +2811,6 @@ struct Movie {
                 trace.push_back(rec);
                 return true;
             });
-        movement_seed = ivp_srand_read();
         if (r.end_reason == BTS_END_END_FRAME) return true;
         if (r.end_reason == BTS_END_ERROR) {
             error = r.error;
