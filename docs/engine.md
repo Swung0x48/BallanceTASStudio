@@ -898,11 +898,11 @@ disturbed pair: 5 068-5 401 / 5 101-5 379); x86 with the 2002 DLL 3 runs each 11
   deltas, every one of these frames (18 over the 15 records) is a frame where elapsed minus threshold is exactly 0
   (for example 102000.0 - 102000.0), and no other decrement differs. The 2002 `Logics.dll` Test (RVA 0x3A80) reads
   an operand only when it has a source and never initialises its two float slots, so retail compares against
-  whatever is on the stack there; Ballanced's Test starts both at 0 and fires. Inference, not measured: retail's
-  slot holds a small positive value (as a float) on these frames. A fix would have to reproduce stack contents (the value is unknown and may depend on the
-  calling path), and the same change would reach every Test with an unconnected operand, so none is made. Effect:
-  one frame of Points, one point lower than retail's, after which both agree again. A fix would first need the
-  value: a read of that Test's B slot in the retail game at those frames.
+  whatever is on the stack there; Ballanced's Test starts both at 0 and fires. Measured on 2026-12-30
+  (`docs/retail-differences.md` 1): retail's slot holds the preceding subtraction block's object pointer, a tiny
+  positive value as a float, on every one of the about 940,000 executions over 30 records, so the outcome is stable
+  in ordinary play and flips only when the path of execution changes (single-stepping). Not changed. Effect:
+  one frame of Points, one point lower than retail's, after which both agree again.
 - The other 19 call sites of the Ballanced `Vx3DMatrixFromRotation` (CK3dEntity::Rotate, CKCamera, Rotate Around
   Object, the mesh modifiers, ParameterOperations, PMS Meshdeform...) were not compared with the 2002 binaries. If
   their 2002 counterparts use the transposed 2002 function too, they may turn the other way here; no ball trace
@@ -1354,9 +1354,10 @@ rows it listed back (`listedRows`), and batch `done.json` reports it as `screen_
   managers): the pinned SimTool itself, the reference the host is gated against (GATE A).
 - **Drawing** (the render build, render-spike): `Render()` turns target cameras; since protocol 3 no trace field reads
   the turned orientation (9.3). It is a property of the render mode, not of a record.
-- **Not implemented**: the 2002 `Logics.dll` Test with an unconnected operand (section 7: retail's value is unknown) and
-  the 19 other callers of `Vx3DMatrixFromRotation` (section 7: not compared with the 2002 binaries). Neither has a
-  measured retail value to switch to.
+- **Not implemented**: the 2002 `Logics.dll` Test with an unconnected operand (section 7; retail's value is now
+  measured, `docs/retail-differences.md` 1 says what a switch would be) and
+  the 19 other callers of `Vx3DMatrixFromRotation` (section 7: not compared with the 2002 binaries). The second
+  has no measured retail value to switch to; the first has one and is not a switch yet.
 
 ## 11. The picture mode (render flavour, the Game View)
 
