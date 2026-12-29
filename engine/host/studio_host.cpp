@@ -677,7 +677,7 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     engine_->context()->SetRandomSeed(1);   // CK2 draws from a stream of its own, seeded with the time as well
     ctx_ = engine_->context();
     ctx_->SetPartTimes(&part_times_);
-    reck2::blocks::Changes &changes = engine_->changes();
+    auto &changes = script_edits::attach(*engine_);
     // With the 2002 DLL no BMMO script patch runs: its blocks would reach the source manager (Ballrain's hl-win recipe).
     changes.choose(script_edits::RANDOM, !s.orig_random && !p2002_);
     changes.choose(script_edits::LEGACY, s.legacy);

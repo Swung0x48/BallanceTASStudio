@@ -1,11 +1,43 @@
-diff --git a/BallanceMMOServer/sim/headless_engine.cpp b/BallanceMMOServer/sim/headless_engine.cpp
 --- a/BallanceMMOServer/sim/headless_engine.cpp
 +++ b/BallanceMMOServer/sim/headless_engine.cpp
-@@ -4,6 +4,7 @@
+@@ -5,6 +5,7 @@
  #include "CKAll.h"
  #include "CKIpionManager.h"
- #include "CKScriptProfile.h"
-+#include "RCKRenderManager.h"
+ #include "RCKRenderManager.h"
++#include "CKScriptProfile.h"
  #include "InterfaceManager.h"
- 
+
  #include "bmmo_headless_plugin_registry.h"
+@@ -23,6 +24,7 @@
+ #include <cstring>
+ #include <fstream>
+ #include <mutex>
++#include <optional>
+ #include <utility>
+ #include <system_error>
+ #include <string_view>
+@@ -256,6 +258,8 @@
+
+         if (auto* interface_manager = InterfaceManager::GetManager(context)) {
+             interface_manager->SetPlayerCommandHandler(player_command_handler, engine.get());
++            interface_manager->GetStudioSwitches().screenModeRows = options.screen_mode_rows;
++            interface_manager->GetStudioSwitches().extraX87 = options.extra_x87;
+         }
+
+         // Paths: mirror the Player (composition directory for data, plus the
+@@ -319,6 +323,8 @@
+         context_->Reset();
+         context_->ClearAll();
+
++        // As CKContext::Load, which this load does not go through.
++        std::optional<CKScriptPartTimer> loading(std::in_place, context_, CKSCRIPTPROFILE_FILES);
+         CKFile* file = context_->CreateCKFile();
+         if (!file) {
+             error = "CreateCKFile failed";
+@@ -354,5 +360,6 @@
+             error = "LoadFileData failed: " + std::to_string(result);
+             return false;
+         }
++        loading.reset();
+         return finish_load(resolved.CStr(), error);
+     }
