@@ -3,6 +3,10 @@
 
 #if RECK2_HOST_API_AVAILABLE
 #include <reck2/CKBehaviorRuntime.h>
+#if RECK2_HOST_API_VERSION >= 0x00010001u && __has_include("CKScriptProfile.h")
+#include "CKScriptProfile.h"
+#include <cstdio>
+#endif
 #if (RECK2_HOST_API_VERSION >> 16) != 1
 #error "The adapter requires version 1"
 #endif
@@ -93,12 +97,41 @@ Libraries libraries(CKContext &context) {
     return out;
 }
 
+#if RECK2_HOST_API_VERSION >= 0x00010001u && __has_include("CKScriptProfile.h")
+// The batch writer takes the profile just after each sample, once for the
+// hidden ticks and once for play. Check both windows before they are merged.
+static void check_runs(CKBehaviorRuntimeManager &runtime, const CKScriptProfile &profile, const Counts &totals) {
+    decltype(profile.Runs) runs;
+    const auto status = runtime.Visit(CKBR_RUNS, [](const CKBehaviorRow &row, void *data) {
+        auto &counts = *static_cast<decltype(CKScriptProfile::Runs) *>(data);
+        counts[{row.object, row.name}] += row.value;
+    }, &runs);
+    if (status != CK_OK || runs != profile.Runs) {
+        std::fprintf(stderr, "behavior debug: run counts disagree with the profile\n");
+        return;
+    }
+    unsigned long long calls = 0;
+    for (const auto &entry : runs) calls += entry.second;
+    const auto value = [&](const char *name) -> unsigned long long {
+        const auto it = totals.find(name);
+        return it == totals.end() ? 0 : it->second;
+    };
+    std::fprintf(stderr, "behavior debug: %zu keys, %llu runs, %llu native starts, %llu kernel bindings\n",
+                 runs.size(), calls, value("native_starts"), value("bound"));
+}
+#endif
+
 Counts totals(CKContext &context) {
     Counts out;
     if (auto *runtime = CKGetBehaviorRuntime(&context, CKBR_STATS))
         runtime->Visit(CKBR_TOTAL, [](const CKBehaviorRow &row, void *data) {
             (*static_cast<Counts *>(data))[row.metric] = row.value;
         }, &out);
+#if RECK2_HOST_API_VERSION >= 0x00010001u && __has_include("CKScriptProfile.h")
+    if (const auto *profile = context.GetScriptProfile(); profile && profile->PerBehavior)
+        if (auto *runtime = CKGetBehaviorRuntime(&context, CKBR_DEBUG))
+            check_runs(*runtime, *profile, out);
+#endif
     return out;
 }
 
