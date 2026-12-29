@@ -22,6 +22,14 @@ std::string prepare(bmmo::sim::headless_engine &engine, host_needs::Options &opt
         if (libraries && !(info.features & CKBR_LIBRARIES)) return "No behavior libraries";
         if (print && !(info.features & CKBR_PRINT)) return "No behavior printer";
         if (check && (!(info.features & CKBR_TESTS) || !(info.features & CKBR_KERNELS))) return "No kernel checks";
+#if RECK2_HOST_API_VERSION >= 0x00010001u && __has_include("CKScriptProfile.h")
+        if (const auto *profile = engine.context()->GetScriptProfile(); profile && profile->PerBehavior &&
+                CKGetBehaviorRuntime(engine.context(), CKBR_DEBUG)) {
+            CKBehaviorDebugOptions debug{};
+            debug.countRuns = TRUE;
+            if (runtime->ConfigureDebug(debug) != CK_OK) return runtime->GetLastErrorText();
+        }
+#endif
         if (!(info.features & CKBR_KERNELS)) options.kernels = false;
         if ((options.fallback == Fallback::Ask && !(info.features & CKBR_ASK)) ||
             (options.fallback == Fallback::Stitch && !(info.features & CKBR_STITCH)))
