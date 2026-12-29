@@ -114,10 +114,10 @@
 //   --edit-every K        batch only, test: before every K-th tick a script that had printed code gets an edit that changes
 //                         nothing, each such script in its turn. Neither changes a result
 //   --file-store DIR      keep the game's files that are loaded in DIR (made if missing), unpacked and checked, so the next run
-//                         need not do that again while a file has the same path, size and time (kept_stores.h). It changes
+//                         need not do that again while a file has the same path, size and time (studio_tools.h). It changes
 //                         no result; engines may share DIR, and it can be emptied whenever none runs. Without it nothing is kept
 //   --hull-store DIR      keep the level's collision hulls in DIR (made if missing), so the next load of the level reads
-//                         them instead of computing them (kept_stores.h). It changes no result; engines may share
+//                         them instead of computing them (studio_tools.h). It changes no result; engines may share
 //                         DIR, and it can be emptied whenever none runs. Without it a run that prints scripts keeps them
 //                         in the folder reck2-hulls beside that of --print-modules, and any other reads those in the
 //                         folder reck2-hulls beside this program, if there is one, and writes nothing

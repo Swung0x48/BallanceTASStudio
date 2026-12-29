@@ -17,7 +17,11 @@ std::string prepare(bmmo::sim::headless_engine &engine, host_needs::Options &opt
         const auto info = runtime->GetRuntimeInfo();
         if (libraries && !(info.features & CKBR_LIBRARIES)) return "No behavior libraries";
         if (print && !(info.features & CKBR_PRINT)) return "No behavior printer";
-        if (check && !(info.features & CKBR_TESTS)) return "No kernel checks";
+        if (check && (!(info.features & CKBR_TESTS) || !(info.features & CKBR_KERNELS))) return "No kernel checks";
+        if (!(info.features & CKBR_KERNELS)) options.kernels = false;
+        if ((options.fallback == Fallback::Ask && !(info.features & CKBR_ASK)) ||
+            (options.fallback == Fallback::Stitch && !(info.features & CKBR_STITCH)))
+            options.fallback = Fallback::Interpret;
         if (options.fallback == Fallback::Ask && (info.features & CKBR_ASK))
             engine.set_process_wait(info.waitStatus, std::move(choose));
         return {};
@@ -75,10 +79,10 @@ Libraries libraries(CKContext &context) {
                 m.waits = row.flags & CKBR_WAITING;
                 m.stitched = row.flags & CKBR_STITCHED;
             } else if (metric == "operations") {
-                all.back().operations = row.value;
+                all.back().operations = static_cast<size_t>(row.value);
                 all.back().microseconds = row.microseconds;
-            } else if (metric == "bytes") all.back().bytes = row.value;
-            else if (metric == "by_call") all.back().by_call = row.value;
+            } else if (metric == "bytes") all.back().bytes = static_cast<size_t>(row.value);
+            else if (metric == "by_call") all.back().by_call = static_cast<size_t>(row.value);
             else if (metric == "not_stitched") all.back().not_stitched = row.reason;
         }, &out);
     }

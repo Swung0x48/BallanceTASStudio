@@ -20,11 +20,9 @@
 // (x86p2002/phys2002.h): then the IVP fields, the clock and its reset go through the DLL's memory.
 
 #include "studio_host.h"
-#include "dump.hpp"   // reCK2/tools/ck-load
+#include "studio_tools.h"
 #include "bts_proto.h"
 #include "bts_snapshot.h"
-#include "allocator.h"
-#include "kept_stores.h"
 #include "headless_engine.hpp"
 #include "crash_report.hpp"
 #include <bmmo_build_id.h>
@@ -357,8 +355,8 @@ public:
     bool ss_cold_ = false, ss_cold_taken_ = false;
     bool snapshot_point(std::string &error);
     CKContext *context() const { return ctx_; }
-    const kept::Hulls *hull_store() const { return hulls_.get(); }
-    const kept::Files *file_store() const { return files_.get(); }
+    const studio_tools::Hulls *hull_store() const { return hulls_.get(); }
+    const studio_tools::Files *file_store() const { return files_.get(); }
     // Writes what this run made for later ones. Not in the middle of a stretch that is timed.
     void write_kept() {
         if (hulls_) hulls_->write();
@@ -421,8 +419,8 @@ private:
     const studio_host_args &args_;
     std::function<void(int32_t, const std::string &)> sink_;
     frame_scheme scheme_{};
-    std::unique_ptr<kept::Hulls> hulls_;        // hulls_of; before engine_, which uses it to its end
-    std::unique_ptr<kept::Files> files_;        // --file-store; the same
+    std::unique_ptr<studio_tools::Hulls> hulls_;        // hulls_of; before engine_, which uses it to its end
+    std::unique_ptr<studio_tools::Files> files_;        // --file-store; the same
     CKPartTimes part_times_;                    // the same
     host_needs::GameScripts changes_;
     std::unique_ptr<headless_engine> engine_;
@@ -674,15 +672,17 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
         std::error_code ec;
         if (ready.keeps) std::filesystem::create_directories(ready.path, ec);
         if (std::filesystem::is_directory(ready.path, ec)) {
-            hulls_ = std::make_unique<kept::Hulls>(ready.path, BMMO_PHYSICS_BUILD_ID, ready.keeps);
-            engine_->physics()->SetHullStore(hulls_.get());
+            hulls_ = studio_tools::hulls(ready.path, BMMO_PHYSICS_BUILD_ID, ready.keeps);
+            if (!hulls_ && ready.keeps) return error = "Hull storage is unavailable", false;
+            if (hulls_) engine_->physics()->SetHullStore(hulls_.get());
         } else if (ready.keeps) return error = "the folder for hulls cannot be made", false;
     }
     if (!args_.file_store.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(args_.file_store, ec);
         if (!std::filesystem::is_directory(args_.file_store, ec)) return error = "the folder for unpacked files cannot be made", false;
-        files_ = std::make_unique<kept::Files>(args_.file_store);
+        files_ = studio_tools::files(args_.file_store);
+        if (!files_) return error = "File storage is unavailable", false;
         ctx_->GetPathManager()->SetUnpackedFiles(files_.get());
     }
     if (args_.script_profile == "runs") {   // the menu's scripts too
@@ -2759,7 +2759,7 @@ bool write_batch(const studio_host_args &a, Host &host, const std::vector<bts_tr
                   static_cast<long long>(d.finish_frame), d.sr_ms, static_cast<unsigned long long>(d.trace_hash),
                   err.c_str(), rr.sr_at_finish, rr.tail_frames, boot.seconds, run.seconds,
                   boot.files + run.files, boot.seconds - boot.files + run.hulls, run.seconds - run.files - run.hulls,
-                  run.seconds > 0 ? static_cast<double>(d.frames_played) / run.seconds : 0.0, allocator_name(), use_2002(a) ? "2002" : "source",
+                  run.seconds > 0 ? static_cast<double>(d.frames_played) / run.seconds : 0.0, BTS_ALLOCATOR_NAME, use_2002(a) ? "2002" : "source",
                   physics_sha256(a).c_str(), tf(a.legacy), tf(a.reset_precision), tf(a.orig_random), tf(a.extra_x87),
                   tf(a.default_mat), a.screen_modes, host.screen_mode_rows(), tf(host.default_mat_present()));
     written &= write_file(dir / "done.json", json, std::strlen(json));
@@ -2961,7 +2961,7 @@ int run_batch(const studio_host_args &a) {
             if (checked) records.push_back(rec);
             if (activity) activity->note(host.context(), rec.frame);
             if (a.dump_objects && host.take_new_level())
-                dumped = ck_load::dump_file(*host.context(), out / "objects-load.txt", false);
+                dumped = studio_tools::dump(*host.context(), out / "objects-load.txt", false);
             if (a.kernels_check && rec.frame % a.kernels_check == 0) check.look(*host.context(), rec.frame);
 #ifndef BTS_NO_SNAPSHOTS
             // one entry per kept capture (a budget may since have dropped the state)
@@ -2982,11 +2982,11 @@ int run_batch(const studio_host_args &a) {
     if (checked) log_scripts(host, kernels_at_load, check);
     log_missing_scripts(a, host.shelf());
     if (a.edit_every) log("--edit-every: %llu edits", static_cast<unsigned long long>(edits.done));
-    log("new and delete: %s", allocator_name());
-    if (const kept::Files *f = host.file_store())
+    log("new and delete: %s", BTS_ALLOCATOR_NAME);
+    if (const studio_tools::Files *f = host.file_store())
         log("files: %d read unpacked, %d unpacked, %d kept, %d kept ones not usable; the folder: %s", f->taken, f->unpacked, f->written, f->refused,
             reinterpret_cast<const char *>(a.file_store.u8string().c_str()));
-    if (const kept::Hulls *h = host.hull_store())
+    if (const studio_tools::Hulls *h = host.hull_store())
         log("hulls: %d read, %d built, %d kept, %d kept ones not usable; the folder: %s", h->taken, h->built, h->written, h->refused,
             reinterpret_cast<const char *>(hulls_of(a).path.u8string().c_str()));
     else log("hulls: all built, %s", a.no_hull_store ? "--no-hull-store" : "there is no folder reck2-hulls beside this program");
@@ -3113,7 +3113,7 @@ int run_batch(const studio_host_args &a) {
 #else
     const bool lost = false;
 #endif
-    if (a.dump_objects && !lost) ok &= dumped && ck_load::dump_file(*host.context(), out / "objects-end.txt", true);
+    if (a.dump_objects && !lost) ok &= dumped && studio_tools::dump(*host.context(), out / "objects-end.txt", true);
     const int status = ok && end.end_reason != BTS_END_ERROR ? 0 : 1;
     activity.reset();   // the one output still open
     if (a.end_after_flush || lost) leave(host.context(), status);
