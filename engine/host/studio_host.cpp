@@ -24,9 +24,7 @@
 #include "bts_proto.h"
 #include "bts_snapshot.h"
 #include "allocator.h"
-#include "host_needs.h"
 #include "kept_stores.h"
-#include "script_edits.h"
 #include "headless_engine.hpp"
 #include "crash_report.hpp"
 #include <bmmo_build_id.h>
@@ -430,6 +428,7 @@ private:
     std::unique_ptr<kept::Hulls> hulls_;        // hulls_of; before engine_, which uses it to its end
     std::unique_ptr<kept::Files> files_;        // --file-store; the same
     CKPartTimes part_times_;                    // the same
+    host_needs::GameScripts changes_;
     std::unique_ptr<headless_engine> engine_;
     CKContext *ctx_ = nullptr;
     std::unique_ptr<reck2::blocks::GraphRunner> runner_;   // who runs the scripts; after engine_, whose blocks it lets go of
@@ -677,11 +676,6 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     engine_->context()->SetRandomSeed(1);   // CK2 draws from a stream of its own, seeded with the time as well
     ctx_ = engine_->context();
     ctx_->SetPartTimes(&part_times_);
-    auto &changes = script_edits::attach(*engine_);
-    // With the 2002 DLL no BMMO script patch runs: its blocks would reach the source manager (Ballrain's hl-win recipe).
-    changes.choose(script_edits::RANDOM, !s.orig_random && !p2002_);
-    changes.choose(script_edits::LEGACY, s.legacy);
-    host_needs::declare(ctx_, args_.needs, changes, log_line);
     if (const hull_folder ready = hulls_of(args_); !ready.path.empty() && !p2002_) {
         std::error_code ec;
         if (ready.keeps) std::filesystem::create_directories(ready.path, ec);
@@ -704,7 +698,9 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     std::vector<reck2::blocks::Kernel> kernels;
     reck2_all_kernels(kernels);
     runner_ = reck2::blocks::make_runner(*ctx_, kernels, use_kernels(args_));
-    if (error = runner_->use_passes(changes); !error.empty()) return false;   // half of what the host declared is nothing it asked for
+    // The 2002 DLL must not call the source manager from a Random block.
+    const host_needs::Options recipe{args_.needs, true, !s.orig_random && !p2002_, s.legacy};
+    if (error = changes_.attach(*engine_, recipe, log_line); !error.empty()) return false;
     runner_->force_leave_every(args_.leave_every);
     runner_->force_fault_every(args_.fault_every);
     if (!engine_->load_composition(error)) return false;
@@ -716,7 +712,7 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     for (int i = 0; i < s.boot_ticks; ++i)
         if (!tick(error)) return false;
     if (menu_only) return true;
-    if (error = changes.before_level(*ctx_); !error.empty()) return false;
+    if (error = changes_.before_level(*ctx_); !error.empty()) return false;
 #ifndef BTS_NO_SNAPSHOTS
     if ((ss_interval_ > 0 || ss_store_) && !p2002_) {   // the birth log listens before the level's bodies are made
         bts_ss::config c;
@@ -2591,7 +2587,7 @@ struct kernels_check {
 
     void look(const reck2::blocks::Kernels &kernels, CKContext &ck, int64_t frame) {
         ++occasions;
-        std::vector<std::string> wrong = script_edits::lists_out_of_order(ck);
+        std::vector<std::string> wrong = host_needs::lists_out_of_order(ck);
         for (CKBehavior *block : kernels.stale()) wrong.push_back(block->GetName() ? block->GetName() : "");
         if (differences == 0 && !wrong.empty()) first = "frame " + std::to_string(frame) + ", " + wrong.front();
         differences += wrong.size();

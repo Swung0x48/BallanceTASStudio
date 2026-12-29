@@ -133,7 +133,7 @@
 #include <string>
 #include <vector>
 
-#include "host_needs.h"
+#include "game_scripts.hpp"
 
 namespace bmmo::sim {
 class headless_engine;
