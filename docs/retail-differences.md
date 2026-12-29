@@ -168,11 +168,118 @@ is called one, and the usual path is the reference. The engine's result equals t
 
 ---
 
+## The records
+
+All 30 are in the public collection `misiroqwq/ballance_misc` under `TAS_Resources/TAS_Files/Official_Levels`
+(its README names each file's playback environment; these are the `Env_A` files). A `.tas` file is a 4-byte
+little-endian length followed by a zlib stream; the unpacked bytes are one record per frame: a binary32 frame time in
+milliseconds and a 32-bit key word (up, down, left, right, Shift, Space, Q, Esc, Enter from bit 0).
+
+Left out because their playback environment is not the plain 2002 game: `HS09_6170_2_04_662`, `HS13_8484_4_17_833`,
+`SR08_1_59_626_264`, `SR09_1_29_321_264`, `SR03_1_46_066_240`.
+
+"Runs" is the number of the original game's runs that were byte-equal to that record's first run from the first
+input to the stop of the timer, out of the runs made. The finish frame counts from 1; the level time is the SR timer
+after its tail, in ms. The last column lists the frames of entry 1.
+
+| Record | Runs | Finish frame | Level time, ms | Points / lives | Frames of entry 1 |
+|---|---:|---:|---:|---:|---|
+| `HS01_4736_1_32_258` | 3/3 | 23430 | 92187.496 | 2996 / 7 | — |
+| `HS01_4738_1_31_317` | 3/3 | 23250 | 91324.997 | 2998 / 7 | — |
+| `HS01_4740_1_30_344` | 3/3 | 25372 | 90329.545 | 3000 / 7 | — |
+| `HS02_5874_2_02_751` | 3/3 | 30840 | 122779.162 | 3794 / 7 | — |
+| `HS02_5885_1_57_481` | 3/3 | 32504 | 117462.120 | 3805 / 7 | 28419 |
+| `HS03_4906_1_56_934` | 3/3 | 29497 | 116958.329 | 3406 / 6 | — |
+| `HS04_6925_2_27_295` | 3/3 | 39793 | 147295.453 | 4005 / 6 | 27832 |
+| `HS05_5046_2_26_749` | 3/3 | 36195 | 146762.494 | 3346 / 6 | 35538 |
+| `HS06_5156_2_31_949` | 3/3 | 41492 | 151958.332 | 3196 / 5 | 28300 |
+| `HS07_5008_2_35_802` | 3/3 | 42694 | 155818.180 | 3108 / 6 | 28161 |
+| `HS08_5721_3_09_448` | 3/3 | 52566 | 189522.725 | 3681 / 5 | 28861, 46057 |
+| `HS10_5523_2_48_443` | 40/40 | 46496 | 168481.059 | 3403 / 5 | 28772, 45984 |
+| `HS11_6040_2_59_745` | 3/3 | 49489 | 179803.029 | 3820 / 5 | 28203, 45988 |
+| `HS12_9670_4_24_849` | 3/3 | 65243 | 264724.990 | 6530 / 7 | 36022 |
+| `SR01_1_14_457_264` | 3/3 | 20587 | 74446.969 | 852 / 3 | — |
+| `SR01_1_15_797_240` | 3/3 | 19048 | 75795.830 | 1149 / 3 | — |
+| `SR01_1_16_726_240` | 3/3 | 19441 | 76724.997 | 1147 / 3 | — |
+| `SR02_1_28_992_264` | 40/40 | 24394 | 88977.272 | 822 / 3 | — |
+| `SR02_1_33_070_240` | 3/3 | 23170 | 93079.163 | 813 / 4 | — |
+| `SR03_1_36_884_264` | 3/3 | 26481 | 96867.423 | 1006 / 4 | — |
+| `SR03_1_50_730_264` | 3/3 | 30135 | 110708.332 | 878 / 4 | 27833 |
+| `SR04_2_04_431_264` | 3/3 | 33750 | 124405.302 | 1391 / 5 | 27832 |
+| `SR05_2_10_850_264` | 3/3 | 35451 | 130821.968 | 1518 / 5 | 27839 |
+| `SR06_1_29_838_264` | 3/3 | 24622 | 89825.757 | 1020 / 4 | — |
+| `SR06_1_36_163_132` | 3/3 | 13205 | 96159.090 | 1247 / 4 | — |
+| `SR06_1_36_602_132` | 46/50 | 13263 | 96598.484 | 1146 / 4 | — |
+| `SR07_2_05_840_264` | 3/3 | 34119 | 125814.393 | 1288 / 4 | 27829 |
+| `SR10_2_24_432_264` | 40/40 | 39148 | 144428.029 | 711 / 3 | 27944 |
+| `SR11_2_00_382_132` | 3/3 | 16775 | 120371.211 | 1079 / 4 | — |
+| `SR12_2_12_823_240` | 3/3 | 32753 | 132854.162 | 834 / 3 | — |
+
+The four runs of `SR06_1_36_602_132` that are not counted took the original game's second outcome (entry 4): the
+ball's state first differs on frame 10,368 and the level is not finished.
+
 ## Repeating the comparison
 
-- The original side: the record played in the game with the 2002 DLLs through the playback mod; after each frame's
-  execution the ball's matrix, velocities, Points, lives, the timers and the camera are read. Playback can skip
-  drawing and unlock the frame rate.
-- The engine side: the batch player with its trace, once for each way of executing scripts.
-- Compared field by field by IEEE bit pattern, without tolerance, +0 and -0 apart, the time axis not shifted.
-- The original at least three times per record; tens of times for the records with a known second outcome.
+What was used on 2026-12-30. Nothing of it needs a file that is not public, except a copy of the game.
+
+### The original side
+
+1. A copy of the game with the 2002 engine files: `CK2.dll`, `VxMath.dll`, the building block DLLs (`Logics.dll`
+   among them) and `physics_RT.dll` (512,000 bytes, sha256 `e72e4afc…`, the file `docs/engine.md` 8 names), the
+   player BML+ supports, BML+ 0.3.12 and its TAS playback mod (TASSupport) in legacy mode.
+2. A recorder inside the playback mod: in the mod's `OnProcess`, after the frame's execution, write one row with the
+   frame number, the ball (taken from `CurrentLevel[0,1]`, as the engine host does), its world matrix (12 binary32),
+   its physics core where it has one (the last PSI's position and quaternion, linear and angular velocity), the
+   sector, Points and lives (the `Energy` array), the SR timer and the camera's position and direction. Row 0 is
+   the callback before the first input; row F is the state after input F. `LevelFinish` is noted on its frame and
+   the frame is kept. The output is flushed when playback stops, or a run that ends without a finish loses its
+   last rows.
+3. Start the game with the working directory at its `Bin` folder, hidden, with the mod set to load the record and
+   the level by itself, drawing skipped and the frame rate unlocked. A crash in `d3d8.dll` at the start is an
+   overlay's hook, not the game.
+4. Play every record at least 3 times, and 40 to 50 times the four with a known second outcome
+   (`SR06_1_36_602_132`, `SR10_2_24_432_264`, `HS10_5523_2_48_443`, `SR02_1_28_992_264`). Runs of one record that
+   finish must be byte-equal from the first input on; that common result is the reference.
+
+The Studio's own retail playback (`btstudio retail play --verify`, `scripts/gate_retail.py`, `docs/retail.md`)
+records the same quantities through BTStudioIO and can stand in for steps 2 to 4.
+
+### The engine side
+
+The batch player on the same unpacked input, once for each way of executing scripts:
+
+```
+BallanceMMOSimTool --studio-host --batch --tas RAW --level N --root GAME --out OUT --trace --needs replay --kernels
+```
+
+with `--modules LIBRARIES` (prebuilt code), `--modules EMPTY --interpret` (stitched code) or
+`--modules EMPTY --interpret-only` (the interpreter); `--trace-text FILE` adds the text form, and `--needs client`
+in place of `replay` turns the camera's follow on for entry 2. The three ways gave byte-equal traces, events and
+level blobs on all 30 records.
+
+### Comparing
+
+Row F of the original side is the engine's text row F (`trace.bin`'s frame + 1). Every common field is compared by
+its IEEE bit pattern, without tolerance, +0 and -0 apart, with no shift of the time axis, from the first input to
+the finish frame; then the finish frame and the level time. The first row's physics clock is left out (entry 3).
+
+### Reading the operand of entry 1
+
+In the original game, at one of the 17 frames (for example `HS02_5885_1_57_481`, frame 28,419: A goes -3.7890625,
++0, +3.7890625 over three frames and Points 3436, 3436, 3435):
+
+1. Break in the 2002 `Logics.dll` at RVA 0x3C28, where the float branch of Test loads B: the operand is at
+   `[ESP+0x18]`. The compare's result is read at RVA 0x3C4C.
+2. Put a hardware write breakpoint on that stack address and run one frame back from it: the last writer is the
+   `push esi` at `Logics.dll` RVA 0xC466, the entry of the subtraction block that runs just before (it writes to its
+   entry ESP - 12), and ESI holds the block's behavior object, loaded at `CK2.dll` RVA 0x48D3. Nothing writes the
+   address between that push and the load.
+3. Read the 4 bytes: a heap address such as `0x0D2AD3B0`, which as a binary32 is about 5.3e-31. Another run gives
+   another address and the same outcome.
+
+To see it flip, run the same Timer graph through CK's single-step debugging (`ProcessDebugStep`): the debug path
+allocates a node, a `push 0` in the C runtime lands on the same address, and the compare is true. Or call a Test
+whose B is connected to 0 just before it: its float branch writes +0 there (RVA 0x3BD5).
+
+To count the sites, load `base.cmo` and the level files and list the behaviors of the Test prototype whose second
+input parameter has no source: 104 Tests, one without a source.
