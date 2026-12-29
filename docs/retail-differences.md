@@ -10,7 +10,9 @@ conclusion is not rewritten without a date.
 
 ## What agrees and what does not
 
-Measured on 2026-12-30 against the original DLLs: the 30 records of the plain 2002 environment, each played in the
+Measured on 2026-12-30 against the original DLLs: the 30 records of the plain 2002 environment (the `Env_A` files of
+the public collection at `misiroqwq/ballance_misc`, `TAS_Resources/TAS_Files/Official_Levels`; the five records whose
+playback environment is not the plain 2002 game are left out), each played in the
 original game (248 runs in all) and in a headless engine built from the upstream libraries with reCK2's script
 execution (prebuilt code, stitched code and the interpreter agree with one another).
 
@@ -40,6 +42,33 @@ only a comparison with the game itself shows it. Entry 1 is such a difference. I
 On 14 of the 30 records, 17 frames in all, the engine takes a time point off **one frame before** the original game
 does. On the next frame both agree again; the final Points are equal. Each of these frames is one where the level's
 script timer stands exactly on a threshold (102,000, 144,000 or 166,500 ms). The ball is not affected.
+
+### The 17 frames
+
+Frames count from 1. Points are the original game's and the engine's on that frame; on the next frame both hold the
+engine's value.
+
+| Record | Frame | Timer threshold, ms | Original | Engine |
+|---|---:|---:|---:|---:|
+| `HS02_5885_1_57_481` | 28419 | 102000 | 3436 | 3435 |
+| `HS04_6925_2_27_295` | 27832 | 102000 | 3196 | 3195 |
+| `HS05_5046_2_26_749` | 35538 | 144000 | 3352 | 3351 |
+| `HS06_5156_2_31_949` | 28300 | 102000 | 2556 | 2555 |
+| `HS07_5008_2_35_802` | 28161 | 102000 | 2156 | 2155 |
+| `HS08_5721_3_09_448` | 28861 | 102000 | 2336 | 2335 |
+| `HS08_5721_3_09_448` | 46057 | 166500 | 3307 | 3306 |
+| `HS10_5523_2_48_443` | 28772 | 102000 | 2776 | 2775 |
+| `HS10_5523_2_48_443` | 45984 | 166500 | 3407 | 3406 |
+| `HS11_6040_2_59_745` | 28203 | 102000 | 2636 | 2635 |
+| `HS11_6040_2_59_745` | 45988 | 166500 | 3727 | 3726 |
+| `HS12_9670_4_24_849` | 36022 | 144000 | 4892 | 4891 |
+| `SR03_1_50_730_264` | 27833 | 102000 | 896 | 895 |
+| `SR04_2_04_431_264` | 27832 | 102000 | 1436 | 1435 |
+| `SR05_2_10_850_264` | 27839 | 102000 | 1436 | 1435 |
+| `SR07_2_05_840_264` | 27829 | 102000 | 1116 | 1115 |
+| `SR10_2_24_432_264` | 27944 | 102000 | 796 | 795 |
+
+The other 16 records have no such frame: on them the timer never stands exactly on a threshold.
 
 ### Mechanism (measured)
 
