@@ -108,9 +108,9 @@
 //                         allows what --interpret does. DIR takes the scripts of any level, but for one set of needs, and either counted
 //                         ones (--script-profile runs) or not
 //   --leave-every N       batch only, test: printed code is left in the middle at every N-th return of a call, and generic
-//                         code ends the execution (GraphRunner::force_leave_every)
+//                         code ends the execution
 //   --fault-every N       batch only, test: an exception out of every N-th call of a block that is done ends the execution
-//                         likewise (GraphRunner::force_fault_every)
+//                         likewise
 //   --edit-every K        batch only, test: before every K-th tick a script that had printed code gets an edit that changes
 //                         nothing, each such script in its turn. Neither changes a result
 //   --file-store DIR      keep the game's files that are loaded in DIR (made if missing), unpacked and checked, so the next run
