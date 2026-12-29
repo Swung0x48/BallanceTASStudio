@@ -422,7 +422,6 @@ private:
     std::unique_ptr<studio_tools::Hulls> hulls_;        // hulls_of; before engine_, which uses it to its end
     std::unique_ptr<studio_tools::Files> files_;        // --file-store; the same
     CKPartTimes part_times_;                    // the same
-    host_needs::GameScripts changes_;
     std::unique_ptr<headless_engine> engine_;
     CKContext *ctx_ = nullptr;
     size_t late_used_ = 0;                          // of --modules-late
@@ -699,7 +698,7 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     error = studio_scripts::prepare(*engine_, recipe, libraries, !args_.print_modules.empty(), args_.kernels_check != 0,
                                     [this](std::string &why) { return choose(why); });
     if (!error.empty()) return false;
-    if (error = changes_.attach(*engine_, recipe, log_line); !error.empty()) return false;
+    if (error = host_needs::attach(*engine_, recipe, log_line); !error.empty()) return false;
     if (!engine_->load_composition(error)) return false;
     if (!args_.print_modules.empty() && !studio_scripts::print_to(*ctx_, args_.print_modules, error)) return false;
     for (const auto &folder : args_.modules)
@@ -708,7 +707,7 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     for (int i = 0; i < s.boot_ticks; ++i)
         if (!tick(error)) return false;
     if (menu_only) return true;
-    if (error = changes_.before_level(*ctx_); !error.empty()) return false;
+    if (error = host_needs::before_level(*ctx_, recipe); !error.empty()) return false;
 #ifndef BTS_NO_SNAPSHOTS
     if ((ss_interval_ > 0 || ss_store_) && !p2002_) {   // the birth log listens before the level's bodies are made
         bts_ss::config c;
