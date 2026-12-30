@@ -56,7 +56,7 @@ engine** is the engine process that holds a record's states.
 
 One service saves the world for every program that uses reCK2: `CKSnapshotManager` (`reck2/CKSnapshotManager.h`, in
 reCK2's `docs/snapshots.md`). It holds the scripts, the objects, the physics and, for the render engine, the pictures'
-state. The Studio adds one support to it, `Studio Host State`: the next input frame, the clock, the event cursor, the score,
+state. The Studio adds one support for its own state: the next input frame, the clock, the event cursor, the score,
 the ball and level marks, the record's run and `rand`. `engine/host/studio_saves.h/.cpp` only decides when a snapshot
 is taken and which one goes.
 

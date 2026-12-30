@@ -11,14 +11,9 @@
 namespace studio_saves {
 namespace {
 
-// The context's from its registration on, as every manager is.
-class host_manager final : public CKBaseManager, public CKSnapshotSupport {
+class host_support final : public CKSnapshotSupport {
 public:
-    host_manager(CKContext *ctx, const host_part &host)
-        : CKBaseManager(ctx, CKGUID(0x3a8d51c7, 0x6f20b4e9), const_cast<CKSTRING>("Studio Host State")), host_(host) {
-        ctx->RegisterNewManager(this);
-    }
-    CKDWORD GetValidFunctionsMask() override { return 0; }
+    explicit host_support(host_part host) : host_(std::move(host)) {}
 
     CKSTRING Save(CKSnapshotWriter &out) const override {
         std::vector<uint8_t> bytes;
@@ -61,7 +56,7 @@ double ms_since(std::chrono::steady_clock::time_point t) {
 }  // namespace
 
 engine_saves::engine_saves(CKContext *ctx, std::string needs, host_part host, bool witness)
-    : ctx_(ctx), needs_(std::move(needs)), host_(std::move(host)), with_witness_(witness) {}
+    : ctx_(ctx), needs_(std::move(needs)), host_(std::make_unique<host_support>(std::move(host))), with_witness_(witness) {}
 
 engine_saves::~engine_saves() {
     if (service_) CKDestroySnapshotManager(service_);
@@ -75,8 +70,7 @@ bool engine_saves::open(std::string &error) {
         error = "this engine cannot keep snapshots of what it was started for (" + needs_ + ")";
         return false;
     }
-    auto *host = new host_manager(ctx_, host_);
-    if (service_->AddSupport(host, host) == CKSNAPSHOT_OK) return true;
+    if (service_->AddSupport(nullptr, host_.get()) == CKSNAPSHOT_OK) return true;
     error = service_->GetLastErrorText();
     CKDestroySnapshotManager(std::exchange(service_, nullptr));
     return false;

@@ -127,7 +127,7 @@ private:
 
     CKContext *ctx_;
     std::string needs_;
-    host_part host_;
+    std::unique_ptr<CKSnapshotSupport> host_;
     const bool with_witness_;
     CKSnapshotManager *service_ = nullptr;
     config config_;
