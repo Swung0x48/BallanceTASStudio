@@ -64,7 +64,7 @@ PROGRAMS = programs_of(KIND)
 
 # Licence texts named in THIRD_PARTY_NOTICES.md. A package has no source trees, so the texts are copied:
 # licenses/<name> <- the file inside the component's tree. "engines" entries go only with a package that holds engines.
-BALLANCED = "third_party/BallanceMMO/submodule/Ballanced/"
+ENGINE = "third_party/engine/"   # engine/build/fetch_sources.py
 LICENSES = [
     ("SDL.txt", "third_party/SDL/LICENSE.txt"),
     ("imgui.txt", "third_party/imgui/LICENSE.txt"),
@@ -73,27 +73,28 @@ LICENSES = [
     ("imnodes.txt", "third_party/imnodes/LICENSE.md"),
     ("miniz.txt", "third_party/miniz/LICENSE"),
     ("yyjson.txt", "third_party/yyjson/LICENSE"),
-    ("BallanceMMO.txt", "third_party/BallanceMMO/LICENSE"),
-    ("Ballanced.txt", BALLANCED + "LICENSE"),
-    ("Ballanced-CK2.txt", BALLANCED + "Source/CK2/LICENSE"),
-    ("Ballanced-VxMath.txt", BALLANCED + "Source/VxMath/LICENSE"),
-    ("Ballanced-RenderEngine.txt", BALLANCED + "Source/RenderEngine/LICENSE"),
-    ("Ballanced-BuildingBlocks.txt", BALLANCED + "Source/BuildingBlocks/LICENSE"),
-    ("Ballanced-ParameterOperations.txt", BALLANCED + "Source/Managers/ParameterOperations/LICENSE"),
-    ("Ballanced-Plugins.txt", BALLANCED + "Source/Plugins/LICENSE"),
-    ("libx87.txt", BALLANCED + "Source/VxMath/deps/libx87/LICENSE"),
-    ("SoftFloat-3e.txt", BALLANCED + "Source/BuildingBlocks/physics_RT/ivp/third_party/softfloat/cpu/softfloat3e/COPYING.txt"),
-    ("Bochs-LICENSE.txt", BALLANCED + "Source/BuildingBlocks/physics_RT/ivp/third_party/softfloat/BOCHS-LICENSE"),
-    ("Bochs-COPYING-LGPL-2.1.txt", BALLANCED + "Source/BuildingBlocks/physics_RT/ivp/third_party/softfloat/BOCHS-COPYING"),
-    ("Qhull.txt", BALLANCED + "Source/BuildingBlocks/3DTrans/qhull/COPYING.txt"),
-    ("Ballanced-miniz.txt", BALLANCED + "Source/CK2/deps/miniz/LICENSE"),
-    ("SIMDe.txt", BALLANCED + "Source/VxMath/deps/simde/COPYING"),
-    ("stb.txt", BALLANCED + "Source/VxMath/deps/stb/LICENSE"),
-    ("zstd.txt", "third_party/BallanceMMO/submodule/zstd/LICENSE"),
-    ("bgfx-cmake.txt", BALLANCED + "Source/RenderEngine/deps/bgfx/LICENSE"),
-    ("bgfx.txt", BALLANCED + "Source/RenderEngine/deps/bgfx/bgfx/LICENSE"),
-    ("bx.txt", BALLANCED + "Source/RenderEngine/deps/bgfx/bx/LICENSE"),
-    ("bimg.txt", BALLANCED + "Source/RenderEngine/deps/bgfx/bimg/LICENSE"),
+    ("BallanceMMO.txt", ENGINE + "BallanceMMO/LICENSE"),
+    ("reCK2.txt", "third_party/reCK2/LICENSE"),
+    ("mimalloc.txt", ENGINE + "mimalloc/LICENSE"),
+    ("Ballanced.txt", ENGINE + "Ballanced/LICENSE"),
+    ("Ballanced-CK2.txt", ENGINE + "CK2/LICENSE"),
+    ("Ballanced-VxMath.txt", ENGINE + "VxMath/LICENSE"),
+    ("Ballanced-RenderEngine.txt", ENGINE + "RenderEngine/LICENSE"),
+    ("Ballanced-BuildingBlocks.txt", ENGINE + "BuildingBlocks/LICENSE"),
+    ("Ballanced-ParameterOperations.txt", ENGINE + "ParameterOperations/LICENSE"),
+    ("NeMo2.txt", ENGINE + "NeMo2/LICENSE"),
+    ("Player.txt", ENGINE + "Player/LICENSE"),
+    ("physics_RT.txt", ENGINE + "physics_RT/LICENSE"),
+    ("Ballanced-Plugins.txt", ENGINE + "Plugins/LICENSE"),
+    ("libx87.txt", ENGINE + "VxMath/deps/libx87/LICENSE"),
+    ("SoftFloat-3e.txt", "licenses/SoftFloat-3e.txt"),
+    ("Bochs-LICENSE.txt", "licenses/Bochs-LICENSE.txt"),
+    ("Bochs-COPYING-LGPL-2.1.txt", "licenses/Bochs-COPYING-LGPL-2.1.txt"),
+    ("Qhull.txt", ENGINE + "BuildingBlocks/3DTrans/qhull/COPYING.txt"),
+    ("Ballanced-miniz.txt", ENGINE + "CK2/deps/miniz/LICENSE"),
+    ("SIMDe.txt", ENGINE + "VxMath/deps/simde/COPYING"),
+    ("stb.txt", ENGINE + "VxMath/deps/stb/LICENSE"),
+    ("zstd.txt", ENGINE + "BallanceMMO/submodule/zstd/LICENSE"),
 ]
 
 # What never goes into a package: build by-products, test programs, records and every kind of game file (the user
@@ -753,8 +754,8 @@ def assemble(args):
             copy(p, stage / p.relative_to(REPO))
     for dest, src in LICENSES:
         if not (REPO / src).is_file():
-            raise Fail(f"licence text {src} is missing; check out the submodules (git submodule update --init "
-                       f"--recursive third_party/BallanceMMO, except vcpkg and GameNetworkingSockets)")
+            raise Fail(f"licence text {src} is missing; check out the submodules (git submodule update "
+                       f"--init) and fetch the engine's sources (python engine/build/fetch_sources.py)")
         copy(REPO / src, stage / "licenses" / dest)
     (stage / "README.md").write_text(USER_README.format(version=version, exe=EXE, source=SOURCE_URL,
                                                         macos_en=MACOS_NOTE_EN if MACOS else "",

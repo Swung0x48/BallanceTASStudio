@@ -1,6 +1,6 @@
 # The engine host (x64 x87-soft, and x86 with the 2002 physics_RT.dll)
 
-The Studio's engine is BallanceMMO's headless SimTool (pinned at the x87-soft commit `63b47785`) plus a host that
+The Studio's engine is BallanceMMO's headless SimTool (at the commit `third_party/reCK2` pins) plus a host that
 plays one level per process with SimTool `--tas`'s frame scheme and writes one `bts_trace_record` per input frame,
 the events and the level blob of `proto/bts_proto.h` (design sections 8.1, 8.2, 8.6, 9). Sections 1-7 describe the
 host on the x64 x87-soft build; section 8 the Windows x86 build `x86p2002`, which runs the same host on the original
@@ -10,14 +10,22 @@ host on the x64 x87-soft build; section 8 the Windows x86 build `x86p2002`, whic
 
 ```sh
 source runtime/notes/build_env.sh                       # local paths, not in git
+python engine/build/fetch_sources.py                     # the pinned sources, into third_party/engine
 python engine/build/build_engine.py --flavour x64soft    # about 10 minutes from scratch
 python engine/build/build_engine.py --flavour x64soft --reuse-src   # after editing engine/host only (73 s here)
 python engine/build/build_engine.py --flavour x64soft --plain       # SimTool as pinned: the reference
 python engine/build/build_engine.py --flavour x86p2002   # Windows x86 with the 2002 DLL (section 8)
 ```
 
-The script exports `third_party/BallanceMMO` and its checked-out nested submodules with `git archive` into
-`runtime/engine/<flavour>/src`, applies `engine/patches/common/*.diff` (then `engine/patches/<flavour>/*.diff`),
+**Versions.** The submodule `third_party/reCK2` is the engine's one pin. Its `sdk/inputs.txt` names the commit of
+BallanceMMO and of every library, and `sdk/patches/order.txt` the patches reCK2 adds to them; nothing in this
+repository repeats either. The table also names a commit of this repository, for the player reCK2 builds itself: the
+recipe here does not read that line and takes the working tree. x64soft and render run the scripts with reCK2, which is
+compiled from the submodule. x86p2002 has CK2's own script classes: it takes the versions, and of the patches those
+that every engine has. `--plain` takes the versions only.
+
+The script exports the pinned commits with `git archive` out of the clones in `third_party/engine` into
+`runtime/engine/<flavour>/src`, applies `engine/patches/common/*.diff`, reCK2's and `engine/patches/<flavour>/*.diff`,
 copies `engine/host/*`, `engine/host/<flavour>/*` and `proto/bts_proto.h` into `BallanceMMOServer/sim/`, and builds
 `BallanceMMOSimTool` with the sim-only x87 SOFT recipe. `--reuse-src` copies the host files again but does not
 re-apply the patches; it is refused (exit 5) when the patches differ from those `OUT/src` was made with
@@ -25,7 +33,7 @@ re-apply the patches; it is refused (exit 5) when the patches differ from those 
 ends the script with `VCVARS-FAILED` (exit 4). Output: `runtime/engine/x64soft/build/BallanceMMOServer/BallanceMMOSimTool.exe`.
 
 **Build id.** `bts-<flavour>[-plain]-<BallanceMMO commit, 8 hex>-<hash, 8 hex>` is compiled in, reported by HELLO and
-written to `OUT/BUILD_ID`. The hash covers the script's `RECIPE_VERSION`, the commit of `third_party/SDL`, the patches,
+written to `OUT/BUILD_ID`. The hash covers the script's `RECIPE_VERSION`, the commits of SDL, of every pinned input and (x64soft, render) of reCK2, the patches,
 the host files and `proto/bts_proto.h`, and on macOS also `engine/patches/sdl-macos/` (below). It does not cover the
 compiler and its version, the vcpkg packages, the environment or the platform, and it does not see uncommitted changes
 inside `third_party/SDL`: the same tree gives the same id on Windows and Linux. The BallanceMMO commit stays the third field because `core/src/view.cpp`
@@ -149,7 +157,8 @@ The pin moved to BallanceMMO x87-soft `63b47785` on 2026-12-24 (source-physics `
 `bmmo-x87-soft` 5cfd380, CKBuildingBlocks b7c20ab, Ballanced 52f56ec). The x87 arithmetic of the physics and of VxMath
 comes from libx87 (`VxMath/deps/libx87`; one copy is built for both), and on 64-bit targets the physics computes in
 hardware double where a certificate shows that the stored result is the x87 model's, and in the model otherwise. No
-result changes. The CMake cache variable `IVP_X87_CERTIFICATES=CHECK` builds an engine that computes both and stops at a
+result changes. This was the last pin of BallanceMMO alone. Since then `third_party/reCK2` names the versions
+(recipe 3). The CMake cache variable `IVP_X87_CERTIFICATES=CHECK` builds an engine that computes both and stops at a
 difference; `OFF` builds the model only.
 
 Host sources (`engine/host/`): `studio_host.h` (arguments, entry, IPC functions), `studio_host.cpp` (the run, the

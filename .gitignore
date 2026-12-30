@@ -9,3 +9,5 @@ CMakeUserPresets.json
 *.user
 .claude/settings.local.json
 __pycache__/
+# the engine's sources: engine/build/fetch_sources.py
+/third_party/engine/

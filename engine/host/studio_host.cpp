@@ -3167,7 +3167,7 @@ int run_batch(const studio_host_args &a) {
     if (a.dump_objects && !lost) ok &= dumped && studio_tools::dump(*host.context(), out / "objects-end.txt", true);
     const int status = ok && end.end_reason != BTS_END_ERROR ? 0 : 1;
     activity.reset();   // the one output still open
-    if (a.end_after_flush || lost) leave(host.context(), status);
+    if (a.end_after_flush || lost || use_2002(a)) leave(host.context(), status);   // the 2002 DLL does not survive it
     return status;
 }
 
@@ -3601,7 +3601,8 @@ int run_ipc(const studio_host_args &a) {
         if (bye) break;
     }
     // A lost engine's world is undefined: it is left as it is (no teardown of physics objects that may be half made).
-    if (ss.lost) (void)host.release();
+    // The 2002 DLL crashes when it is taken down.
+    if (ss.lost || use_2002(a)) (void)host.release();
     return 0;
 }
 }  // namespace

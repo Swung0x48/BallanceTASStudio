@@ -6,6 +6,7 @@
 
 | Change | Use and effect on game results |
 | --- | --- |
+| Engine build | `third_party/reCK2` replaces the BallanceMMO submodule. Its `sdk/inputs.txt` is the only list of versions, and `engine/build/fetch_sources.py` gets the sources. The x64 engines run scripts with reCK2. The 2002 engine keeps CK2's classes. The pinned CK2 gives the numbers of an array's freed parameters back, as the original CK2.dll does, and later objects get other numbers. Three recordings that are not judged against the original game play differently from that point: HS09, HS13 and SR08. SR08 ended where the original game ends before this change and no longer does. The other 34 keep the ball's path, the events and the finish; in 19 of them the order of names or the last digits of contact data differ. |
 | Snapshot comparison | Use the shared sky and physics state declarations. Keep the independent comparison path and cache the exported level digest until the next export. |
 | Script adapter | BallanceMMO selects the behavior adapter with `CK_ENABLE_SCRIPT_ADAPTER`, off by default. With `RECK2_HOST_API_AVAILABLE`, Studio can export scripts for compilation, load libraries, wait for missing code or fall back to interpretation. These paths should agree on game results. |
 | Engine patches | The accuracy switches (0006) and the snapshot access (0009) are patches of this repository and apply to the commits that reCK2 pins. reCK2 no longer replaces them. The switches' defaults leave results unchanged. |
@@ -23,7 +24,3 @@
 - A paired run alternates worlds on one thread, keeping random draws and x87 precision separate so each plays as it would alone.
 - Batch runs can skip unused frame data and exit after writing output. Android reports unsupported shared memory. Neither changes game rules.
 - When migrating or clearing settings, Studio shows the size of old snapshots. The option to clear them starts checked. Playback rebuilds them from the start without affecting projects or logs.
-
-## Upstream changes missing here
-
-Only the comparison notes are missing. `main` compares 30 recordings with the original game, lists 17 frames with score differences and explains how to repeat the comparison and measure the Test block's unconnected operand.

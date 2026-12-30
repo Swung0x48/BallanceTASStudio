@@ -168,10 +168,9 @@ Open points, as THIRD_PARTY_NOTICES.md states them:
   `63b47785` the engines use libx87 instead; the offer below stays, see the note); a binary must be accompanied by
   the corresponding source and the means to relink. Settled for v1.0: a published package names where its source
   is (the package's `README.md`: the repository, at the commit `MANIFEST.json` records, which the release's tag
-  points at); that tree, with the engine source its submodule pins and `engine/patches/` and `engine/host/`, is
+  points at); that tree, with the engine sources its reCK2 submodule pins and `engine/patches/` and `engine/host/`, is
   the complete source, and `engine/build/build_engine.py` rebuilds and relinks the engines from it. The release
   page says the same.
-- **bgfx (note 3):** what bgfx and bimg bundle was not checked file by file for the render engine.
 - **Visual C++ runtime (section 5):** shipped under Microsoft's Distributable Code terms, unmodified.
 
 Also: the package must come from a clean tree (`"dirty": false`), and the script's drive-letter notes should be
@@ -243,7 +242,7 @@ made.
 ## macOS
 
 A macOS package is built on a Mac (Apple silicon) with the Xcode command line tools, CMake 3.24 or newer, Ninja and
-Python 3.9 or newer, from a checkout with its submodules (vcpkg and GameNetworkingSockets are not needed):
+Python 3.9 or newer, from a checkout with its submodules, after `engine/build/fetch_sources.py`:
 
 ```sh
 python3 engine/build/build_engine.py --flavour x64soft --out <engines>/x64soft

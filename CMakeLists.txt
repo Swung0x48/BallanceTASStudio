@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.24)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "The oldest macOS the programs run on")
 project(BallanceTASStudio VERSION 1.12.2 LANGUAGES C CXX)
 
-# The engine (engine/) is not part of this build: it is built from the pinned BallanceMMO tree by
+# The engine (engine/) is not part of this build: it is built from the sources reCK2 pins by
 # engine/build/build_engine.py, with its own toolchain and architecture. This tree builds the core library,
 # the CLI, the GUI (later) and the tests.
 

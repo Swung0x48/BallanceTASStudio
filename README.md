@@ -10,7 +10,7 @@ a GUI sit on the same C API.
 - **One core, two front ends.** `libbtstudio` (C API, `core/`) owns records, projects, the edit model with undo, the
   engine pool and scheduler, traces, events, level data, comparison and map rendering. The CLI `btstudio` and the GUI
   `btstudio-gui` only call that API.
-- **Headless engines from the real game code.** An engine is BallanceMMO's SimTool, built from the pinned submodule
+- **Headless engines from the real game code.** An engine is BallanceMMO's SimTool, built from pinned sources
   with the patches in `engine/patches/` and the Studio's host (`engine/host/`). It runs the retail game's scripts and
   levels from your game copy. Two physics backends: x87-soft (x64, any platform) and the original 2002
   `physics_RT.dll` (Windows x86). The core talks to engines over a small wire format (`proto/bts_proto.h`): a control
@@ -98,12 +98,14 @@ cmake -S . -B build/x64 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBTS_BUILD_G
 cmake --build build/x64 --target btstudio-gui                      # -> build/x64/bin/btstudio-gui
 ```
 
-The engine is built separately from the pinned BallanceMMO tree (`third_party/BallanceMMO` and its nested
-submodules, except vcpkg and GameNetworkingSockets, which it does not need). The script works on an exported copy
-and never touches the submodule; see [docs/engine.md](docs/engine.md) 1 for the toolchain and the environment
+The engine is built separately. `third_party/reCK2` pins it: reCK2 runs the scripts, and its `sdk/inputs.txt` names
+the commit of BallanceMMO and of every library. `fetch_sources.py` puts them into `third_party/engine/` (not in git),
+and the build works on an exported copy; see [docs/engine.md](docs/engine.md) 1 for the toolchain and the environment
 variables:
 
 ```sh
+git submodule update --init third_party/reCK2 third_party/SDL
+python engine/build/fetch_sources.py                      # again whenever third_party/reCK2 has moved
 python engine/build/build_engine.py --flavour x64soft     # x87-soft physics
 python engine/build/build_engine.py --flavour x86p2002    # Windows x86, the 2002 physics_RT.dll
 python engine/build/build_engine.py --flavour render      # x87-soft with pictures, for the Game View

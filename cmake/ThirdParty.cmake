@@ -1,4 +1,4 @@
-# Third-party code, all from submodules under third_party/ (git submodule update --init). BallanceMMO is not
+# Third-party code, all from submodules under third_party/ (git submodule update --init). reCK2 is not
 # built here; engine/build/build_engine.py uses it.
 
 if (NOT DEFINED BTS_THIRD_PARTY)

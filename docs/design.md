@@ -19,7 +19,7 @@ shown inside the Studio.
 | Physics backends | x87-soft source physics on every platform. The original 2002 `physics_RT.dll` only on Windows, in an x86 engine process. |
 | Engine placement | The core library runs engines as child processes (one level run per process, about 460 MB each); it never links an engine in. |
 | Timeline performance | Scrubbing reads a per-frame cache and never re-simulates. An edit re-simulates from the edit point, cancelling the run it replaces, and results stream in as they are computed. A run replays from frame 0, or with snapshots on continues from the newest snapshot at or before the edit (docs/snapshots.md; on by default). |
-| Engine source | BallanceMMO as a git submodule pinned to an x87-soft commit. This repository holds only patches and build scripts, applied to a copy. |
+| Engine source | The commits that the submodule reCK2 pins: BallanceMMO and the libraries. This repository holds only patches and build scripts, applied to a copy. |
 | Retail mod | A new BML+ mod in this repository, written for the latest BML+. |
 | GUI | Cross-platform (Windows, macOS, Linux): SDL3, OpenGL 3, Dear ImGui (docking branch), ImPlot. |
 | Game picture | No separate game window. The picture shows in a dockable ImGui window. |
@@ -93,7 +93,7 @@ engine/patches/  patches applied to a copy of the pinned BallanceMMO tree
 engine/build/    scripts that copy the tree, apply the patches and build the three engine flavours
 mod/             BTStudioIO (BML+ mod, Windows x86)
 proto/           the wire and shared-memory layouts shared by core, engine and mod (plain C headers)
-third_party/     submodules: BallanceMMO (x87-soft, recursive), imgui (docking), implot, SDL3, miniz, yyjson, doctest
+third_party/     submodules: reCK2 (which pins the engine), imgui (docking), implot, SDL3, miniz, yyjson, doctest
 skills/          agent instructions for the CLI (one directory per task)
 docs/            this file and the format, protocol and gate documents
 tests/           offline unit tests; gate scripts that need a game copy
