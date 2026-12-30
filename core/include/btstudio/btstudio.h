@@ -122,6 +122,12 @@ BTS_API bts_status bts_settings_migrate(void);
  * file). The directory's other files (a front end's, logs, snapshots) stay. */
 BTS_API bts_status bts_settings_clear(void);
 
+/* Before opening any session or view: measure or delete the snapshot files in snapshot_dir (default: snapshots
+ * in the config directory). Neither opens the store. Clear skips files it cannot delete and reports them through
+ * BTS_E_IO and bts_last_error after trying the rest. */
+BTS_API bts_status bts_snapshot_store_size(uint64_t* files, uint64_t* bytes);
+BTS_API bts_status bts_snapshot_store_clear(void);
+
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* Engines and setup (docs/core.md "Engines and setup")                                                            */
 /* ---------------------------------------------------------------------------------------------------------------- */

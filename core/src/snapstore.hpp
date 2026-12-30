@@ -49,6 +49,12 @@ uint64_t game_identity(const fs::path& game_root);
 // place take the pack from each other, which costs the loser a replay.
 uint64_t record_slot(const Record& r);
 
+// At startup, before opening a store. Opening it would also load packs, clean up strays and enforce the budget.
+struct SnapshotFiles {
+    uint64_t count = 0, bytes = 0;
+};
+SnapshotFiles snapshot_files(const fs::path& dir, bool clear);
+
 class SnapStore {
 public:
     struct Entry {

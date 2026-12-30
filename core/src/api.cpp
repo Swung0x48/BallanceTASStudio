@@ -8,6 +8,7 @@
 #include "session.hpp"
 #include "settings.hpp"
 #include "setup.hpp"
+#include "snapstore.hpp"
 #include "tas.hpp"
 #include "view.hpp"
 
@@ -53,6 +54,11 @@ const Project& proj(const bts_project* p) {
 }
 
 std::string str(const char* s) { return s ? s : ""; }
+
+fs::path snapshot_folder() {
+    std::lock_guard lock(settings_mutex());
+    return snapshot_settings(user_settings()).dir;
+}
 
 // Copies a filled result struct into the caller's, as far as the caller's struct_size reaches.
 template <class T>
@@ -210,6 +216,19 @@ BTS_API bts_status bts_settings_clear(void) {
         std::lock_guard lock(settings_mutex());
         clear_user_settings();
     });
+}
+
+BTS_API bts_status bts_snapshot_store_size(uint64_t* files, uint64_t* bytes) {
+    return guard([&] {
+        need(files, "files"), need(bytes, "bytes");
+        const auto size = snapshot_files(snapshot_folder(), false);
+        *files = size.count;
+        *bytes = size.bytes;
+    });
+}
+
+BTS_API bts_status bts_snapshot_store_clear(void) {
+    return guard([&] { snapshot_files(snapshot_folder(), true); });
 }
 
 BTS_API bts_status bts_settings_at(int32_t index, const char** key, const char** value) {

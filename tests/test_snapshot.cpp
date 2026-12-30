@@ -212,6 +212,49 @@ std::vector<std::string> far_with(std::vector<std::string> more) {
 
 }  // namespace
 
+TEST_CASE("snapshots: before opening a session, measure and clear only store files in the configured folder") {
+    const fs::path dir = test_dir() / "custom-store", world = dir / "0123456789abcdef";
+    const std::string pack = "0123456789abcdef-fedcba9876543210.pack";
+    const std::string base = "0123456789abcdef-12-fedcba9876543210";
+    const std::string surface = "surface-1234567890abcdef-128.bin";
+    const std::vector<fs::path> files = {
+        dir / pack, dir / (pack + ".part"), world / (base + ".snap"), world / (base + ".trc"),
+        world / (base + ".trc.tmp"), world / (base + ".snap.unpack"), world / (base + ".trc.unpack.tmp"),
+        world / surface, world / (surface + ".bts-432-1.part"), world / "bts-432-1-2.snap",
+        world / "bts-432-1-3.snap.part", dir / "1111111111111111" / (surface + ".unpack.tmp")};
+    const std::vector<fs::path> keep = {
+        dir / "other.pack", dir / "other.pack.part", dir / "other" / pack, dir / (base + ".snap"),
+        world / "record.tas", world / "other.trc", world / "other.snap", world / "surface-mine.bin",
+        world / "ffffffffffffffff-12-fedcba9876543210.snap", world / "subfolder" / surface};
+    auto write = [](const fs::path& p) {
+        fs::create_directories(p.parent_path());
+        REQUIRE(std::ofstream(p, std::ios::binary).write("abc", 3).good());
+    };
+    for (const auto& p : files) write(p);
+    for (const auto& p : keep) write(p);
+    fs::resize_file(files.back(), 0);  // an interrupted write still counts
+    std::error_code ec;
+    const fs::path link = dir / "2222222222222222";
+    fs::create_directory_symlink(world / "subfolder", link, ec);  // Windows may need permission
+
+    REQUIRE_OK(bts_settings_set("snapshot_dir", u8(dir).c_str()));
+    uint64_t count = 0, bytes = 0;
+    CHECK_OK(bts_snapshot_store_size(&count, &bytes));
+    CHECK(count == files.size());
+    CHECK(bytes == (files.size() - 1) * 3);
+    for (const auto& p : files) CHECK(fs::exists(p));
+    CHECK_OK(bts_snapshot_store_clear());
+    CHECK_FALSE(fs::exists(dir / "1111111111111111"));
+    CHECK_OK(bts_snapshot_store_size(&count, &bytes));
+    CHECK(count == 0);
+    CHECK(bytes == 0);
+    CHECK_OK(bts_snapshot_store_clear());
+    for (const auto& p : files) CHECK_FALSE(fs::exists(p));
+    for (const auto& p : keep) CHECK(fs::is_regular_file(p));
+    if (!ec) CHECK(fs::is_symlink(link));
+    REQUIRE_OK(bts_settings_set("snapshot_dir", nullptr));
+}
+
 TEST_CASE("snapshots: an edit behind the playhead continues from the newest state at or before it") {
     Harness h({kFar});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);

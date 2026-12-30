@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <regex>
 
 namespace bts {
 
@@ -146,6 +147,79 @@ std::string SnapStore::name_of(const SnapKey& key) {
     char name[80];
     std::snprintf(name, sizeof name, "%016" PRIx64 "-%" PRId64 "-%016" PRIx64 ".snap", key.world, key.frame, key.input);
     return name;
+}
+
+SnapshotFiles snapshot_files(const fs::path& dir, bool clear) {
+    // Check each component of the absolute path, including a link above a custom snapshot folder.
+    fs::path prefix = dir.root_path();
+    for (const auto& part : dir.relative_path()) {
+        prefix /= part;
+        if (!fs::is_directory(fs::symlink_status(prefix))) return {};
+    }
+
+    // Only names the writers produce, including interrupted writes and unpacks. The folder may be shared with
+    // unrelated files. An engine's tag is bts-<pid>-<counter>.
+    const std::regex pack(R"([0-9a-f]{16}-[0-9a-f]{16}\.pack(\.part)?)");
+    const std::string tag = "bts-[1-9][0-9]{0,9}-[1-9][0-9]{0,9}";
+    const std::regex pending(tag + R"(-[1-9][0-9]{0,9}\.snap(\.part)?)");
+    const std::regex surface("surface-[0-9a-f]{16}-(0|[1-9][0-9]{0,19})\\.bin"
+                             "(\\.unpack(\\.tmp)?|\\." + tag + "\\.part)?");
+    auto loose = [&](uint64_t world, std::string name) {
+        if (name.starts_with("bts-")) return std::regex_match(name, pending);
+        if (name.starts_with("surface-")) return std::regex_match(name, surface);
+        if (name.ends_with(".unpack.tmp") || name.ends_with(".trc.tmp")) name.erase(name.rfind('.'));
+        if (name.ends_with(".unpack")) name.erase(name.rfind('.'));
+        if (name.ends_with(".trc")) name.replace(name.rfind('.'), std::string::npos, ".snap");
+        SnapKey key;
+        return parse_name(name, key) && key.world == world;
+    };
+
+    SnapshotFiles size;
+    std::string errors;
+    auto report = [&](const fs::path& path, std::error_code ec) {
+        if (!ec || ec == std::errc::no_such_file_or_directory) return;
+        if (!errors.empty()) errors += '\n';
+        errors += path_to_utf8(path) + ": " + ec.message();
+    };
+    auto file = [&](const fs::directory_entry& entry) {
+        std::error_code ec;
+        if (clear) {
+            fs::remove(entry.path(), ec);
+        } else {
+            const auto bytes = entry.file_size(ec);
+            if (!ec) ++size.count, size.bytes += bytes;
+        }
+        report(entry.path(), ec);
+    };
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const fs::path path = it->path();
+        const std::string name = path_to_utf8(path.filename());
+        uint64_t world = 0;
+        const bool is_world = parse_world(name, world);
+        if (!is_world && !std::regex_match(name, pack)) continue;
+        const auto status = it->symlink_status(ec);
+        report(path, ec);
+        if (!is_world && fs::is_regular_file(status)) {
+            file(*it);
+        } else if (is_world && fs::is_directory(status)) {
+            bool found = false;
+            std::error_code err;
+            for (fs::directory_iterator entry(path, err); !err && entry != end; entry.increment(err)) {
+                if (!loose(world, path_to_utf8(entry->path().filename()))) continue;
+                if (fs::is_regular_file(entry->symlink_status(err))) {
+                    found = true;
+                    file(*entry);
+                }
+                report(entry->path(), err);
+            }
+            report(path, err);
+            if (clear && found) fs::remove(path, err);  // only succeeds if empty
+        }
+    }
+    report(dir, ec);
+    if (!errors.empty()) fail(BTS_E_IO, errors);
+    return size;
 }
 
 SnapStore& SnapStore::open(const fs::path& folder, uint64_t budget_bytes) {
