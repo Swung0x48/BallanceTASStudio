@@ -163,8 +163,9 @@ difference; `OFF` builds the model only.
 
 Host sources (`engine/host/`): `studio_host.h` (arguments, entry, IPC functions), `studio_host.cpp` (the run, the
 readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or Unix socket, shared block mapping),
-`studio_snapshot.h/.cpp` (the per-engine store of snapshots, the physics half and the restore's check, apply and
-verify), `studio_ck_state.h/.cpp` (the CK half of a snapshot and the gate's witness), `studio_rand.h/.cpp` and
+`studio_saves.h/.cpp` (the snapshots held in memory through reCK2's service: when one is taken and which one goes),
+`studio_snapshot.h/.cpp` and `studio_ck_state.h/.cpp` (the older snapshot system, for comparison, and the gate's
+witness), `studio_rand.h/.cpp` and
 `studio_rand_state.h` (the `rand` redirect). The snapshot files are compiled out of x86p2002.
 
 The snapshot protocol (`proto/bts_snapshot.h`, `docs/snapshots.md` 9) is in every flavour's hash: `build_engine.py`
@@ -570,7 +571,8 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   byte-equal to the straight run's). The engine's batch options for it (`--snapshots`, `--snapshot-budget`,
   `--ss-gate`, `--ss-states`, `--ss-witness`, `--ss-dump`, `--ss-edit RAW` with `--ss-edit-from K` and
   `--ss-edit-stale A,P,Q[,T]`, `--ss-pictures`, `--rand-selftest` and the test switches `--ss-capture-at`,
-  `--ss-omit`, `--ss-corrupt`, `--ss-test`, `--ss-keep-stale`, `--ss-keep-render`) are listed in
+  `--ss-omit`, `--ss-corrupt`, `--ss-test`, `--ss-keep-stale`, `--ss-keep-render`; `--snapshot-system` chooses between
+  reCK2's snapshots and the older system) are listed in
   `engine/host/studio_host.h` and `docs/snapshots.md` 8.4; they are refused in IPC mode (except `--ss-test` alone)
   and by x86p2002. Its verdict counts restores forward that are refused apart and fails on any other refusal, a
   lost, differing, unplayed or crashed restore. (Its `--ipc` mode went with the engine-held store: the messages are

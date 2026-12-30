@@ -8,6 +8,12 @@ pinned BallanceMMO tree keeps its own names (`get_savestate`, `physics_savestate
 sessions: section "The store" below describes it and says which of the earlier sections it replaces** (7, the
 in-process store; 9, the protocol's fields; the homes and the stale-state rules of 10 and 11).
 
+**Since 2026-12-30 the x64 engines keep snapshots in their memory with reCK2's snapshot service: section "In the
+engine's memory" just below.** The core still speaks only the messages about files and gets the answer that these
+engines keep none, so until it learns the new messages the programs play every record from frame 0. The older system
+stays in the engines behind `--snapshot-system studio`, for comparison in batch runs only; the store and everything
+after it describe that one.
+
 Status: design of 2026-12-08, built through step S7 (2026-12-09): the engine side in batch mode and over the
 protocol, the core, the CLI, the GUI and the Game View, gated on the engines `bts-x64soft-ba5ba279-41699a95`,
 `bts-render-ba5ba279-a2aef565` and `bts-x86p2002-ba5ba279-c4f70c2b` (section "Built"); the store of 2026-12-10 (the
@@ -45,6 +51,38 @@ engine** is the engine process that holds a record's states.
 | Flavours | x64soft and render get snapshots; the Game View uses them for seeks (the picture gate G6 passed in step S2). x86p2002 has none: it does not advertise them and answers a restore with a refusal, and a refused restore forward stays refused (the caller plays forward or replays) | The 2002 DLL's state is not reachable. |
 | Protocol | No change of `BTS_PROTO_VERSION`. The snapshot messages live in a new header `proto/bts_snapshot.h` (the maintainer's answer to question 1), versioned on its own like `bts_retail.h` and the view block, and are used only with an engine that advertises them in HELLO | The retail mod checks the protocol version in the shared block and in HELLO (`mod/src/channel.cpp`, `mod/src/player.cpp`) and its build id hashes `proto/bts_proto.h` (`mod/build/build_mod.py`); a bump or an edit of that file would force the mod's rebuild and re-gate in the middle of the retail work. |
 | One engine change | One host and header change, one rebuild of all three flavours, one re-gate | Every engine build id hashes the patches, `engine/host/*` and the proto headers the host compiles (`engine/build/build_engine.py`, `host_files`); doing it twice re-gates twice. |
+
+## In the engine's memory: reCK2's snapshots (2026-12-30)
+
+One service saves the world for every program that uses reCK2: `CKSnapshotManager` (`reck2/CKSnapshotManager.h`, in
+reCK2's `docs/snapshots.md`). It holds the scripts, the objects, the physics and, for the render engine, the pictures'
+state. The Studio adds one support to it, `Studio Host State`: the next input frame, the clock, the event cursor, the score,
+the ball and level marks, the record's run and `rand`. `engine/host/studio_saves.h/.cpp` only decides when a snapshot
+is taken and which one goes.
+
+- **When.** The first as soon as the level is ready (frame 142 on SR01), then one every 2 s of game time. One that is
+  due while objects wait for their deletion is taken on the next frame.
+- **Budget.** The bytes the service reports for all snapshots of this engine, 512 MiB by default. Over it, the snapshot
+  goes whose two neighbors are then the closest together; on a tie the earlier one. The first and the newest stay.
+- **Which frames.** The snapshot of frame `s` was taken before frame `s` was played and depends on the input frames
+  `[0, s)`. An edit whose first changed frame is `k` therefore drops the snapshots after `k` and keeps the one of `k`.
+- **A jump** goes to the newest snapshot at or before the wanted frame. The service checks everything before it changes
+  anything: a refusal names the reason and leaves the world as it was. When a load fails after that, or the world taken
+  again differs from the snapshot, the engine is lost: it refuses every later run and restore, drops its snapshots and
+  leaves the process without tearing the level down.
+- **Lifetime.** Nothing is written to a file. The timeline's engine and the Game View's are two processes, and each
+  keeps its own.
+- **Messages.** `proto/bts_snapshot.h`, version 3 (`proto/README.md`): HELLO's `BTS_ENGINE_SNAPSHOTS_HELD` and
+  `BTS_MSG_SNAP_*`. An engine that keeps snapshots this way does not set `BTS_ENGINE_SNAPSHOTS`; it logs and ignores a
+  CONFIG about files and refuses their RESTORE.
+- **Batch.** `--snapshots MS`, `--snapshot-budget MB` and the gate's `--ss-gate`, `--ss-states`, `--ss-witness`,
+  `--ss-edit*` and `--ss-pictures` work with both systems. The options about parts, files and faults on purpose
+  (`--ss-omit`, `--ss-corrupt`, `--ss-export`, `--ss-census`, `--ss-cold*`, `--ss-dump`, `--ss-keep-render`) belong to
+  the older one. Batch runs need `--interpret` or a script library, as without snapshots.
+
+The gates are those of section 13. `gate_snapshot.py` takes the engine's options for every run in `--host-args`, and
+one of its edits always starts at a snapshot's own frame. `drive_host.py` checks the messages, and with `--view` the
+picture after a jump, once with ghosts and a freely placed camera.
 
 ## The store: snapshots as files, shared by every engine, kept between sessions (2026-12-10)
 
