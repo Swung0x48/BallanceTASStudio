@@ -22,7 +22,7 @@
 #include "studio_host.h"
 #include "studio_tools.h"
 #ifdef BTS_CK2_REFERENCE
-#include "unwatched_blocks.h"
+#include "reference_needs.h"
 #endif
 #include "bts_proto.h"
 #include "bts_snapshot.h"
@@ -655,7 +655,11 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     if (s.view_update && !use_2002(args_)) {
         // Only a renderer or a reusable picture state needs every billboard basis.
         // The ordinary batch trace reads the camera and score positions.
+#ifdef BTS_CK2_REFERENCE
+        bool picture = true;   // its states are compared with a full run's
+#else
         bool picture = (args_.needs & host_needs::PICTURE) != 0;
+#endif
 #if !__has_include("studio_render.h")
         if (args_.batch && args_.snapshot_ms == 0) picture = false;
 #endif
@@ -716,11 +720,7 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
         ctx_->SetScriptProfile(&script_profile_);
     }
 #ifdef BTS_CK2_REFERENCE
-    if (!args_.unwatched.empty())
-        unwatched::install(ctx_, args_.unwatched == "none"    ? unwatched::REPLAY
-                                 : args_.unwatched == "skip"  ? unwatched::SKIP
-                                 : args_.unwatched == "draws" ? unwatched::DRAWS
-                                                              : unwatched::AGE);
+    if (args_.needs != host_needs::ALL) reference_needs::install(ctx_, args_.needs == 0);
 #endif
     // The 2002 DLL must not call the source manager from a Random block.
     host_needs::Options recipe{args_.needs, true, !s.orig_random && !p2002_, s.legacy};
@@ -3031,7 +3031,7 @@ int run_batch(const studio_host_args &a) {
     log_missing_scripts(a, host.shelf());
     if (a.edit_every) log("--edit-every: %llu edits", static_cast<unsigned long long>(edits.done));
 #ifdef BTS_CK2_REFERENCE
-    if (const int left = unwatched::missed(host.context())) log("--unwatched: %d blocks were not replaced", left);
+    if (const int left = reference_needs::missed(host.context())) log("--needs: %d blocks were not replaced", left);
 #endif
     log("new and delete: %s", BTS_ALLOCATOR_NAME);
     if (const studio_tools::Files *f = host.file_store())
@@ -3651,7 +3651,6 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--ss-keep-stale") host.ss_keep_stale = true;
         else if (arg == "--rand-selftest") host.rand_selftest = true;
 #ifdef BTS_CK2_REFERENCE
-        else if (arg == "--unwatched" && has_value) host.unwatched = argv[++i];
         else if (arg == "--script-image" && has_value) host.script_image = argv[++i];
 #endif
         else if (arg == "--script-profile" && has_value) host.script_profile = argv[++i];
@@ -3751,13 +3750,11 @@ int studio_host_main(const studio_host_args &args) {
     else if (!bad_render.empty()) log("--ss-keep-render: %s is not groups, vertices or textures", bad_render.c_str());
     else if (ss_asked && !kHasSnapshots) log("--snapshots: this build keeps no snapshots");
 #ifdef BTS_CK2_REFERENCE
-    else if (!host.unwatched.empty() && host.unwatched != "age" && host.unwatched != "draws" &&
-             host.unwatched != "none" && host.unwatched != "skip")
-        log("--unwatched is age, draws, none or skip");
-    else if (host.unwatched == "none" && host.orig_random) log("--unwatched none: not with --tas-orig-random");
+    else if (needs && host.needs && host.needs != host_needs::ALL && host.needs != (host_needs::CAMERA | host_needs::RANDOM))
+        log("--needs %s: the CK2 reference takes client, timeline or replay", host.declared.c_str());
     else if (!host.script_image.empty() && host.script_image != "on" && host.script_image != "check")
         log("--script-image is on or check");
-    else if ((!host.unwatched.empty() || !host.script_image.empty()) && !host.batch) log("reference options need --batch");
+    else if (!host.script_image.empty() && !host.batch) log("--script-image is a batch option");
     else if (!host.ss_cold_import.empty() || !host.ss_census.empty())
         log("CK2 exports are for state comparisons only");
 #else

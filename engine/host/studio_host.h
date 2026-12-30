@@ -73,7 +73,8 @@
 //                         random sequence), joined by +, or the word nothing; without the option all four. That stays as it is to the
 //                         byte, with the ball at every tick, the events and the finish, and work that only serves the rest
 //                         is left out (host_needs.h). Names of sets: client (all), timeline (camera+random), simulation
-//                         or replay (nothing). Without random not with --tas-orig-random
+//                         or replay (nothing). Without random not with --tas-orig-random.
+//                         The CK2 reference takes client, timeline and replay only
 //   --trace               batch only: write OUT/trace.bin, a record of every frame, and say in the log what ran the scripts.
 //                         --trace-text, --snapshots and the options for tests ask for it too; without it done.json still
 //                         has the hash of all records
@@ -189,7 +190,6 @@ struct studio_host_args {
     std::string ss_edit_stale;  // --ss-edit-stale A,P,Q[,T]
     bool ss_keep_stale = false; // --ss-keep-stale
     bool rand_selftest = false; // --rand-selftest
-    std::string unwatched;      // CK2 reference tiers
     std::string script_image;   // CK2 reference script checks
     std::string script_profile; // --script-profile total|scripts|runs
     std::string view_update;     // empty selects the default for the declared needs
