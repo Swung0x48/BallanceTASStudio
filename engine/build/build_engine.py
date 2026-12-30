@@ -203,7 +203,7 @@ def main() -> int:
     # The patches OUT/src was made with, so that --reuse-src cannot stamp an id naming patches it does not contain
     # (the host files and the proto header are copied on every build).
     patch_stamp = out / "src_patches.txt"
-    patch_hash = tree_hash(patches) if patches else "none"
+    patch_hash = tree_hash(patches, bmmo_commit.encode()) if patches else "none"
     if a.reuse_src and src.exists():
         made_with = patch_stamp.read_text().strip() if patch_stamp.exists() else "unknown"
         if made_with != patch_hash:
@@ -215,12 +215,14 @@ def main() -> int:
         log: list[str] = []
         export_tree(BMMO, bmmo_commit, src, "", log)
         (out / "commits.txt").write_text("\n".join(log) + "\n")
-        for p in patches:
-            print(f"applying {p.relative_to(REPO).as_posix()}")
+        # The network session and rollback callbacks travel with BallanceMMO.
+        session = sorted((src / "cmake/headless").glob("*.diff")) if not a.plain else []
+        for p in patches + session:
+            print(f"applying {p.relative_to(src if p in session else REPO).as_posix()}")
             # OUT is usually inside this repository: without the ceiling git would find it and silently skip
             # every path of the patch (they are not this repository's).
             env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(src.parent))
-            subprocess.run(["git", "apply", "-p1", "--whitespace=nowarn", str(p)], cwd=src, check=True, env=env)
+            subprocess.run(["git", "apply", "-p1", "--whitespace=nowarn", *(["--ignore-space-change"] if p in session else []), str(p)], cwd=src, check=True, env=env)
         patch_stamp.write_text(patch_hash + "\n")
     for f in host_files:
         shutil.copy2(f, src / "BallanceMMOServer" / "sim" / f.name)

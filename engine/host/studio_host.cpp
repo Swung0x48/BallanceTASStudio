@@ -667,6 +667,10 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     engine_->context()->SetRandomSeed(1);   // CK2 draws from a stream of its own, seeded with the time as well
     ctx_ = engine_->context();
     ctx_->SetPartTimes(&part_times_);
+    if (!p2002_) {
+        engine_->physics()->SetLookupTimingOutsideProfiling(FALSE);
+        engine_->physics()->EnableConvexCache(TRUE);
+    }
     if (const hull_folder ready = hulls_of(args_); !ready.path.empty() && !p2002_) {
         std::error_code ec;
         if (ready.keeps) std::filesystem::create_directories(ready.path, ec);
