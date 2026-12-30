@@ -11,8 +11,9 @@ import sys
 from pathlib import Path
 
 TRACE_HEADER = struct.Struct("<8sIIIIQ")
-RECORD = struct.Struct("<qfIdddIHHBBBBiiiiI12f3d4d3f3f3f3fff" + "II3f3fff" * 4)
-assert RECORD.size == 392
+RECORD = struct.Struct("<qfIdddIHHBBBBiiiiI12f3d4d3f3f3f3fff" + "II3f3fff" * 4 + "3f3fff3ff" +
+                       "Q4H12f" * 4)
+assert RECORD.size == 696
 FIELDS = ("frame delta_ms keys game_time_ms sr_ms ivp_time psi_count psis_this_frame flags ball_type contact_count "
           "contact_total followers sector points lives life_bonus ball_name").split()
 CONTACT_KINDS = {0: "unknown", 1: "floor", 2: "rail", 3: "stopper", 4: "wood", 5: "module", 6: "ball"}
@@ -37,6 +38,7 @@ def record(values):
         c = v[i * 10:(i + 1) * 10]
         r["contacts"].append({"other": c[0], "kind": CONTACT_KINDS.get(c[1], c[1]), "normal": c[2:5],
                               "point": c[5:8], "pressure": c[8], "gap": c[9]})
+    r["forces"], r["pieces"] = v[40:52], v[52:]
     return r
 
 

@@ -5,7 +5,7 @@ edit a fresh `btstudio` process with snapshots off simulates the edited record f
 
     python scripts/gate_edits.py --cli BTSTUDIO --engine ENGINE --game-root GAME --reference DIR --out DIR
         [--backend x87soft|phys2002] [-j N] [--only A,B] [--seed N] [--edits N] [--edit-frames N]
-        [--snapshots SECONDS] [--snapshot-budget MB] [--no-verify]
+        [--snapshots SECONDS] [--snapshot-memory MB] [--no-verify]
 
 DIR (--reference) holds one directory per record with record.tas and meta.json (its level). The record is copied into
 OUT first: the session edits only the copy.
@@ -156,7 +156,7 @@ def check_one(a, rec_dir):
     r = {"record": name, "level": level, "edits": [], "error": None}
     verify = not a.no_verify and a.backend == "x87soft"   # the 2002 physics keeps no snapshots: nothing to verify
     log = open(dest / "cli.log", "w")
-    on = ["--snapshots", str(a.snapshots)] + (["--snapshot-budget", str(a.snapshot_budget)] if a.snapshot_budget else [])
+    on = ["--snapshots", str(a.snapshots)] + (["--snapshot-memory", str(a.snapshot_memory)] if a.snapshot_memory else [])
     repl = Repl([a.cli, "repl", "--json"] + on + common_args(a, dest / "cfg-on"), log)
     try:
         opened = repl(f'open "{copy}" --level {level}')
@@ -300,8 +300,8 @@ def main():
     ap.add_argument("--edits", type=int, default=3, help="edits per record")
     ap.add_argument("--edit-frames", type=int, default=50, help="frames each edit changes")
     ap.add_argument("--snapshots", type=float, default=2, help="seconds of game time between snapshots")
-    ap.add_argument("--snapshot-budget", type=int, default=0, help="MB of snapshots of the session (default: the "
-                    "core's)")
+    ap.add_argument("--snapshot-memory", type=int, default=0, help="the most MB of snapshots in each engine "
+                    "(default: the core's)")
     ap.add_argument("--no-verify", action="store_true", help="no check from frame 0 in the session after each edit")
     a = ap.parse_args()
     a.out = a.out.resolve()
