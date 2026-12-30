@@ -1057,7 +1057,10 @@ void after_tick(headless_engine &engine) {
         shared::check_driver(engine);
     }
     const long long frame = static_cast<long long>(engine.ticks()) - g_frame0 - 1;
-    if (frame < 0) return;   // boot and hidden ticks: not drawn (render-spike 9, recommendation 6)
+    if (frame < 0) {
+        bmmo::sim::UpdateViewWithoutDrawing(engine.render_context(), engine.view_mode());
+        return;
+    }
     CKContext *ctx = engine.context();
     g_engine = &engine;
     if (g_probe || o.probe_test) track(engine);
@@ -1070,7 +1073,7 @@ void after_tick(headless_engine &engine) {
         draw = read || (o.draw_every > 0 && frame % o.draw_every == 0);
     }
     if (!draw) {
-        shared::look_at(ctx);
+        bmmo::sim::UpdateViewWithoutDrawing(engine.render_context(), engine.view_mode());
     } else {
         const auto t0 = clock_type::now();
         Extras extras;

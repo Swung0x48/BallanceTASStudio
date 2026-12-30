@@ -1351,7 +1351,7 @@ With the update enabled the camera follows its target and the score
 sprites keep their child particle bounds. Supply at least the
 `camera+random` libraries. A headless trace can skip the other sprite
 bases. A picture or a reusable picture snapshot keeps them.
-The host needs a renderer with `CKViewUpdate.h` for this option.
+The shared headless engine uses the public CK2 view and sprite methods for undrawn frames.
 
 ### 10.3 Not quirks
 

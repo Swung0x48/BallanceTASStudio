@@ -393,8 +393,8 @@ void after_tick(headless_engine &engine) {
     if (frame == g.list_2d) list_2d(engine.context(), frame);
     if (g.count_objects.count(frame)) count_objects(engine.context(), frame);
     if (frame == g.pose_at && !g.pose_trace.empty()) pose_frames(engine);
-    if (g.lookat_only) look_at_targets(engine.context());
-    if (g.off || g.lookat_only) return;
+    if (g.lookat_only) return look_at_targets(engine.context());
+    if (g.off) return bmmo::sim::UpdateViewWithoutDrawing(engine.render_context(), engine.view_mode());
     CKRenderContext *rc = engine.render_context();
 
     const bool wanted = frame >= 0 && (g.save.count(frame) || frame == g.stale_check);

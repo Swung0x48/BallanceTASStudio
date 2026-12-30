@@ -643,6 +643,9 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     const stopwatch watch(part_times_);
     bmmo::sim::engine_options options;
     options.game_root = args_.root;
+#if __has_include("studio_render.h")
+    options.present = bmmo::sim::g_render_hooks.after_tick;
+#endif
     if (s.view_update && !use_2002(args_)) {
         // Only a renderer or a reusable picture state needs every billboard basis.
         // The ordinary batch trace reads the camera and score positions.
