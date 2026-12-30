@@ -1287,12 +1287,12 @@ std::string App::status(bool* quiet) {
     std::string line = after_edit(record);
     if (any) {
         char buf[96];
-        std::snprintf(buf, sizeof buf, tr(" · states %d · %s", " · 快照 %d 个 · %s"), states, state_size(bytes).c_str());
+        std::snprintf(buf, sizeof buf, tr(" · snapshots %d · %s", " · 快照 %d 个 · %s"), states, state_size(bytes).c_str());
         line += buf;
     }
     if (line.empty()) return "";
     line = line.substr(std::strlen(" · "));
-    // Capital first in English ("Continued from frame ...", "States 42 · 31 MB").
+    // Capital first in English ("Continued from frame ...", "Snapshots 42 · 31 MB").
     if (!line.empty() && line[0] >= 'a' && line[0] <= 'z') line[0] = char(line[0] - 'a' + 'A');
     if (quiet) *quiet = true;
     return line;

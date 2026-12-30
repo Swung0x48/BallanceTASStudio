@@ -65,10 +65,11 @@ struct Pick {
 // ---- Play after the finish ----------------------------------------------------------------------------------------
 // While playback runs past the record's last frame (App::tail_ms), a second render view, opened with past_finish,
 // plays a copy of the record with frames without keys appended (the last delta), so the picture shows what the game
-// does after LevelFinish: its score tally. The copy lives in a project of its own; its engine is its own, so it
-// plays the record from its start first, undrawn. The playback ends a second after the board has counted the
+// does after LevelFinish: its score tally. The copy lives in a project of its own; its engine is its own and
+// plays the record from its start first, undrawn, which begins kTailAheadS before the playback comes to the finish. The playback ends a second after the board has counted the
 // points and the lives down to 0 (the tally is over), or at the copy's end.
 constexpr double kTailMaxS = 40;   // the most game time appended
+constexpr double kTailAheadS = 20; // seconds before the finish at which its engine starts
 constexpr double kTailStillS = 1;  // the points and lives unchanged this long after a change: the tally is over
 
 struct Tail {
@@ -155,13 +156,26 @@ void tail_scan() {
 // The tail's picture is the one to show: past the end, once it has one at or after the record's last frame.
 bool tail_shows(const App& app) { return app.tail_ms >= 0 && tl.view && tl.st.rgba && tl.st.frame >= tl.base - 1; }
 
+// The tail's engine is wanted: past the end, or while the playback comes near it (and stays through a pause there).
+bool tail_wanted(App& app) {
+    if (app.tail_ms >= 0) return true;
+    if (!app.playing && !tl.view) return false;
+    const int64_t fin = app.tail_finish();
+    const double speed = app.playback_speed();
+    bts_trace_record now{}, end{};
+    bts_trace* t = app.trace(app.record);
+    return fin >= 0 && speed < kUnlimitedSpeed && bts_trace_frame(t, app.frame, &now) == BTS_OK &&
+           bts_trace_frame(t, fin, &end) == BTS_OK && (end.game_time_ms - now.game_time_ms) / speed < kTailAheadS * 1000;
+}
+
 // The tail's view at the frame the playback has reached past the end; the tally's end stops the playback.
 void tail_update(App& app) {
     app.tail_shown_ms = -1;
-    if (app.tail_ms < 0 || !g.view || !tail_copy(app, app.tail_finish())) return;
+    if (!g.view || !tail_wanted(app) || !tail_copy(app, app.tail_finish())) return;
     const std::string key = g.exe + "|" + g.root + "|" + g.size;
     if (tl.view && key != tl.opened) bts_view_close(tl.view), tl.view = nullptr;
     if (!tl.view) {
+        if (app.tail_ms < 0 && tl.opened == key) return;  // it failed to open ahead of the finish: once more there
         tl.opened = key;
         int w = 0, h = 0;
         std::sscanf(g.size.c_str(), "%dx%d", &w, &h);
@@ -176,8 +190,7 @@ void tail_update(App& app) {
             tl.view = nullptr;
             app.log_line(2, std::string(tr("Game View: no play after the finish: ", "游戏画面：无法继续播放通关之后：")) +
                                 bts_last_error());
-            app.tail_ms = -1;
-            app.playing = false;
+            if (app.tail_ms >= 0) app.tail_ms = -1, app.playing = false;
             return;
         }
         tl.scanned = 0, tl.finish = -1, tl.last_change = -1, tl.done = false;
@@ -185,7 +198,7 @@ void tail_update(App& app) {
     const bts_view_camera cam = win::to_view_camera(g.camera, nullptr);
     bts_view_set_camera(tl.view, &cam);
     const int64_t total = tl.base + int64_t(kTailMaxS * 1000 / tl.delta);
-    const int64_t target = std::min(tl.base - 1 + int64_t(app.tail_ms / tl.delta), total - 1);
+    const int64_t target = std::min(tl.base - 1 + int64_t(std::max(app.tail_ms, 0.0) / tl.delta), total - 1);
     bts_view_set_target(tl.view, tl.project, tl.copy, target, app.playing ? BTS_VIEW_FOLLOW : 0);
     tl.st.struct_size = sizeof tl.st;
     bts_view_poll(tl.view, nullptr, &tl.st);
@@ -313,7 +326,8 @@ void update_view(App& app) {
     if (!g.view) return;
     // The engines restarted and the view's settings are still what it opened with: it stays, and keeps them from here.
     g.root = root, g.shared = shared, g.engines_started = app.engine_generation();
-    if (app.tail_ms < 0 && tl.view) bts_view_close(tl.view), tl.view = nullptr;  // its engine is not kept between tails
+    if (tl.view && !tail_wanted(app))  // its engine is not kept between tails
+        bts_view_close(tl.view), tl.view = nullptr, tl.opened.clear();
     {
         bts_trace_record r{};
         const bts_view_camera cam = win::to_view_camera(g.camera, frame_record(app, r) ? &r : nullptr);

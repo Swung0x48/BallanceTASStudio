@@ -295,8 +295,8 @@ a second with fewer than 20 UI frames is said in the log with its longest swap.
   snapshot before the target and plays only from there; the status line shows the frame and the time its picture
   took as for any seek. A change of Snapshots, the interval, the memory, the idle engines or the engine processes in
   Settings reopens the Game View when the user restarts the engines (at once when no session is open), so its render
-  engine keeps states (or not) as the session's engines do. A snapshot that
-  cannot serve the seek is skipped silently and the record is played from its start, as without snapshots; a
+  engine keeps snapshots (or not) as the session's engines do. When there is no snapshot before the target or it
+  cannot be put back, the record is played from its start, as without snapshots; a
   restored run that differs from the trace is never shown (the view replays from the load and restores nothing more
   for that record).
 - The check against the session's trace starts again whenever the session changes (`bts_view_poll` is given the
@@ -338,8 +338,9 @@ starts from frame 0 again.
 - `gui/windows/game_view.cpp` `Tail`: a copy of the record up to its finish frame in a project of its own, with 40 s
   of frames without keys after it (the finish frame's delta; at most 16 000 frames, the engine's input headroom), its
   level, ball order, custom map and quirks as the record's; a second render view opened with `past_finish` on it (no
-  spare engine, no previews), with the Game View's camera. It restores the Game View's snapshots before the finish
-  where they fit, so it starts near the end. Its picture replaces the Game View's once it has one at or after the
+  spare engine, no previews), with the Game View's camera. Its engine starts
+  20 s before the playback comes to the finish and plays the record from its start undrawn meanwhile, so the picture
+  goes on without a wait on all but very long records. Its picture replaces the Game View's once it has one at or after the
   finish frame.
 - The tally's end, from the copy's render records (`bts_view_records`): the board counts the points and then the lives
   down to 0 into the score; one second after the points and the lives are both 0 and last changed, the playback
@@ -1479,17 +1480,16 @@ restart (清除并重启) clears the settings and restarts as below. Each new ve
 is read as it is, with a line in the log. A `--screenshot` run does not ask and leaves the file as it is unless it
 passes `--ask-settings 1`.
 
-If the snapshot folder contains store files, the dialog shows **Also delete the old snapshot files** with their
-total size, measured once when it opens. The box starts checked and applies to both buttons. Uncheck it to keep the
-files. Deleting them leaves projects and logs intact. The next time you open a record, it plays from the start
-once to rebuild its snapshots.
+When the snapshot files of an older version are still there, the dialog shows **Also delete the old snapshot files**
+with their total size, measured once when it opens. This version does not use them. The box starts checked and applies
+to both buttons; Settings → User can delete them later. Projects and logs stay.
 
 **Clear settings and restart** (Edit → Clear settings and restart…, and the button under the settings file's path in
 Settings → User) asks first, then asks about unsaved project changes as Quit does, and quits. Once the engines have
 closed, `main()` deletes the settings file (`bts_settings_clear`, also when the file does not parse) and the layout
 file `gui-layout.ini` (which is then not written at exit), and starts the program again with the same command-line
 options, an `--input` script left out. The new run is a first start: the setup wizard, then the welcome guide.
-Projects, snapshots and logs stay. A log started again in the same second gets a `-2` name instead of writing over the
+Projects and logs stay. A log started again in the same second gets a `-2` name instead of writing over the
 last one.
 
 ### Welcome guide
@@ -1532,8 +1532,8 @@ running, and changes nothing but through its one button.
 
 - **What the session runs with** (`bts_session_get_info`): the backend, the engine, the game folder and the scratch
   folder as the session resolved them when it opened, how many simulations run at a time and whether one engine is
-  kept loaded ahead, and the snapshots (the interval, the memory for all records, one engine's share, the idle
-  engines kept; "off", or that the 2002 DLL backend keeps none). These are the values in force: a setting changed
+  kept loaded ahead, and the snapshots (the interval, the memory for each engine, the idle engines
+  kept; "off", or that the 2002 DLL backend keeps none). These are the values in force: a setting changed
   since then is not in them, and the waiting line of Settings → User shows here too while one waits.
 - **A line of totals**: the engine processes, their memory together, the snapshots they hold and their size; and
   the **Restart engines** button (the same as Simulate → Restart engines; its tooltip says that every record is
@@ -1553,49 +1553,40 @@ running, and changes nothing but through its one button.
 ## Snapshots
 
 With snapshots on, an edit behind the playhead continues the record from a stored moment of the game near the edit
-instead of replaying it from frame 0 (docs/snapshots.md 10). The core does the work; the GUI sets it up, says what
+instead of replaying it from frame 0 (docs/snapshots.md). The core does the work; the GUI sets it up, says what
 happened and warns when a check found a difference. With snapshots off (they are on by default; the switch is in
 Settings) the GUI shows nothing of it, and every line and status is as before.
 
 - **Settings → User**, after "Engine processes": *Snapshots* (a switch, on by default, the user setting `snapshots`:
   seconds of game time, or `off`; unset is on at 2 s), *Snapshot interval* (seconds of game time, 0.5 to 600, default
-  2; greyed while off; the value the switch writes when it goes on), *Snapshot folder size* (MB of disk for the
-  snapshots of all records together, 64 MB and up, default 1024, the setting `snapshot_budget_mb`; greyed while off;
-  the snapshots are files kept between sessions, docs/snapshots.md "The store"). Each has a tooltip
+  2; greyed while off; the value the switch writes when it goes on), *Snapshot memory* (MB in each engine, 64
+  and up, default 512, the setting `snapshot_memory_mb`; greyed while off), and *Old snapshot files*: the size of what
+  TAS Studio 1.12 and earlier left on the disk, with a **Delete** button ("none" and greyed when there is nothing). Each has a tooltip
   on its label and its control saying what it does and what it costs; the switch's adds that the 2002 DLL backend keeps
   no snapshots. The session reads these settings when it opens, so a change (the switch at once, a number when its
   field is left) takes effect when the user restarts the engines, like the engine rows ("When a change takes
   effect" above); until then the run status and the Timeline's bar keep showing what the running session does.
-  `snapshot_homes` and `snapshot_dir` (the folder) have no row. The setup wizard does not ask about snapshots.
+  `snapshot_homes` has no row. The setup wizard does not ask about snapshots.
 - **The run status** (toolbar or menu bar, `App::status`). While a run that continued from a snapshot plays:
   "Simulating · 44% · … · continued from frame 5 809"; a run that replays after an edit: "… · replayed from frame 0:
   <why>". When idle it no longer goes blank while snapshots are on: it shows the current record's last run after
-  an edit and the states the session holds over all followed records, "Continued from frame 5 809 · states 21 ·
-  30 MB" or "Replayed from frame 0: no snapshot before the edit · states 38 · 54 MB" (Chinese "从第 5 809 帧继续 ·
+  an edit and the states the session holds over all followed records, "Continued from frame 5 809 · snapshots 21 ·
+  30 MB" or "Replayed from frame 0: no snapshot before the edit · snapshots 38 · 54 MB" (Chinese "从第 5 809 帧继续 ·
   快照 21 个 · 30 MB"). An idle line has a grey dot (a run: the accent colour; not set up or no engine: red).
   Its tooltip says what the current record holds (count, size, first and last frame), how many runs after an edit
   continued and how many replayed, the result of the check from frame 0 (passed, or waiting for a free engine) and
   the last run's restore time; after a fault it says that snapshots are off for the record until the engines
   restart.
 - **Why a run replayed from frame 0**, one short phrase for the status and one sentence for the tooltip and the log.
-  From the core's refusal (`BTS_NOTICE_RESTORE_REFUSED`): by its kind first (the restore failed in the engine; the
-  engine did not answer or ended), then by the engine's reason: the engine keeps no snapshots; no snapshot at or
-  before the edit; an earlier restore of the engine failed; its last run failed; no level loaded; an object made or
-  removed after the snapshot; an object of the snapshot the game has not made yet; script data a snapshot cannot
-  carry; a collision shape changed; a physics link (spring, joint, force) that cannot be made again; another change a
-  restore cannot undo; the snapshot could not be read back; a request the engine did not understand; and one
-  sentence for any other reason ("The engine could not go back to its snapshot."). The core also replays without a
-  refusal when no state fits or the engine that held them is gone; the GUI then tells the reason from what the
+  From the core's refusal (`BTS_NOTICE_RESTORE_REFUSED`), one sentence for each kind: the restore failed in the engine,
+  the engine did not answer or ended, it could not use its snapshot. The core also replays without a refusal when there
+  is no snapshot to use; the GUI then tells the reason from what the
   session held at the poll before the edit (`bts_session_snapshots`): the record's snapshots are off after a fault
   ("Snapshots are off for this record after a continued run differed from its replay.", or "... after a snapshot
   could not be put back exactly."); the engine keeps none (the 2002 backend, or an engine without them); no snapshot
   was held yet, or the edit is before the first one ("The edit is before the first snapshot, at frame 529."); else
   the engine that held them had ended, was needed for another record, or the record outgrew it. A record's first run
-  says nothing. The engine's own reason text is a debug line of the log. `scripts/check_restore_reasons.py [TREE]`
-  (the ctest `restore_reasons` when CMake finds Python 3) reads every reason the engine's host files can give for a
-  refused restore (`engine/host/studio_host.cpp`, `studio_snapshot.cpp`, `studio_ck_state.cpp`) and fails when one
-  has no entry in the table (`restore_why` in `gui/app.cpp`); a lost restore's reasons are left out (the GUI words a
-  lost restore by its code).
+  says nothing. The engine's own reason stands beside the sentence in a debug line of the log.
 - **A snapshot fault** (`BTS_NOTICE_DETERMINISM` with code 1: a run that continued from a snapshot differed from
   the cache, from its TraceHash or from the check from frame 0, or the engine could not put the state back): a
   warning bar under the toolbar (under the setup banner when both show) that stays until **Dismiss**: "SR01: a run
@@ -1609,7 +1600,7 @@ Settings) the GUI shows nothing of it, and every line and status is as before.
   record.
 - **The log** gets the same events: "continued from the snapshot of frame 5 809 (put back in 15.1 ms)" (info),
   "replayed from frame 0: <sentence>" (info), the fault as a warning with the core's text as a debug line, the
-  engine's refusal text as a debug line, and the run's "simulated … frames" line ends with "· continued from frame
+  engine's refusal with its reason as a debug line, and the run's "simulated … frames" line ends with "· continued from frame
   5 809" for a continued run.
 - **The Timeline** shows where an edit continues from a snapshot (its snapshot bar, "Timeline").
 - **The Game View** follows the same settings ("The Game View's picture source").
@@ -1619,20 +1610,17 @@ Settings) the GUI shows nothing of it, and every line and status is as before.
 File → **Reload project** (Ctrl+R; `App::reload`) opens the project again from its file, so changes another program
 made to it (the CLI, an agent driving the CLI) show without a restart. It keeps the workspace, the current record
 (found again by name; the first record when it is gone) and the playhead, and the Compare playhead in the Compare
-workspace; the undo history starts again, and the records are simulated as after an open (continuing from their
-snapshots). It is disabled for a project that has never been saved.
+workspace; the undo history starts again, and the records are simulated as after an open. It is disabled for a project that has never been saved.
 
 File → **Close project** (`App::can_close`) asks first to save unsaved changes, then leaves the empty, unsaved project
 a start without a file shows (as File → New project does). It is disabled when the project already is that: never
 saved, no records and no changes.
 
 Opening a project (Open, Reload, New, Close, a `.tas` opened as a new project) does not hold the UI: the old session is
-closed (its engines stop and each record's snapshots are packed) and the new session is opened and every record's run
-started on a thread (`App::start_opening`; the new session waits for the old one, as both use the snapshot store).
+closed (its engines stop) and the new session is opened and every record's run
+started on a thread (`App::start_opening`; the new session waits for the old one, so that no more engines run than the setting allows).
 Meanwhile the project shows without a session and a small note, "Opening the project…", holds input back so nothing
-edits the project while the thread reads it; a run asked for meanwhile starts when the session is there. On three
-HS01 records a reload held the UI for about 1.3 s before (0.6 s closing the session, 0.6 s unpacking snapshots in the
-first runs); now the longest frame during a reload is about 0.1 s.
+edits the project while the thread reads it; a run asked for meanwhile starts when the session is there.
 
 - About once a second the GUI compares the file's size and modification time with those it opened or saved
   (`SDL_GetPathInfo`). When they differ the log says once "the project file changed on disk" and the menu item reads
@@ -2031,14 +2019,14 @@ On the GUI's own tree (34 pictures, every one looked at whole):
 - Real engine, no edit: SR01 simulated (20 587 frames, LevelFinish, TraceHash 9457cc005e379549), the idle status
   "States 38 · 54 MB" (Chinese "快照 38 个 · 54 MB").
 - Real engine, Shift on 6 000-6 049 with the playhead at 9 000: "continued from the snapshot of frame 5 809", the run
-  to game over at 11 597 (TraceHash 526e492a35d674e9), the status "Continued from frame 5 809 · states 21 · 30 MB"
+  to game over at 11 597 (TraceHash 526e492a35d674e9), the status "Continued from frame 5 809 · snapshots 21 · 30 MB"
   (English and Chinese, at 1600 × 1000 in the menu bar and at 1920 × 1080 in the toolbar). Its tooltip: "21
   snapshots, 30 MB, from frame 529 to 11 089", "1 continued from a snapshot, 0 replayed after a restore was not
   possible", "A replay from frame 0 gave the same result as the continued run" (the session's own check), English and
   Chinese. The same edit with snapshots off: no snapshot line, no status when idle, the same TraceHash
   526e492a35d674e9.
 - Real engine, Shift on 100-119 (before the first state, 529): the status "Replayed from frame 0: no snapshot before
-  the edit · states 38 · 54 MB", the log "The edit is before the first snapshot, at frame 529." (English, Chinese,
+  the edit · snapshots 38 · 54 MB", the log "The edit is before the first snapshot, at frame 529." (English, Chinese,
   Chinese at 1920 wide).
 - Fake engine, edit at 1 500 with the playhead at 2 000: continued from 1 057; caught mid-run (`--frame-sleep-us
   1000`, 600 ms after the edit) "Simulating · 7% · 1 632 / 20 590 · 0.61 s · continued from frame 1 057" (English,
@@ -2061,7 +2049,7 @@ the next start of the program)"); a real lost restore (the engine's test switch 
 6 000 帧）", the status "replayed from frame 0: the snapshot could not be put back", the replay equal to the same edit
 with snapshots off. On the tree the product gate checked (12 shots, all looked at): Settings ("On" / 开启, 2 s, 1024 MB),
 the status tooltip "38 snapshots, 54 MB, from frame 529 to 20 065." / "38 个快照，54 MB，从第 529 帧到第 20 065 帧。", a
-continued run ("Continued from frame 5 809 · states 21 · 30 MB"), the Timeline's bar after the edit, and the Game View
+continued run ("Continued from frame 5 809 · snapshots 21 · 30 MB"), the Timeline's bar after the edit, and the Game View
 after seeks 9 000 → 7 000 → 4 000 → 2 000, frame 2 000 EXACT; "snapshot" / "快照" throughout.
 
 Not run: the 2002 DLL backend's real engine in the GUI (the no-capability path ran with the fake engine's

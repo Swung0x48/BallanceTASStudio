@@ -64,27 +64,16 @@ carries it.
 
 ## bts_snapshot.h
 
-`bts_snapshot.h` adds snapshots to protocol 3 without changing `bts_proto.h` or `BTS_PROTO_VERSION`: the HELLO
-flag `BTS_ENGINE_SNAPSHOTS` (bit 4 of `engine_flags`), the message range 0x0300..0x03FF and four messages. A
-snapshot is a file in a store folder: `BTS_MSG_SNAPSHOT_CONFIG` (0x0381, `bts_msg_snapshot_config`, 1072 bytes)
-names the folder, the interval, a tag for the engine's file names and the verify after a restore; an engine takes no
-state before it. The engine sends `BTS_MSG_SAVED` (0x0301, `bts_msg_saved`, 88 bytes: the frame, the bytes written
-and the file's name) whenever it has written a state, also during a run, and `BTS_MSG_RESTORED` (0x0302,
-`bts_msg_restored`, 288 bytes) in answer to every `BTS_MSG_RESTORE` (0x0382, `bts_msg_restore`, 80 bytes: the frame
-and the name of the file to read, under whatever name the core has given it since). The core sends CONFIG and
-RESTORE only to an engine that set the flag, and only between runs. A restore answers OK (the engine is at the
-state's frame and the next RUN plays from there), REFUSED (nothing changed) or LOST (the engine is unusable); the
-header states what each leaves behind. The x87-soft engines set the flag; the 2002-physics engine and the retail
-mod do not, and the 2002-physics engine answers a RESTORE with REFUSED and changes nothing.
+`bts_snapshot.h` adds snapshots to protocol 3 without changing `bts_proto.h` or `BTS_PROTO_VERSION`: a HELLO flag and
+the message range 0x0300..0x03FF. An engine that sets `BTS_ENGINE_SNAPSHOTS_HELD` keeps snapshots in its own memory and
+takes the `BTS_MSG_SNAP_*` messages, by frame. The x87-soft engines set it; the 2002-physics engine and the retail mod
+do not and are sent none of them. Nothing of a snapshot's content crosses the pipe (docs/snapshots.md).
 
-Any engine process of the same build restores a file, whichever engine wrote it and wherever the restoring engine
-is in the record; one that has just loaded plays the level's first frames itself first. Which files fit a record
-is the core's to know (docs/snapshots.md, "The store"); nothing of a snapshot's content crosses the pipe. The
-engine build copies this header beside `bts_proto.h` and hashes it into the engine build id
+The engine build copies this header beside `bts_proto.h` and hashes it into the engine build id
 (`engine/build/build_engine.py`), so a change here rebuilds the engines but not the retail mod. It is plain C
 (`tests/c_header.c` includes it, and the header checks its sizes in C and in C++).
 
-`BTS_SNAPSHOT_VERSION` changes whenever a layout or meaning in this header changes; `bts_msg_snapshot_config.version`
+`BTS_SNAPSHOT_VERSION` changes whenever a layout or meaning in this header changes; `bts_msg_snap_config.version`
 carries it.
 
 | Snapshot version | Change |
@@ -93,10 +82,8 @@ carries it.
 | 2 | A snapshot is a file in a store folder. CONFIG names the folder and a file tag and has no budget; SAVED names the file and lists no drops; RESTORE names a file and its frame instead of a frame limit and a drop mark; RESTORED has no count of states held. Renamed from savestate: the file, `BTS_SNAPSHOT_VERSION`, `BTS_ENGINE_SNAPSHOTS`, `BTS_MSG_SNAPSHOT_*`, `bts_msg_snapshot_config`. |
 | 3 | Snapshots in the engine's memory, beside the messages about files: `BTS_ENGINE_SNAPSHOTS_HELD` and the `BTS_MSG_SNAP_*` messages (0x0311-0x0313, 0x0391-0x0393), by frame, with a memory budget. No layout of version 2 changes. |
 
-**Both kinds side by side.** An engine sets `BTS_ENGINE_SNAPSHOTS_HELD` or `BTS_ENGINE_SNAPSHOTS` in HELLO, never both.
-No engine sets `BTS_ENGINE_SNAPSHOTS` any more: it logs and ignores a CONFIG about files and answers RESTORE with "this
-engine keeps no snapshots". A core that knows only version 2 therefore plays every record from frame 0. Everything about
-files goes from the header when the core uses the messages above.
+The messages about files (`BTS_ENGINE_SNAPSHOTS`, `BTS_MSG_SNAPSHOT_CONFIG`, `BTS_MSG_SAVED`, `BTS_MSG_RESTORE`,
+`BTS_MSG_RESTORED`) are still in the header, but no engine offers them and the core does not use them.
 
 What a core does with an engine that holds its own snapshots:
 
