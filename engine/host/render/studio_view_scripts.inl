@@ -32,6 +32,9 @@ std::string utf8(const std::string &latin1) {
 
 // ---- Reading without side effects -----------------------------------------------------------------------------------
 
+// The original CK2 scheduler retains a fired-this-frame bit. The replacement
+// exposes pending delays only. Do not infer a firing from an active port.
+#if !__has_include(<reck2/own/record.hpp>)
 // A link's runtime bits belong to the graph scheduler (protected): read through a member pointer taken as the joints'
 // are (studio_view.cpp, Expose).
 struct LinkOldFlags {
@@ -39,7 +42,10 @@ struct LinkOldFlags {
     friend type member(LinkOldFlags);
 };
 template struct Expose<LinkOldFlags, &CKBehaviorLink::m_OldFlags>;
-bool link_flag(CKBehaviorLink *l, CKDWORD mask) { return (l->*member(LinkOldFlags{}) & mask) != 0; }
+bool fired(CKBehaviorLink *l) { return (l->*member(LinkOldFlags{}) & CKBL_OLD_TRIGGERED_THIS_FRAME) != 0; }
+#else
+bool fired(CKBehaviorLink *) { return false; }
+#endif
 
 // A parameter's buffer as it is (an operation's output as last computed).
 const void *buffer_of(CKParameter *p) { return p ? p->GetReadDataPtr(FALSE) : nullptr; }
@@ -398,8 +404,8 @@ void script_activity(CKContext *ctx, const uint32_t *ids, int n, long long frame
                 bts_view_script_link le{};
                 le.id = l->GetID();
                 // (the bit is cleared and set again each time the graph runs: of an earlier frame when it did not)
-                if (ran && link_flag(l, CKBL_OLD_TRIGGERED_THIS_FRAME)) le.flags |= BTS_SCRIPT_LINK_FIRED;
-                if (link_flag(l, CKBL_OLD_IN_DELAYED_LIST)) le.flags |= BTS_SCRIPT_LINK_WAITING, le.delay = int16_t(l->GetActivationDelay());
+                if (ran && fired(l)) le.flags |= BTS_SCRIPT_LINK_FIRED;
+                if (l->IsActivationPending()) le.flags |= BTS_SCRIPT_LINK_WAITING, le.delay = int16_t(l->GetActivationDelay());
                 if (le.flags && s.link_count < BTS_VIEW_SCRIPT_LINKS) s.links[s.link_count++] = le;
             }
         });

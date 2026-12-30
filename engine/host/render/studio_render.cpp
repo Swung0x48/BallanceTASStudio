@@ -154,7 +154,7 @@ bool wait_shot(picture &p) {
 // the time manager's frame-rate mode is FREE during Render() only and restored before the next tick. The
 // transparent objects a draw keeps do not depend on the wall-clock time since the last draw
 // (BtsCkAccess::before_render, after_render).
-double render(CKRenderContext *rc, bool shot) {
+double render(CKRenderContext *rc, bool shot, bool repaint = false) {
     CKContext *ctx = rc->GetCKContext();
     CKTimeManager *tm = ctx->GetTimeManager();
     const CKDWORD fps_mode = tm->GetLimitOptions() & CK_FRAMERATE_MASK;
@@ -162,34 +162,22 @@ double render(CKRenderContext *rc, bool shot) {
     if (free) tm->ChangeLimitOptions(CK_FRAMERATE_FREE);
     BtsCkAccess::before_render(ctx);
     const auto t0 = clock_type::now();
-    const CKERROR e = rc->Render();
+    CKERROR e;
+    if (repaint) {
+        // The simulation has already prepared this step. Repainting while
+        // paused must not run the target cameras' LookAt a second time.
+        e = rc->Clear();
+        if (e == CK_OK) e = rc->DrawScene();
+        if (e == CK_OK) e = rc->BackToFront();
+    } else {
+        e = rc->Render();
+    }
     const double ms = std::chrono::duration<double, std::milli>(clock_type::now() - t0).count();
     if (shot) g_have_shot = e == CK_OK && read_dump(rc, g_shot);
     BtsCkAccess::after_render(ctx);
     if (free) tm->ChangeLimitOptions(static_cast<CK_FRAMERATE_LIMITS>(fps_mode));
     if (e != CK_OK) std::fprintf(stderr, "render: Render() returned %d\n", static_cast<int>(e));
     return ms;
-}
-
-// What Render() does to the game's state besides drawing (CKRenderedScene::PrepareCameras): target cameras and
-// directional target lights turn to their targets. --lookat-only runs just this after every tick, with no drawing.
-void look_at_targets(CKContext *ctx) {
-    VxVector origin(0.0f, 0.0f, 0.0f);
-    for (CK_CLASSID cid : {CKCID_TARGETCAMERA, CKCID_TARGETLIGHT}) {
-        const int n = ctx->GetObjectsCountByClassID(cid);
-        CK_ID *ids = ctx->GetObjectsListByClassID(cid);
-        for (int i = 0; i < n; ++i) {
-            CKObject *o = ctx->GetObject(ids[i]);
-            if (cid == CKCID_TARGETCAMERA) {
-                auto *cam = static_cast<CKCamera *>(o);
-                if (cam && cam->GetTarget()) cam->LookAt(&origin, cam->GetTarget(), FALSE);
-            } else {
-                auto *light = static_cast<CKLight *>(o);
-                if (light && light->GetTarget() && light->GetType() != VX_LIGHTPOINT)
-                    light->LookAt(&origin, light->GetTarget(), FALSE);
-            }
-        }
-    }
 }
 
 // How many CK objects exist and the highest id (render-only object creation shifts later objects' ids).
@@ -365,7 +353,7 @@ void after_tick(headless_engine &engine) {
     if (frame == g.list_2d) list_2d(engine.context(), frame);
     if (g.count_objects.count(frame)) count_objects(engine.context(), frame);
     if (frame == g.pose_at && !g.pose_trace.empty()) pose_frames(engine);
-    if (g.lookat_only) return look_at_targets(engine.context());
+    if (g.lookat_only) return engine.render_context()->PrepareCameras();
     if (g.off) return bmmo::sim::UpdateViewWithoutDrawing(engine.render_context(), engine.view_mode());
     CKRenderContext *rc = engine.render_context();
 
@@ -478,7 +466,7 @@ void studio_render_install(int frame0_tick) {
 // For studio_view.cpp (studio_render.h).
 namespace studio_render_shared {
 void check_driver(headless_engine &engine) { ::check_driver(engine); }
-double render(CKRenderContext *rc, bool shot) { return ::render(rc, shot); }
+double render(CKRenderContext *rc, bool shot, bool repaint) { return ::render(rc, shot, repaint); }
 
 bool take_shot(int &width, int &height, std::vector<unsigned char> &rgba) {
     picture p;

@@ -1404,9 +1404,10 @@ $ENGINE --studio-host --batch ... --render 960x720 --view-frames 5000,15000 --vi
 
 - Boot and hidden ticks (before frame 0) are not drawn (render-spike 9, recommendation 6).
 - After frame i's tick, the engine draws and reads back only when i is the target. It then publishes the picture and
-  stores i as its frame. Every other tick gets only the camera turn `Render()` would make (`look_at`), so the camera
-  is in the state drawing every frame leaves it in, whichever frames were drawn. The trace does not depend on it:
-  `camera_dir` is the direction to the camera's target (protocol 3, section 3), equal with and without drawing.
+  stores i as its frame. On all other ticks, including boot, the host runs
+  `UpdateViewWithoutDrawing` when enabled. A drawn tick calls `Render` alone.
+  Both paths aim the camera before orienting visible score balls. The trace
+  continues to report the direction to the target.
 - When the run stops at LevelFinish or GameOver, the stopping frame's tick is followed by its after-tick hook like any
   other, so the core can draw the run's last frame by naming it as the target (a target past the end shows it).
 - The core paces the run: it writes the target first, then raises `input_count` to target + 1. The engine waits at the
@@ -1497,12 +1498,12 @@ position with the ball while it follows. The core writes it into the ghost block
 `proto/bts_view_ghosts.h`) and hashes it into the serial with the ghosts, so a change draws the target again (in place
 while the engine waits there, 11.5).
 
-- **Render patch 0002** (`engine/patches/render/0002-viewpoint-hook.diff`): `CKRenderedScene::Draw` puts the render
-  context's viewpoint (its root entity) on the attached camera and builds the frustum and the view from it; the patch
-  calls `bts_viewpoint_hook(viewpoint)` there, when set, before both. The render host sets the hook around one
-  `Render()` only and puts the viewpoint back on the camera after it (`SetWorldMatrix(camera world, FALSE)`, as Draw
-  does), so the camera entity, its target and everything the game or a trace reads stay as they are. The ball is the
-  visible `Ball_*` entity (without one, a point 10 units ahead of the camera).
+- A free or orbit view temporarily detaches the viewpoint, sets its
+  pose using the public context and reattaches the game camera after the
+  picture. With no game camera the previous viewpoint matrix is restored.
+  The current renderer uses OpenGL and reads a finished frame through
+  `DumpToMemory`. The older bgfx measurements below describe the original
+  experiments. The `shot-async` diagnostic now reads only requested frames.
 - Drawing from elsewhere can make the render keep other drawing state (objects drawn for the first time build their
   render groups, the transparent list differs), which is picture-only state of the same kind any turn of the game
   camera gives; no run depends on it.

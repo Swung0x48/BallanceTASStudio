@@ -3369,7 +3369,8 @@ int run_ipc(const studio_host_args &a) {
             const std::string order(l.ball_order, strnlen(l.ball_order, sizeof(l.ball_order)));
             if (host) error = "one level per process: this engine has loaded one";
             else if (s.level < 1 || s.level > 13) error = "level " + std::to_string(s.level) + " is not 1..13";
-            else if (l.load_flags & ~(BTS_LOAD_KNOWN_FLAGS | (use_2002(a) ? 0u : BTS_LOAD_VIEW_UPDATE))) error = "unknown load flags " + std::to_string(l.load_flags);
+            else if (l.load_flags & ~(BTS_LOAD_KNOWN_FLAGS | (use_2002(a) ? 0u : BTS_LOAD_VIEW_UPDATE)))
+                error = "unknown load flags " + std::to_string(l.load_flags);
             else if (s.screen_modes == 0 || s.screen_modes > kMaxScreenModes)
                 error = "screen_modes " + std::to_string(s.screen_modes) + " is not 1.." + std::to_string(kMaxScreenModes);
             else if (!order.empty() && order != "ckid") error = "ball order " + order + " is not supported (only ckid)";
