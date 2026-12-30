@@ -139,10 +139,14 @@ Why restore_why(int32_t code, const std::string& text) {
                    "it.",
                    "快照中有一个游戏此时还没有创建的物体，引擎无法创建它。");
     if (has("no snapshot carries") || has("more than 256 nodes") || has("constant state of the block") ||
-        has("its own process only"))
+        has("its own process only") || has("holds an address no part carries"))
         return why("part of the game cannot be stored", "游戏的一部分无法保存",
                    "At the snapshot a script held data of its own that a snapshot cannot carry.",
                    "快照时，某个脚本持有快照无法保存的数据。");
+    if (has("the scripts: "))
+        return why("script state no longer fits", "脚本状态不再匹配",
+                   "The engine cannot apply the saved script state to the current scripts.",
+                   "引擎无法把保存的脚本状态应用到当前脚本。");
     if (has("made after the state") || has("made or dropped after the state") || has("destroyed after the state") ||
         has("has no known birth") ||
         has("has no entity") || has("objects of the scene") || has("holds no record of the"))
