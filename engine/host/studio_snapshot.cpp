@@ -14,7 +14,7 @@
 #include "ivp_surman_polygon.hxx"
 
 #include <physics/physics_direct.hpp>
-#include <physics/physics_savestate.hpp>
+#include "PhysicsSnapshotState.h"
 #include <physics/physics_state.hpp>
 #include <session/session_host_world.hpp>
 #include <game/script_replay.hpp>
@@ -431,7 +431,7 @@ bool engine_states::capture_now(int64_t frame, std::string &error) {
             // the physics on its own as well: a CK difference found first may hide a world one
             const state &was = *have->second;
             if (was.blob != s->blob && diff.find("physics blob") == std::string::npos)
-                first_difference_ += "; physics blob: " + bmmo::physics::diff_savestate(
+                first_difference_ += "; physics blob: " + physics_rt::DiffSnapshot(
                     was.blob.data(), was.blob.size(), s->blob.data(), s->blob.size(), false, 1);
             else if (was.blob == s->blob)
                 first_difference_ += "; physics blob equal";
@@ -635,7 +635,7 @@ bool engine_states::capture(state &s, int64_t frame, std::string &error, bool ch
         s.surface_bytes.push_back(seen.b);
     }
     if (!bmmo::physics::get_physics_globals(phys_, s.globals, error)) return false;
-    if (!bmmo::physics::get_savestate(phys_, s.blob, error, nullptr)) return false;
+    if (!phys_->CaptureSnapshot(s.blob, error, nullptr)) return false;
     s.movement_seed = bmmo::physics::movement_seed(phys_);
     if (config_.witness && !in_witness_check_) {
         // The witness last, then the whole state once more: CKSaveObjectState must not have changed the world.
@@ -831,9 +831,9 @@ std::string engine_states::compare(const state &a, const state &b, const ck_opti
     if (a.blob != b.blob) {
         // a blob from another process has no environment identity: neither side's is compared then
         bytes x = a.blob, y = b.blob;
-        if (a.foreign || b.foreign) bmmo::physics::clear_environment_identity(x), bmmo::physics::clear_environment_identity(y);
+        if (a.foreign || b.foreign) physics_rt::ClearSnapshotIdentity(x), physics_rt::ClearSnapshotIdentity(y);
         if (x != y)
-            return "physics blob: " + bmmo::physics::diff_savestate(x.data(), x.size(), y.data(), y.size(), false, 2);
+            return "physics blob: " + physics_rt::DiffSnapshot(x.data(), x.size(), y.data(), y.size(), false, 2);
     }
     // last, so that a world change shows before the rand stream it may have moved
     if (a.rand_state != b.rand_state) return "rand state";
@@ -1265,11 +1265,10 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
         if (!e.empty()) return lose("the PreSimulate queue: " + e);
     }
     if (!omit_globals_ && !bmmo::physics::set_physics_globals(phys_, s.globals, e)) return lose(e);   // P4
-    bmmo::physics::savestate_report report;                                          // P5
-    if (!(s.foreign ? bmmo::physics::set_savestate(phys_, s.blob.data(), s.blob.size(), bmmo::physics::SAVESTATE_STRICT, e,
-                                                   &report, bmmo::physics::savestate_travel{})
-                    : bmmo::physics::set_savestate(phys_, s.blob.data(), s.blob.size(), bmmo::physics::SAVESTATE_STRICT, e,
-                                                   &report)))
+    physics_rt::SnapshotReport report;                                          // P5
+    const physics_rt::SnapshotRemap remap;
+    if (!phys_->RestoreSnapshot(s.blob.data(), s.blob.size(), physics_rt::SnapshotStrict, e,
+                                &report, s.foreign ? &remap : nullptr))
         return lose("the physics: " + e);
     next_mark_ = s.next_mark;
     lifetime_ = s.lifetimes;
@@ -1292,7 +1291,7 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
         if (!pd.set_body_state(ball.c_str(), b.position, b.rotation, b.linear, b.angular,
                                bmmo::physics::wake_mode::keep, false, e) ||
             !BtsCkAccess::restore_final(ctx_, s.ck, config_.options, e, scripts_) ||
-            !bmmo::physics::get_savestate(phys_, s.blob, e, nullptr))
+            !phys_->CaptureSnapshot(s.blob, e, nullptr))
             return lose("--ss-corrupt: " + e);
     }
 
@@ -1439,7 +1438,7 @@ void put_state(sput &w, const state &s, uint64_t base_hash) {
     for (auto &[id, n] : s.ck.names) w.pod(id), w.str(n);
     w.pod(s.ck.initial_conditions);
     bytes blob = s.blob;
-    bmmo::physics::clear_environment_identity(blob);
+    physics_rt::ClearSnapshotIdentity(blob);
     w.buf(blob);
     w.vec(s.queue);
     w.pod(static_cast<uint64_t>(s.bodies.size()));
@@ -1704,10 +1703,10 @@ std::string engine_states::census(const std::string &dir) const {
         add(raw_differs(s.contact_records, own->contact_records), "contact_records(raw)");
         add(std::memcmp(&s.globals, &own->globals, sizeof(s.globals)) != 0, "globals(raw)");
         bytes mine = own->blob;
-        bmmo::physics::clear_environment_identity(mine);
+        physics_rt::ClearSnapshotIdentity(mine);
         if (s.blob != mine)
             d += std::string(d.empty() ? "" : ", ") + "blob[" +
-                 bmmo::physics::diff_savestate(s.blob.data(), s.blob.size(), mine.data(), mine.size(), false, 2) + "]";
+                 physics_rt::DiffSnapshot(s.blob.data(), s.blob.size(), mine.data(), mine.size(), false, 2) + "]";
         // the comparison a verify makes (field by field, handle values and padding left out)
         const std::string cmp = compare(s, *own);
         out += "state " + std::to_string(f) + ": " + d + (cmp.empty() ? "" : " | compare: " + cmp) + "\n";

@@ -45,7 +45,7 @@
 #include "phys2002.h"
 #endif
 
-#include "../../BallanceMMOCommon/src/physics/physics_savestate_internal.hpp"
+#include "Snapshot/Access.h"
 #include "studio_rand_state.h"
 #ifndef BTS_NO_SNAPSHOTS
 #include "studio_snapshot.h"
@@ -1201,18 +1201,18 @@ bool Host::read_ivp(CK3dEntity *ball, bts_trace_record &r) {
     for (IVP_Synapse_Friction *s = head; s && total < 255;) {
         IVP_Contact_Point *cp = s->get_contact_point();
         if (total < BTS_TRACE_CONTACTS) {
-            IVP_Synapse_Friction *s0 = &IVP_BMMO_State::cp_synapse(*cp, 0), *s1 = &IVP_BMMO_State::cp_synapse(*cp, 1);
+            IVP_Synapse_Friction *s0 = &IVP_PhysicsRT_Snapshot::cp_synapse(*cp, 0), *s1 = &IVP_PhysicsRT_Snapshot::cp_synapse(*cp, 1);
             IVP_Synapse_Friction *other = s == s0 ? s1 : s == s1 ? s0 : nullptr;
             auto *partner = other ? static_cast<CK3dEntity *>(other->get_object()->client_data) : nullptr;
-            const IVP_U_Float_Point &n = IVP_BMMO_State::cp_normal_ws(*cp);
-            const IVP_U_Float_Point &p = IVP_BMMO_State::cp_contact_ws(*cp);
+            const IVP_U_Float_Point &n = IVP_PhysicsRT_Snapshot::cp_normal_ws(*cp);
+            const IVP_U_Float_Point &p = IVP_PhysicsRT_Snapshot::cp_contact_ws(*cp);
             float normal[3], point[3];
             for (int k = 0; k < 3; ++k) {
                 normal[k] = static_cast<float>(n.k[k]);
                 point[k] = static_cast<float>(p.k[k]);
             }
-            store_contact(r.contacts[total], centre, partner, normal, point, IVP_BMMO_State::cp_pressure(*cp),
-                          IVP_BMMO_State::cp_gap(*cp));
+            store_contact(r.contacts[total], centre, partner, normal, point, IVP_PhysicsRT_Snapshot::cp_pressure(*cp),
+                          IVP_PhysicsRT_Snapshot::cp_gap(*cp));
             if (other) read_piece(other, r.pieces[total]);
             r.contact_count = static_cast<uint8_t>(total + 1);
         }

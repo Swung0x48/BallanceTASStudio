@@ -62,7 +62,7 @@
 #include "ivp_anchor.hxx"
 #include <physics/physics_state.hpp>
 #include <game/script_replay.hpp>
-#include "../../BallanceMMOCommon/src/physics/physics_savestate_internal.hpp"
+#include "Snapshot/Access.h"
 
 #include <SDL3/SDL.h>
 
@@ -700,14 +700,14 @@ void report(CKContext *ctx, uint32_t id, long long frame, bts_view_body &b) {
     for (IVP_Synapse_Friction *s = head; s && total < 255;) {
         IVP_Contact_Point *cp = s->get_contact_point();
         if (total < BTS_VIEW_BODY_CONTACTS) {
-            IVP_Synapse_Friction *s0 = &IVP_BMMO_State::cp_synapse(*cp, 0), *s1 = &IVP_BMMO_State::cp_synapse(*cp, 1);
+            IVP_Synapse_Friction *s0 = &IVP_PhysicsRT_Snapshot::cp_synapse(*cp, 0), *s1 = &IVP_PhysicsRT_Snapshot::cp_synapse(*cp, 1);
             IVP_Synapse_Friction *other = s == s0 ? s1 : s == s1 ? s0 : nullptr;
             auto *partner = other ? static_cast<CK3dEntity *>(other->get_object()->client_data) : nullptr;
             bts_view_body_contact &c = b.contacts[total];
             copy_name(c.partner, sizeof c.partner, partner ? partner->GetName() : "");
             c.kind = contact_kind(ctx, partner);
-            const IVP_U_Float_Point &n = IVP_BMMO_State::cp_normal_ws(*cp);
-            const IVP_U_Float_Point &p = IVP_BMMO_State::cp_contact_ws(*cp);
+            const IVP_U_Float_Point &n = IVP_PhysicsRT_Snapshot::cp_normal_ws(*cp);
+            const IVP_U_Float_Point &p = IVP_PhysicsRT_Snapshot::cp_contact_ws(*cp);
             float dot = 0;
             for (int k = 0; k < 3; ++k) {
                 c.normal[k] = static_cast<float>(n.k[k]);
@@ -716,7 +716,7 @@ void report(CKContext *ctx, uint32_t id, long long frame, bts_view_body &b) {
             }
             if (dot < 0)
                 for (float &v : c.normal) v = -v;
-            c.pressure = IVP_BMMO_State::cp_pressure(*cp);
+            c.pressure = IVP_PhysicsRT_Snapshot::cp_pressure(*cp);
             b.contact_count = total + 1;
         }
         ++total;
