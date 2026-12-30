@@ -14,7 +14,11 @@
 #include <unordered_set>
 #include <vector>
 
+#ifdef BTS_CK2_REFERENCE
+#include "ck_script_state.h"
+#else
 #include "reck2/own/engine_snapshot.hpp"
+#endif
 
 class CKContext;
 class CKObject;

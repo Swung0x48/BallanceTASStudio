@@ -32,6 +32,9 @@ namespace bmmo::sim { class headless_engine; }
 namespace bts_ss {
 
 struct config {
+#ifdef BTS_CK2_REFERENCE
+    bool names = false;   // include paths and script records for the state comparison
+#endif
     double interval_ms = 2000;   // game time between states (0: none taken; the birth log still listens)
     bool verify = true;          // after every restore, capture again and compare with the stored state
     // Gate and test switches (batch only):
@@ -93,6 +96,9 @@ public:
     engine_states(const config &c, bmmo::sim::headless_engine &engine, CKIpionManager *physics, uint32_t *rand_state,
                   host_half host);
     ~engine_states();
+#ifdef BTS_CK2_REFERENCE
+    bool verify_scripts(std::string &error) { return scripts_.verify(error); }
+#endif
 
     // Starts the physics event log's recipe listener: called before the level loads, so every body's birth is known.
     void start_birth_log();
@@ -204,6 +210,11 @@ private:
     // gap, so even spacing keeps the worst case low.
     void thin();
 
+#ifdef BTS_CK2_REFERENCE
+    void note_names(int64_t frame);
+    std::unordered_map<uint32_t, std::string> names_;
+    std::string names_text_;
+#endif
     config config_;
     bmmo::sim::headless_engine &engine_;
     CKContext *ctx_;

@@ -187,6 +187,8 @@ struct studio_host_args {
     std::string ss_edit_stale;  // --ss-edit-stale A,P,Q[,T]
     bool ss_keep_stale = false; // --ss-keep-stale
     bool rand_selftest = false; // --rand-selftest
+    std::string unwatched;      // CK2 reference tiers
+    std::string script_image;   // CK2 reference script checks
     std::string script_profile; // --script-profile total|scripts|runs
     std::string declared;       // --needs, as it was given
     unsigned needs = host_needs::ALL;   // and the complete set

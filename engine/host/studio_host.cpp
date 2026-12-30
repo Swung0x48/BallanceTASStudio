@@ -21,6 +21,9 @@
 
 #include "studio_host.h"
 #include "studio_tools.h"
+#ifdef BTS_CK2_REFERENCE
+#include "unwatched_blocks.h"
+#endif
 #include "bts_proto.h"
 #include "bts_snapshot.h"
 #include "headless_engine.hpp"
@@ -692,6 +695,13 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
         script_profile_.PerBehavior = true;
         ctx_->SetScriptProfile(&script_profile_);
     }
+#ifdef BTS_CK2_REFERENCE
+    if (!args_.unwatched.empty())
+        unwatched::install(ctx_, args_.unwatched == "none"    ? unwatched::REPLAY
+                                 : args_.unwatched == "skip"  ? unwatched::SKIP
+                                 : args_.unwatched == "draws" ? unwatched::DRAWS
+                                                              : unwatched::AGE);
+#endif
     // The 2002 DLL must not call the source manager from a Random block.
     host_needs::Options recipe{args_.needs, true, !s.orig_random && !p2002_, s.legacy};
     recipe.fallback = args_.modules_late.empty() ? fallback(args_) : Fallback::Ask;
@@ -713,10 +723,13 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     if (menu_only) return true;
     if (error = host_needs::before_level(*ctx_, recipe); !error.empty()) return false;
 #ifndef BTS_NO_SNAPSHOTS
-    if ((ss_interval_ > 0 || ss_store_) && !p2002_) {   // the birth log listens before the level's bodies are made
+    if ((ss_interval_ > 0 || ss_store_ || !args_.script_image.empty()) && !p2002_) {   // the birth log listens before the level's bodies are made
         bts_ss::config c;
         c.interval_ms = ss_interval_;
         c.witness = args_.ss_witness;
+#ifdef BTS_CK2_REFERENCE
+        c.names = !args_.ss_export.empty();
+#endif
         c.corrupt = args_.ss_corrupt;
         for (const std::string &item : split_list(args_.ss_keep_render))
             c.options.keep_render |= item == "groups" ? bts_ss::ck_options::RENDER_GROUPS
@@ -834,7 +847,11 @@ bool Host::tick(std::string &error) {
         log("tick %llu: the folder of --modules-at is handed in", static_cast<unsigned long long>(engine_->ticks()));
         if (!studio_scripts::add(*ctx_, args_.modules_at, error)) return false;
     }
-    return engine_->tick(error);
+    if (!engine_->tick(error)) return false;
+#ifdef BTS_CK2_REFERENCE
+    if (ss_ && args_.script_image == "check") return ss_->verify_scripts(error);
+#endif
+    return true;
 }
 
 bool Host::scripts_wait() const {
@@ -2985,6 +3002,9 @@ int run_batch(const studio_host_args &a) {
     if (checked) log_scripts(host, kernels_at_load, check);
     log_missing_scripts(a, host.shelf());
     if (a.edit_every) log("--edit-every: %llu edits", static_cast<unsigned long long>(edits.done));
+#ifdef BTS_CK2_REFERENCE
+    if (const int left = unwatched::missed(host.context())) log("--unwatched: %d blocks were not replaced", left);
+#endif
     log("new and delete: %s", BTS_ALLOCATOR_NAME);
     if (const studio_tools::Files *f = host.file_store())
         log("files: %d read unpacked, %d unpacked, %d kept, %d kept ones not usable; the folder: %s", f->taken, f->unpacked, f->written, f->refused,
@@ -3600,6 +3620,10 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--ss-edit-stale" && has_value) host.ss_edit_stale = argv[++i];
         else if (arg == "--ss-keep-stale") host.ss_keep_stale = true;
         else if (arg == "--rand-selftest") host.rand_selftest = true;
+#ifdef BTS_CK2_REFERENCE
+        else if (arg == "--unwatched" && has_value) host.unwatched = argv[++i];
+        else if (arg == "--script-image" && has_value) host.script_image = argv[++i];
+#endif
         else if (arg == "--script-profile" && has_value) host.script_profile = argv[++i];
         else if (arg == "--kernels") host.kernels = 1;
         else if (arg == "--no-kernels") host.kernels = 0;
@@ -3682,8 +3706,20 @@ int studio_host_main(const studio_host_args &args) {
     else if (!bad_test.empty()) log("--ss-test: %s", bad_test.c_str());
     else if (!bad_render.empty()) log("--ss-keep-render: %s is not groups, vertices or textures", bad_render.c_str());
     else if (ss_asked && !kHasSnapshots) log("--snapshots: this build keeps no snapshots");
+#ifdef BTS_CK2_REFERENCE
+    else if (!host.unwatched.empty() && host.unwatched != "age" && host.unwatched != "draws" &&
+             host.unwatched != "none" && host.unwatched != "skip")
+        log("--unwatched is age, draws, none or skip");
+    else if (host.unwatched == "none" && host.orig_random) log("--unwatched none: not with --tas-orig-random");
+    else if (!host.script_image.empty() && host.script_image != "on" && host.script_image != "check")
+        log("--script-image is on or check");
+    else if ((!host.unwatched.empty() || !host.script_image.empty()) && !host.batch) log("reference options need --batch");
+    else if (!host.ss_cold_import.empty() || !host.ss_census.empty())
+        log("CK2 exports are for state comparisons only");
+#else
     else if (!host.ss_cold_import.empty() || !host.ss_export.empty() || !host.ss_census.empty())
         log("--ss-export, --ss-cold-import and --ss-census: a state of this player has no written form yet");
+#endif
     else if (ss_batch_only && !host.batch) log("--snapshots and --ss-* are batch options (IPC mode takes --ss-test alone)");
     else if (ss_asked && host.batch && !(host.snapshot_ms > 0)) log("the snapshot options need --snapshots MS (MS > 0)");
     else if (host.ss_pictures && !host.ss_gate) log("--ss-pictures is an option of --ss-gate");
