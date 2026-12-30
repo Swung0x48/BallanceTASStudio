@@ -116,7 +116,7 @@ constexpr bool kSharedSnapshots = true;
 #else
 constexpr bool kSharedSnapshots = false;
 #endif
-constexpr const char *kSnapshotSystem = "studio";
+constexpr const char *kSnapshotSystem = kSharedSnapshots ? "shared" : "studio";
 
 // --physics, by default the 2002 DLL where the build has it.
 bool use_2002(const studio_host_args &a) { return a.physics == "2002" || (a.physics.empty() && kHas2002); }

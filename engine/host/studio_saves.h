@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-class BtsHostAccess {   // a friend of the engine (engine/patches/common/0009)
+class BtsHostAccess {   // a friend of headless_engine
 public:
     static uint64_t &ticks(bmmo::sim::headless_engine &e) { return e.ticks_; }
 };

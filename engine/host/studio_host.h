@@ -22,9 +22,9 @@
 //                         process's), restore it and play to the end; OUT/ss_cold.json says how it went
 //   --ss-census DIR       after the run, compare each state held with DIR's file of its frame, field by field
 //                         (OUT/ss_census.txt)
-//   --snapshot-system S   shared: reCK2's snapshots (studio_saves.h), also in IPC mode. studio: this program's own
-//                         (studio_snapshot.h), which the options about its parts, files and tests are for. For comparison
-//                         while both are here
+//   --snapshot-system S   shared: reCK2's snapshots (studio_saves.h), the default where the build has them, in batch
+//                         and in IPC mode. studio: this program's own (studio_snapshot.h), which the options about its
+//                         parts, files and tests are for. For comparison while both are here
 //   --ss-gate SEED        after the run, restore every state once (in an order shuffled with SEED), play each to the
 //                         end and compare it with the run's records, events and end; plus repeated, chained and
 //                         forward restores. Writes OUT/ss_gate.json
