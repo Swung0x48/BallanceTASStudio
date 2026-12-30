@@ -33,11 +33,7 @@
 #include <unordered_set>
 #include <iterator>
 
-// headless_engine's tick count (a friend through common patch 0009): the render build numbers its frames from it.
-class BtsHostAccess {
-public:
-    static uint64_t &ticks(bmmo::sim::headless_engine &e) { return e.ticks_; }
-};
+#include "studio_saves.h"   // BtsHostAccess
 
 namespace bts_ss {
 

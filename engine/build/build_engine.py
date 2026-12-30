@@ -252,7 +252,10 @@ def main(argv: list[str] | None = None, *, mode: str | None = None, given: dict[
             subprocess.run(["git", "apply", "-p1", "--whitespace=nowarn", *(["--ignore-space-change"] if p in session else []), str(p)], cwd=src, check=True, env=env)
         patch_stamp.write_text(patch_hash + "\n")
     for f in host_files:
-        shutil.copy2(f, src / "BallanceMMOServer" / "sim" / f.name)
+        # With the time of the copy, not of the edit: an object compiled between the two is out of date.
+        to = src / "BallanceMMOServer" / "sim" / f.name
+        if not to.is_file() or to.read_bytes() != f.read_bytes():
+            shutil.copyfile(f, to)
     sdl_dir = sdl
     if sdl_patches:
         sdl_dir = out / "sdl"

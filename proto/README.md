@@ -91,6 +91,23 @@ carries it.
 |---|---|
 | 1 | First version, added in protocol 3 (as `bts_savestate.h`): states in the memory of the engine that took them. |
 | 2 | A snapshot is a file in a store folder. CONFIG names the folder and a file tag and has no budget; SAVED names the file and lists no drops; RESTORE names a file and its frame instead of a frame limit and a drop mark; RESTORED has no count of states held. Renamed from savestate: the file, `BTS_SNAPSHOT_VERSION`, `BTS_ENGINE_SNAPSHOTS`, `BTS_MSG_SNAPSHOT_*`, `bts_msg_snapshot_config`. |
+| 3 | Snapshots in the engine's memory, beside the messages about files: `BTS_ENGINE_SNAPSHOTS_HELD` and the `BTS_MSG_SNAP_*` messages (0x0311-0x0313, 0x0391-0x0393), by frame, with a memory budget. No layout of version 2 changes. |
+
+**Both kinds side by side.** An engine sets `BTS_ENGINE_SNAPSHOTS_HELD` or `BTS_ENGINE_SNAPSHOTS` in HELLO, never both.
+No engine sets `BTS_ENGINE_SNAPSHOTS` any more: it logs and ignores a CONFIG about files and answers RESTORE with "this
+engine keeps no snapshots". A core that knows only version 2 therefore plays every record from frame 0. Everything about
+files goes from the header when the core uses the messages above.
+
+What a core does with an engine that holds its own snapshots:
+
+1. SNAP_CONFIG once, before or after LOAD: the interval, the memory budget (0: 512 MiB) and whether a restore is
+   verified. The answer is SNAP_USAGE, after LOADED at the earliest.
+2. During a run SNAP_SAVED comes with every snapshot: its frame and size, all that is held, and the frames that went for
+   the budget.
+3. The input is changed and frame `k` is the first that differs: SNAP_DROP `k` (answered by SNAP_USAGE). If the engine
+   has played frame `k`, SNAP_RESTORE `k` and then RUN. The snapshot of frame `k` itself is still right.
+4. SNAP_RESTORE `f` goes to the newest snapshot at or before `f`. After REFUSED the engine is where it was and can play
+   on. After LOST it is of no more use, and a new one plays from frame 0.
 
 ## bts_view_ghosts.h
 

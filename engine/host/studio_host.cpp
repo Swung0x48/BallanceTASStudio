@@ -55,6 +55,7 @@
 #include "Snapshot/Access.h"
 #include "studio_rand_state.h"
 #ifndef BTS_NO_SNAPSHOTS
+#include "studio_saves.h"
 #include "studio_snapshot.h"
 #endif
 
@@ -110,6 +111,12 @@ constexpr bool kHasSnapshots = false;
 #else
 constexpr bool kHasSnapshots = true;
 #endif
+#if BMMO_CK_SNAPSHOTS
+constexpr bool kSharedSnapshots = true;
+#else
+constexpr bool kSharedSnapshots = false;
+#endif
+constexpr const char *kSnapshotSystem = "studio";
 
 // --physics, by default the 2002 DLL where the build has it.
 bool use_2002(const studio_host_args &a) { return a.physics == "2002" || (a.physics.empty() && kHas2002); }
@@ -301,6 +308,9 @@ public:
         const bts_rand_scope binding(rand_state_);
         write_kept();
 #ifndef BTS_NO_SNAPSHOTS
+#if BMMO_CK_SNAPSHOTS
+        saves_.reset();
+#endif
         ss_.reset();
 #endif
         engine_.reset();
@@ -325,6 +335,7 @@ public:
     // True once, after the frame whose end completed the level blob.
     bool take_new_level() { return std::exchange(level_new_, false); }
     int64_t frames() const { return frame_; }
+    double game_time() const { return game_time_; }
     int64_t finish_frame() const { return finish_index_ < 0 ? -1 : finish_index_ + 1; }
     bool finished() const { return finish_index_ >= 0; }
     bool game_over() const { return game_over_; }
@@ -384,6 +395,16 @@ public:
     const auto &runs() const { return script_profile_.Runs; }
 #ifndef BTS_NO_SNAPSHOTS
     bts_ss::engine_states *states() { return ss_.get(); }
+#if BMMO_CK_SNAPSHOTS
+    studio_saves::engine_saves *saves() { return saves_.get(); }
+#endif
+    // Calls f with the store of snapshots this engine has, if it has one. While there are two kinds of them.
+    template <class F> void with_states(F &&f) {
+#if BMMO_CK_SNAPSHOTS
+        if (saves_) return f(*saves_);
+#endif
+        if (ss_) f(*ss_);
+    }
 #endif
 
 private:
@@ -423,6 +444,7 @@ private:
     mutable std::optional<uint64_t> level_digest_;
     uint64_t level_digest() const;
     void save_host(std::vector<uint8_t> &out) const;
+    bool read_host(const std::vector<uint8_t> &in, bool apply, std::string &error);
     bool load_host(const std::vector<uint8_t> &in, std::string &error);
 
     const studio_host_args &args_;
@@ -505,6 +527,9 @@ private:
     std::unordered_set<uint64_t> pieces_sent_;
 #ifndef BTS_NO_SNAPSHOTS
     std::unique_ptr<bts_ss::engine_states> ss_;
+#if BMMO_CK_SNAPSHOTS
+    std::unique_ptr<studio_saves::engine_saves> saves_;
+#endif
 #endif
 };
 
@@ -743,6 +768,17 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     if (menu_only) return true;
     if (error = host_needs::before_level(*ctx_, recipe); !error.empty()) return false;
 #ifndef BTS_NO_SNAPSHOTS
+#if BMMO_CK_SNAPSHOTS
+    if ((ss_interval_ > 0 || !args_.batch) && args_.ss_system == "shared" && !p2002_) {
+        saves_ = std::make_unique<studio_saves::engine_saves>(
+            ctx_, host_needs::text(args_.needs),
+            studio_saves::host_part{[this](std::vector<uint8_t> &b) { save_host(b); },
+                                    [this](const std::vector<uint8_t> &b, bool apply, std::string &e) { return read_host(b, apply, e); },
+                                    &rand_state_, &BtsHostAccess::ticks(*engine_)},
+            args_.ss_witness);
+        saves_->configure({ss_interval_, static_cast<size_t>(args_.ss_budget_mb * 1024 * 1024), true}, 0);
+    } else
+#endif
     if ((ss_interval_ > 0 || ss_store_ || !args_.script_image.empty()) && !p2002_) {   // the birth log listens before the level's bodies are made
         bts_ss::config c;
         c.interval_ms = ss_interval_;
@@ -1423,6 +1459,24 @@ bool Host::snapshot_point(std::string &error) {
     // start and the camera navigation switched on after it: the level's start-up scripts still change the world for a
     // few frames after the level start (level 1: the TrafoType attributes of the three balls three frames after it, the
     // sky until ten frames after it), and the camera comes on after them.
+    const bool ready = !level_.empty() && level_started_ && camera_on_;
+#if BMMO_CK_SNAPSHOTS
+    if (saves_) {
+        if (saves_->lost()) {
+            error = "a snapshot restore failed (" + saves_->lost_reason() + "); this engine can no longer be used";
+            return false;
+        }
+        if (finished() || game_over_) return true;
+        error.clear();
+        if (frame_ == ss_extra_frame_ && !saves_->capture_now(frame_, error)) return false;
+        if (saves_->maybe_capture(frame_, game_time_, ready, error) && saved_sink_) saved_sink_();
+        if (error.empty() || saves_->lost() || args_.batch) return error.empty();
+        // The run is worth more than its snapshots: it goes on without them.
+        say("%s; no more are taken", error.c_str());
+        saves_->configure({}, game_time_);
+        return true;
+    }
+#endif
     if (!ss_) return true;
     if (ss_->lost()) {   // a restore failed: nothing may play on from a world that was not fully restored
         error = "a snapshot restore failed (" + ss_->lost_reason() + "); this engine can no longer be used";
@@ -1431,12 +1485,12 @@ bool Host::snapshot_point(std::string &error) {
     if (finished() || game_over_) return true;
     error.clear();
     if (frame_ == ss_extra_frame_ && !ss_->capture_now(frame_, error)) return false;
-    if (ss_cold_ && !ss_cold_taken_ && !level_.empty() && level_started_ && camera_on_) {
+    if (ss_cold_ && !ss_cold_taken_ && ready) {
         ss_cold_taken_ = true;
         if (!ss_->capture_now(frame_, error)) return false;
     }
     if (!ss_->keeping()) return true;   // IPC before a configuration asked for states
-    if (ss_->maybe_capture(frame_, game_time_, !level_.empty() && level_started_ && camera_on_, error)) {
+    if (ss_->maybe_capture(frame_, game_time_, ready, error)) {
         if (saved_sink_) saved_sink_();
         return true;
     }
@@ -1517,46 +1571,52 @@ void Host::save_host(std::vector<uint8_t> &out) const {
     }
 }
 
-bool Host::load_host(const std::vector<uint8_t> &in, std::string &error) {
+// With `apply` the members become the state's. Without it nothing changes, and the answer is whether they could.
+bool Host::read_host(const std::vector<uint8_t> &in, bool apply, std::string &error) {
     host_reader r{in};
-    frame_ = r.get<int64_t>(), event_frame_ = r.get<int64_t>(), last_delta_ = r.get<float>();
-    game_time_ = r.get<double>(), sr_ = r.get<double>();
-    sr_running_ = r.get<bool>(), sr_started_ = r.get<bool>(), paused_ = r.get<bool>(), ballnav_ = r.get<bool>();
-    dead_ = r.get<bool>(), game_over_ = r.get<bool>();
-    finish_index_ = r.get<int64_t>(), clock_reset_ = r.get<bool>(), psi_before_ = r.get<int64_t>();
-    points_before_ = r.get<int32_t>(), extra_gain_ = r.get<int32_t>(), hash_ = r.get<uint64_t>();
-    level_started_ = r.get<bool>(), level_new_ = r.get<bool>(), active_ball_id_ = r.get<CK_ID>();
-    const uint32_t name = r.get<uint32_t>();
-    if (!r.bad && r.at + name <= in.size()) ball_name_.assign(reinterpret_cast<const char *>(in.data() + r.at), name);
-    r.at += name;
-    pending_.resize(r.get<uint32_t>());
-    for (msg_code &c : pending_) c = r.get<msg_code>();
+    auto take = [&]<class T>(T &member) {
+        const T v = r.get<T>();
+        if (apply) member = v;
+    };
+    auto text = [&](uint64_t size) {   // the next bytes, or none when the part is too short
+        if (size > in.size() - std::min(r.at, in.size())) r.bad = true, size = 0;
+        const auto from = in.begin() + static_cast<std::ptrdiff_t>(std::min(r.at, in.size()));
+        r.at += static_cast<size_t>(size);
+        return std::pair(from, from + static_cast<std::ptrdiff_t>(size));
+    };
+    take(frame_), take(event_frame_), take(last_delta_), take(game_time_), take(sr_);
+    take(sr_running_), take(sr_started_), take(paused_), take(ballnav_), take(dead_), take(game_over_);
+    take(finish_index_), take(clock_reset_), take(psi_before_), take(points_before_), take(extra_gain_);
+    take(hash_), take(level_started_), take(level_new_), take(active_ball_id_);
+    const auto [name, name_end] = text(r.get<uint32_t>());
+    if (apply) ball_name_.assign(name, name_end);
+    std::vector<msg_code> pending;
+    for (uint32_t left = r.get<uint32_t>(); left && !r.bad; --left) pending.push_back(r.get<msg_code>());
+    if (apply) pending_ = std::move(pending);
     if (r.get<uint32_t>() != waits_.size()) r.bad = true;
-    for (wait_watch &x : waits_) x.active = r.get<bool>();
-    const uint64_t events = r.get<uint64_t>();
-    const size_t events_at = r.at;
-    r.at += static_cast<size_t>(events);
+    for (wait_watch &x : waits_) take(x.active);
+    const auto [events, events_end] = text(r.get<uint64_t>());
     const uint64_t level_size = r.get<uint64_t>(), level_hash = r.get<uint64_t>();
-    const uint64_t now_hash = level_digest();
-    script_profile_.Runs.clear();
+    decltype(script_profile_.Runs) runs;
     for (uint32_t left = r.get<uint32_t>(); left && !r.bad; --left) {
         const CK_ID id = r.get<CK_ID>();
         const uint64_t n = r.get<uint64_t>();
-        const uint32_t size = r.get<uint32_t>();
-        if (r.at + size > in.size()) r.bad = true;
-        else script_profile_.Runs.emplace(std::pair(id, std::string(in.begin() + r.at, in.begin() + r.at + size)), n);
-        r.at += size;
+        const auto [what, what_end] = text(r.get<uint32_t>());
+        runs.emplace(std::pair(id, std::string(what, what_end)), n);
     }
     if (r.bad || r.at != in.size()) error = "the host's part does not read back";
-    else if (level_size != level_.size() || level_hash != now_hash) error = "the level blob differs from the state's";
+    else if (level_size != level_.size() || level_hash != level_digest()) error = "it was taken in another level";
     if (!error.empty()) return false;
-    events_.assign(in.begin() + static_cast<std::ptrdiff_t>(events_at),
-                   in.begin() + static_cast<std::ptrdiff_t>(events_at + events));
+    if (!apply) return true;
+    events_.assign(events, events_end);
+    script_profile_.Runs = std::move(runs);
     force_census_due_ = true;
     score_balls_.clear();   // followers()'s cache: found again from the restored scene
     score_entities_ = -1;
     return true;
 }
+
+bool Host::load_host(const std::vector<uint8_t> &in, std::string &error) { return read_host(in, true, error); }
 
 // ------------------------------------------------------------------------------------------------- level blob
 
@@ -1885,9 +1945,8 @@ static_assert(sizeof(trace_file_header) == 32, "trace.bin header");
 
 #ifndef BTS_NO_SNAPSHOTS
 // OUT/ss_states.json: the states the run took, their size by part and the capture times.
-bool write_states_report(const std::filesystem::path &out, Host &host, const std::vector<double> &capture_ms,
-                         double run_seconds) {
-    bts_ss::engine_states &ss = *host.states();
+bool write_states_report(const std::filesystem::path &out, Host &host, const bts_ss::engine_states &ss,
+                         const std::vector<double> &capture_ms, double run_seconds) {
     const bts_ss::capture_info &c = ss.last_capture();
     double sum = 0, top = 0;
     for (double ms : capture_ms) sum += ms, top = std::max(top, ms);
@@ -1949,6 +2008,46 @@ bool write_states_report(const std::filesystem::path &out, Host &host, const std
         capture_ms.empty() ? 0.0 : sum / capture_ms.size(), top);
     return write_file(out / "ss_states.json", json.data(), json.size());
 }
+
+#if BMMO_CK_SNAPSHOTS
+bool write_states_report(const std::filesystem::path &out, Host &, const studio_saves::engine_saves &ss,
+                         const std::vector<double> &capture_ms, double run_seconds) {
+    double sum = 0, top = 0;
+    for (double ms : capture_ms) sum += ms, top = std::max(top, ms);
+    const double mean = capture_ms.empty() ? 0.0 : sum / static_cast<double>(capture_ms.size());
+    auto list = [](const std::vector<int64_t> &frames) {
+        std::string text;
+        for (int64_t f : frames) text += (text.empty() ? "" : ",") + std::to_string(f);
+        return "[" + text + "]";
+    };
+    char line[512];
+    std::snprintf(line, sizeof(line),
+                  ",\n \"total_bytes\": %zu,\n \"capture_ms_mean\": %.3f,\n \"capture_ms_max\": %.3f,\n"
+                  " \"run_seconds\": %.3f,\n \"captures_put_off\": %d,\n \"budget_bytes\": %zu,\n",
+                  ss.total_bytes(), mean, top, run_seconds, ss.captures_put_off(), ss.budget_bytes());
+    std::string json = "{\n \"states\": " + std::to_string(ss.frames().size()) + ",\n \"frames\": " +
+                       list(ss.frames()) + line + " \"last_state\": {\"frame\": " +
+                       std::to_string(ss.last_capture().frame) + ", \"bytes\": " + std::to_string(ss.last_capture().total) +
+                       "},\n \"dropped_for_budget\": " + list(ss.dropped()) + ",\n \"store_log\": [";
+    const char *sep = "";
+    for (const auto &e : ss.store_log()) {
+        json += sep + std::string("[\"") + e.kind + "\"," + std::to_string(e.frame) + "," + std::to_string(e.bytes) + "]";
+        sep = ",";
+    }
+    auto quote = [](const std::string &s) {
+        std::string w;
+        for (char ch : s) w += (ch == '"' || ch == '\\') ? '\'' : ch;
+        return "\"" + w.substr(0, 600) + "\"";
+    };
+    const auto &w = ss.witness_report();
+    json += "],\n \"witness_changed_world\": " + std::to_string(w.changed_world) + ",\n \"witness_change\": " + quote(w.change) +
+            ",\n \"witness_unstable\": " + std::to_string(w.unstable) + ",\n \"witness_instability\": " + quote(w.instability) +
+            ",\n \"witness_objects\": " + std::to_string(w.objects) + ",\n \"witness_skipped\": " + std::to_string(w.skipped);
+    json += "\n}\n";
+    log("snapshots: %zu states, %zu bytes, capture %.3f ms mean, %.3f ms max", ss.frames().size(), ss.total_bytes(), mean, top);
+    return write_file(out / "ss_states.json", json.data(), json.size());
+}
+#endif
 
 // --ss-states: indices "a,b,c-d" into the list of states. An index past the last state, or an item that is not a
 // number or range, refuses the list (a gate must not quietly run fewer restores than it was asked for).
@@ -2108,15 +2207,28 @@ bool picture_sink(int64_t frame, int width, int height, const std::vector<unsign
     return true;
 }
 
+// What a restore of the Studio's own store counts besides, for OUT's reports.
+template <class Restore> std::string restore_details(const Restore &) { return ""; }
+template <> std::string restore_details(const bts_ss::restore_info &ri) {
+    char text[512];
+    std::snprintf(text, sizeof(text),
+                  ", \"verify_ms\": %.3f, \"born\": %d, \"born_classes\": \"%s\", \"cells_made_again\": %d,"
+                  " \"bodies_destroyed\": %d, \"bodies_revived\": %d, \"blocks_reset\": %d, \"springs_made\": %d,"
+                  " \"calculators_parsed\": %d, \"surfaces_dropped\": %d, \"surfaces_made\": %d",
+                  ri.verify_ms, ri.born, ri.born_classes.c_str(), ri.dead_cells, ri.bodies_destroyed, ri.bodies_revived,
+                  ri.blocks_reset, ri.springs_made, ri.calculators_parsed, ri.surfaces_dropped, ri.surfaces_made);
+    return text;
+}
+
 // The rule a continuation must meet: restored at state s and played to the end, the run equals the straight run in
 // every record from s, every event and the end (DONE's fields, the SR tail). Each selected state once in a seeded
 // shuffled order (each restore comes from the end of the previous run, so every one after the first is chained), then
 // the first selected state twice in a row and a restore forward (an early state, then a later one at once).
 // OUT/ss_gate.json holds one entry per restore.
-int snapshot_gate(const studio_host_args &a, const std::filesystem::path &out, Host &host,
+template <class Store>
+int snapshot_gate(const studio_host_args &a, const std::filesystem::path &out, Host &host, Store &ss,
                    const std::vector<bts_input_frame> &frames, const std::vector<bts_trace_record> &straight,
                    const bts_msg_done &straight_done, const run_result &straight_run, const CKScriptProfile &straight_profile) {
-    bts_ss::engine_states &ss = *host.states();
     const std::vector<uint8_t> straight_level = host.level_blob();
     const std::vector<uint8_t> straight_events = host.events();
     const std::vector<int64_t> states = ss.frames();
@@ -2180,7 +2292,7 @@ int snapshot_gate(const studio_host_args &a, const std::filesystem::path &out, H
         const int compared_before = ss.compared(), differing_before = ss.differing();
         const int witness_before = ss.witness_differing();
         ss.clear_first_difference();
-        const bts_ss::restore_info ri = ss.restore(st.frame);
+        const auto ri = ss.restore(st.frame);
         std::string outcome = ri.ok ? (st.play ? "pass" : "restored") : ri.lost ? "lost" : "refused";
         int64_t first_frame = -1, compared = 0;
         int first_byte = -1;
@@ -2258,18 +2370,12 @@ int snapshot_gate(const studio_host_args &a, const std::filesystem::path &out, H
         std::snprintf(line, sizeof(line),
                       "%s\n  {\"frame\": %lld, \"kind\": \"%s\", \"outcome\": \"%s\", \"reason\": \"%s\","
                       " \"compared_frames\": %lld, \"first_differing_frame\": %lld, \"first_differing_byte\": %d,"
-                      " \"end_difference\": \"%s\", \"states_compared\": %d, \"states_differing\": %d,"
-                      " \"born\": %d, \"born_classes\": \"%s\", \"cells_made_again\": %d, \"bodies_destroyed\": %d,"
-                      " \"bodies_revived\": %d, \"blocks_reset\": %d, \"springs_made\": %d,"
-                      " \"calculators_parsed\": %d, \"surfaces_dropped\": %d, \"surfaces_made\": %d,"
-                      " \"restore_ms\": %.3f,"
-                      " \"verify_ms\": %.3f, \"state_difference\": \"%.300s\", \"witness_states_differing\": %d,"
+                      " \"end_difference\": \"%s\", \"states_compared\": %d, \"states_differing\": %d%s,"
+                      " \"restore_ms\": %.3f, \"state_difference\": \"%.300s\", \"witness_states_differing\": %d,"
                       " \"witness_difference\": \"%.700s\"}",
                       k ? "," : "", static_cast<long long>(st.frame), st.kind, outcome.c_str(), reason.c_str(),
                       static_cast<long long>(compared), static_cast<long long>(first_frame), first_byte,
-                      end_diff.c_str(), g2_compared, g2_differ, ri.born, ri.born_classes.c_str(), ri.dead_cells,
-                      ri.bodies_destroyed, ri.bodies_revived, ri.blocks_reset, ri.springs_made, ri.calculators_parsed,
-                      ri.surfaces_dropped, ri.surfaces_made, ri.ms, ri.verify_ms,
+                      end_diff.c_str(), g2_compared, g2_differ, restore_details(ri).c_str(), ri.ms,
                       state_difference.c_str(), g2b_differ, witness_difference.c_str());
         json += line;
         if (played) {
@@ -2284,9 +2390,9 @@ int snapshot_gate(const studio_host_args &a, const std::filesystem::path &out, H
                           pc.straight.count(pc.first_drawn) ? pc.straight.at(pc.first_drawn).ms : -1.0, pc.files.c_str());
             json.insert(json.size() - 1, line);   // inside the entry's closing brace
         }
-        log("ss-gate: restore %zu/%zu %s state %lld: %s%s%s (%lld frames, restore %.2f ms, verify %.2f ms)", k + 1,
+        log("ss-gate: restore %zu/%zu %s state %lld: %s%s%s (%lld frames, restore %.2f ms)", k + 1,
             plan.size(), st.kind, static_cast<long long>(ri.frame), outcome.c_str(), ri.reason.empty() ? "" : ": ",
-            ri.reason.c_str(), static_cast<long long>(compared), ri.ms, ri.verify_ms);
+            ri.reason.c_str(), static_cast<long long>(compared), ri.ms);
         if (first_frame >= 0 || !end_diff.empty())
             log("ss-gate:   first differing frame %lld byte %d, end: %s", static_cast<long long>(first_frame), first_byte,
                 end_diff.empty() ? "equal" : end_diff.c_str());
@@ -2384,10 +2490,10 @@ bool make_edit_plan(const studio_host_args &a, const std::vector<bts_input_frame
 //           default the first state the store holds after Q, i.e. one taken on the record before the edit), play the
 //           edited record to its end.
 // On success records, host and `last` describe the edited run from frame 0. OUT/ss_edit.json lists every step.
-bool edited_continuation(const studio_host_args &a, Host &host, const std::vector<bts_input_frame> &original,
+template <class Store>
+bool edited_continuation(const studio_host_args &a, Host &host, Store &ss, const std::vector<bts_input_frame> &original,
                          const edit_plan &plan, std::vector<bts_trace_record> &records, run_result &last,
                          std::string &json) {
-    bts_ss::engine_states &ss = *host.states();
     const std::vector<bts_trace_record> record_run = records;   // the record's own run, from frame 0
     const uint32_t flags = BTS_RUN_STOP_AT_FINISH | (a.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u);
     auto frames_json = [](const std::vector<int64_t> &f) {
@@ -2415,25 +2521,17 @@ bool edited_continuation(const studio_host_args &a, Host &host, const std::vecto
     std::string error;
     auto restore = [&](int64_t frame_max, int64_t edit_at) {
         const int64_t drop = a.ss_keep_stale ? -1 : lowest(edit_at, stale_from);
-        const bts_ss::restore_info ri = ss.restore(frame_max, drop);
+        const auto ri = ss.restore(frame_max, drop);
         stale_from = -1;   // the lowest changed frame since this restore: none yet
         char line[512];
         std::snprintf(line, sizeof(line),
                       "\"step\": \"restore\", \"frame_max\": %lld, \"drop_after\": %lld, \"outcome\": \"%s\","
-                      " \"frame\": %lld, \"states_held\": %zu, \"restore_ms\": %.3f, \"verify_ms\": %.3f, ",
+                      " \"frame\": %lld, \"states_held\": %zu, \"restore_ms\": %.3f, ",
                       static_cast<long long>(frame_max), static_cast<long long>(drop),
                       ri.ok ? "ok" : ri.lost ? "lost" : "refused", static_cast<long long>(ri.frame), ri.states_held,
-                      ri.ms, ri.verify_ms);
-        char counts[512];
-        std::snprintf(counts, sizeof(counts),
-                      ", \"born\": %d, \"born_classes\": \"%s\", \"cells_made_again\": %d, \"bodies_destroyed\": %d,"
-                      " \"bodies_revived\": %d, \"blocks_reset\": %d, \"springs_made\": %d, \"calculators_parsed\": %d,"
-                      " \"surfaces_dropped\": %d, \"surfaces_made\": %d",
-                      ri.born, ri.born_classes.c_str(), ri.dead_cells, ri.bodies_destroyed, ri.bodies_revived,
-                      ri.blocks_reset, ri.springs_made, ri.calculators_parsed, ri.surfaces_dropped,
-                      ri.surfaces_made);
+                      ri.ms);
         step(line + std::string("\"dropped\": ") + frames_json(ri.dropped) + ", \"reason\": " + quote(ri.reason) +
-             counts);
+             restore_details(ri));
         log("ss-edit: restore at or before %lld, states after %lld dropped (%zu): %s state %lld%s%s",
             static_cast<long long>(frame_max), static_cast<long long>(drop), ri.dropped.size(),
             ri.ok ? "restored" : ri.lost ? "LOST at" : "refused,", static_cast<long long>(ri.frame),
@@ -3013,10 +3111,11 @@ int run_batch(const studio_host_args &a) {
             if (a.kernels_check && rec.frame % a.kernels_check == 0) check.look(*host.context(), rec.frame);
 #ifndef BTS_NO_SNAPSHOTS
             // one entry per kept capture (a budget may since have dropped the state)
-            if (host.states() && host.states()->last_capture().frame == rec.frame && counted_frame != rec.frame) {
-                capture_ms.push_back(host.states()->last_capture().ms);
+            host.with_states([&](auto &ss) {
+                if (ss.last_capture().frame != rec.frame || counted_frame == rec.frame) return;
+                capture_ms.push_back(ss.last_capture().ms);
                 counted_frame = rec.frame;
-            }
+            });
 #endif
             if (text && (rec.flags & BTS_TF_BALL)) {   // SimTool --tas-trace's line, from the record
                 std::fprintf(text, "%lld %s", static_cast<long long>(rec.frame + 1), host.ball_name().c_str());
@@ -3107,7 +3206,9 @@ int run_batch(const studio_host_args &a) {
         ok &= write_batch(a, host, records, checked, out / "record", r, played);
         std::string edit_json;
         const stopwatch again(host.part_times());
-        if (!edited_continuation(a, host, frames, edit, records, end, edit_json)) {
+        bool edited = false;
+        host.with_states([&](auto &ss) { edited = edited_continuation(a, host, ss, frames, edit, records, end, edit_json); });
+        if (!edited) {
             end.end_reason = BTS_END_ERROR;
             ok = false;
         }
@@ -3119,8 +3220,15 @@ int run_batch(const studio_host_args &a) {
     // A failed continuation writes no edited outputs: nothing may pass for the edited run's.
     if (end.end_reason != BTS_END_ERROR || a.ss_edit.empty()) ok &= write_batch(a, host, records, checked, out, end, played);
 #ifndef BTS_NO_SNAPSHOTS
+    if (end.end_reason != BTS_END_ERROR) host.with_states([&](auto &ss) {
+        ok &= write_states_report(out, host, ss, capture_ms, played.seconds);
+        if (a.ss_gate) {
+            const studio_scripts::Runs straight = studio_scripts::runs(*host.context());
+            ok &= snapshot_gate(a, out, host, ss, frames, records, straight_done, r, frames_profile) == 0;
+            log_continued(host, straight);
+        }
+    });
     if (host.states() && end.end_reason != BTS_END_ERROR) {
-        ok &= write_states_report(out, host, capture_ms, played.seconds);
         if (a.ss_dump >= 0) {
             const std::string dump = host.states()->dump(a.ss_dump);
             if (dump.empty()) {
@@ -3146,11 +3254,6 @@ int run_batch(const studio_host_args &a) {
                 ok &= write_file(out / ("ss_dump_" + std::to_string(a.ss_dump) + "_names.txt"), names.data(), names.size());
             }
         }
-        if (a.ss_gate) {
-            const studio_scripts::Runs straight = studio_scripts::runs(*host.context());
-            ok &= snapshot_gate(a, out, host, frames, records, straight_done, r, frames_profile) == 0;
-            log_continued(host, straight);
-        }
         if (!a.ss_export.empty()) {
             std::string e;
             if (!host.states()->export_states(a.ss_export, e)) log("--ss-export: %s", e.c_str()), ok = false;
@@ -3160,7 +3263,8 @@ int run_batch(const studio_host_args &a) {
             ok &= write_file(out / "ss_census.txt", c.data(), c.size());
         }
     }
-    const bool lost = host.states() && host.states()->lost();   // its world is undefined: no teardown of half-made objects
+    bool lost = false;
+    host.with_states([&](auto &ss) { lost = ss.lost(); });   // its world is undefined: no teardown of half-made objects
 #else
     const bool lost = false;
 #endif
@@ -3281,6 +3385,42 @@ void send_restored(uint32_t outcome, uint32_t us, int64_t frame, uint64_t event_
     studio_ipc::send(BTS_MSG_RESTORED, &m, sizeof(m));
 }
 
+#if BMMO_CK_SNAPSHOTS
+// The messages of the snapshots an engine holds (BTS_ENGINE_SNAPSHOTS_HELD). `frames`: those dropped for the budget.
+template <class M> void send_with_frames(uint32_t type, M m, const std::vector<int64_t> &frames) {
+    std::vector<uint8_t> out(sizeof(m) + frames.size() * sizeof(int64_t));
+    std::memcpy(out.data(), &m, sizeof(m));
+    if (!frames.empty()) std::memcpy(out.data() + sizeof(m), frames.data(), frames.size() * sizeof(int64_t));
+    studio_ipc::send(type, out.data(), static_cast<uint32_t>(out.size()));
+}
+
+bts_snap_usage usage_of(const studio_saves::engine_saves &st, size_t dropped) {
+    bts_snap_usage u{};
+    u.total_bytes = st.total_bytes();
+    u.budget_bytes = st.budget_bytes();
+    u.count = static_cast<uint32_t>(st.frames().size());
+    u.dropped_count = static_cast<uint32_t>(dropped);
+    return u;
+}
+
+void send_usage(studio_saves::engine_saves &st) {
+    const std::vector<int64_t> dropped = st.take_new_drops();
+    bts_msg_snap_usage m{};
+    m.usage = usage_of(st, dropped.size());
+    send_with_frames(BTS_MSG_SNAP_USAGE, m, dropped);
+}
+
+void send_snap_restored(uint32_t outcome, uint32_t us, int64_t frame, uint64_t event_bytes, const std::string &reason) {
+    bts_msg_snap_restored m{};
+    m.outcome = outcome;
+    m.restore_us = us;
+    m.frame = outcome == BTS_RESTORE_OK ? frame : -1;
+    m.event_bytes = outcome == BTS_RESTORE_OK ? event_bytes : 0;
+    std::snprintf(m.reason, sizeof(m.reason), "%s", reason.c_str());
+    studio_ipc::send(BTS_MSG_SNAP_RESTORED, &m, sizeof(m));
+}
+#endif
+
 // A fixed char field as a string, or false when it has no NUL.
 template <size_t N> bool field_text(const char (&field)[N], std::string &out) {
     const char *end = static_cast<const char *>(std::memchr(field, 0, N));
@@ -3303,6 +3443,8 @@ int run_ipc(const studio_host_args &a) {
     bts_msg_hello hello{};
     hello.proto_version = BTS_PROTO_VERSION;
     hello.engine_flags = (use_2002(a) ? BTS_ENGINE_PHYS2002 : BTS_ENGINE_X87_SOFT) | (ss.capable ? BTS_ENGINE_SNAPSHOTS : 0u);
+    const bool holds = kSharedSnapshots && a.ss_system == "shared" && !use_2002(a);
+    if (holds) hello.engine_flags |= BTS_ENGINE_SNAPSHOTS_HELD;
     hello.pointer_bits = sizeof(void *) * 8;
     std::snprintf(hello.build, sizeof(hello.build), "%s %s", build_name(a), BMMO_PHYSICS_BUILD_ID);
     // The file's own hash: LOAD refuses any other file than the 2002 one, and the core can refuse it here.
@@ -3334,6 +3476,24 @@ int run_ipc(const studio_host_args &a) {
         studio_ipc::send(BTS_MSG_SAVED, &m, sizeof(m));
 #endif
     };
+#if BMMO_CK_SNAPSHOTS
+    std::optional<studio_saves::config> held_config;   // asked for before the level was loaded
+    auto send_held = [&]() {
+        studio_saves::engine_saves &st = *host->saves();
+        const std::vector<int64_t> dropped = st.take_new_drops();
+        bts_msg_snap_saved m{};
+        m.frame = st.last_capture().frame;
+        m.bytes = st.last_capture().total;
+        m.save_us = static_cast<uint32_t>(std::min(st.last_capture().ms * 1000.0, 4.0e9));
+        m.usage = usage_of(st, dropped.size());
+        send_with_frames(BTS_MSG_SNAP_SAVED, m, dropped);
+    };
+    auto configure_held = [&]() {
+        if (!held_config || !host || !host->saves()) return;
+        host->saves()->configure(*std::exchange(held_config, std::nullopt), host->game_time());
+        send_usage(*host->saves());
+    };
+#endif
     auto apply_config = [&]() {
         if (!ss.config_set || !host || ss.lost) return;
         ss.config_set = false;
@@ -3397,6 +3557,9 @@ int run_ipc(const studio_host_args &a) {
                     host->enable_snapshot_store();
                     host->set_saved_sink(send_saved);
                 }
+#if BMMO_CK_SNAPSHOTS
+                if (holds) host->set_saved_sink(send_held);
+#endif
                 if (!host->load(s, error)) host.reset();
                 else {
                     turn.emplace(*host);
@@ -3410,9 +3573,59 @@ int run_ipc(const studio_host_args &a) {
             reply.ok = host && error.empty() ? 1 : 0;
             std::snprintf(reply.error, sizeof(reply.error), "%s", error.c_str());
             studio_ipc::send(BTS_MSG_LOADED, &reply, sizeof(reply));
+#if BMMO_CK_SNAPSHOTS
+            configure_held();
+#endif
             continue;
         }
         if (type == BTS_MSG_CANCEL) continue;   // outside a run: nothing to stop
+#if BMMO_CK_SNAPSHOTS
+        if (holds && type == BTS_MSG_SNAP_CONFIG) {   // answered by USAGE, once the level is loaded
+            bts_msg_snap_config c{};
+            if (msg.size() >= sizeof(c)) std::memcpy(&c, msg.data(), sizeof(c));
+            if (msg.size() < sizeof(c) || c.version != BTS_SNAPSHOT_VERSION || (c.flags & ~BTS_SNAP_KNOWN_FLAGS)) {
+                send_log(2, "snapshot configuration ignored: it is not one of version " + std::to_string(BTS_SNAPSHOT_VERSION));
+                continue;
+            }
+            held_config = studio_saves::config{static_cast<double>(c.interval_ms),
+                                               static_cast<size_t>(c.budget_bytes ? c.budget_bytes : studio_saves::DEFAULT_BUDGET),
+                                               (c.flags & BTS_SNAP_VERIFY) != 0};
+            configure_held();
+            continue;
+        }
+        if (holds && type == BTS_MSG_SNAP_DROP && host) {   // answered by USAGE
+            bts_msg_snap_drop d{-1};
+            if (msg.size() >= sizeof(d)) std::memcpy(&d, msg.data(), sizeof(d));
+            host->saves()->drop_after(d.first_changed);
+            send_usage(*host->saves());
+            continue;
+        }
+        if (holds && type == BTS_MSG_SNAP_RESTORE) {   // answered by RESTORED
+            const auto t0 = std::chrono::steady_clock::now();
+            bts_msg_snap_restore r{-1};
+            if (msg.size() >= sizeof(r)) std::memcpy(&r, msg.data(), sizeof(r));
+            studio_saves::restore_info ri;
+            if (!host) ri.reason = "no level is loaded";
+            else if (ended_error) ri.reason = "the last run ended with an error; this engine cannot go back";
+            else ri = host->saves()->restore(r.frame);
+            if (ri.ok && !shm.rewind(ri.frame, host->events())) {   // cannot happen: the block holds the record's input
+                ri.ok = false, ri.lost = true;
+                ri.reason = "the shared block cannot hold the snapshot's events";
+            }
+            const auto us = static_cast<uint32_t>(std::min(
+                std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(), 4.0e9));
+            if (ri.ok) {
+                ended = false;
+                if (g_studio_pictures.restored) g_studio_pictures.restored(ri.frame);
+            } else {
+                if (ri.lost) ss.lost = true, ss.lost_reason = ri.reason;
+                send_log(ri.lost ? 3 : 1, "studio-host: " + ri.reason);
+            }
+            send_snap_restored(ri.ok ? BTS_RESTORE_OK : ri.lost ? BTS_RESTORE_LOST : BTS_RESTORE_REFUSED, us, ri.frame,
+                               ri.ok ? host->events().size() : 0, ri.reason);
+            continue;
+        }
+#endif
         if (type == BTS_MSG_SNAPSHOT_CONFIG) {   // no answer
             bts_msg_snapshot_config c{};
             if (msg.size() >= sizeof(c)) std::memcpy(&c, msg.data(), sizeof(c));
@@ -3630,6 +3843,7 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--no-extra-x87") host.extra_x87 = false;
         else if (arg == "--no-default-mat") host.default_mat = false;
         else if (arg == "--snapshots" && has_value) host.snapshot_ms = std::atof(argv[++i]);
+        else if (arg == "--snapshot-system" && has_value) host.ss_system = argv[++i];
         else if (arg == "--ss-gate" && has_value) host.ss_gate = true, host.ss_seed = std::strtoul(argv[++i], nullptr, 10);
         else if (arg == "--ss-states" && has_value) host.ss_states = argv[++i];
         else if (arg == "--ss-cold" && has_value) host.ss_cold = std::atoi(argv[++i]);
@@ -3715,6 +3929,10 @@ int studio_host_main(const studio_host_args &args) {
                           !host.ss_edit_stale.empty() || host.ss_keep_stale || host.ss_pictures ||
                           !host.ss_keep_render.empty() || host.ss_cold > 0 || !host.ss_cold_import.empty() ||
                           !host.ss_export.empty() || !host.ss_census.empty();
+    if (host.ss_system.empty()) host.ss_system = kSnapshotSystem;
+    const bool own_options = !host.ss_omit.empty() || host.ss_corrupt || host.ss_dump >= 0 || !host.ss_test.empty() ||
+                             !host.ss_keep_render.empty() || host.ss_cold > 0 || !host.ss_cold_import.empty() ||
+                             !host.ss_export.empty() || !host.ss_census.empty();
     const bool edit_args = host.ss_edit_from >= 0 || !host.ss_edit_stale.empty() || host.ss_keep_stale;
     // IPC mode takes --ss-test alone (its states come from the core's configuration)
     const bool ss_batch_only = ss_asked && !(host.ss_test.size() && host.snapshot_ms == 0 && !host.ss_gate &&
@@ -3750,6 +3968,9 @@ int studio_host_main(const studio_host_args &args) {
     else if (!bad_test.empty()) log("--ss-test: %s", bad_test.c_str());
     else if (!bad_render.empty()) log("--ss-keep-render: %s is not groups, vertices or textures", bad_render.c_str());
     else if (ss_asked && !kHasSnapshots) log("--snapshots: this build keeps no snapshots");
+    else if (host.ss_system != "studio" && (host.ss_system != "shared" || !kSharedSnapshots))
+        log("--snapshot-system %s: this build has %s", host.ss_system.c_str(), kSharedSnapshots ? "shared and studio" : "studio only");
+    else if (own_options && host.ss_system == "shared") log("these options are for --snapshot-system studio");
 #ifdef BTS_CK2_REFERENCE
     else if (needs && host.needs && host.needs != host_needs::ALL && host.needs != (host_needs::CAMERA | host_needs::RANDOM))
         log("--needs %s: the CK2 reference takes client, timeline or replay", host.declared.c_str());

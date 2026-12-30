@@ -22,6 +22,9 @@
 //                         process's), restore it and play to the end; OUT/ss_cold.json says how it went
 //   --ss-census DIR       after the run, compare each state held with DIR's file of its frame, field by field
 //                         (OUT/ss_census.txt)
+//   --snapshot-system S   shared: reCK2's snapshots (studio_saves.h), also in IPC mode. studio: this program's own
+//                         (studio_snapshot.h), which the options about its parts, files and tests are for. For comparison
+//                         while both are here
 //   --ss-gate SEED        after the run, restore every state once (in an order shuffled with SEED), play each to the
 //                         end and compare it with the run's records, events and end; plus repeated, chained and
 //                         forward restores. Writes OUT/ss_gate.json
@@ -168,6 +171,7 @@ struct studio_host_args {
     std::string physics;        // --physics: "source" or "2002"; "" = the build's default
     std::string out_dir, trace_text, pipe, shm;
     double snapshot_ms = 0;    // --snapshots MS (0: off)
+    std::string ss_system;     // --snapshot-system shared|studio
     bool ss_gate = false;       // --ss-gate SEED
     int ss_cold = 0;            // --ss-cold STRIDE (the cold-restore check)
     std::string ss_export;      // --ss-export DIR: every state held, as files (the gates' second process reads them)
