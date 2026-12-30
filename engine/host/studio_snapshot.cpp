@@ -136,8 +136,6 @@ struct state {
 };
 
 namespace {
-const CKGUID kTTExtraGuid(0x36106bd9, 0x51813906);
-const CKGUID kTTShadowGuid(0x7f0517c2, 0x52cc76bb);
 const CKGUID kSpringGuid(0x24a06a3a, 0x7100fce);
 
 bool is_spring(CKBehavior *b) { return b && b->IsUsingFunction() && b->GetPrototypeGuid() == kSpringGuid; }
@@ -212,7 +210,7 @@ CKObject *input_object(CKBehavior *b, int i) {
     return source->GetValueObject(FALSE);
 }
 
-// The building blocks holding a set POINTER local now (they own an IVP handle or a heap list), with the handle's value:
+// The building blocks holding a set POINTER local now, with the handle value:
 // a block that let its handle go and took another holds another value. Sorted by id. (A value is an address, compared
 // only within the process; a new handle at the old address would pass for the old one.)
 std::vector<std::pair<uint32_t, uintptr_t>> handle_blocks(CKContext *ctx) {
@@ -1045,10 +1043,8 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
         }
         revive.emplace_back(n, found);
     }
-    // Blocks holding a handle at the state. One with a handler (TT Extra and TT Simple Shadow in the CK half; the
-    // collision, contact, force and joint blocks at P2) gets it back from its image. One with none keeps its live
-    // handle, so it is refused when it holds none now, or when the restore takes away or makes again one of its bodies
-    // (the handle would go with the body).
+    // A physics block with a handler gets its handle back from its image. Other blocks keep
+    // their live handle. Refuse the restore if it is gone or one of its bodies will be replaced.
     std::set<uint32_t> reset_handled;   // handler blocks whose live handle is not the state's: reset at T1
     {
         std::set<std::string> touched(reborn.begin(), reborn.end());
@@ -1061,8 +1057,7 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
             auto *b = static_cast<CKBehavior *>(ctx_->GetObject(id));
             if (!b) continue;   // a dead block: the object-set check above refused it already
             const char *proto = b->GetPrototypeName() ? b->GetPrototypeName() : "?";
-            bool handled = b->GetPrototypeGuid() == kTTExtraGuid || b->GetPrototypeGuid() == kTTShadowGuid ||
-                           !std::strcmp(proto, "PhysicsCollDetection") || !std::strcmp(proto, "PhysicsContinuousContact");
+            bool handled = !std::strcmp(proto, "PhysicsCollDetection") || !std::strcmp(proto, "PhysicsContinuousContact");
             bool force = false;
             for (auto &[fid, f] : s.forces) force |= fid == id && f.exists;
             handled |= force;
@@ -1171,7 +1166,7 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
         for (auto &h : s.handle_blocks) held |= h.first == id;
         if (held && !reset_handled.count(id)) continue;
         auto *b = static_cast<CKBehavior *>(ctx_->GetObject(id));
-        if (!b || b->GetPrototypeGuid() == kTTExtraGuid) continue;   // TT Extra: its list is restored at C6
+        if (!b) continue;
         if (is_spring(b)) BtsSpringRelease(b);   // as its reset, but a spring that went with its body is not deleted
         else if (bmmo::game::script_replay::is_joint_block(b)) {
             // a constraint no core holds any more went with its body: only the address is cleared

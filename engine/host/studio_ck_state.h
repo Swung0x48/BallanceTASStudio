@@ -204,12 +204,12 @@ public:
                       reck2::own::EngineSnapshots &scripts, bool ahead = false);
     // T0: data-array cells pointing at a born parameter set to 0, so nothing reads a destroyed object.
     static void clear_born_cells(CKContext *ctx, const bts_ss::ck_plan &plan);
-    // T1: every TT Simple Shadow whose struct is not the state's reset (its material and struct go).
+    // T1: reset TT Simple Shadow if its current material differs from the saved one.
     static int reset_shadows(CKContext *ctx, const bts_ss::ck_state &s);
     // T3: the born objects still alive destroyed, in one call.
     static void destroy_born(CKContext *ctx, const bts_ss::ck_plan &plan);
     // C: the CK parts that run engine code or must come before the physics (time, arrays with the cells made again,
-    // behaviours, links, parameters, BeObjects and messages, TT Extra, hierarchy, input).
+    // behaviours, links, parameters, BeObjects and messages, hierarchy, input).
     // `parsed` (optional) counts the Calculators whose expression the restore changed and parsed again.
     static bool restore_ck(CKContext *ctx, const bts_ss::ck_state &s, const bts_ss::ck_options &o, std::string &error,
                            reck2::own::EngineSnapshots &scripts, int *parsed = nullptr);
