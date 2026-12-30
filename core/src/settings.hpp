@@ -31,14 +31,17 @@ UserSettings& user_settings();
 void load_user_settings(const fs::path& config_dir);  // bts_init: this directory instead of the platform's
 std::mutex& settings_mutex();
 
-// The snapshot settings (docs/snapshots.md 12), read under settings_mutex(). interval_ms 0: off.
+// The snapshot settings (docs/snapshots.md), read under settings_mutex(). interval_ms 0: off.
 struct SnapshotSettings {
     uint32_t interval_ms = 0;      // snapshots: seconds of game time (default 2), or "off"
-    uint64_t budget_mb = 1024;     // snapshot_budget_mb
+    uint64_t memory_mb = 512;      // snapshot_memory_mb: the most the snapshots of one engine take
     int homes = 2;                 // snapshot_homes
-    fs::path dir;                  // snapshot_dir, else <config dir>/snapshots
 };
 SnapshotSettings snapshot_settings(const UserSettings& s);
+
+// Where TAS Studio 1.12 and earlier kept snapshots as files (old_snapshots.hpp): the folder a file of theirs names, else
+// <config dir>/snapshots.
+fs::path old_snapshot_folder(const UserSettings& s);
 
 // Deletes the settings file and empties the settings, also while the file does not parse. Under settings_mutex().
 void clear_user_settings();

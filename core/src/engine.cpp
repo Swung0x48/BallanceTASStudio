@@ -141,70 +141,73 @@ bts_engine_state engine_state(const Engine& e, int32_t role) {
     s.level = e.key().level;
     s.pid = e.pid();
     s.frame = s.frames = -1;
-    s.states = e.states_written();
-    s.state_bytes = e.bytes_written();
+    const bts_snap_usage held = e.usage();
+    s.states = static_cast<int32_t>(held.count);
+    s.state_bytes = held.total_bytes;
     // Not of a process that ended: its handle would still answer on Windows, and its id may be another process's by now.
     s.memory_bytes = s.activity == BTS_ENGINE_ENDED ? 0 : os::process_memory(s.pid);
     s.build = "";
     return s;
 }
 
-void Engine::configure(uint32_t interval_ms, const fs::path& store, uint32_t flags) {
-    const std::string dir = path_to_utf8(store);
+void Engine::configure(uint32_t interval_ms, uint64_t budget_bytes) {
     {
         std::lock_guard lock(mutex_);
-        config_ = bts_msg_snapshot_config{};
-        config_.version = BTS_SNAPSHOT_VERSION;
-        // A folder whose name does not fit the message cannot be told to the engine: it takes no states.
-        config_.interval_ms = dir.size() < sizeof config_.store ? interval_ms : 0;
-        config_.flags = flags;
-        std::snprintf(config_.store, sizeof config_.store, "%s", config_.interval_ms ? dir.c_str() : "");
-        std::snprintf(config_.tag, sizeof config_.tag, "%s", unique_.c_str());
-        config_pending_ = true;
-        keep_runs_ = config_.interval_ms > 0;
+        config_ = bts_msg_snap_config{BTS_SNAPSHOT_VERSION, interval_ms, budget_bytes, BTS_SNAP_VERIFY, 0};
+        keep_runs_ = interval_ms > 0;
     }
     cv_.notify_all();
 }
 
-bool Engine::between_runs_locked() const {
-    return ss_capable_ && between_ && done_taken_ && run_given_ && loaded_seen_ && !restore_untaken_ && !failed_ &&
-           !lost_ && !stop_;
+std::vector<int64_t> Engine::snapshot_frames() const {
+    std::lock_guard lock(mutex_);
+    return {held_.begin(), held_.end()};
+}
+
+int64_t Engine::snapshot_before(int64_t frame) const {
+    std::lock_guard lock(mutex_);
+    auto it = held_.upper_bound(frame);
+    return it == held_.begin() ? -1 : *std::prev(it);
+}
+
+bool Engine::holds_after(int64_t frame) const {
+    std::lock_guard lock(mutex_);
+    return held_.upper_bound(frame) != held_.end();
+}
+
+void Engine::input_changed(int64_t k) {
+    {
+        std::lock_guard lock(mutex_);
+        held_.erase(held_.upper_bound(k), held_.end());
+        drop_ = std::min(drop_, k);  // until it is sent, no snapshot after it is taken note of (SNAP_SAVED)
+        drop_after_run_ = run_open_;
+    }
+    cv_.notify_all();
+}
+
+bts_snap_usage Engine::usage() const {
+    std::lock_guard lock(mutex_);
+    return usage_;
 }
 
 bool Engine::between_runs() const {
     std::lock_guard lock(mutex_);
-    return between_runs_locked();
+    return ss_capable_ && between_ && done_taken_ && run_given_ && loaded_seen_ && !restore_untaken_ && !failed_ &&
+           !lost_ && !stop_;
 }
 
-bool Engine::restore(const std::string& file, int64_t frame, const std::vector<bts_frame>& frames) {
+bool Engine::restore(int64_t frame, const std::vector<bts_frame>& frames) {
+    if (!between_runs() || snapshot_before(frame) < 0 || static_cast<int64_t>(frames.size()) > capacity_) return false;
     bts_shm_header* h = header();
+    std::memcpy(shm_->data() + h->input_offset, frames.data(), frames.size() * sizeof(bts_frame));
+    at(h->input_count).store(frames.size());
     {
         std::lock_guard lock(mutex_);
-        // Between runs, or never run (loaded or still loading: the worker sends it once the engine has loaded).
-        const bool fresh = !run_given_ && !run_requested_ && keep_runs_ && !restore_untaken_ && !failed_ && !lost_ && !stop_;
-        if (!fresh && !between_runs_locked()) return false;
-        if (static_cast<int64_t>(frames.size()) > capacity_ || frame < 0 || frame > static_cast<int64_t>(frames.size()) ||
-            file.size() >= sizeof restore_msg_.file)
-            return false;
-        std::memcpy(shm_->data() + h->input_offset, frames.data(), frames.size() * sizeof(bts_frame));
-        at(h->input_count).store(frames.size());
-        restore_msg_ = bts_msg_restore{};
-        restore_msg_.frame = frame;
-        std::snprintf(restore_msg_.file, sizeof restore_msg_.file, "%s", file.c_str());
-        restore_pending_ = restore_waiting_ = restore_untaken_ = true;
+        restore_ = frame;
+        restore_waiting_ = restore_untaken_ = true;
     }
     cv_.notify_all();
     return true;
-}
-
-int32_t Engine::states_written() const {
-    std::lock_guard lock(mutex_);
-    return states_written_;
-}
-
-uint64_t Engine::bytes_written() const {
-    std::lock_guard lock(mutex_);
-    return bytes_written_;
 }
 
 void Engine::cancel() {
@@ -305,7 +308,7 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
                 build_ = hello.build;
                 physics_sha256_ = hello.physics_sha256;
                 proto_version_ = hello.proto_version;
-                ss_capable_ = (hello.engine_flags & BTS_ENGINE_SNAPSHOTS) != 0;
+                ss_capable_ = (hello.engine_flags & BTS_ENGINE_SNAPSHOTS_HELD) != 0;
             }
             hello_ = true;
             break;
@@ -364,51 +367,55 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
             });
             break;
         }
-        case BTS_MSG_SAVED: {
-            bts_msg_saved m{};
-            if (payload.size() < sizeof m) fail(BTS_E_ENGINE, "short SAVED");
+        case BTS_MSG_SNAP_SAVED: {
+            bts_msg_snap_saved m{};
+            if (payload.size() < sizeof m) fail(BTS_E_ENGINE, "short SNAP_SAVED");
             std::memcpy(&m, payload.data(), sizeof m);
-            if (!std::memchr(m.file, 0, sizeof m.file) || !m.file[0] || m.frame < 0) fail(BTS_E_ENGINE, "malformed SAVED");
-            // The records of the frames before the state go out first, so whoever takes the state has them.
+            // The records of the frames before the snapshot go out first, so whoever restores it has them.
             copy_shared();
-            push([&](EngineOutput& o) {
-                o.saved.push_back({m.frame, m.bytes, m.file});
-                ++states_written_;
-                bytes_written_ += m.bytes;
+            push([&](EngineOutput&) {
+                if (m.frame <= drop_) held_.insert(m.frame);
+                take_usage(m.usage, payload, sizeof m);
             });
             break;
         }
-        case BTS_MSG_RESTORED: {
-            bts_msg_restored m{};
-            if (payload.size() < sizeof m) fail(BTS_E_ENGINE, "short RESTORED");
+        case BTS_MSG_SNAP_USAGE: {
+            bts_msg_snap_usage m{};
+            if (payload.size() < sizeof m) fail(BTS_E_ENGINE, "short SNAP_USAGE");
+            std::memcpy(&m, payload.data(), sizeof m);
+            push([&](EngineOutput&) { take_usage(m.usage, payload, sizeof m); });
+            break;
+        }
+        case BTS_MSG_SNAP_RESTORED: {
+            bts_msg_snap_restored m{};
+            if (payload.size() < sizeof m) fail(BTS_E_ENGINE, "short SNAP_RESTORED");
             std::memcpy(&m, payload.data(), sizeof m);
             m.reason[sizeof m.reason - 1] = 0;
-            bts_msg_restore asked;
+            int64_t want;
             {
                 std::lock_guard lock(mutex_);
                 if (!restore_waiting_) {
                     out_.logs.emplace_back(2, "the engine answered a restore that was not asked for");
                     break;
                 }
-                asked = restore_msg_;
+                want = restore_want_;
             }
             RestoreResult r;
             r.restore_us = m.restore_us;
             r.reason = m.reason;
             if (m.outcome == BTS_RESTORE_OK) {
-                // Fail closed: an answer that does not fit the question or the shared block ends the engine.
+                // Fail closed: another frame than the snapshot the restore was to go to, or an answer that
+                // does not fit the shared block, ends the engine.
                 bts_shm_header* h = header();
-                const bool fits = m.frame == asked.frame &&
+                const bool fits = m.frame == want && m.frame >= 0 &&
                                   static_cast<uint64_t>(m.frame) <= h->trace_capacity && m.event_bytes <= h->event_capacity &&
                                   at(h->trace_count).load(std::memory_order_acquire) == static_cast<uint64_t>(m.frame) &&
                                   at(h->event_bytes).load(std::memory_order_acquire) == m.event_bytes;
                 if (!fits)
-                    fail(BTS_E_ENGINE, "engine restored frame " + std::to_string(m.frame) + ", which does not fit the restore of frame " +
-                                           std::to_string(asked.frame) + " it was asked for");
+                    fail(BTS_E_ENGINE, "engine restored frame " + std::to_string(m.frame) + " and not its snapshot of frame " +
+                                           std::to_string(want));
                 r.outcome = RestoreResult::Outcome::ok;
                 r.frame = m.frame;
-                r.event_bytes = m.event_bytes;
-                r.events.assign(shm_->data() + h->event_offset, shm_->data() + h->event_offset + m.event_bytes);
                 seen_records_ = static_cast<uint64_t>(m.frame);
                 seen_event_bytes_ = m.event_bytes;
                 caught_up_ = false;
@@ -428,7 +435,7 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
                     o.first_frame = 0;
                     o.caught_up = false;
                 }
-                if (r.outcome == RestoreResult::Outcome::lost) lost_ = true;
+                if (r.outcome == RestoreResult::Outcome::lost) lost_ = true, held_.clear();
                 o.restored = r;
                 restore_waiting_ = false;
             });
@@ -444,6 +451,16 @@ void Engine::handle(uint32_t type, std::vector<uint8_t>& payload) {
                                            std::to_string(type));
             });
     }
+}
+
+void Engine::take_usage(const bts_snap_usage& usage, const std::vector<uint8_t>& payload, size_t head) {
+    const size_t n = std::min<size_t>(usage.dropped_count, (payload.size() - head) / sizeof(int64_t));
+    for (size_t i = 0; i < n; ++i) {
+        int64_t frame;
+        std::memcpy(&frame, payload.data() + head + i * sizeof frame, sizeof frame);
+        held_.erase(frame);
+    }
+    usage_ = usage;
 }
 
 void Engine::copy_shared() {
@@ -486,7 +503,9 @@ void Engine::work() {
             error_ = error;
             had_run = run_open_;
             had_restore = restore_waiting_;
-            restore_waiting_ = restore_pending_ = false;
+            restore_waiting_ = false;
+            restore_.reset();
+            held_.clear();
         }
         if (had_run) {
             try {
@@ -589,19 +608,33 @@ void Engine::run_engine() {
     // back here after each DONE, for a CONFIG, a RESTORE or the next run; any other engine ends after its run.
     for (;;) {
         for (;;) {
-            bool config, restore, run;
+            std::optional<bts_msg_snap_config> config;
+            std::optional<int64_t> restore;
+            bts_msg_snap_drop drop{};
+            bool run;
             {
                 std::unique_lock lock(mutex_);
-                cv_.wait_for(lock, std::chrono::milliseconds(50),
-                             [&] { return run_requested_ || stop_.load() || config_pending_ || restore_pending_; });
+                cv_.wait_for(lock, std::chrono::milliseconds(50), [&] {
+                    return run_requested_ || stop_.load() || config_ || restore_ || drop_ != kNoFrame;
+                });
                 if (stop_) return;
-                config = config_pending_;
-                restore = restore_pending_;
+                config = std::exchange(config_, std::nullopt);
+                restore = std::exchange(restore_, std::nullopt);
                 run = run_requested_;
+                drop.first_changed = run && drop_after_run_ ? kNoFrame : std::exchange(drop_, kNoFrame);
+                if (restore) {
+                    auto it = held_.upper_bound(*restore);
+                    restore_want_ = it == held_.begin() ? -1 : *std::prev(it);
+                }
             }
-            if (config) send_config();
+            // Without the capability nothing is sent: such an engine is used as one that never heard of snapshots.
+            if (snapshots()) {
+                if (config && !send(BTS_MSG_SNAP_CONFIG, &*config, sizeof *config)) exited("while it was configured");
+                if (drop.first_changed != kNoFrame && !send(BTS_MSG_SNAP_DROP, &drop, sizeof drop))
+                    exited("at an edit");
+            }
             if (restore) {
-                do_restore();
+                do_restore(*restore);
                 if (stop_) return;
                 continue;
             }
@@ -618,36 +651,18 @@ void Engine::run_engine() {
     }
 }
 
-void Engine::send_config() {
-    bts_msg_snapshot_config c;
-    bool capable;
-    {
-        std::lock_guard lock(mutex_);
-        c = config_;
-        config_pending_ = false;
-        capable = ss_capable_;
-    }
-    // Without the capability nothing is sent: such an engine is used as one that never heard of snapshots.
-    if (capable && !send(BTS_MSG_SNAPSHOT_CONFIG, &c, sizeof c)) exited("while it was configured");
-}
-
-void Engine::do_restore() {
-    bts_msg_restore m;
-    {
-        std::lock_guard lock(mutex_);
-        m = restore_msg_;
-        restore_pending_ = false;
-    }
-    if (!send(BTS_MSG_RESTORE, &m, sizeof m)) exited("at a restore");
+void Engine::do_restore(int64_t frame) {
+    const bts_msg_snap_restore m{frame};
+    if (!send(BTS_MSG_SNAP_RESTORE, &m, sizeof m)) exited("at a restore");
     // The answer has the stall limit of a run: an engine that does not answer in time is killed.
     auto start = Clock::now();
     for (;;) {
         bool open = pump(1);
         {
-            // Answered. A RESTORE pending again was asked after this one's answer was taken (restore() needs that), and
+            // Answered. A restore pending again was asked after this one's answer was taken (restore() needs that), and
             // it set restore_waiting_ again: it is not this one's, so the caller's loop sends it.
             std::lock_guard lock(mutex_);
-            if (!restore_waiting_ || restore_pending_) return;
+            if (!restore_waiting_ || restore_) return;
         }
         if (stop_) return;
         if (!open || !process_->running()) {

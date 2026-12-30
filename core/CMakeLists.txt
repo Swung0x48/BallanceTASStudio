@@ -7,12 +7,12 @@ add_library(btstudio SHARED
         src/level.cpp
         src/pieces.cpp
         src/map.cpp
+        src/old_snapshots.cpp
         src/project.cpp
         src/quirks.cpp
         src/retail.cpp
         src/retail_verify.cpp
         src/session.cpp
-        src/snapstore.cpp
         src/settings.cpp
         src/setup.cpp
         src/tas.cpp
@@ -26,7 +26,7 @@ else ()
 endif ()
 target_include_directories(btstudio PUBLIC include PRIVATE src)
 target_compile_definitions(btstudio PRIVATE BTSTUDIO_BUILD)
-target_link_libraries(btstudio PUBLIC bts_proto PRIVATE bts_miniz bts_yyjson bts_zstd)
+target_link_libraries(btstudio PUBLIC bts_proto PRIVATE bts_miniz bts_yyjson)
 set_target_properties(btstudio PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 if (MSVC)
     target_compile_options(btstudio PRIVATE /W4 /wd4100)

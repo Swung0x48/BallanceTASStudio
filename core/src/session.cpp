@@ -80,16 +80,6 @@ bts_session::bts_session(bts::Project* project, const bts::EngineSpec& spec, int
     // Only the x87-soft engines keep snapshots; the 2002-physics backend never gets a snapshot message.
     ss_on_ = ss_.interval_ms > 0 && ss_.budget_bytes > 0 && spec_.backend_flag == BTS_ENGINE_X87_SOFT;
     ss_.homes = std::max(ss_.homes, 0);
-    if (ss_on_) {
-        store_ = &bts::SnapStore::open(ss_.dir, ss_.budget_bytes);
-        // A snapshot is only for the engine build that took it and the game files it was taken on.
-        world_base_ = bts::hash_file_identity(bts::input_hash_start(), spec_.exe);
-        const uint64_t game = bts::game_identity(spec_.game_root);
-        world_base_ = bts::hash_mix(world_base_, &game, sizeof game);
-        world_base_ = bts::hash_mix(world_base_, &spec_.backend_flag, sizeof spec_.backend_flag);
-        for (const std::string& a : spec_.extra_args) world_base_ = bts::hash_text(world_base_, a);
-    }
-    if (!ss_.dir.empty()) pieces_.open(ss_.dir / "pieces.bin");
     project_->listeners.push_back(this);
 }
 
@@ -105,18 +95,6 @@ bts_session::~bts_session() {
     if (spare_) all.push_back(std::move(spare_));
     for (auto& e : all) e->retire();
     all.clear();
-    // No engine writes any more. Each record's snapshots become its pack, then the loose files go.
-    if (!store_) return;
-    for (auto& [id, t] : tracked_) {
-        if (!t.preloaded) continue;   // never simulated here: its pack was not opened
-        try {
-            const Record& r = project_->record(id);
-            // (a record whose restored run a check found wrong keeps none)
-            store_->pack(world(r), bts::record_slot(r), t.ss_fault ? std::vector<bts_frame>{} : r.frames);
-        } catch (const std::exception&) {
-        }
-    }
-    for (uint64_t w : worlds_) store_->release(w);
 }
 
 bts_session::Tracked& bts_session::track(int32_t record) {
@@ -198,110 +176,17 @@ bool bts_session::busy() const {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Snapshots (docs/snapshots.md 7, 10)
+// Snapshots (docs/snapshots.md)
 
 bool bts_session::keeps_states(const Tracked& t) const { return ss_on_ && !t.ss_fault && !t.no_capability; }
 
-// What a record's snapshots are taken in: the session's engine and game files, and what the record loads.
-uint64_t bts_session::world(const Record& r) const {
-    uint64_t h = bts::hash_mix(world_base_, &r.level, sizeof r.level);
-    h = bts::hash_text(h, r.ball_order);
-    if (!r.map.hash.empty()) h = bts::hash_text(h, "map:" + r.map.hash);   // a custom map is another world
-    const int32_t q[] = {r.quirks.legacy_edit, r.quirks.reset_precision, r.quirks.orig_random,
-                         r.quirks.extra_x87,   r.quirks.default_mat,     r.quirks.screen_modes, r.quirks.view_update};
-    return bts::hash_mix(h, q, sizeof q);
-}
+const Engine* bts_session::holder(const Tracked& t) { return t.run ? t.run->engine.get() : t.home.get(); }
 
-// The folder the record's engines write their snapshots into: its world's, held by this session from now on.
-bts::fs::path bts_session::store_dir(const Record& r) {
-    const uint64_t w = world(r);
-    if (worlds_.insert(w).second) store_->hold(w);
-    return store_->dir_of(w);
-}
-
-// The store's snapshots the record's current input fits, looked up again when the record or the store changed.
-const std::vector<bts::SnapStore::Entry>& bts_session::fitting(Tracked& t) {
+// A new engine for the record: it takes snapshots while it plays, when the record keeps them.
+std::unique_ptr<Engine> bts_session::launch(const Tracked& t) {
     const Record& r = project_->record(t.record);
-    if (!keeps_states(t)) {
-        t.fit.clear();
-    } else if (t.fit_version != r.version || t.fit_store != store_->generation()) {
-        t.fit = store_->fit(world(r), r.frames);
-        t.fit_version = r.version;
-        t.fit_store = store_->generation();
-    }
-    return t.fit;
-}
-
-// The states a run took (SAVED) become the store's, named by what they are valid for: the record's world, the
-// frame and the input before it, with the trace records since the snapshot before beside them. A run of an input
-// that is no longer the record's (`current` false) leaves files that fit nothing here: they go.
-void bts_session::adopt(Tracked& t, const EngineOutput& out, bool current) {
-    if (out.saved.empty() || !store_) return;
-    const Record& r = project_->record(t.record);
-    const bts_trace& tr = *t.trace;
-    const int64_t n = static_cast<int64_t>(r.frames.size());
-    for (const EngineOutput::Saved& s : out.saved) {
-        if (!current || !keeps_states(t) || s.frame <= 0 || s.frame > n || s.frame > tr.valid) {
-            store_->discard(world(r), s.file);
-            continue;
-        }
-        // the trace since the snapshot before this one (the whole trace when there is none)
-        int64_t from = 0;
-        for (const auto& e : fitting(t))
-            if (e.key.frame < s.frame) from = e.key.frame;
-        uint64_t h = bts::input_hash_start(), from_input = h;
-        for (int64_t f = 0; f < s.frame; ++f) {
-            if (f == from) from_input = h;
-            h = bts::input_hash_add(h, r.frames[static_cast<size_t>(f)]);
-        }
-        std::vector<bts_trace_record> records(static_cast<size_t>(s.frame - from));
-        for (int64_t f = from; f < s.frame; ++f) tr.get(f, &records[static_cast<size_t>(f - from)]);
-        store_->adopt(s.file, bts::SnapKey{world(r), s.frame, h}, s.bytes, from, from_input, records.data());
-    }
-}
-
-// A record with no trace yet: the store may hold its snapshots from an earlier session or another record with the
-// same beginning. The trace up to the last snapshot whose records are all there is read from the store, so the
-// run only restores that snapshot and plays what follows.
-void bts_session::preload(Tracked& t) {
-    if (t.preloaded || !keeps_states(t)) return;
-    t.preloaded = true;
-    {   // the record is opened: what its pack holds becomes loose files the engines can restore
-        const Record& r = project_->record(t.record);
-        store_dir(r);
-        store_->unpack_for(world(r), r.frames);
-    }
-    bts_trace& tr = *t.trace;
-    if (tr.valid > 0) return;
-    std::vector<bts_trace_record> records;
-    int64_t have = 0;
-    for (const auto& e : fitting(t)) {
-        if (e.trace_from < 0 || e.trace_from > have) break;   // a gap: nothing after it can be used
-        if (!store_->trace(e, records)) break;
-        // (a trace that starts before `have` was joined from an earlier snapshot's: the same records again)
-        for (int64_t f = have; f < e.key.frame; ++f) tr.put(f, records[static_cast<size_t>(f - e.trace_from)]);
-        have = e.key.frame;
-    }
-    if (!have) return;
-    tr.advance_valid(have);
-    tr.version = project_->record(t.record).version;
-    t.events_missing = true;
-    notify(BTS_NOTICE_TRACE, t.record, 0, have);
-}
-
-// The events of the frames before a restored state, which came with the snapshot: taken where the trace has none
-// (a record whose trace was read from the store).
-void bts_session::take_events(Tracked& t, const std::vector<uint8_t>& events, int64_t before) {
-    bts_trace& tr = *t.trace;
-    if (!tr.events.empty()) return;
-    for (size_t pos = 0; pos + sizeof(bts_event) <= events.size();) {
-        bts_event ev;
-        std::memcpy(&ev, events.data() + pos, sizeof ev);
-        if (ev.size < sizeof ev || ev.size % 8 || pos + ev.size > events.size() || sizeof ev + ev.text_length > ev.size) break;
-        std::string text(reinterpret_cast<const char*>(events.data() + pos + sizeof ev), ev.text_length);
-        pos += ev.size;
-        if (ev.frame < before) tr.add_event(ev, std::move(text));
-    }
+    return std::make_unique<Engine>(spec_, load_key(r), std::max(input_need(r, t.flags) + kInputHeadroom, kMinCapacity),
+                                    !levels_.count({r.level, r.map.hash}), signal_);
 }
 
 void bts_session::to_home(Tracked& t, std::unique_ptr<Engine> engine) {
@@ -358,8 +243,8 @@ void bts_session::begin_run(Tracked& t, std::unique_ptr<Engine> engine, int64_t 
     run.live = t.flags & BTS_SIM_LIVE;
     run.flags = run_flags(t.flags);
     if (first > 0) {
-        // The run continues from state s = first: frames [s, check_limit) and their events are checked against the
-        // cache (docs/snapshots.md 10, check 1).
+        // The run continues from the snapshot of frame `first`: the frames up to check_limit and their events are
+        // checked against the cache (docs/snapshots.md, "Checks").
         run.restored_from = run.played = first;
         for (const auto& e : t.trace->events)
             if (e.ev.frame >= first && e.ev.frame < check_limit) run.expect.push_back(e);
@@ -382,22 +267,10 @@ void bts_session::restored(Tracked& t, const RestoreResult& rr) {
     run.restoring = false;
     const Record& r = project_->record(t.record);
     std::unique_ptr<Engine> engine = std::move(run.engine);
-    const int64_t run_valid = run.frame_max;
+    const int64_t v = run.frame_max;
     const bool user_cancel = run.ending;
-    const bts::SnapKey asked = run.restoring_key;
     t.run.reset();
-    // A snapshot that was refused serves nobody: it leaves the store, so the next start takes an earlier one.
-    if (rr.outcome == RestoreResult::Outcome::refused || rr.outcome == RestoreResult::Outcome::lost) store_->remove(asked);
-    int64_t v = run_valid;
     if (rr.outcome == RestoreResult::Outcome::ok) {
-        if (t.events_missing) {
-            // A trace read from the store: its events come with this snapshot, and only those before it. What the
-            // trace holds after the state is played again as new.
-            t.events_missing = false;
-            take_events(t, rr.events, rr.frame);
-            if (rr.frame < t.trace->valid) t.trace->invalidate(rr.frame);
-            v = rr.frame;
-        }
         ++t.restores;
         t.last_restore_frame = rr.frame;
         t.last_restore_ms = rr.restore_us / 1000.0;
@@ -421,7 +294,6 @@ void bts_session::restored(Tracked& t, const RestoreResult& rr) {
     t.last_refusal = rr.reason;
     notify(BTS_NOTICE_RESTORE_REFUSED, t.record, v, 0, code, rr.reason);
     retire(std::move(engine));
-    t.replay_once = true;   // not another snapshot right away: the next run plays from frame 0
     // A lost restore is the engine's own check (or the restore itself) failing: the record's snapshots go off.
     if (rr.outcome == RestoreResult::Outcome::lost) snapshot_fault(t, v, failure_text(rr.outcome) + rr.reason);
     if (user_cancel) {
@@ -437,10 +309,8 @@ void bts_session::merge_discarded(Tracked& t, EngineOutput& out) {
     Run& run = *t.run;
     const Record& r = project_->record(t.record);
     bool ended = false, usable = false;
-    adopt(t, out, false);
     if (out.restored) {
         run.restoring = false;
-        run.pin.release();
         ended = true;
         usable = out.restored->outcome == RestoreResult::Outcome::ok;
         if (out.restored->outcome == RestoreResult::Outcome::lost) snapshot_fault(t, run.frame_max, failure_text(out.restored->outcome) + out.restored->reason);
@@ -464,16 +334,18 @@ void bts_session::record_changed(int32_t record, int64_t first, int64_t old_coun
     Tracked& t = it->second;
     const Record& r = project_->record(record);
     last_edited_ = record;
-    // A snapshot is named by the input before it, so an edit leaves nothing to drop: the ones after its first changed
-    // frame no longer fit the record. An engine loaded with another level or other options cannot serve it.
+    // The idle engine: its snapshots past the edit go. One loaded with another level or other options cannot serve.
     if (t.home && t.home->key() != load_key(r)) retire(std::move(t.home));
+    if (t.home) t.home->input_changed(first);
     // The re-check from frame 0 plays an older version: an edit cancels it.
     if (recheck_ && recheck_->record == record) drop_recheck(false);
     t.check = BTS_SNAPSHOT_CHECK_NONE;
     t.check_forced = false;
     t.restored_version = 0;
-    // A run whose level, ball order or quirks changed cannot follow (set_load_key, set_quirk).
+    // A run whose level, ball order or quirks changed cannot follow (set_load_key, set_quirk). Nor can one whose
+    // engine holds snapshots past the edit, from an earlier pass: they have to go first.
     if (t.run && !t.run->ending && !t.run->restoring && t.run->engine->key() == load_key(r) &&
+        !t.run->engine->holds_after(first) &&
         t.run->engine->write_ahead(first, r.frames.data(), old_count, new_count) == Engine::Ahead::Written) {
         // Ahead of the playhead: the running engine plays the edited frames, nothing restarts. Cached frames from
         // `first` on are stale all the same, and the run takes them instead of checking them.
@@ -494,6 +366,7 @@ void bts_session::record_changed(int32_t record, int64_t first, int64_t old_coun
         // An engine that keeps the record's states is cancelled and waited for, and stays its home; any other goes.
         Run& run = *t.run;
         if (keeps_states(t) && run.engine->snapshots() && run.engine->key() == load_key(r)) {
+            run.engine->input_changed(first);
             if (!run.discard) {
                 run.discard = run.ending = true;
                 if (!run.restoring) run.engine->cancel();
@@ -602,7 +475,6 @@ void bts_session::merge(Tracked& t) {
         tr.advance_valid(out.first_frame + n);
         notify(BTS_NOTICE_TRACE, t.record, out.first_frame, n);
     }
-    adopt(t, out, run.version == project_->record(t.record).version);
 
     // A restored run's events below the edit point are checked in order against the cache's (check 1).
     std::string event_fault;
@@ -719,7 +591,7 @@ void bts_session::finish_run(Tracked& t, const bts_msg_done& d, const std::strin
     }
     if (engine->loaded() && !engine->snapshots()) t.no_capability = true;
     // An engine that holds the record's states stays its home: after FINISH, GAMEOVER, the end of the input or a cancel,
-    // not after an error (docs/snapshots.md 10).
+    // not after an error.
     if (keeps_states(t) && engine->snapshots() && d.end_reason != BTS_END_ERROR && engine->key() == load_key(r))
         to_home(t, std::move(engine));
     else
@@ -733,37 +605,16 @@ void bts_session::finish_run(Tracked& t, const bts_msg_done& d, const std::strin
 void bts_session::start(Tracked& t) {
     const Record& r = project_->record(t.record);
     t.need_run = false;
-    bts::LoadKey key = load_key(r);
-    int64_t need = input_need(r, t.flags);
-    // A record without a trace gets what the store holds of it first.
-    preload(t);
-    // The newest snapshot of the store that fits the record at or before the trace's valid frames: the run restores
-    // it and plays from there. Its home engine has the level loaded already; any other engine loads it first and
-    // then restores the same file.
+    const bts::LoadKey key = load_key(r);
+    const int64_t need = input_need(r, t.flags);
+    // The record's own engine goes back to its newest snapshot at or before the trace's valid frames and plays on.
     const int64_t v = t.trace->valid;
-    const bts::SnapStore::Entry* pick = nullptr;
-    if (!t.replay_once)
-        for (const auto& e : fitting(t))
-            if (e.key.frame <= v) pick = &e;
-    t.replay_once = false;
     std::unique_ptr<Engine> engine = std::move(t.home);
-    // (its home engine is configured already; any other is, before its first run)
-    if (engine && !(engine->key() == key && engine->capacity() >= need && engine->snapshots() && engine->between_runs() && pick))
-        retire(std::move(engine));
-    const bool home = engine != nullptr;
-    if (!engine && spare_ && spare_->idle() && spare_->key() == key && spare_->capacity() >= need) engine = std::move(spare_);
-    if (!engine)
-        engine = std::make_unique<Engine>(spec_, key, std::max(need + kInputHeadroom, kMinCapacity),
-                                          !levels_.count({r.level, r.map.hash}), signal_);
-    // The engine takes states while it plays, sent before its first run (an engine without the capability ignores it).
-    if (keeps_states(t) && !home) engine->configure(ss_.interval_ms, store_dir(r));
-    if (pick && engine->restore(pick->file, pick->key.frame, r.frames)) {
+    if (engine && keeps_states(t) && engine->key() == key && engine->capacity() >= need && engine->restore(v, r.frames)) {
         Run run;
-        run.pin = bts::SnapStore::Pin(*store_, pick->key);
         run.version = r.version;
         run.check_limit = v;
         run.frame_max = v;
-        run.restoring_key = pick->key;
         run.live = t.flags & BTS_SIM_LIVE;
         run.restoring = true;
         run.engine = std::move(engine);
@@ -776,19 +627,12 @@ void bts_session::start(Tracked& t) {
         t.trace->error.clear();
         return;
     }
-    if (!engine->idle()) {   // it could not be asked to restore and has played: a fresh one replays
-        retire(std::move(engine));
-        engine = std::make_unique<Engine>(spec_, key, std::max(need + kInputHeadroom, kMinCapacity),
-                                          !levels_.count({r.level, r.map.hash}), signal_);
-        if (keeps_states(t)) engine->configure(ss_.interval_ms, store_dir(r));
-    }
-    // A replay from frame 0: everything still valid is re-simulated and checked. A trace read from the store has no
-    // events to check against, so it is played as new.
-    if (t.events_missing) {
-        t.events_missing = false;
-        t.trace->invalidate(0);
-    }
-    begin_run(t, std::move(engine), 0, t.trace->valid);
+    // Otherwise another engine replays the record from frame 0: everything still valid is simulated again and checked.
+    retire(std::move(engine));
+    if (spare_ && spare_->idle() && spare_->key() == key && spare_->capacity() >= need) engine = std::move(spare_);
+    else engine = launch(t);
+    if (keeps_states(t)) engine->configure(ss_.interval_ms, ss_.budget_bytes);
+    begin_run(t, std::move(engine), 0, v);
 }
 
 void bts_session::schedule() {
@@ -1046,19 +890,20 @@ void bts_session::snapshot_info(int32_t record, bts_snapshot_info& o) {
     o.last_restore_ms = t.last_restore_ms;
     o.last_refusal = t.last_refusal.c_str();
     if (!o.enabled) return;
-    const auto& fit = fitting(it->second);
-    o.states = static_cast<int32_t>(fit.size());
-    for (const auto& e : fit) o.bytes += e.bytes;
-    if (!fit.empty()) o.oldest_frame = fit.front().key.frame, o.newest_frame = fit.back().key.frame;
+    const Engine* e = holder(t);
+    if (!e) return;
+    const std::vector<int64_t> frames = e->snapshot_frames();
+    o.states = static_cast<int32_t>(frames.size());
+    o.bytes = e->usage().total_bytes;
+    if (!frames.empty()) o.oldest_frame = frames.front(), o.newest_frame = frames.back();
 }
 
-// What the next restore could choose from: the store's snapshots that fit the record's input.
+// What the next restore could choose from.
 std::vector<int64_t> bts_session::snapshot_frames(int32_t record) {
     auto it = tracked_.find(record);
-    if (it == tracked_.end()) return {};
-    std::vector<int64_t> frames;
-    for (const auto& e : fitting(it->second)) frames.push_back(e.key.frame);
-    return frames;
+    if (it == tracked_.end() || !keeps_states(it->second)) return {};
+    const Engine* e = holder(it->second);
+    return e ? e->snapshot_frames() : std::vector<int64_t>{};
 }
 
 void bts_session::verify(int32_t record) {
@@ -1087,12 +932,10 @@ void bts_session::info(bts_session_info& o) {
         o.snapshot_homes = ss_.homes;
         o.snapshot_interval_ms = static_cast<int32_t>(std::min<uint32_t>(ss_.interval_ms, INT32_MAX));
         o.snapshot_budget_bytes = ss_.budget_bytes;
-        o.snapshot_bytes = store_->bytes();
-        o.snapshot_count = static_cast<int32_t>(store_->count());
+        for (const auto& [id, t] : tracked_)
+            if (const Engine* e = holder(t)) o.snapshot_bytes += e->usage().total_bytes, o.snapshot_count += static_cast<int32_t>(e->usage().count);
     }
-    info_texts_ = {bts::path_to_utf8(spec_.exe), bts::path_to_utf8(spec_.game_root), bts::path_to_utf8(spec_.scratch_dir),
-                   store_ ? bts::path_to_utf8(store_->dir()) : std::string()};
-    o.snapshot_dir = info_texts_[3].c_str();
+    info_texts_ = {bts::path_to_utf8(spec_.exe), bts::path_to_utf8(spec_.game_root), bts::path_to_utf8(spec_.scratch_dir)};
     o.engine_path = info_texts_[0].c_str();
     o.game_root = info_texts_[1].c_str();
     o.scratch_dir = info_texts_[2].c_str();

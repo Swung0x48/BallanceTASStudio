@@ -39,9 +39,3 @@ endif ()
 # The core's tests, and the CLI's smoke tests (test_cli.cpp runs btstudio as a child process).
 add_test(NAME btstudio_tests COMMAND btstudio_tests --test-suite-exclude=cli)
 add_test(NAME btstudio_cli_tests COMMAND btstudio_tests --test-suite=cli)
-# Every reason the engine gives for a refused restore has an entry in the GUI's reason table (gui/app.cpp).
-find_package(Python3 COMPONENTS Interpreter)
-if (Python3_Interpreter_FOUND)
-    add_test(NAME restore_reasons COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/scripts/check_restore_reasons.py
-            ${PROJECT_SOURCE_DIR})
-endif ()

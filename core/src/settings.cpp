@@ -16,11 +16,11 @@ const char* const kKeys[] = {"game_root.x87soft", "game_root.phys2002", "engine.
                              "ui.scale",          // the GUI's interface scale: a factor, 0.75 to 2 (default 1)
                              "time_unit",         // the GUI's rates per "game" or "physics" second (default physics)
                              "retail.copy",       "retail.mod",  // the game copy for retail runs; the mod ("" = bundled)
-                             // Snapshots: seconds of game time between states (default 2) or "off"; the states of a
-                             // session's engines together in MB (default 1024); idle home engines kept (default 2).
-                             "snapshots",        "snapshot_budget_mb", "snapshot_homes",
-                             // The folder the snapshots are kept in (default: snapshots in the settings' folder).
-                             "snapshot_dir"};
+                             // Snapshots: seconds of game time between two (default 2) or "off"; the most memory they
+                             // take in one engine, in MB (default 512); idle engines that keep theirs (default 2).
+                             "snapshots",        "snapshot_memory_mb", "snapshot_homes"};
+// TAS Studio 1.12 and earlier kept snapshots as files: the most they took on disk, and their folder.
+constexpr char kOldBudget[] = "snapshot_budget_mb", kOldFolder[] = "snapshot_dir";
 
 [[maybe_unused]] fs::path env_path(const char* name) {
     const char* v = std::getenv(name);
@@ -99,8 +99,9 @@ void UserSettings::save() {
 }
 
 void UserSettings::migrate() {
-    // Every key this version knows reads as an older version wrote it, so the values stay as they are. A key whose
-    // meaning changes in a later version is converted here.
+    // Every key this version knows reads as an older version wrote it, so the values stay as they are. The size of the
+    // old snapshot files says nothing about memory; their folder's key goes with the files (bts_old_snapshots_clear).
+    values.erase(kOldBudget);
     version = BTS_VERSION;
     save();
 }
@@ -157,7 +158,7 @@ void clear_user_settings() {
 
 SnapshotSettings snapshot_settings(const UserSettings& s) {
     SnapshotSettings out;
-    // Unset: a state every 2 s, 1024 MB, 2 homes. snapshots: an empty value or "on" is the default too, and any
+    // Unset: a snapshot every 2 s, 512 MB, 2 homes. snapshots: an empty value or "on" is the default too, and any
     // other value that does not read as a positive number is off.
     auto number = [](const std::string& text, double& v) {
         char* end = nullptr;
@@ -168,13 +169,15 @@ SnapshotSettings snapshot_settings(const UserSettings& s) {
     std::string every = s.get("snapshots");
     if (every.empty() || every == "on") every = "2";
     if (number(every, v)) out.interval_ms = static_cast<uint32_t>(std::clamp(v * 1000 + 0.5, 1.0, 4294967295.0));
-    if (number(s.get("snapshot_budget_mb"), v)) out.budget_mb = static_cast<uint64_t>(v);
-    const std::string dir = s.get("snapshot_dir");
-    // Absolute: an engine runs in its own scratch directory, where a relative path would point elsewhere.
-    out.dir = fs::absolute(dir.empty() ? s.file.parent_path() / "snapshots" : path_from_utf8(dir));
+    if (number(s.get("snapshot_memory_mb"), v)) out.memory_mb = static_cast<uint64_t>(std::max(v, 1.0));
     if (std::string h = s.get("snapshot_homes"); h == "0") out.homes = 0;
     else if (number(h, v)) out.homes = static_cast<int>(std::min(v, 64.0));
     return out;
+}
+
+fs::path old_snapshot_folder(const UserSettings& s) {
+    const std::string dir = s.get(kOldFolder);
+    return fs::absolute(dir.empty() ? s.file.parent_path() / "snapshots" : path_from_utf8(dir));
 }
 
 fs::path user_config_dir() {
