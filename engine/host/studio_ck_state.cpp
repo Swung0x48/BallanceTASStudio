@@ -69,18 +69,9 @@ class ParticleEmitter;
 ParticleEmitter *BtsParticleEmitterOf(CKBehavior *beh);
 bool BtsEmitterSave(ParticleEmitter *em, XArray<CKBYTE> &out);
 bool BtsEmitterLoad(ParticleEmitter *em, const CKBYTE *in, int n);
-// TT_Gravity_RT/Behaviors/SimpleShadow.cpp (common patch 0009): the block's struct and its material.
-struct BtsShadowImage {
-    int exists;
-    CK_ID matID;
-    CK_ID texID;
-    float zoom;
-    int nbFloors;
-    CK_ID floor[50];
-};
-void BtsShadowGet(CKBehavior *beh, BtsShadowImage *out);
-CKMaterial *BtsShadowMakeMaterial(CKBehavior *beh);
-void BtsShadowSetStruct(CKBehavior *beh, const BtsShadowImage *in);
+// TT Simple Shadow creates a new CK material each time it is switched on.
+CK_ID GetTTSimpleShadowMaterialID(CKBehavior *beh);
+CKMaterial *CreateTTSimpleShadowMaterial(CKBehavior *beh);
 // Logics/Behaviors/Calculator.cpp (common patch 0009): the block's node stack parsed again from its local expression.
 bool BtsCalculatorParse(CKBehavior *beh);
 int BtsCalculatorNodes(CKBehavior *beh, int *out, int max);
@@ -113,7 +104,7 @@ const CKGUID kTTSkyGuid(0x36691920, 0x3b261630);
 // Blocks that hold a set opaque local (an address, a buffer, an object array or a curve), by prototype name. A block
 // of a prototype not in this table holding one makes the state unrestorable: what its local points to is not known.
 //   handled:  its heap state has a handler (the physics blocks' IVP handles: the force, joint, spring, collision and
-//             contact handlers and the block resets; TT Extra; TT Simple Shadow);
+//             contact handlers and the block resets; TT Extra);
 //   constant: the local is set once and what it points to does not change after (settings or a handle made at the
 //             block's first run), read in the block's source; its bytes are kept in the state and compared (an address
 //             included: states never leave the process), so a claim that does not hold refuses or fails the restore;
@@ -132,7 +123,6 @@ const opaque_rule kOpaqueTable[] = {
     {"PhysicsCollDetection", "handled"},
     {"PhysicsContinuousContact", "handled"},
     {"TT Extra", "handled"},
-    {"TT Simple Shadow", "handled"},
     {"Particle Systems", "handled"},   // the emitter (CK_PARTICLES); the local is the emitter's address
     {"Op", "constant"},                // the operation's function, found once
     {"Calculator", "handled"},         // the expression parsed into a node stack: parsed again when a restore changes
@@ -207,21 +197,6 @@ BtsSkyImage read_sky(reader &r) {
 bool same_sky(const BtsSkyImage &a, const BtsSkyImage &b) {
     return a.exists == b.exists && !std::memcmp(&a.effect, &b.effect, 4) && !std::memcmp(&a.projmat, &b.projmat, sizeof(VxMatrix)) &&
            a.entity == b.entity && a.orientation == b.orientation && a.is_on == b.is_on;
-}
-
-void write_shadow(writer &w, const BtsShadowImage &x) {
-    w.put(x.exists), w.put(x.matID), w.put(x.texID), w.put(x.zoom), w.put(x.nbFloors);
-    for (CK_ID f : x.floor) w.put(f);
-}
-BtsShadowImage read_shadow(reader &r) {
-    BtsShadowImage x{};
-    x.exists = r.get<int>(), x.matID = r.get<CK_ID>(), x.texID = r.get<CK_ID>(), x.zoom = r.get<float>();
-    x.nbFloors = r.get<int>();
-    for (CK_ID &f : x.floor) f = r.get<CK_ID>();
-    return x;
-}
-bool same_shadow(const BtsShadowImage &a, const BtsShadowImage &b) {
-    return a.exists == b.exists && a.matID == b.matID;   // the struct is the state's: same material
 }
 
 uint32_t id_of(CKObject *o) { return o ? static_cast<uint32_t>(o->GetID()) : 0u; }
@@ -454,6 +429,8 @@ bool holds_opaque(CKBehavior *b) {
     for (int k = 0; k < b->GetLocalParameterCount(); ++k) {
         CKParameter *p = b->GetLocalParameter(k);
         if (!p || !(p->GetGUID() == CKPGUID_POINTER || p->GetGUID() == CKPGUID_VOIDBUF)) continue;
+        // Script snapshots already carry this buffer as a plain value.
+        if (p->GetGUID() == CKPGUID_VOIDBUF && k == 0 && b->GetPrototypeGuid() == kTTShadowGuid) continue;
         const auto *v = static_cast<const uint8_t *>(p->GetReadDataPtr(FALSE));
         const int n = p->GetDataSize();
         for (int i = 0; v && i < n; ++i)
@@ -1014,10 +991,8 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
                 pa.put_bytes(emitter.Begin(), known ? static_cast<size_t>(emitter.Size()) : 0);
             }
             if (b->IsUsingFunction() && b->GetPrototypeGuid() == kTTShadowGuid) {
-                BtsShadowImage image;
-                BtsShadowGet(b, &image);
                 sh.put(id_of(b));
-                write_shadow(sh, image);
+                sh.put(GetTTSimpleShadowMaterialID(b));
             }
             if (b->IsUsingFunction() && b->GetPrototypeGuid() == kTTSkyGuid) {
                 BtsSkyImage image;
@@ -1910,8 +1885,7 @@ bool BtsCkAccess::check(CKContext *ctx, const ck_state &s, ck_plan &plan, std::s
         reader r{s.parts[CK_SHADOW]};
         while (!r.bad && r.at < r.b.size()) {
             r.get<uint32_t>();
-            const BtsShadowImage x = read_shadow(r);
-            if (x.exists) shadow_materials.insert(x.matID);
+            if (const CK_ID mat = r.get<CK_ID>()) shadow_materials.insert(mat);
         }
     }
     std::string not_made;
@@ -2201,11 +2175,10 @@ int BtsCkAccess::reset_shadows(CKContext *ctx, const ck_state &s) {
     reader r{s.parts[CK_SHADOW]};
     while (!r.bad && r.at < r.b.size()) {
         auto *b = static_cast<CKBehavior *>(ctx->GetObject(r.get<uint32_t>()));
-        const BtsShadowImage want = read_shadow(r);
+        const CK_ID want = r.get<CK_ID>();
         if (!b) continue;
-        BtsShadowImage have;
-        BtsShadowGet(b, &have);
-        if (have.exists && !same_shadow(have, want)) {
+        const CK_ID have = GetTTSimpleShadowMaterialID(b);
+        if (have && have != want) {
             b->CallCallbackFunction(CKM_BEHAVIORRESET);
             ++reset;
         }
@@ -2361,27 +2334,26 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
         if (!r.done()) return fail("arrays");
         if (!extra_cells.empty()) ctx->DestroyObjects(extra_cells.data(), static_cast<int>(extra_cells.size()));
     }
-    if (!o.omits(CK_SHADOW)) {   // C2 TT Simple Shadow (with the cells: objects made again before anything names them): the struct, and its material made again at its id when it is gone
+    if (!o.omits(CK_SHADOW)) {   // Recreate missing shadow materials before restoring their IDs in the scripts.
         reader r{s.parts[CK_SHADOW]};
         while (!r.bad && r.at < r.b.size()) {
             auto *b = static_cast<CKBehavior *>(ctx->GetObject(r.get<uint32_t>()));
-            const BtsShadowImage want = read_shadow(r);
+            const CK_ID want = r.get<CK_ID>();
             if (!b) return fail("tt_shadow");
-            if (want.exists && !ctx->GetObject(want.matID)) {
+            if (want && !ctx->GetObject(want)) {
                 CKObjectManager *om = ctx->m_ObjectManager;
-                if (!want.matID || static_cast<int>(want.matID) >= om->m_AllocatedObjectCount) return fail("tt_shadow");
-                CKMaterial *mat = BtsShadowMakeMaterial(b);
+                if (static_cast<int>(want) >= om->m_AllocatedObjectCount) return fail("tt_shadow");
+                CKMaterial *mat = CreateTTSimpleShadowMaterial(b);
                 if (!mat) return fail("tt_shadow");
                 const CK_ID fresh = mat->GetID();
-                om->MoveSlot(fresh, want.matID);
-                mat->m_ID = want.matID;
+                om->MoveSlot(fresh, want);
+                mat->m_ID = want;
                 // Its class list still names the fresh id until the allocator's write (E): name the old one, so the
                 // passes that list objects by class before it (the picture records at C7) reach the material.
                 XObjectArray &cl = om->m_ClassLists[mat->GetClassID()];
                 for (int k = 0; k < cl.Size(); ++k)
-                    if (cl[k] == fresh) cl[k] = want.matID;
+                    if (cl[k] == fresh) cl[k] = want;
             }
-            BtsShadowSetStruct(b, &want);
         }
         if (!r.done()) return fail("tt_shadow");
     }
@@ -2975,8 +2947,7 @@ bool BtsCkAccess::unborn(CKContext *ctx, const ck_state &s, std::vector<uint32_t
         reader r{s.parts[CK_SHADOW]};
         while (!r.bad && r.at < r.b.size()) {
             r.get<uint32_t>();
-            const BtsShadowImage x = read_shadow(r);
-            if (x.exists) shadow_materials.insert(x.matID);
+            if (const CK_ID mat = r.get<CK_ID>()) shadow_materials.insert(mat);
         }
     }
     for (int id = 1; id <= s.object_count; ++id) {

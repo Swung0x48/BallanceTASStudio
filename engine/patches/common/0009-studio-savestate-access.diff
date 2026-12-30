@@ -38,9 +38,6 @@ Why each hunk:
   minions Play Sound Instance makes are kept by the manager (its protected list, reached from the subclass).
 - Extra.cpp: TTExtraListGet / TTExtraListSet. TT Extra keeps its small balls in a heap list only this file knows; the
   nodes' previous positions decide when a ball is collected.
-- SimpleShadow.cpp: BtsShadowGet / BtsShadowMakeMaterial / BtsShadowSetStruct. The block makes a new material each
-  time it is switched on and keeps it in a struct only this file knows; a restore to a time before that gives the
-  struct back and makes the material again, as the block makes it, at the id it had.
 - ParticleManager.cpp: BtsParticleEmitterOf / BtsEmitterSave / BtsEmitterLoad. A particle block's emitter draws
   rand() when it emits and its live particles decide how many draws a frame takes, so its state (the object's values,
   the particle pool with its links, the impacts) is part of the rand stream; it is private to the plug-in.
@@ -399,80 +396,6 @@ index 1fa2926..c6e4aee 100644
 +        head = new SmallBall(head, (CK3dEntity *)context->GetObject(nodes[i].ball), nodes[i].position, nodes[i].force,
 +                             nodes[i].flag);
 +    beh->SetLocalParameterValue(SMALLBALL_LIST, &head, sizeof(head));
-+}
-diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/SimpleShadow.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/SimpleShadow.cpp
-index a7ebb2d..0696200 100644
---- a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/SimpleShadow.cpp
-+++ b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/SimpleShadow.cpp
-@@ -479,3 +479,69 @@ static void A_Delete_SoftShadow_From_Floors(CK_ID *floor, CKMaterial *cmat, int
-         }
-     }
- }
-+
-+// Ballance TAS Studio savestates (common patch 0009): the block's struct as plain values, its material made as the
-+// block makes it, and a struct made from the values. The block makes a new material each time it is switched on, so
-+// a restore to a time before that must give back the struct and the material the block had then.
-+struct BtsShadowImage
-+{
-+    int exists;   // the block holds a struct
-+    CK_ID matID;
-+    CK_ID texID;
-+    float zoom;
-+    int nbFloors;
-+    CK_ID floor[A_MAX_NUMBER_OF_FLOOR_UNDER_OBJECT];
-+};
-+
-+void BtsShadowGet(CKBehavior *beh, BtsShadowImage *out)
-+{
-+    memset(out, 0, sizeof(*out));
-+    SimpleShadowStruct *tss = NULL;
-+    beh->GetLocalParameterValue(0, &tss);
-+    if (!tss)
-+        return;
-+    out->exists = 1;
-+    out->matID = tss->matID;
-+    out->texID = tss->texID;
-+    out->zoom = tss->zoom;
-+    out->nbFloors = tss->nb_floors_under;
-+    memcpy(out->floor, tss->floor, sizeof(out->floor));
-+}
-+
-+CKMaterial *BtsShadowMakeMaterial(CKBehavior *beh)
-+{
-+    CKContext *context = beh->GetCKContext();
-+    CKMaterial *mat = (CKMaterial *)context->CreateObject(CKCID_MATERIAL, "TT_SimpleShadow Material",
-+                                                          beh->IsDynamic() ? CK_OBJECTCREATION_DYNAMIC : CK_OBJECTCREATION_NONAMECHECK);
-+    if (!mat)
-+        return NULL;
-+    mat->SetEmissive(VxColor(255, 255, 255));
-+    mat->SetDiffuse(VxColor(255, 255, 255, 255));
-+    mat->SetSpecular(VxColor(0, 0, 0));
-+    mat->SetAmbient(VxColor(0, 0, 0));
-+    mat->SetTextureAddressMode(VXTEXTURE_ADDRESSCLAMP);
-+    mat->SetTextureBlendMode(VXTEXTUREBLEND_COPY);
-+    return mat;
-+}
-+
-+// The block's struct set to the image (a new one when it holds none; the material is not touched).
-+void BtsShadowSetStruct(CKBehavior *beh, const BtsShadowImage *in)
-+{
-+    SimpleShadowStruct *tss = NULL;
-+    beh->GetLocalParameterValue(0, &tss);
-+    if (!in->exists)
-+    {
-+        delete tss;
-+        tss = NULL;
-+        beh->SetLocalParameterValue(0, &tss);
-+        return;
-+    }
-+    if (!tss)
-+        tss = new SimpleShadowStruct;
-+    tss->matID = in->matID;
-+    tss->texID = in->texID;
-+    tss->zoom = in->zoom;
-+    tss->nb_floors_under = in->nbFloors;
-+    memcpy(tss->floor, in->floor, sizeof(tss->floor));
-+    beh->SetLocalParameterValue(0, &tss);
 +}
 diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Sky.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Sky.cpp
 index e9df626..c330b18 100644
