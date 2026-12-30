@@ -97,7 +97,7 @@ the composition is loaded.
 bytes of its local 2, which the paper ball's block on every level holds as a 12-byte vector (sections 8.5, 9.5).
 
 `engine/patches/common/0006-studio-quirk-switches.diff` makes TT Extra's x87 form (once `0002`), `0003` and `0004` switchable per run (section
-10). `engine_options` gains `screen_mode_rows`, `extra_x87` and `default_mat_at_load`. `create()` puts the first two
+10). BallanceMMO's `engine_options` has `screen_mode_rows`, `extra_x87` and `default_mat_at_load`. `create()` (patch `0004`) puts the first two
 on the context's TT Interface Manager (`TTStudioSwitches`), where both `TT List ScreenModes` copies and TT Extra read
 them, and `finish_load` makes the Default Mat only when the third is on. The compiled code of the three patches stays.
 
@@ -113,15 +113,11 @@ player does (TASSupport, BallrainIO, the Studio's mod), not with the "Load Level
 no change of the trace, the events or the level (5.1).
 
 `engine/patches/common/0009-studio-savestate-access.diff` gives the snapshot code (`docs/snapshots.md`) access to
-the run-time state it copies: `friend` declarations in the CK2 and render classes whose members are protected,
-accessor functions in the files that own private structs (the null input and sound managers, TT Extra, TT Simple
-Shadow, TT Sky, the particle emitters, the Calculator, collision detection, continuous contact, Set Physics Spring), a
-friend in `headless_engine` for its tick count, and the CMake lines for the new host sources and the forced
-`studio_rand.h` include that sends every `rand()` of the game's libraries to a per-engine generator equal to the
-UCRT's. It changes no behaviour except two places that left bytes as the memory gave them and now clear them
-(`CKStateChunk::CheckSize`'s grown buffer, TT Sky's struct), which made a chunk's padding and TT Sky's projection matrix
-depend on the heap; no reader of those bytes exists. The gates of `docs/snapshots.md` (section "Built") show the
-traces, events and level blobs unchanged on every flavour.
+the run-time state it copies: `friend` declarations in the CK2 and render classes and in TT_Toolbox's time manager,
+whose members are protected, functions beside the particle emitters and the Calculator that save and restore them, and
+two members of CK2's object manager that put an object back at its number. It changes no behavior. BallanceMMO has the
+state of the null input and sound managers, the friend for the tick count and the forced `studio_rand.h`, which sends
+every `rand()` of the game's libraries to a per-engine generator equal to the UCRT's.
 
 `engine/patches/common/0010-studio-snapshot-portable.diff` is what a snapshot needs to be read by another engine
 process (`docs/snapshots.md`, "The store"): a `friend` in `CKMessage`, so a restore makes a frame's messages again from

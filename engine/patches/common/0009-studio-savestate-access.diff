@@ -1,11 +1,12 @@
-Access to CK and rendering data for Studio. Studio retains the expression
-parser and full particle pool codec used by the original snapshot comparison.
+Ballance TAS Studio, common patch 0009: access to CK and rendering data for the snapshots, the calculator's expression
+parser and the particle pool codec of the original snapshot comparison.
 
 diff --git a/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp b/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp
 index 234ecaf..73266eb 100644
 --- a/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp
 +++ b/submodule/Ballanced/Source/BuildingBlocks/Logics/Behaviors/Calculator.cpp
-@@ -1023,2 +1023,40 @@ int EvalNode( float *val, int *type ){
+@@ -1022,3 +1022,41 @@ int EvalNode( float *val, int *type ){
+   
    return SUCCESS;
  }
 +
@@ -47,10 +48,9 @@ index 234ecaf..73266eb 100644
 +  return nts->nb_node;
 +}
 diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_ParticleSystems_RT/ParticleManager.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_ParticleSystems_RT/ParticleManager.cpp
-index a383497..11844bb 100644
 --- a/submodule/Ballanced/Source/BuildingBlocks/TT_ParticleSystems_RT/ParticleManager.cpp
 +++ b/submodule/Ballanced/Source/BuildingBlocks/TT_ParticleSystems_RT/ParticleManager.cpp
-@@ -748,3 +748,200 @@ void ParticleAttributeCallback(int AttribType, CKBOOL Set, CKBeObject *obj, void
+@@ -748,3 +748,225 @@
          }
      }
  }
@@ -67,7 +67,9 @@ index a383497..11844bb 100644
 +// The block's emitter, or null when the block is not a particle system.
 +ParticleEmitter *BtsParticleEmitterOf(CKBehavior *beh)
 +{
-+    if (!beh || !beh->IsUsingFunction() || beh->GetFunction() != GeneralParticleSystem || beh->GetLocalParameterCount() < 1)
++    // The prototype's function: the block's own may be a stand-in.
++    CKBehaviorPrototype *proto = beh && beh->IsUsingFunction() ? CKGetPrototypeFromGuid(beh->GetPrototypeGuid()) : NULL;
++    if (!proto || proto->GetFunction() != GeneralParticleSystem || beh->GetLocalParameterCount() < 1)
 +        return NULL;
 +    ParticleEmitter *em = NULL;
 +    CKParameterLocal *p = beh->GetLocalParameter(0);
@@ -143,6 +145,9 @@ index a383497..11844bb 100644
 +    memset(b + tail, 0, sizeof(Particle) - tail);
 +}
 +
++// Stands where the size of the pool does otherwise (-1: none) when the emitter keeps only the lives of its particles.
++static int BtsLivesMark(const ParticleEmitter *em) { return -2 - em->m_MaximumParticles; }
++
 +// The emitter as bytes: the object without its addresses, its pool with the links as indices, its impacts with their
 +// objects by id. False for an emitter of an unknown class. The CK objects the subclasses point at (CurveEmitter's
 +// m_Curve, ObjectEmitter's m_Shape) stay in the object's bytes as addresses: the engine's savestates live in this
@@ -165,6 +170,14 @@ index a383497..11844bb 100644
 +    const int size32 = (int)size;
 +    BtsPut(out, &size32, 4);
 +    BtsPut(out, object.Begin(), size);
++    if (em->m_PlaceDraws)
++    {
++        // only the lives
++        const int lives = BtsLivesMark(em);
++        BtsPut(out, &lives, 4);
++        BtsPut(out, em->GetLives(), em->particleCount * sizeof(float));
++        return true;
++    }
 +    const int pool = em->m_BackPool ? em->m_MaximumParticles : -1;
 +    BtsPut(out, &pool, 4);
 +    Particle *base = BtsPoolBase(em);
@@ -208,8 +221,15 @@ index a383497..11844bb 100644
 +    const CKBYTE *object = in + at;
 +    at += size32;
 +    memcpy(&pool, in + at, 4), at += 4;
-+    if (pool != (em->m_BackPool ? em->m_MaximumParticles : -1))
++    if (pool != (em->m_PlaceDraws ? BtsLivesMark(em) : em->m_BackPool ? em->m_MaximumParticles : -1))
 +        return false;
++    if (em->m_PlaceDraws)
++    {
++        int count = 0;
++        memcpy(&count, object + ((CKBYTE *)&em->particleCount - (CKBYTE *)em), 4);
++        if (n - at != count * (int)sizeof(float))
++            return false;
++    }
 +    // the object's own bytes, its addresses kept as they are
 +    size_t offsets[7], sizes[7];
 +    BtsEmitterPointers(em, offsets, sizes);
@@ -219,6 +239,11 @@ index a383497..11844bb 100644
 +    memcpy((void *)em, object, (size_t)size32);
 +    for (int i = 0; i < 7; ++i)
 +        memcpy((CKBYTE *)em + offsets[i], keep[i], sizes[i]);
++    if (em->m_PlaceDraws)
++    {
++        memcpy(em->GetLives(), in + at, n - at);
++        return true;
++    }
 +    if (em->m_BackPool ? em->m_MaximumParticles != pool : pool != -1)
 +        return false;
 +    Particle *base = BtsPoolBase(em);
@@ -251,254 +276,12 @@ index a383497..11844bb 100644
 +    }
 +    return at == n;
 +}
-diff --git a/BallanceMMOServer/CMakeLists.txt b/BallanceMMOServer/CMakeLists.txt
-index 984db95..7d03596 100644
---- a/BallanceMMOServer/CMakeLists.txt
-+++ b/BallanceMMOServer/CMakeLists.txt
-@@ -131,6 +131,8 @@ if (BMMO_BUILD_SIM)
-     add_library(BallanceMMOSim STATIC
-             sim/headless_engine.cpp sim/headless_engine.hpp
-             sim/studio_host.cpp sim/studio_ipc.cpp sim/studio_host.h sim/bts_proto.h
-+            sim/studio_snapshot.cpp sim/studio_snapshot.h sim/studio_ck_state.cpp sim/studio_ck_state.h
-+            sim/studio_rand.cpp sim/studio_rand.h
-             sim/null_managers.cpp sim/null_managers.hpp
-             "${CMAKE_CURRENT_LIST_DIR}/../BallanceMMOCommon/src/physics/ball_navigation.cpp"
-             sim/physics_world.cpp sim/physics_world.hpp
-@@ -167,6 +169,27 @@ if (BMMO_BUILD_SIM)
-     # can tell a client running another engine revision from its own.
-     include(${CMAKE_CURRENT_LIST_DIR}/../cmake/BuildId.cmake)
-     bmmo_add_build_id(BallanceMMOSim)
-+    # Ballance TAS Studio savestates (common patch 0009): the CK half reads the render engine's entities and the
-+    # TT_Toolbox time manager. The game's rand() and srand() calls are renamed to the host's generator, whose state a
-+    # savestate carries (sim/studio_rand.h, forced into the engine and building-block libraries; the generator is the
-+    # UCRT's, so the stream is unchanged). The libraries are made in other directories, hence the TARGET checks.
-+    target_include_directories(BallanceMMOSim PRIVATE
-+            "${CMAKE_CURRENT_LIST_DIR}/../submodule/Ballanced/Source/RenderEngine/include"
-+            "${CMAKE_CURRENT_LIST_DIR}/../submodule/Ballanced/Source/BuildingBlocks/TT_Toolbox_RT")
-+    foreach (_bts_target IN ITEMS CK2Static ParameterOperationsStatic 3DTransStatic BuildingBlocksAddons1Static
-+            CamerasStatic CharactersStatic CollisionStatic ControllersStatic GridsStatic InterfaceStatic LightsStatic
-+            LogicsStatic MaterialsStatic MeshModifiersStatic NarrativesStatic SoundsStatic VisualsStatic
-+            WorldEnvironmentStatic physics_RTStatic TT_DatabaseManager_RTStatic TT_Gravity_RTStatic
-+            TT_InterfaceManager_RTStatic TT_ParticleSystems_RTStatic TT_Toolbox_RTStatic)
-+        if (NOT TARGET ${_bts_target})
-+            message(FATAL_ERROR "Ballance TAS Studio: no target ${_bts_target} for the rand redirect")
-+        endif ()
-+        if (MSVC)
-+            target_compile_options(${_bts_target} PRIVATE "/FI${CMAKE_CURRENT_LIST_DIR}/sim/studio_rand.h")
-+        else ()
-+            target_compile_options(${_bts_target} PRIVATE "SHELL:-include ${CMAKE_CURRENT_LIST_DIR}/sim/studio_rand.h")
-+        endif ()
-+    endforeach ()
-     if (WIN32)
-         target_compile_definitions(BallanceMMOSim PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
-     endif ()
-diff --git a/BallanceMMOServer/sim/headless_engine.hpp b/BallanceMMOServer/sim/headless_engine.hpp
-index 759c02d..10855e6 100644
---- a/BallanceMMOServer/sim/headless_engine.hpp
-+++ b/BallanceMMOServer/sim/headless_engine.hpp
-@@ -22,6 +22,7 @@ class CKRenderContext;
- class CKIpionManager;
- class CKBeObject;
- class CKDataArray;
-+class BtsHostAccess;   // Ballance TAS Studio savestates: the tick count (common patch 0009)
- 
- namespace bmmo::sim {
-     struct engine_options {
-@@ -116,5 +117,6 @@ namespace bmmo::sim {
-         bmmo::game::level_request level_request_;
-         bool map_redirect_pending_ = false;   // step CMAP: a custom map's request not redirected yet
-         int map_redirect_waited_ = 0;
-+        friend class ::BtsHostAccess;   // a savestate restore puts ticks_ back
-     };
- }
-diff --git a/BallanceMMOServer/sim/null_managers.cpp b/BallanceMMOServer/sim/null_managers.cpp
-index 4be3049..d410197 100644
---- a/BallanceMMOServer/sim/null_managers.cpp
-+++ b/BallanceMMOServer/sim/null_managers.cpp
-@@ -8,6 +8,34 @@
- #include <vector>
-
- namespace bmmo::sim {
-+    // The null sound manager's state (common patch 0009; the host declares the same):
-+    // a source's playing flag, position, type and settings (the
-+    // flag never clears on its own, and Wave Player reads it), and the minions Play Sound Instance makes, each a
-+    // duplicate of its original sound's source. A minion's original is named by the original's source handle.
-+    struct null_sound_source {
-+        int exists;
-+        int type;
-+        int play_position;
-+        int playing;
-+        CKWaveFormat format;
-+        CKWaveSoundSettings settings;
-+        CKWaveSound3DSettings settings_3d;
-+    };
-+    struct null_sound_minion {
-+        void* original_source;
-+        CK_ID entity;
-+        CK_ID original_sound;
-+        VxVector position, direction, old_position;
-+        float time_stamp;
-+        null_sound_source source;
-+    };
-+    bool null_sound_source_get(void* source, null_sound_source& out);
-+    bool null_sound_source_set(void* source, const null_sound_source& in);
-+    // Every minion in order (false without the null manager).
-+    bool null_sound_minions_get(CKContext* context, std::vector<null_sound_minion>& out);
-+    // The live minions released and the given ones made again, each by duplicating its original source.
-+    bool null_sound_minions_set(CKContext* context, const std::vector<null_sound_minion>& in);
-+
-     namespace {
-         constexpr const char* kNullInputName = "BallanceMMO Null Input Manager";
-         constexpr const char* kNullSoundName = "BallanceMMO Null Sound Manager";
-@@ -110,6 +138,17 @@ namespace bmmo::sim {
-             VXCURSOR_POINTER GetSystemCursor() override { return VXCURSOR_NORMALSELECT; }
-             void SetSystemCursor(VXCURSOR_POINTER) override {}
- 
-+            void save_state(null_input_state& out) const {
-+                std::memcpy(out.keys, keys_, sizeof(keys_));
-+                std::memcpy(out.previous, previous_, sizeof(previous_));
-+                std::memcpy(out.toggled, toggled_, sizeof(toggled_));
-+            }
-+            void load_state(const null_input_state& in) {
-+                std::memcpy(keys_, in.keys, sizeof(keys_));
-+                std::memcpy(previous_, in.previous, sizeof(previous_));
-+                std::memcpy(toggled_, in.toggled, sizeof(toggled_));
-+            }
-+
-         private:
-             unsigned char keys_[256];
-             unsigned char previous_[256];
-@@ -241,6 +280,47 @@ namespace bmmo::sim {
-                 if (auto* source = static_cast<silent_source*>(raw)) source->playing = TRUE;
-             }
-
-+        public:
-+            void save_minions(std::vector<null_sound_minion>& out) {
-+                out.clear();
-+                for (int i = 0; i < m_Minions.Size(); ++i) {
-+                    const SoundMinion* m = m_Minions[i];
-+                    null_sound_minion x{};
-+                    x.original_source = m->m_OriginalSource;
-+                    x.entity = m->m_Entity;
-+                    x.original_sound = m->m_OriginalSound;
-+                    x.position = m->m_Position;
-+                    x.direction = m->m_Direction;
-+                    x.old_position = m->m_OldPosition;
-+                    x.time_stamp = m->m_TimeStamp;
-+                    null_sound_source_get(m->m_Source, x.source);
-+                    out.push_back(x);
-+                }
-+            }
-+            bool load_minions(const std::vector<null_sound_minion>& in) {
-+                ReleaseMinions();
-+                for (const null_sound_minion& x : in) {
-+                    auto* m = new (std::nothrow) SoundMinion();
-+                    if (!m) return false;
-+                    std::memset(m, 0, sizeof(*m));
-+                    m->m_OriginalSource = x.original_source;
-+                    m->m_Source = DuplicateSource(x.original_source);
-+                    if (!m->m_Source) {
-+                        delete m;
-+                        return false;
-+                    }
-+                    m->m_Entity = x.entity;
-+                    m->m_OriginalSound = x.original_sound;
-+                    m->m_Position = x.position;
-+                    m->m_Direction = x.direction;
-+                    m->m_OldPosition = x.old_position;
-+                    m->m_TimeStamp = x.time_stamp;
-+                    null_sound_source_set(m->m_Source, x.source);
-+                    m_Minions.PushBack(m);
-+                }
-+                return true;
-+            }
-+
-         private:
-             CKListenerSettings listener_{};
-         };
-@@ -350,4 +430,57 @@ namespace bmmo::sim {
-             context->GetManagerByName(const_cast<CKSTRING>(kNullInputName)));
-         return manager ? manager->GetKeyboardState() : nullptr;
-     }
-+
-+    bool null_sound_source_get(void* raw, null_sound_source& out) {
-+        out = null_sound_source{};
-+        auto* source = static_cast<silent_source*>(raw);
-+        if (!source) return true;
-+        out.exists = 1;
-+        out.type = source->type;
-+        out.play_position = source->play_position;
-+        out.playing = source->playing;
-+        out.format = source->format;
-+        out.settings = source->settings;
-+        out.settings_3d = source->settings_3d;
-+        return true;
-+    }
-+
-+    bool null_sound_source_set(void* raw, const null_sound_source& in) {
-+        auto* source = static_cast<silent_source*>(raw);
-+        if (!source) return !in.exists;
-+        source->type = static_cast<CK_WAVESOUND_TYPE>(in.type);
-+        source->play_position = in.play_position;
-+        source->playing = in.playing;
-+        source->format = in.format;
-+        source->settings = in.settings;
-+        source->settings_3d = in.settings_3d;
-+        return true;
-+    }
-+
-+    bool null_sound_minions_get(CKContext* context, std::vector<null_sound_minion>& out) {
-+        auto* manager = context ? dynamic_cast<null_sound_manager*>(context->GetManagerByName(
-+            const_cast<CKSTRING>(kNullSoundName))) : nullptr;
-+        if (manager) manager->save_minions(out);
-+        return manager != nullptr;
-+    }
-+
-+    bool null_sound_minions_set(CKContext* context, const std::vector<null_sound_minion>& in) {
-+        auto* manager = context ? dynamic_cast<null_sound_manager*>(context->GetManagerByName(
-+            const_cast<CKSTRING>(kNullSoundName))) : nullptr;
-+        return manager && manager->load_minions(in);
-+    }
-+
-+    bool null_input_state_get(CKContext* context, null_input_state& out) {
-+        auto* manager = context ? static_cast<null_input_manager*>(
-+            context->GetManagerByName(const_cast<CKSTRING>(kNullInputName))) : nullptr;
-+        if (manager) manager->save_state(out);
-+        return manager != nullptr;
-+    }
-+
-+    bool null_input_state_set(CKContext* context, const null_input_state& in) {
-+        auto* manager = context ? static_cast<null_input_manager*>(
-+            context->GetManagerByName(const_cast<CKSTRING>(kNullInputName))) : nullptr;
-+        if (manager) manager->load_state(in);
-+        return manager != nullptr;
-+    }
- }
-diff --git a/BallanceMMOServer/sim/null_managers.hpp b/BallanceMMOServer/sim/null_managers.hpp
-index 18c4297..f194149 100644
---- a/BallanceMMOServer/sim/null_managers.hpp
-+++ b/BallanceMMOServer/sim/null_managers.hpp
-@@ -14,4 +14,14 @@ namespace bmmo::sim {
-     // Keyboard state of the null input manager owned by `context`
-     // (256 bytes, DirectInput layout: 0x80 = pressed).  Null when absent.
-     unsigned char* null_input_keyboard_state(CKContext* context);
-+    // Ballance TAS Studio savestates (common patch 0009): the null input manager's whole key state - the keys, the
-+    // previous frame's keys and the press edges PreProcess derived - so a restore gives Key Event blocks the edges
-+    // they would see.  False without the null manager.
-+    struct null_input_state {
-+        unsigned char keys[256];
-+        unsigned char previous[256];
-+        bool toggled[256];
-+    };
-+    bool null_input_state_get(CKContext* context, null_input_state& out);
-+    bool null_input_state_set(CKContext* context, const null_input_state& in);
- }
 diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Toolbox_RT/TimeManager.h b/submodule/Ballanced/Source/BuildingBlocks/TT_Toolbox_RT/TimeManager.h
 index be240d0..e051a14 100644
 --- a/submodule/Ballanced/Source/BuildingBlocks/TT_Toolbox_RT/TimeManager.h
 +++ b/submodule/Ballanced/Source/BuildingBlocks/TT_Toolbox_RT/TimeManager.h
 @@ -8,6 +8,7 @@
-
+ 
  class TimeManager : public CKBaseManager
  {
 +    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
@@ -506,7 +289,7 @@ index be240d0..e051a14 100644
      TimeManager(CKContext *ctx);
      ~TimeManager();
 diff --git a/submodule/Ballanced/Source/CK2/include/CKBeObject.h b/submodule/Ballanced/Source/CK2/include/CKBeObject.h
-index 2d41606..12664ae 100644
+index 27755cd..b71f087 100644
 --- a/submodule/Ballanced/Source/CK2/include/CKBeObject.h
 +++ b/submodule/Ballanced/Source/CK2/include/CKBeObject.h
 @@ -63,6 +63,7 @@ See also: CKBehavior, CKMessageManager,CKAttributeManager,CKScene
@@ -518,7 +301,7 @@ index 2d41606..12664ae 100644
      friend class CKBehaviorManager;
      friend class CKMessageManager;
 diff --git a/submodule/Ballanced/Source/CK2/include/CKBehavior.h b/submodule/Ballanced/Source/CK2/include/CKBehavior.h
-index edf47fb..03a18b0 100644
+index 8ac5b1d..3711907 100644
 --- a/submodule/Ballanced/Source/CK2/include/CKBehavior.h
 +++ b/submodule/Ballanced/Source/CK2/include/CKBehavior.h
 @@ -160,6 +160,7 @@ See also: CKBeObject, CKScene, CKParameterOut, CKParameterIn, CKBehaviorLink, CK
@@ -530,7 +313,7 @@ index edf47fb..03a18b0 100644
      friend class CKBeObject;
      friend class CKFile;
 diff --git a/submodule/Ballanced/Source/CK2/include/CKBehaviorIO.h b/submodule/Ballanced/Source/CK2/include/CKBehaviorIO.h
-index 206c5a7..bcd5d9f 100644
+index db68ae9..da323c0 100644
 --- a/submodule/Ballanced/Source/CK2/include/CKBehaviorIO.h
 +++ b/submodule/Ballanced/Source/CK2/include/CKBehaviorIO.h
 @@ -21,6 +21,7 @@ See also: CKBehavior
@@ -542,7 +325,7 @@ index 206c5a7..bcd5d9f 100644
      friend class CKBehaviorLink;
  
 diff --git a/submodule/Ballanced/Source/CK2/include/CKBehaviorLink.h b/submodule/Ballanced/Source/CK2/include/CKBehaviorLink.h
-index beacc3b..d04e07b 100644
+index 14a805f..9e67b98 100644
 --- a/submodule/Ballanced/Source/CK2/include/CKBehaviorLink.h
 +++ b/submodule/Ballanced/Source/CK2/include/CKBehaviorLink.h
 @@ -37,6 +37,7 @@ See also: CKBehavior,CKBehaviorIO
@@ -554,7 +337,7 @@ index beacc3b..d04e07b 100644
      friend class CKBehaviorIO;
  
 diff --git a/submodule/Ballanced/Source/CK2/include/CKMessageManager.h b/submodule/Ballanced/Source/CK2/include/CKMessageManager.h
-index afbff28..c2d928e 100644
+index 257b48a..2bccc38 100644
 --- a/submodule/Ballanced/Source/CK2/include/CKMessageManager.h
 +++ b/submodule/Ballanced/Source/CK2/include/CKMessageManager.h
 @@ -61,6 +61,7 @@ See also: CKContext::GetMessageManager,CKMessage
@@ -565,6 +348,23 @@ index afbff28..c2d928e 100644
      friend class CKMessage;
  
  public:
+diff --git a/submodule/Ballanced/Source/CK2/include/CKObjectManager.h b/submodule/Ballanced/Source/CK2/include/CKObjectManager.h
+index 0c7cee1..daaba34 100644
+--- a/submodule/Ballanced/Source/CK2/include/CKObjectManager.h
++++ b/submodule/Ballanced/Source/CK2/include/CKObjectManager.h
+@@ -93,6 +93,12 @@ public:
+     void AddSingleObjectActivity(CKSceneObject *o, CK_ID id);
+     int GetSingleObjectActivity(CKSceneObject *o, CK_ID &id);
+ 
++    // Ballance TAS Studio: a savestate restore puts objects back at the numbers they had.
++    // The object of slot `from`, and nothing else, moves to slot `to`; its own number is the caller's to write.
++    void MoveSlot(CK_ID from, CK_ID to);
++    // Room for the numbers below count; no object is made.
++    void ReserveSlots(int count);
++
+ public:
+     int m_ObjectCount;
+     XClassArray<XObjectArray> m_ClassLists;
 diff --git a/submodule/Ballanced/Source/CK2/include/CKParameter.h b/submodule/Ballanced/Source/CK2/include/CKParameter.h
 index 372a9e2..190c90b 100644
 --- a/submodule/Ballanced/Source/CK2/include/CKParameter.h
@@ -590,7 +390,7 @@ index 678e017..ff2839c 100644
  
  public:
 diff --git a/submodule/Ballanced/Source/CK2/include/CKTimeManager.h b/submodule/Ballanced/Source/CK2/include/CKTimeManager.h
-index 449deb3..76bb2fc 100644
+index 7078ca8..8fb5bd4 100644
 --- a/submodule/Ballanced/Source/CK2/include/CKTimeManager.h
 +++ b/submodule/Ballanced/Source/CK2/include/CKTimeManager.h
 @@ -67,6 +67,7 @@ See also: Time Management,Creating a Standalone Application,CKContext::GetTimeMa
@@ -601,20 +401,32 @@ index 449deb3..76bb2fc 100644
  public:
      //*********** Processing **********************
  
-diff --git a/submodule/Ballanced/Source/CK2/src/CKStateChunk.cpp b/submodule/Ballanced/Source/CK2/src/CKStateChunk.cpp
-index 1de0e52..1a866d7 100644
---- a/submodule/Ballanced/Source/CK2/src/CKStateChunk.cpp
-+++ b/submodule/Ballanced/Source/CK2/src/CKStateChunk.cpp
-@@ -164,6 +164,9 @@ void CKStateChunk::CheckSize(int size) {
-             sz = 500;
-         int newSize = m_ChunkParser->DataSize + sz;
-         int *data = new int[newSize];
-+        // Ballance TAS Studio: the part not written yet starts as zeros, so the padding a string or buffer leaves
-+        // in its last DWORD is the same bytes every time (the savestate gate hashes saved chunks).
-+        memset(data + m_ChunkParser->CurrentPos, 0, (newSize - m_ChunkParser->CurrentPos) * sizeof(int));
-         if (m_Data) {
-             memcpy(data, m_Data, m_ChunkParser->CurrentPos * sizeof(int));
-             delete[] m_Data;
+diff --git a/submodule/Ballanced/Source/CK2/src/CKObjectManager.cpp b/submodule/Ballanced/Source/CK2/src/CKObjectManager.cpp
+index 3016010..709c745 100644
+--- a/submodule/Ballanced/Source/CK2/src/CKObjectManager.cpp
++++ b/submodule/Ballanced/Source/CK2/src/CKObjectManager.cpp
+@@ -75,6 +75,21 @@ CKObjectHandle CKObjectManager::GetObjectHandle(CK_ID id) {
+     return GetObject(id) ? CKObjectHandle{id, m_ObjectSlots[id].Lifetime} : CKObjectHandle{};
+ }
+ 
++void CKObjectManager::MoveSlot(CK_ID from, CK_ID to) {
++    m_ObjectSlots[to] = m_ObjectSlots[from];
++    m_ObjectSlots[from] = {};
++}
++
++void CKObjectManager::ReserveSlots(int count) {
++    if (count <= m_AllocatedObjectCount)
++        return;
++    ObjectSlot *slots = new ObjectSlot[count]();
++    memcpy(slots, m_ObjectSlots, m_AllocatedObjectCount * sizeof(ObjectSlot));
++    delete[] m_ObjectSlots;
++    m_ObjectSlots = slots;
++    m_AllocatedObjectCount = count;
++}
++
+ CKERROR CKObjectManager::DeleteAllObjects() {
+     for (CK_CLASSID cid = 0; cid < g_MaxClassID; ++cid) {
+         m_ClassLists[cid].Clear();
 diff --git a/submodule/Ballanced/Source/RenderEngine/include/RCK2dEntity.h b/submodule/Ballanced/Source/RenderEngine/include/RCK2dEntity.h
 index 449aca1..063694d 100644
 --- a/submodule/Ballanced/Source/RenderEngine/include/RCK2dEntity.h
@@ -640,11 +452,11 @@ index 10b65b9..f64f816 100644
  
  #undef CK_PURE
 diff --git a/submodule/Ballanced/Source/RenderEngine/include/RCKLight.h b/submodule/Ballanced/Source/RenderEngine/include/RCKLight.h
-index 276943f..79c76ea 100644
+index 3b698be..a95ccad 100644
 --- a/submodule/Ballanced/Source/RenderEngine/include/RCKLight.h
 +++ b/submodule/Ballanced/Source/RenderEngine/include/RCKLight.h
-@@ -9,6 +9,7 @@
- class CKFixedFunctionPipeline;
+@@ -7,6 +7,7 @@
+ #include "CKLight.h"
  
  class RCKLight : public RCK3dEntity {
 +    friend class BtsCkAccess;   // Ballance TAS Studio: savestates read and write the run-time members
