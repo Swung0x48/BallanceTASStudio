@@ -474,13 +474,13 @@ TEST_CASE("quirks: the listed table, an undoable edit per record, and the projec
     REQUIRE_OK(bts_edit_undo(p));
     CHECK(value("extra_x87") == 1);
     REQUIRE_OK(bts_edit_undo(p));
-    CHECK(value("view_update") == 1);
     CHECK(value("screen_modes") == 18);
     REQUIRE_OK(bts_edit_redo(p));
     REQUIRE_OK(bts_edit_redo(p));
     CHECK(value("screen_modes") == 5);
     CHECK(value("extra_x87") == 0);
 
+    REQUIRE_OK(bts_record_quirk_set(p, r, "view_update", 0));
     // The file keeps every settable quirk; a file without them (older projects) loads the defaults.
     std::string file = u8(dir / "q.btsproj");
     REQUIRE_OK(bts_project_save(p, file.c_str()));
@@ -489,6 +489,7 @@ TEST_CASE("quirks: the listed table, an undoable edit per record, and the projec
     r = bts_project_record_at(p, 0);
     CHECK(value("screen_modes") == 5);
     CHECK(value("extra_x87") == 0);
+    CHECK(value("view_update") == 0);
     CHECK(value("default_mat") == 1);
     bts_project_close(p);
     std::string text;

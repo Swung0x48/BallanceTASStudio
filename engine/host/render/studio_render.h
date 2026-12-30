@@ -1,16 +1,14 @@
 #pragma once
-// Render build of the engine host (flavour "render", engine/patches/render, docs/render-spike.md). The bgfx rasterizer
+// Render build of the engine host (flavour "render", engine/patches/render, docs/render-spike.md). The OpenGL rasterizer
 // draws every tick into a hidden SDL window; frames can be read back, saved as PNG, and posed from a trace record.
 // This is spike code: the options below are the experiments of docs/render-spike.md.
 //
-//   --render WxH             create the hidden window and the bgfx render context (without it: no render context)
+//   --render WxH             create the hidden window and the OpenGL render context (without it: no render context)
 //   --render-off             keep the context, but do not call Render() after the ticks (the engine's one Render() at
 //                            composition load still runs)
 //   --render-vsync           keep the game's frame-rate limit during Render() (it waits for the vertical blank)
-//   --readback MODE          none (default); dump (CKRenderContext::DumpToMemory after Render()); shot (the
-//                            rasterizer's RequestScreenShot from a post-sprite callback, waited for); shot-async
-//                            (requested the same way, not waited for); dump-in-callback (DumpToMemory from a
-//                            post-sprite callback, logged every 1000 frames)
+//   --readback MODE          none (default), dump, shot (read back after Render), shot-async (saved frames only),
+//                            dump-in-callback (diagnostic).
 //   --save-frames LIST       frame indices (comma-separated) to save as DIR/frame_<i>.png; these frames are read back
 //                            (with shot) even with --readback none. With --pose-frames: the posed frames to save.
 //   --frames-dir DIR         where PNGs go (default: the current directory at start-up)
@@ -42,8 +40,9 @@ class headless_engine;
 class CKContext;
 class CKRenderContext;
 namespace studio_render_shared {
-void check_driver(bmmo::sim::headless_engine &engine);   // exits 3 unless the context is on bgfx
-void look_at(CKContext *ctx);                            // the camera turn Render() makes, without drawing
+inline void* (*window)(int& width, int& height) = nullptr;
+inline void (*after_tick)(bmmo::sim::headless_engine&) = nullptr;
+void check_driver(bmmo::sim::headless_engine &engine);   // exits 3 unless the context is on OpenGL
 double render(CKRenderContext *rc, bool shot);           // Render() (frame-rate limit off), a screenshot requested
 // Waits for the screenshot render(rc, true) requested: RGBA8, alpha 255, row 0 at the top.
 bool take_shot(int &width, int &height, std::vector<unsigned char> &rgba);

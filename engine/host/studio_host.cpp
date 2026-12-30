@@ -31,6 +31,9 @@
 #include "crash_report.hpp"
 #include <bmmo_build_id.h>
 #include "studio_script_adapter.h"
+#if __has_include("studio_render.h")
+#include "studio_render.h"
+#endif
 
 #include "CKAll.h"
 #include "CKBehaviorManager.h"
@@ -644,7 +647,8 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     bmmo::sim::engine_options options;
     options.game_root = args_.root;
 #if __has_include("studio_render.h")
-    options.present = bmmo::sim::g_render_hooks.after_tick;
+    options.make_window = studio_render_shared::window;
+    options.present = studio_render_shared::after_tick;
 #endif
     if (s.view_update && !use_2002(args_)) {
         // Only a renderer or a reusable picture state needs every billboard basis.
@@ -653,7 +657,7 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
 #if !__has_include("studio_render.h")
         if (args_.batch && args_.snapshot_ms == 0) picture = false;
 #endif
-        using View = bmmo::sim::engine_options::view_update;
+        using View = bmmo::sim::view_update;
         options.view = picture ? View::full : View::score_positions;
     }
     // A custom map: the engine loads it into the level's slot instead of the slot's own file (the slot still decides

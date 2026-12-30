@@ -300,14 +300,6 @@ std::vector<bts_view_ghost> test_ghosts(CKContext *ctx) {
 }
 
 // ---- The Game View's own camera -----------------------------------------------------------------------------------
-// Render patch 0002's hook: CKRenderedScene::Draw calls it, when set, right after it puts the viewpoint (the render
-// context's root entity) on the attached camera, and builds the frustum and the view from what it leaves there. The
-// camera entity, its target and everything the game reads stay as they are; render_with puts the viewpoint back on
-// the camera after the draw, as a draw without the hook leaves it.
-}  // namespace
-extern void (*bts_viewpoint_hook)(CK3dEntity *viewpoint);
-namespace {
-
 Extras g_hook_extras;
 CKContext *g_hook_ctx = nullptr;
 
@@ -955,14 +947,24 @@ void render_with(CKRenderContext *rc, bool read, const Extras &extras) {
         if (!extras.ghosts.empty()) rc->RemovePostRenderCallBack(draw_ghosts, arg);
         return;
     }
-    if (own) g_hook_extras = extras, g_hook_ctx = rc->GetCKContext(), bts_viewpoint_hook = own_camera;
+    // A detached viewpoint keeps its own pose during Render. No extra camera
+    // object, game ID or hook inside the renderer is needed.
+    CKCamera *game = rc->GetAttachedCamera();
+    CK3dEntity *eye = rc->GetViewpoint();
+    VxMatrix saved;
+    if (own && eye) {
+        saved = eye->GetWorldMatrix();
+        if (game) rc->DetachViewpointFromCamera();
+        g_hook_extras = extras;
+        g_hook_ctx = rc->GetCKContext();
+        if (game) eye->SetWorldMatrix(game->GetWorldMatrix(), FALSE);
+        own_camera(eye);
+    }
     shared::render(rc, read);
     keep_pick_camera(rc);
-    if (own) {
-        bts_viewpoint_hook = nullptr;
-        // the viewpoint back on the camera, as Draw leaves it without the hook
-        if (CKCamera *cam = rc->GetAttachedCamera(); cam && rc->GetViewpoint())
-            rc->GetViewpoint()->SetWorldMatrix(cam->GetWorldMatrix(), FALSE);
+    if (own && eye) {
+        if (game) rc->AttachViewpointToCamera(game);
+        else eye->SetWorldMatrix(saved, FALSE);
     }
     if (!extras.ghosts.empty()) rc->RemovePostRenderCallBack(draw_ghosts, arg);
 }
@@ -1241,5 +1243,5 @@ void studio_view_install(int frame0_tick) {
         else fail("only a Wayland display: the hidden render window needs X11 (XWayland), since it hangs on Wayland");
     }
 #endif
-    bmmo::sim::g_render_hooks.after_tick = after_tick;
+    studio_render_shared::after_tick = after_tick;
 }

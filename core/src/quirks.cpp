@@ -30,7 +30,7 @@ const QuirkDef kQuirks[] = {
       "When drawing a frame, the original game turns the small score balls toward the camera. This moves them "
       "slightly. In rare cases you may collect one a frame earlier or later.",
       "On by default to match the original game. Turn this off for faster simulation. Recordings made with it off "
-      "may play differently in the original game."},
+      "may play differently in the original game. This setting does not affect the 2002 engine or the original game."},
      &Quirks::view_update},
     {{"extra_x87", "Score ball x87 arithmetic", "分数小球 x87 运算", BTS_QUIRK_SWITCH, 1, 0, 1, 0, kSoft | k2002, "",
       "TT Extra (the score ball's six small balls) computes as the 2002 TT_Gravity_RT.dll's x87 code, with an Intel "

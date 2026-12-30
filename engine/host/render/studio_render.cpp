@@ -1,6 +1,6 @@
 // Render build of the engine host (studio_render.h, docs/render-spike.md). The engine calls the hooks installed here
 // (engine/patches/render): window() before the CK context exists, after_tick() at the end of every tick, after
-// Process. The host itself (studio_host.cpp) is unchanged: it never sees the rendering. The render manager's
+// Process. The host passes both callbacks to the shared engine. The render manager's
 // "Default Mat" is made at the composition load in every build (engine/patches/common/0004, docs/engine.md 9).
 
 #include "studio_render.h"
@@ -9,7 +9,6 @@
 #include "headless_engine.hpp"
 
 #include "CKAll.h"
-#include "CKRasterizer.h"
 
 #include <SDL3/SDL.h>
 
@@ -132,22 +131,9 @@ bool read_dump(CKRenderContext *rc, picture &p) {
     return true;
 }
 
-// The rasterizer's own screenshot request, made from a post-sprite callback: bgfx captures the back buffer right
-// after it submits that same frame (before the flip), on its render thread.
-struct shot_state {
-    std::atomic<int> state{0};   // 0 idle, 1 requested, 2 arrived, 3 failed
-    picture pic;
-} g_shot;
-
-void on_shot(void *, CKDWORD, CKDWORD width, CKDWORD height, CKDWORD pitch, VX_PIXELFORMAT format, const void *data,
-             CKDWORD, CKBOOL yflip) {
-    if (!data || !width || !height) {
-        g_shot.state.store(3, std::memory_order_release);
-        return;
-    }
-    copy_rows(g_shot.pic, static_cast<int>(width), static_cast<int>(height), format, data, pitch, yflip != FALSE);
-    g_shot.state.store(2, std::memory_order_release);
-}
+// Read through the public context only after the frame has finished.
+picture g_shot;
+bool g_have_shot = false;
 
 // Design 10.2's placement: DumpToMemory from inside the frame, in a post-sprite callback (--readback dump-in-callback).
 int g_dump_in_callback = -1;   // the last call's result: the image size, or 0 when DumpToMemory refused
@@ -156,34 +142,19 @@ void dump_in_callback(CKRenderContext *rc, void *) {
     g_dump_in_callback = read_dump(rc, p) ? static_cast<int>(p.raw.size()) : 0;
 }
 
-void request_shot(CKRenderContext *rc, void *) {
-    CKRasterizerContext *rst = rc->GetRasterizerContext();
-    if (!rst || rst->RequestScreenShot(0, on_shot, nullptr) != CK_OK) g_shot.state.store(3, std::memory_order_release);
-}
-
 bool wait_shot(picture &p) {
-    const auto t0 = clock_type::now();
-    int s;
-    while ((s = g_shot.state.load(std::memory_order_acquire)) == 1) {
-        if (clock_type::now() - t0 > std::chrono::seconds(5)) break;
-        std::this_thread::yield();
-    }
-    g_shot.state.store(0, std::memory_order_relaxed);
-    if (s != 2) return false;
-    std::swap(p, g_shot.pic);
+    if (!g_have_shot) return false;
+    g_have_shot = false;
+    std::swap(p, g_shot);
     return true;
 }
 
-// Render() with a screenshot request when `shot` (the callback runs inside the frame, after the sprites). The game
+// Render and optionally read the finished frame. The game
 // limits the frame rate (CK_FRAMERATE_LIMIT), which makes Render() wait for the vertical blank: unless --render-vsync,
 // the time manager's frame-rate mode is FREE during Render() only and restored before the next tick. The
 // transparent objects a draw keeps do not depend on the wall-clock time since the last draw
 // (BtsCkAccess::before_render, after_render).
 double render(CKRenderContext *rc, bool shot) {
-    if (shot) {
-        g_shot.state.store(1, std::memory_order_relaxed);
-        rc->AddPostSpriteRenderCallBack(request_shot, nullptr, TRUE);
-    }
     CKContext *ctx = rc->GetCKContext();
     CKTimeManager *tm = ctx->GetTimeManager();
     const CKDWORD fps_mode = tm->GetLimitOptions() & CK_FRAMERATE_MASK;
@@ -193,6 +164,7 @@ double render(CKRenderContext *rc, bool shot) {
     const auto t0 = clock_type::now();
     const CKERROR e = rc->Render();
     const double ms = std::chrono::duration<double, std::milli>(clock_type::now() - t0).count();
+    if (shot) g_have_shot = e == CK_OK && read_dump(rc, g_shot);
     BtsCkAccess::after_render(ctx);
     if (free) tm->ChangeLimitOptions(static_cast<CK_FRAMERATE_LIMITS>(fps_mode));
     if (e != CK_OK) std::fprintf(stderr, "render: Render() returned %d\n", static_cast<int>(e));
@@ -274,8 +246,8 @@ void check_driver(headless_engine &engine) {
     const char *name = d ? d->DriverDesc : "";
     std::fprintf(stderr, "render: driver '%s', %dx%d, readback %d%s\n", name, g.width, g.height,
                  static_cast<int>(g.mode), g.off ? ", Render() off" : "");
-    if (!rc || !std::strstr(name, "bgfx")) {
-        std::fprintf(stderr, "render: FATAL: the render context is not on the bgfx rasterizer\n");
+    if (!rc || !std::strstr(name, "OpenGL")) {
+        std::fprintf(stderr, "render: FATAL: the render context is not on the OpenGL rasterizer\n");
         std::fflush(stderr);
         std::_Exit(3);
     }
@@ -403,7 +375,7 @@ void after_tick(headless_engine &engine) {
     if (frame < 0 && mode != readback::none) mode = readback::none;   // boot and hidden ticks: render only
 
     if (mode == readback::dump_in_callback) rc->AddPostSpriteRenderCallBack(dump_in_callback, nullptr, TRUE);
-    const double render_ms = render(rc, mode == readback::shot || mode == readback::shot_async);
+    const double render_ms = render(rc, mode == readback::shot || (mode == readback::shot_async && wanted));
     if (mode == readback::dump_in_callback && frame >= 0 && frame % 1000 == 0)
         std::fprintf(stderr, "render: frame %lld: DumpToMemory in a post-sprite callback returned %d\n", frame,
                      g_dump_in_callback);
@@ -411,8 +383,7 @@ void after_tick(headless_engine &engine) {
     bool have = false;
     const auto t0 = clock_type::now();
     if (mode == readback::shot_async) {
-        // Not waited for: the copy completes on bgfx's render thread while the next tick runs (it has finished by
-        // the end of the next Render(), which waits for the previous frame). A frame to save is collected now.
+        // Retain the old option for scripts. Read back only frames being saved.
         if (wanted) have = wait_shot(p);
     } else if (mode == readback::dump || mode == readback::shot) {
         have = read_back(rc, mode, p);
@@ -437,7 +408,10 @@ void *make_window(int &width, int &height) {
         std::fprintf(stderr, "render: SDL video: %s\n", SDL_GetError());
         return nullptr;
     }
-    SDL_Window *w = SDL_CreateWindow("Ballance TAS Studio engine", g.width, g.height, SDL_WINDOW_HIDDEN);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_Window *w = SDL_CreateWindow("Ballance TAS Studio engine", g.width, g.height, SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL);
     if (!w) std::fprintf(stderr, "render: SDL window: %s\n", SDL_GetError());
     width = g.width;
     height = g.height;
@@ -496,15 +470,14 @@ bool studio_render_take_options(std::vector<char *> &args) {
 void studio_render_install(int frame0_tick) {
     g_frame0_tick = frame0_tick;
     if (g.width <= 0) return;
-    bmmo::sim::g_render_hooks.window = make_window;
-    bmmo::sim::g_render_hooks.after_tick = after_tick;
+    studio_render_shared::window = make_window;
+    studio_render_shared::after_tick = after_tick;
     studio_view_install(frame0_tick);   // the Game View's picture mode takes after_tick when it is asked for
 }
 
 // For studio_view.cpp (studio_render.h).
 namespace studio_render_shared {
 void check_driver(headless_engine &engine) { ::check_driver(engine); }
-void look_at(CKContext *ctx) { look_at_targets(ctx); }
 double render(CKRenderContext *rc, bool shot) { return ::render(rc, shot); }
 
 bool take_shot(int &width, int &height, std::vector<unsigned char> &rgba) {

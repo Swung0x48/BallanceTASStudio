@@ -287,6 +287,19 @@ TEST_CASE("score ball facing defaults to the game and separates traces and snaps
     CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
 }
 
+TEST_CASE("the 2002 backend never receives the score ball facing option") {
+    Harness::Options options{{"--phys2002"}};
+    options.backend = BTS_BACKEND_PHYS2002;
+    Harness h(options);
+    const auto r = h.record(500, 132, BTS_KEY_UP);
+    REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+    h.settle(r);
+    const auto baseline = h.info(r).trace_hash;
+    REQUIRE_OK(bts_record_quirk_set(h.p, r, "view_update", 0));
+    h.settle(r);
+    CHECK(h.info(r).trace_hash == baseline);
+}
+
 TEST_CASE("snapshots: an edit behind the playhead continues from the newest state at or before it") {
     Harness h({kFar});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);

@@ -39,7 +39,7 @@ scripts/linux/ holds the container recipe.
 Flavours:
   x64soft   Windows x64 / macOS / Linux, x87-soft source physics
   x86p2002  Windows x86, source physics plus the original 2002 physics_RT.dll host
-  render    x64soft plus the bgfx rasterizer drawing into a hidden window (render spike, docs/render-spike.md)
+  render    x64soft plus the OpenGL rasterizer drawing into a hidden window (render spike, docs/render-spike.md)
 
 Environment (Windows only; nothing machine-specific is kept in this file; no BTS_* variable is needed on Linux):
   BTS_VCVARSALL     vcvarsall.bat (default: the standard Visual Studio 18 Community path)
