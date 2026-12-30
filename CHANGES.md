@@ -6,6 +6,7 @@
 
 | Change | Use and effect on game results |
 | --- | --- |
+| Snapshot comparison | Use the shared sky and physics state declarations. Keep the independent comparison path and cache the exported level digest until the next export. |
 | Script adapter | BallanceMMO selects the behavior adapter with `CK_ENABLE_SCRIPT_ADAPTER`, off by default. With `RECK2_HOST_API_AVAILABLE`, Studio can export scripts for compilation, load libraries, wait for missing code or fall back to interpretation. These paths should agree on game results. |
 | Batch playback | Studio shares BallanceMMO's load edits. `--needs` selects graphics, sound, camera updates and random draws. Reduced runs aim to preserve ball motion, events and the finish. Omitted outputs can differ from the original game. |
 | Load time | Studio applies BallanceMMO's own session patches, passes restored contacts their owner, disables lookup timing outside profiling and enables the convex cache. Optional stores reuse unpacked files and collision hulls. Valid entries should produce the same world. The player uses physics_RT's bounded read for old Physicalize data in place of a local patch. |

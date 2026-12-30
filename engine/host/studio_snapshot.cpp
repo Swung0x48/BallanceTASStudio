@@ -9,6 +9,7 @@
 
 #include "CKAll.h"
 #include "CKIpionManager.h"
+#include "Snapshot/BehaviorState.h"
 #include "ivu_x87.hxx"
 #include "ivp_compact_surface.hxx"
 #include "ivp_surman_polygon.hxx"
@@ -31,50 +32,6 @@
 
 #include <unordered_set>
 #include <iterator>
-
-// PhysicsCollisionDetection.cpp (common patch 0009): a collision-detection block's listener as plain values.
-struct BtsCollDetectionImage {
-    int exists;
-    CK_ID body;
-    unsigned char time[16];
-    float sleepAfterwards, minSpeed, maxSpeed;
-    int collisionID;
-};
-void BtsCollDetectionGet(CKBehavior *beh, BtsCollDetectionImage *out);
-bool BtsCollDetectionSet(CKBehavior *beh, const BtsCollDetectionImage *in);
-
-// PhysicsContinuousContact.cpp (common patch 0009): a contact block's data and the contact manager's records.
-#define BTS_CONTACT_GROUPS 32
-struct BtsContactImage {
-    int exists;
-    CK_ID target;
-    float timeDelayStart, timeDelayEnd;
-    int groupOutputCount;
-    int active[BTS_CONTACT_GROUPS];
-    int number[BTS_CONTACT_GROUPS];
-};
-struct BtsContactRecord {
-    unsigned char time[16];
-    int index;
-    CK_ID body;
-};
-void BtsContactGet(CKBehavior *beh, BtsContactImage *out);
-bool BtsContactSet(CKBehavior *beh, const BtsContactImage *in);
-int BtsContactRecordsGet(CKContext *context, BtsContactRecord *out, int max);
-bool BtsContactRecordsSet(CKContext *context, const BtsContactRecord *in, int count);
-
-// SetPhysicsSpring.cpp (common patch 0009): a spring block's spring as plain values.
-struct BtsSpringImage {
-    int exists;   // 1 a spring, 0 none, -1 an address whose spring went with its body
-    CK_ID body[2];
-    float objectPos[2][3];
-    float corePos[2][3];
-    float length, constant, damp, relPosDamp;
-    int onlyStretch;
-};
-void BtsSpringGet(CKBehavior *beh, BtsSpringImage *out);
-void BtsSpringRelease(CKBehavior *beh);
-bool BtsSpringMake(CKBehavior *beh, const BtsSpringImage *in);
 
 // headless_engine's tick count (a friend through common patch 0009): the render build numbers its frames from it.
 class BtsHostAccess {
@@ -105,10 +62,10 @@ struct state {
     std::vector<std::pair<uint32_t, bmmo_physics_joint_image>> joints;
     std::vector<std::pair<uint32_t, uintptr_t>> handle_blocks;   // blocks holding a set POINTER local, with its value
     std::map<std::string, size_t> lifetimes;   // per body, the birth (index in the birth log) of its life at the state
-    std::vector<std::pair<uint32_t, BtsCollDetectionImage>> listeners;   // collision-detection blocks
-    std::vector<std::pair<uint32_t, BtsContactImage>> contacts;          // continuous-contact blocks
-    std::vector<std::pair<uint32_t, BtsSpringImage>> springs;            // spring blocks
-    std::vector<BtsContactRecord> contact_records;
+    std::vector<std::pair<uint32_t, PhysicsCollisionListenerState>> listeners;   // collision-detection blocks
+    std::vector<std::pair<uint32_t, PhysicsContactState>> contacts;          // continuous-contact blocks
+    std::vector<std::pair<uint32_t, PhysicsSpringState>> springs;            // spring blocks
+    std::vector<PhysicsContactRecordState> contact_records;
     // The physics' named collision surfaces (CKIpionManager's cache, keyed by a Physicalize's surface name) present at
     // the state, by name: the FNV-1a of the compact surface's bytes (1: no compact surface). Sorted. Beside them the
     // bytes, shared between states (a restore builds a surface the cache has lost or replaced again from them).
@@ -128,7 +85,7 @@ struct state {
 
     size_t physics_size() const {
         return queue.size() * sizeof(bmmo_physics_callback) + listeners.size() * sizeof(listeners[0]) +
-               contacts.size() * sizeof(contacts[0]) + springs.size() * sizeof(springs[0]) + contact_records.size() * sizeof(BtsContactRecord) + forces.size() * sizeof(forces[0]) +
+               contacts.size() * sizeof(contacts[0]) + springs.size() * sizeof(springs[0]) + contact_records.size() * sizeof(PhysicsContactRecordState) + forces.size() * sizeof(forces[0]) +
                joints.size() * sizeof(joints[0]) + handle_blocks.size() * 16 + lifetimes.size() * 40 + sizeof(globals) + 32 +
                surfaces.size() * 48 +
                [&] { size_t n = 0; for (auto &b : bodies) n += b.size() + 1; return n; }();
@@ -140,7 +97,7 @@ const CKGUID kSpringGuid(0x24a06a3a, 0x7100fce);
 
 bool is_spring(CKBehavior *b) { return b && b->IsUsingFunction() && b->GetPrototypeGuid() == kSpringGuid; }
 // All fields (the image has no padding: every member is four bytes).
-bool same_spring(const BtsSpringImage &a, const BtsSpringImage &b) { return !std::memcmp(&a, &b, sizeof(a)); }
+bool same_spring(const PhysicsSpringState &a, const PhysicsSpringState &b) { return !std::memcmp(&a, &b, sizeof(a)); }
 
 double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -586,18 +543,18 @@ bool engine_states::capture(state &s, int64_t frame, std::string &error, bool ch
         const uint32_t id = static_cast<uint32_t>(b->GetID());
         std::string e;
         if (b->IsUsingFunction() && b->GetPrototypeName() && !std::strcmp(b->GetPrototypeName(), "PhysicsCollDetection")) {
-            BtsCollDetectionImage image;
-            BtsCollDetectionGet(b, &image);
+            PhysicsCollisionListenerState image;
+            GetPhysicsCollisionListener(b, &image);
             s.listeners.emplace_back(id, image);
         }
         if (b->IsUsingFunction() && b->GetPrototypeName() && !std::strcmp(b->GetPrototypeName(), "PhysicsContinuousContact")) {
-            BtsContactImage image;
-            BtsContactGet(b, &image);
+            PhysicsContactState image;
+            GetPhysicsContact(b, &image);
             s.contacts.emplace_back(id, image);
         }
         if (is_spring(b)) {
-            BtsSpringImage image;
-            BtsSpringGet(b, &image);
+            PhysicsSpringState image;
+            GetPhysicsSpring(b, &image);
             s.springs.emplace_back(id, image);
         }
         if (bmmo::game::script_replay::is_force_block(b)) {
@@ -610,10 +567,10 @@ bool engine_states::capture(state &s, int64_t frame, std::string &error, bool ch
     }
     // the accessor returns the whole count and fills at most the room it is given: asked again with room for all
     s.contact_records.resize(64);
-    int records = BtsContactRecordsGet(ctx_, s.contact_records.data(), 64);
+    int records = GetPhysicsContactRecords(ctx_, s.contact_records.data(), 64);
     if (records > 64) {
         s.contact_records.resize(static_cast<size_t>(records));
-        records = BtsContactRecordsGet(ctx_, s.contact_records.data(), records);
+        records = GetPhysicsContactRecords(ctx_, s.contact_records.data(), records);
     }
     s.contact_records.resize(static_cast<size_t>(std::max(0, std::min<int>(records, static_cast<int>(s.contact_records.size())))));
     if (!bmmo::physics::callbacks_get(phys_, s.queue, error)) return false;
@@ -797,23 +754,23 @@ std::string engine_states::compare(const state &a, const state &b, const ck_opti
                x.second.order[1] == y.second.order[1] && x.second.size <= sizeof(x.second.bytes) &&
                !std::memcmp(x.second.bytes, y.second.bytes, x.second.size);
     };
-    auto same_listener = [](const std::pair<uint32_t, BtsCollDetectionImage> &x,
-                            const std::pair<uint32_t, BtsCollDetectionImage> &y) {
+    auto same_listener = [](const std::pair<uint32_t, PhysicsCollisionListenerState> &x,
+                            const std::pair<uint32_t, PhysicsCollisionListenerState> &y) {
         return x.first == y.first && x.second.exists == y.second.exists && x.second.body == y.second.body &&
                !std::memcmp(x.second.time, y.second.time, sizeof(x.second.time)) &&
                x.second.sleepAfterwards == y.second.sleepAfterwards && x.second.minSpeed == y.second.minSpeed &&
                x.second.maxSpeed == y.second.maxSpeed && x.second.collisionID == y.second.collisionID;
     };
-    auto same_contact = [](const std::pair<uint32_t, BtsContactImage> &x, const std::pair<uint32_t, BtsContactImage> &y) {
+    auto same_contact = [](const std::pair<uint32_t, PhysicsContactState> &x, const std::pair<uint32_t, PhysicsContactState> &y) {
         if (x.first != y.first || x.second.exists != y.second.exists || x.second.target != y.second.target ||
             x.second.timeDelayStart != y.second.timeDelayStart || x.second.timeDelayEnd != y.second.timeDelayEnd ||
             x.second.groupOutputCount != y.second.groupOutputCount)
             return false;
-        for (int i = 0; i < x.second.groupOutputCount && i < BTS_CONTACT_GROUPS; ++i)
+        for (int i = 0; i < x.second.groupOutputCount && i < PHYSICS_CONTACT_GROUPS; ++i)
             if (x.second.active[i] != y.second.active[i] || x.second.number[i] != y.second.number[i]) return false;
         return true;
     };
-    auto same_record = [](const BtsContactRecord &x, const BtsContactRecord &y) {
+    auto same_record = [](const PhysicsContactRecordState &x, const PhysicsContactRecordState &y) {
         return !std::memcmp(x.time, y.time, sizeof(x.time)) && x.index == y.index && x.body == y.body;
     };
     if (!std::equal(a.contacts.begin(), a.contacts.end(), b.contacts.begin(), b.contacts.end(), same_contact))
@@ -1167,7 +1124,7 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
         if (held && !reset_handled.count(id)) continue;
         auto *b = static_cast<CKBehavior *>(ctx_->GetObject(id));
         if (!b) continue;
-        if (is_spring(b)) BtsSpringRelease(b);   // as its reset, but a spring that went with its body is not deleted
+        if (is_spring(b)) ReleasePhysicsSpring(b);   // as its reset, but a spring that went with its body is not deleted
         else if (bmmo::game::script_replay::is_joint_block(b)) {
             // a constraint no core holds any more went with its body: only the address is cleared
             bmmo_physics_joint_image live{};
@@ -1214,23 +1171,23 @@ restore_info engine_states::restore_state(state &s, restore_info out) {
     pd.set_event_log_muted(false, mute);
     for (auto &[id, image] : s.listeners) {                            // P2
         auto *b = static_cast<CKBehavior *>(ctx_->GetObject(id));
-        if (!b || !BtsCollDetectionSet(b, &image)) return lose("a collision listener could not be made again");
+        if (!b || !SetPhysicsCollisionListener(b, &image)) return lose("a collision listener could not be made again");
     }
     for (auto &[id, image] : s.contacts) {
         auto *b = static_cast<CKBehavior *>(ctx_->GetObject(id));
-        if (!b || !BtsContactSet(b, &image)) return lose("a contact block's data could not be made again");
+        if (!b || !SetPhysicsContact(b, &image)) return lose("a contact block's data could not be made again");
     }
-    if (!BtsContactRecordsSet(ctx_, s.contact_records.data(), static_cast<int>(s.contact_records.size())))
+    if (!SetPhysicsContactRecords(ctx_, s.contact_records.data(), static_cast<int>(s.contact_records.size())))
         return lose("the contact records could not be made again");
     for (auto &[id, f] : s.forces)
         if (!bmmo::physics::force_block_set(phys_, id, f, e)) return lose("a force block: " + e);
     for (auto &[id, image] : s.springs) {   // springs: made again where the live one is not the state's
         auto *b = static_cast<CKBehavior *>(ctx_->GetObject(id));
         if (!b) return lose("a spring block is gone");
-        BtsSpringImage live;
-        BtsSpringGet(b, &live);
+        PhysicsSpringState live;
+        GetPhysicsSpring(b, &live);
         if (same_spring(live, image)) continue;
-        if (!BtsSpringMake(b, &image)) return lose("a spring could not be made again");
+        if (!CreatePhysicsSpring(b, &image)) return lose("a spring could not be made again");
         ++out.springs_made;
     }
     for (auto &[id, j] : s.joints) {
@@ -1500,10 +1457,10 @@ bool get_state(sget &r, state &s, uint64_t &base_hash) {
         std::string n = r.str();
         s.lifetimes[n] = static_cast<size_t>(r.pod<uint64_t>());
     }
-    s.listeners = r.vec<std::pair<uint32_t, BtsCollDetectionImage>>();
-    s.contacts = r.vec<std::pair<uint32_t, BtsContactImage>>();
-    s.springs = r.vec<std::pair<uint32_t, BtsSpringImage>>();
-    s.contact_records = r.vec<BtsContactRecord>();
+    s.listeners = r.vec<std::pair<uint32_t, PhysicsCollisionListenerState>>();
+    s.contacts = r.vec<std::pair<uint32_t, PhysicsContactState>>();
+    s.springs = r.vec<std::pair<uint32_t, PhysicsSpringState>>();
+    s.contact_records = r.vec<PhysicsContactRecordState>();
     const uint64_t surfaces = r.pod<uint64_t>();
     for (uint64_t i = 0; i < surfaces && !r.bad; ++i) {
         std::string n = r.str();

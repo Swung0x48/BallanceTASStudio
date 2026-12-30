@@ -21,6 +21,8 @@
 #include "RCKTargetLight.h"
 #include "CKSceneGraph.h"
 #include "TimeManager.h"
+#include "TT_Gravity_RT/Behaviors/SkyState.h"
+#include "TT_Gravity_RT/Behaviors/SimpleShadowState.h"
 #include "null_managers.hpp"
 
 #include <algorithm>
@@ -60,23 +62,9 @@ class ParticleEmitter;
 ParticleEmitter *BtsParticleEmitterOf(CKBehavior *beh);
 bool BtsEmitterSave(ParticleEmitter *em, XArray<CKBYTE> &out);
 bool BtsEmitterLoad(ParticleEmitter *em, const CKBYTE *in, int n);
-// TT Simple Shadow creates a new CK material each time it is switched on.
-CK_ID GetTTSimpleShadowMaterialID(CKBehavior *beh);
-CKMaterial *CreateTTSimpleShadowMaterial(CKBehavior *beh);
 // Logics/Behaviors/Calculator.cpp (common patch 0009): the block's node stack parsed again from its local expression.
 bool BtsCalculatorParse(CKBehavior *beh);
 int BtsCalculatorNodes(CKBehavior *beh, int *out, int max);
-// TT_Gravity_RT/Behaviors/Sky.cpp (common patch 0009): the block's struct as plain values (objects by id).
-struct BtsSkyImage {
-    int exists;
-    float effect;
-    VxMatrix projmat;
-    CK_ID entity;
-    CK_ID orientation;
-    int is_on;
-};
-void BtsSkyGet(CKBehavior *beh, BtsSkyImage *out);
-bool BtsSkySet(CKBehavior *beh, const BtsSkyImage *in);
 
 namespace bts_ss {
 namespace {
@@ -175,16 +163,16 @@ struct reader {
     bool done() const { return !bad && at == b.size(); }
 };
 
-void write_sky(writer &w, const BtsSkyImage &x) {
+void write_sky(writer &w, const SkyImage &x) {
     w.put(x.exists), w.put(x.effect), w.put(x.projmat), w.put(x.entity), w.put(x.orientation), w.put(x.is_on);
 }
-BtsSkyImage read_sky(reader &r) {
-    BtsSkyImage x{};
+SkyImage read_sky(reader &r) {
+    SkyImage x{};
     x.exists = r.get<int>(), x.effect = r.get<float>(), x.projmat = r.get<VxMatrix>(), x.entity = r.get<CK_ID>();
     x.orientation = r.get<CK_ID>(), x.is_on = r.get<int>();
     return x;
 }
-bool same_sky(const BtsSkyImage &a, const BtsSkyImage &b) {
+bool same_sky(const SkyImage &a, const SkyImage &b) {
     return a.exists == b.exists && !std::memcmp(&a.effect, &b.effect, 4) && !std::memcmp(&a.projmat, &b.projmat, sizeof(VxMatrix)) &&
            a.entity == b.entity && a.orientation == b.orientation && a.is_on == b.is_on;
 }
@@ -985,8 +973,8 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
                 sh.put(GetTTSimpleShadowMaterialID(b));
             }
             if (b->IsUsingFunction() && b->GetPrototypeGuid() == kTTSkyGuid) {
-                BtsSkyImage image;
-                BtsSkyGet(b, &image);
+                SkyImage image;
+                GetSkyImage(b, &image);
                 sk.put(id_of(b));
                 write_sky(sk, image);
             }
@@ -2490,11 +2478,11 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
         reader r{s.parts[CK_SKY]};
         while (!r.bad && r.at < r.b.size()) {
             auto *b = static_cast<CKBehavior *>(ctx->GetObject(r.get<uint32_t>()));
-            const BtsSkyImage want = read_sky(r);
+            const SkyImage want = read_sky(r);
             if (!b) return fail("tt_sky");
-            BtsSkyImage have;
-            BtsSkyGet(b, &have);
-            if (!same_sky(have, want) && !BtsSkySet(b, &want)) {
+            SkyImage have;
+            GetSkyImage(b, &have);
+            if (!same_sky(have, want) && !SetSkyImage(b, &want)) {
                 error = "a TT Sky block's struct could not be set back";
                 return false;
             }

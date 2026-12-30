@@ -420,6 +420,8 @@ private:
     bool level_complete();
     void export_level();
     // The host's half of a snapshot: every member a frame changes, as bytes, and back.
+    mutable std::optional<uint64_t> level_digest_;
+    uint64_t level_digest() const;
     void save_host(std::vector<uint8_t> &out) const;
     bool load_host(const std::vector<uint8_t> &in, std::string &error);
 
@@ -1481,6 +1483,16 @@ struct host_reader {
 
 // Every member a frame changes, the events so far (a few kilobytes: a restore forward needs the ones it did not
 // play), and the level blob by its length and hash (it is made once, before the first state).
+// The published level blob is immutable until export_level replaces it.
+uint64_t Host::level_digest() const {
+    if (!level_digest_) {
+        uint64_t hash = 1469598103934665603ull;
+        fnv(hash, level_.data(), level_.size());
+        level_digest_ = hash;
+    }
+    return *level_digest_;
+}
+
 void Host::save_host(std::vector<uint8_t> &out) const {
     out.clear();
     host_writer w{out};
@@ -1496,8 +1508,7 @@ void Host::save_host(std::vector<uint8_t> &out) const {
     for (const wait_watch &x : waits_) w.put(x.active);
     w.put(static_cast<uint64_t>(events_.size()));
     out.insert(out.end(), events_.begin(), events_.end());
-    uint64_t level_hash = 1469598103934665603ull;
-    fnv(level_hash, level_.data(), level_.size());
+    const uint64_t level_hash = level_digest();
     w.put(static_cast<uint64_t>(level_.size())), w.put(level_hash);
     w.put(static_cast<uint32_t>(script_profile_.Runs.size()));
     for (const auto &[behavior, n] : script_profile_.Runs) {
@@ -1526,8 +1537,7 @@ bool Host::load_host(const std::vector<uint8_t> &in, std::string &error) {
     const size_t events_at = r.at;
     r.at += static_cast<size_t>(events);
     const uint64_t level_size = r.get<uint64_t>(), level_hash = r.get<uint64_t>();
-    uint64_t now_hash = 1469598103934665603ull;
-    fnv(now_hash, level_.data(), level_.size());
+    const uint64_t now_hash = level_digest();
     script_profile_.Runs.clear();
     for (uint32_t left = r.get<uint32_t>(); left && !r.bad; --left) {
         const CK_ID id = r.get<CK_ID>();
@@ -1760,6 +1770,7 @@ void Host::export_level() {
     }
     h.object_count = static_cast<uint32_t>(w.objects.size());
     h.mesh_count = w.mesh_count;
+    level_digest_.reset();
     level_.clear();
     auto put = [&](const void *p, size_t n) {
         level_.insert(level_.end(), static_cast<const uint8_t *>(p), static_cast<const uint8_t *>(p) + n);
