@@ -240,8 +240,10 @@ same gates with the same counts.)
 - The pack of a record whose file was renamed or deleted stays until the folder's size removes it.
 - Two programs using one folder at the same time do not know of each other: one that closes removes the loose
   files of a world the other still uses. The other's next restore is refused and its record plays from frame 0.
-- The GUI has no field for the folder and no button to empty it (the setting `snapshot_dir`; deleting the folder's
-  content while the program is closed is safe).
+- At startup with older settings, the GUI offers to delete all store files in the old settings' snapshot folder.
+  Before any session opens, `bts_snapshot_store_size` and `bts_snapshot_store_clear` use the names of packs, loose
+  snapshots, traces, surfaces and their temporary files. They skip links and leave unrelated files alone.
+  A file that cannot be deleted stays, and the GUI logs the error and continues. Only playback rebuilds snapshots.
 
 ## 2. What the evidence says
 

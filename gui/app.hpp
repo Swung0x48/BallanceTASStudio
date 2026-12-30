@@ -345,8 +345,11 @@ struct App {
     // (the setup wizard or the file named on the command line). clear_asked: the shell's "clear the settings and
     // restart?" is open. restart_clear: at exit, main() deletes the settings file and the layout and starts the
     // program again with the same options.
+    void ask_settings_migration(const char* version, std::function<void()> then);
     bool settings_older = false;
     std::string settings_older_version;  // the file's mark, "" when it has none
+    std::string old_snapshot_size;      // measured once, empty when there are no files
+    bool delete_old_snapshots = true;
     std::function<void()> settings_then;
     bool clear_asked = false;
     bool restart_clear = false;

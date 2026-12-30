@@ -215,6 +215,17 @@ App::App(AppOptions options) : opt_(std::move(options)) {
     refresh_setup();
 }
 
+void App::ask_settings_migration(const char* version, std::function<void()> then) {
+    settings_older = true;
+    settings_older_version = version;
+    settings_then = std::move(then);
+    uint64_t files = 0, bytes = 0;
+    if (!check(bts_snapshot_store_size(&files, &bytes), "measure snapshots") || !files) return;
+    if (bytes < 1024) old_snapshot_size = std::to_string(bytes) + " B";
+    else if (bytes < 1024 * 1024) old_snapshot_size = std::to_string((bytes + 512) / 1024) + " KB";
+    else old_snapshot_size = state_size(bytes);
+}
+
 App::~App() {
     if (opening_.valid()) session = opening_.get().session;
     struct CloseLog {

@@ -1038,29 +1038,41 @@ void dialogs(App& app) {
         ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", bts_settings_path());
         ImGui::Spacing();
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
-        ImGui::TextUnformatted(tr("Migrate keeps every setting as it is: this version reads them all the same way. "
-                                  "Clear and restart deletes the settings and the window layout and starts the Studio "
-                                  "again with the setup wizard. Projects, snapshots and logs stay either way.",
-                                  "迁移会保留所有设置：这个版本按原样读取它们。清除并重启会删除设置和窗口布局，然后重新启动本软件，"
-                                  "从设置向导开始。两种做法都不会动工程、快照和日志。"));
+        ImGui::TextUnformatted(tr("Migrate keeps all your settings. Clear and restart deletes your settings and window "
+                                  "layout, then reopens TAS Studio with the setup wizard. Both options keep your "
+                                  "projects and logs.",
+                                  "迁移会保留所有设置。清除并重启会删除设置和窗口布局，然后重启 TAS Studio，打开设置向导。"
+                                  "两种选择都不会影响工程和日志。"));
+        if (!app.old_snapshot_size.empty()) {
+            ImGui::Spacing();
+            char label[160];
+            std::snprintf(label, sizeof label, tr("Also delete the old snapshot files (%s)", "同时删除旧快照文件（%s）"),
+                          app.old_snapshot_size.c_str());
+            ImGui::Checkbox(label, &app.delete_old_snapshots);
+            ui::tip(tr("Uncheck to keep the snapshot files with either option.", "取消勾选后，两种选择都会保留快照文件。"));
+            ui::note(tr("Only playback rebuilds snapshots. Next time you open a record, it plays from the start.",
+                        "只有播放记录才能重新生成快照。删除后，每条记录下次打开时都会从头播放一次。"));
+        }
         ImGui::PopTextWrapPos();
         ImGui::Spacing();
         const ImVec2 wide(ImGui::GetFontSize() * 10, 0);
         std::function<void()> then;
-        if (ImGui::Button(tr("Migrate", "迁移设置"), wide)) {
-            app.settings_older = false;
-            if (app.check(bts_settings_migrate(), "migrate settings"))
-                app.log_line(1, std::string(tr("settings migrated to version ", "设置已迁移到版本 ")) + BTS_VERSION);
-            then = std::move(app.settings_then);
-            app.settings_then = nullptr;
-            ImGui::CloseCurrentPopup();
-        }
+        const bool migrate = ImGui::Button(tr("Migrate", "迁移设置"), wide);
         ImGui::SameLine();
-        if (ImGui::Button(tr("Clear and restart", "清除并重启"), wide)) {
+        const bool clear = ImGui::Button(tr("Clear and restart", "清除并重启"), wide);
+        if (migrate || clear) {
+            if (!app.old_snapshot_size.empty() && app.delete_old_snapshots)
+                app.check(bts_snapshot_store_clear(), "delete old snapshots");
             app.settings_older = false;
+            if (migrate) {
+                if (app.check(bts_settings_migrate(), "migrate settings"))
+                    app.log_line(1, std::string(tr("settings migrated to version ", "设置已迁移到版本 ")) + BTS_VERSION);
+                then = std::move(app.settings_then);
+            } else {
+                app.restart_clear = true;
+                app.quit = true;
+            }
             app.settings_then = nullptr;
-            app.restart_clear = true;
-            app.quit = true;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

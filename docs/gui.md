@@ -1474,6 +1474,11 @@ restart (清除并重启) clears the settings and restarts as below. Each new ve
 is read as it is, with a line in the log. A `--screenshot` run does not ask and leaves the file as it is unless it
 passes `--ask-settings 1`.
 
+If the snapshot folder contains store files, the dialog shows **Also delete the old snapshot files** with their
+total size, measured once when it opens. The box starts checked and applies to both buttons. Uncheck it to keep the
+files. Deleting them leaves projects and logs intact. The next time you open a record, it plays from the start
+once to rebuild its snapshots.
+
 **Clear settings and restart** (Edit → Clear settings and restart…, and the button under the settings file's path in
 Settings → User) asks first, then asks about unsaved project changes as Quit does, and quits. Once the engines have
 closed, `main()` deletes the settings file (`bts_settings_clear`, also when the file does not parse) and the layout

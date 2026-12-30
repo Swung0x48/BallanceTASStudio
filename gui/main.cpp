@@ -449,9 +449,7 @@ int main(int argc, char** argv) {
     int32_t settings_state = BTS_SETTINGS_NO_FILE;
     if (init_error.empty() && bts_settings_version(&mark, &settings_state) == BTS_OK &&
         settings_state == BTS_SETTINGS_OLDER && (a.ask_settings < 0 ? !shot : a.ask_settings != 0)) {
-        app->settings_older = true;
-        app->settings_older_version = mark;
-        app->settings_then = start_up;
+        app->ask_settings_migration(mark, start_up);
     } else {
         if (settings_state == BTS_SETTINGS_NEWER)
             app->log_line(1, std::string("the settings file was made by TAS Studio ") + mark + ", newer than this one");
