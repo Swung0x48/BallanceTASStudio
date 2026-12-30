@@ -470,14 +470,17 @@ class ViewBlock:
         struct.pack_into("<q", self.mem, self.ENGINE_FRAME, -1)
         for i in range(2):
             struct.pack_into("<Q", self.mem, self.SLOTS + 48 * i + 32, first + slot * i)   # the slot's offset
+        struct.pack_into("<II", self.mem, self.ghosts_at, 0x54534847, 2)   # the engine looks for it once, at LOAD
 
     def target(self, frame):
         struct.pack_into("<q", self.mem, self.TARGET, frame)
 
     def extras(self, serial, ghosts, camera, yaw, pitch, distance, pos):
         """The ghosts [(ball type, color, matrix)] and the view's own camera (bts_view_ghosts.h)."""
+        if not struct.unpack_from("<I", self.mem, self.ghosts_at + 28)[0]:
+            raise RuntimeError("the engine does not read the ghosts")
         body = b"".join(struct.pack("<II12f", t, c, *m) for t, c, m in ghosts).ljust(8 * 56, b"\0")
-        struct.pack_into("<IIQQII", self.mem, self.ghosts_at, 0x54534847, 2, 0, serial, len(ghosts), 0)
+        struct.pack_into("<QI", self.mem, self.ghosts_at + 16, serial, len(ghosts))
         self.mem[self.ghosts_at + 32:self.ghosts_at + 32 + len(body)] = body
         struct.pack_into("<I6fI", self.mem, self.ghosts_at + 32 + len(body), camera, yaw, pitch, distance, *pos, 0)
 
