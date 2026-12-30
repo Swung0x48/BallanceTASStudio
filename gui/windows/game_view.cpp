@@ -65,8 +65,8 @@ struct Pick {
 // ---- Play after the finish ----------------------------------------------------------------------------------------
 // While playback runs past the record's last frame (App::tail_ms), a second render view, opened with past_finish,
 // plays a copy of the record with frames without keys appended (the last delta), so the picture shows what the game
-// does after LevelFinish: its score tally. The copy lives in a project of its own; its render run starts from the
-// Game View's snapshots before the finish where they fit. The playback ends a second after the board has counted the
+// does after LevelFinish: its score tally. The copy lives in a project of its own; its engine is its own, so it
+// plays the record from its start first, undrawn. The playback ends a second after the board has counted the
 // points and the lives down to 0 (the tally is over), or at the copy's end.
 constexpr double kTailMaxS = 40;   // the most game time appended
 constexpr double kTailStillS = 1;  // the points and lives unchanged this long after a change: the tally is over
@@ -281,7 +281,7 @@ void update_view(App& app) {
     std::string exe = app.options().render_engine.empty() ? user_setting("engine.render") : app.options().render_engine;
     std::string root = app.options().game_root.empty() ? user_setting("game_root.x87soft") : app.options().game_root;
     // The game folder, the process count and the snapshot settings (the view reads them when it opens, for its
-    // render engine's interval and budget share) follow the engines: an open view keeps what it opened with until
+    // render engine's snapshots) follow the engines: an open view keeps what it opened with until
     // the user restarts the engines, whatever the settings say meanwhile.
     std::string shared = app.view_settings();
     if (g.view && g.engines_started == app.engine_generation()) root = g.root, shared = g.shared;

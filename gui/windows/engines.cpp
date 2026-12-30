@@ -128,12 +128,11 @@ void session_block() {
     if (g.info.snapshot_interval_ms > 0)
         std::snprintf(t, sizeof t,
                       g.info.snapshot_homes == 1
-                          ? tr("one every %g s of game time · %d on disk, %s of at most %s · %d idle engine kept",
-                               "每 %g 秒游戏时间一个 · 磁盘上 %d 个，%s（上限 %s）· 保留 %d 个空闲引擎")
-                          : tr("one every %g s of game time · %d on disk, %s of at most %s · %d idle engines kept",
-                               "每 %g 秒游戏时间一个 · 磁盘上 %d 个，%s（上限 %s）· 保留 %d 个空闲引擎"),
-                      g.info.snapshot_interval_ms / 1000.0, g.info.snapshot_count,
-                      megabytes(g.info.snapshot_bytes).c_str(), megabytes(g.info.snapshot_budget_bytes).c_str(),
+                          ? tr("one every %g s of game time · at most %s in each engine · %d idle engine kept",
+                               "每 %g 秒游戏时间一个 · 每个引擎最多 %s · 保留 %d 个空闲引擎")
+                          : tr("one every %g s of game time · at most %s in each engine · %d idle engines kept",
+                               "每 %g 秒游戏时间一个 · 每个引擎最多 %s · 保留 %d 个空闲引擎"),
+                      g.info.snapshot_interval_ms / 1000.0, megabytes(g.info.snapshot_budget_bytes).c_str(),
                       g.info.snapshot_homes);
     else
         std::snprintf(t, sizeof t, "%s", g.info.backend == BTS_BACKEND_PHYS2002
@@ -218,10 +217,10 @@ void win::engines(App& app) {
     for (const Row& r : g.rows) memory += r.e.memory_bytes, state_bytes += r.e.state_bytes, states += r.e.states;
     char t[200];
     const char* total = g.rows.size() == 1
-                            ? tr("%d engine process · %s of memory · snapshots written: %d (%s)",
-                                 "%d 个引擎进程 · 占用内存 %s · 已写入 %d 个快照（%s）")
-                            : tr("%d engine processes · %s of memory · snapshots written: %d (%s)",
-                                 "%d 个引擎进程 · 占用内存 %s · 已写入 %d 个快照（%s）");
+                            ? tr("%d engine process · %s of memory · snapshots: %d (%s)",
+                                 "%d 个引擎进程 · 占用内存 %s · 快照 %d 个（%s）")
+                            : tr("%d engine processes · %s of memory · snapshots: %d (%s)",
+                                 "%d 个引擎进程 · 占用内存 %s · 快照 %d 个（%s）");
     std::snprintf(t, sizeof t, total, int(g.rows.size()), megabytes(memory).c_str(), states, megabytes(state_bytes).c_str());
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(t);
