@@ -203,9 +203,11 @@ def main(argv: list[str] | None = None, *, mode: str | None = None, given: dict[
     bmmo_commit = inputs.COMMIT["BallanceMMO"]
     try:
         sdl_commit = git(sdl, "rev-parse", "HEAD").decode().strip()
-        script_commit = git(RECK2, "rev-parse", "HEAD").decode().strip() if mode == "own" else "none"
     except subprocess.CalledProcessError:
-        sys.exit("SDL or reCK2 is missing (git submodule update --init third_party/SDL third_party/reCK2)")
+        sys.exit("SDL is missing (git submodule update --init third_party/SDL)")
+    script_commit = "none"
+    if mode == "own":   # a copy of reCK2 without its repository builds too; its id then names no version
+        script_commit = git(RECK2, "rev-parse", "HEAD").decode().strip() if (RECK2 / ".git").exists() else "unversioned"
     # The recipe and the pins go into the last field: core/src/view.cpp commit_of() reads the field before it.
     pinned = "".join(f"{i.name} {i.commit}\n" for i in pins)
     id_prefix = f"recipe {RECIPE_VERSION}\nsdl {sdl_commit}\nreCK2 {script_commit}\n{pinned}".encode()
