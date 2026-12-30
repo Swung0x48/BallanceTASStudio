@@ -473,6 +473,10 @@ touch it; inside an open group it is refused (`BTS_E_BUSY`). `bts_edit_abort` un
 closes it without touching the undo or redo steps (a cancelled drag, a failed CLI `edit`). A marker update that
 changes nothing is not a step.
 
+The score ball facing option (`view_update`) defaults to on, including for
+older project files. It participates in the load key and in both simulation
+and Game View snapshot identities.
+
 A record's level, ball order and quirks are not frames, but a run depends on them: changing any of them raises the
 record's version, so a session re-simulates it from frame 0 (a running engine never takes the change ahead of its
 playhead, and an engine is reused only for runs with its own level, ball order and quirks). A change of the level or the

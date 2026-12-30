@@ -26,6 +26,7 @@
 #endif
 #include "bts_proto.h"
 #include "bts_snapshot.h"
+#include "bts_view_update.h"
 #include "headless_engine.hpp"
 #include "crash_report.hpp"
 #include <bmmo_build_id.h>
@@ -167,7 +168,7 @@ struct frame_scheme {
     unsigned seed;
     bool legacy, reset_precision, orig_random;
     int screen_modes;   // the accuracy switches of docs/engine.md 10, with the three above
-    bool extra_x87, default_mat;
+    bool extra_x87, default_mat, view_update;
 };
 constexpr int kMaxScreenModes = 1024;
 
@@ -642,6 +643,16 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     const stopwatch watch(part_times_);
     bmmo::sim::engine_options options;
     options.game_root = args_.root;
+    if (s.view_update && !use_2002(args_)) {
+        // Only a renderer or a reusable picture state needs every billboard basis.
+        // The ordinary batch trace reads the camera and score positions.
+        bool picture = (args_.needs & host_needs::PICTURE) != 0;
+#if !__has_include("studio_render.h")
+        if (args_.batch && args_.snapshot_ms == 0) picture = false;
+#endif
+        using View = bmmo::sim::engine_options::view_update;
+        options.view = picture ? View::full : View::score_positions;
+    }
     // A custom map: the engine loads it into the level's slot instead of the slot's own file (the slot still decides
     // the ball, the sky, the music and the level bonus).
     if (!args_.map.empty()) options.map_file = std::filesystem::u8path(args_.map);
@@ -1147,9 +1158,8 @@ void Host::fill(bts_trace_record &r, const bts_input_frame &in) {
             r.camera_pos[k] = m[3][k];
             r.camera_dir[k] = m[2][k];
         }
-        // InGameCam is a target camera: only Render() turns it to its target (render-spike 3.3), so its own z axis is
-        // stale in an engine that does not draw. The direction to the target is what Render() turns it to, and the
-        // logic moves the target, so every engine records the same value. Read only: nothing is turned here.
+        // The trace has always reported the normalized vector to the target.
+        // Preserve that calculation even when the camera basis is up to date.
         CK3dEntity *target = CKIsChildClassOf(cam, CKCID_CAMERA) ? static_cast<CKCamera *>(cam)->GetTarget() : nullptr;
         if (target) {
             VxVector t;
@@ -1834,7 +1844,7 @@ void fill_done(bts_msg_done &d, const Host &host, uint32_t run_id, const run_res
 frame_scheme scheme_from(const studio_host_args &a) {
     return frame_scheme{a.level,       a.boot_ticks, a.offset,      a.reset_frame,  a.movement_check,
                         a.seed,        a.legacy,     a.reset_precision, a.orig_random, a.screen_modes,
-                        a.extra_x87,   a.default_mat};
+                        a.extra_x87,   a.default_mat, a.view_update == "on"};
 }
 
 bool write_file(const std::filesystem::path &path, const void *data, size_t n) {
@@ -3347,11 +3357,12 @@ int run_ipc(const studio_host_args &a) {
             s.orig_random = (l.load_flags & BTS_LOAD_ORIG_RANDOM) != 0;
             s.extra_x87 = (l.load_flags & BTS_LOAD_EXTRA_X87) != 0;
             s.default_mat = (l.load_flags & BTS_LOAD_DEFAULT_MAT) != 0;
+            s.view_update = !use_2002(a) && (l.load_flags & BTS_LOAD_VIEW_UPDATE) != 0;
             s.screen_modes = l.screen_modes < 0 ? -1 : l.screen_modes;
             const std::string order(l.ball_order, strnlen(l.ball_order, sizeof(l.ball_order)));
             if (host) error = "one level per process: this engine has loaded one";
             else if (s.level < 1 || s.level > 13) error = "level " + std::to_string(s.level) + " is not 1..13";
-            else if (l.load_flags & ~BTS_LOAD_KNOWN_FLAGS) error = "unknown load flags " + std::to_string(l.load_flags);
+            else if (l.load_flags & ~(BTS_LOAD_KNOWN_FLAGS | (use_2002(a) ? 0u : BTS_LOAD_VIEW_UPDATE))) error = "unknown load flags " + std::to_string(l.load_flags);
             else if (s.screen_modes == 0 || s.screen_modes > kMaxScreenModes)
                 error = "screen_modes " + std::to_string(s.screen_modes) + " is not 1.." + std::to_string(kMaxScreenModes);
             else if (!order.empty() && order != "ckid") error = "ball order " + order + " is not supported (only ckid)";
@@ -3628,6 +3639,7 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--kernels") host.kernels = 1;
         else if (arg == "--no-kernels") host.kernels = 0;
         else if (arg == "--kernels-check" && has_value) host.kernels_check = std::strtoul(argv[++i], nullptr, 10);
+        else if (arg == "--view-update" && has_value) host.view_update = argv[++i];
         else if (arg == "--needs" && has_value) host.declared = argv[++i];
         else if (arg == "--modules" && has_value)   // absolute before the load, as --hull-store
             host.modules.push_back(std::filesystem::absolute(studio_ipc::utf8_path(studio_ipc::native_to_utf8(argv[++i]))));
@@ -3701,6 +3713,19 @@ int studio_host_main(const studio_host_args &args) {
         if (item != "groups" && item != "vertices" && item != "textures") bad_render = item;
     const std::optional<unsigned> needs = host.declared.empty() ? host_needs::ALL : host_needs::read(host.declared);
     if (needs) host.needs = host_needs::complete(*needs, log_line);
+    if (host.view_update.empty()) {
+        constexpr unsigned visible = host_needs::PICTURE | host_needs::CAMERA | host_needs::SOUND;
+        host.view_update = (host.needs & visible) ? "on" : "off";
+    }
+    // Follow the camera and retain the particle bounds used for sprite culling.
+    if (needs && !use_2002(host) && host.view_update == "on") {
+        constexpr unsigned view = host_needs::CAMERA | host_needs::RANDOM;
+        if ((host.needs & view) != view) {
+            host.needs |= view;
+            log("view update needs camera motion and particle bounds. Use --modules for %s",
+                host_needs::text(host.needs).c_str());
+        }
+    }
     if (host.rand_selftest) rc = rand_selftest();
     else if (!bad_part.empty()) log("--ss-omit: %s is not a part a restore can leave out", bad_part.c_str());
     else if (!bad_test.empty()) log("--ss-test: %s", bad_test.c_str());
@@ -3735,6 +3760,8 @@ int studio_host_main(const studio_host_args &args) {
         log("--script-profile is total, scripts or runs");
     else if (!host.script_profile.empty() && !host.batch) log("--script-profile is a batch option");
     else if (!needs) log("--needs %s: not a set of needs (picture, sound, camera, random, joined by +; or the word nothing)", host.declared.c_str());
+    else if (host.view_update != "on" && host.view_update != "off") log("--view-update expects on or off");
+    else if (!args.view_update.empty() && !host.batch) log("--view-update is a batch option");
     else if (!host.declared.empty() && !host.batch) log("--needs is a batch option");
     else if (!(host.needs & host_needs::RANDOM) && host.orig_random)
         log("--needs %s: not with --tas-orig-random, where the ball's pieces fly by the shared random sequence", host.declared.c_str());

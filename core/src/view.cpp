@@ -260,7 +260,7 @@ uint64_t bts_view::world_of(const LoadKey& key) const {
     world = hash_text(world, key.ball_order);
     if (!key.map_hash.empty()) world = hash_text(world, "map:" + key.map_hash);   // a custom map is another world
     const int32_t q[] = {key.quirks.legacy_edit, key.quirks.reset_precision, key.quirks.orig_random,
-                         key.quirks.extra_x87,   key.quirks.default_mat,     key.quirks.screen_modes};
+                         key.quirks.extra_x87,   key.quirks.default_mat,     key.quirks.screen_modes, key.quirks.view_update};
     return hash_mix(world, q, sizeof q);
 }
 

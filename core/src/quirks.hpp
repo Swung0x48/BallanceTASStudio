@@ -16,6 +16,7 @@ struct Quirks {
     int32_t extra_x87 = 1;
     int32_t default_mat = 1;
     int32_t screen_modes = 18;
+    int32_t view_update = 1;
     bool operator==(const Quirks&) const = default;
 };
 

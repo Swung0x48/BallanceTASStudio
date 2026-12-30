@@ -451,6 +451,7 @@ TEST_CASE("quirks: the listed table, an undoable edit per record, and the projec
         REQUIRE_OK(bts_record_info_get(p, r, &i));
         return i.version;
     };
+    CHECK(value("view_update") == 1);
     CHECK(value("screen_modes") == 18);
     CHECK(value("extra_x87") == 1);
     CHECK(value("crt_seed") == 1);  // locked: reads on
@@ -473,6 +474,7 @@ TEST_CASE("quirks: the listed table, an undoable edit per record, and the projec
     REQUIRE_OK(bts_edit_undo(p));
     CHECK(value("extra_x87") == 1);
     REQUIRE_OK(bts_edit_undo(p));
+    CHECK(value("view_update") == 1);
     CHECK(value("screen_modes") == 18);
     REQUIRE_OK(bts_edit_redo(p));
     REQUIRE_OK(bts_edit_redo(p));
@@ -501,6 +503,7 @@ TEST_CASE("quirks: the listed table, an undoable edit per record, and the projec
     };
     REQUIRE_OK(with_quirks("\"quirks\": {}"));
     r = bts_project_record_at(p, 0);
+    CHECK(value("view_update") == 1);
     CHECK(value("screen_modes") == 18);
     CHECK(value("extra_x87") == 1);
     bts_project_close(p);

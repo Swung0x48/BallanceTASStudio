@@ -255,6 +255,38 @@ TEST_CASE("snapshots: before opening a session, measure and clear only store fil
     REQUIRE_OK(bts_settings_set("snapshot_dir", nullptr));
 }
 
+TEST_CASE("score ball facing defaults to the game and separates traces and snapshots in one session") {
+    bool found = false;
+    for (int i = 0; i < bts_quirk_count(); ++i) {
+        bts_quirk_info q{};
+        REQUIRE_OK(bts_quirk_at(i, &q));
+        if (std::strcmp(q.id, "view_update")) continue;
+        found = true;
+        CHECK(q.default_value == 1);
+        CHECK(q.backends == (1u << BTS_BACKEND_X87SOFT));
+    }
+    REQUIRE(found);
+    Harness h({});
+    const auto r = h.record(1500, 132, BTS_KEY_UP);
+    int32_t value = 0;
+    REQUIRE_OK(bts_record_quirk_get(h.p, r, "view_update", &value));
+    CHECK(value == 1);
+    REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+    h.settle(r);
+    const auto original = h.info(r).trace_hash;
+    REQUIRE(h.states(r).states > 0);
+
+    REQUIRE_OK(bts_record_quirk_set(h.p, r, "view_update", 0));
+    CHECK(bts_trace_frames_ready(h.trace(r)) == 0);
+    CHECK(h.states(r).states == 0);
+    h.settle(r);
+    CHECK(h.info(r).trace_hash != original);  // the fake encodes the LOAD switch in the trajectory
+    REQUIRE_OK(bts_edit_undo(h.p));
+    h.settle(r);
+    CHECK(h.info(r).trace_hash == original);
+    CHECK(h.count(BTS_NOTICE_DETERMINISM) == 0);
+}
+
 TEST_CASE("snapshots: an edit behind the playhead continues from the newest state at or before it") {
     Harness h({kFar});
     bts_record_id r = h.record(3000, 132, BTS_KEY_UP);

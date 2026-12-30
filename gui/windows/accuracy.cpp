@@ -31,6 +31,9 @@ const ZhText kZh[] = {
      "关闭即 2002 原版：进程第一次建立凸包前为 24 位，之后为 64 位；TAS 回放需要关闭。", ""},
     {"orig_random", "变球器爆炸脚本保留引擎自己的 Random 块，而不是 BallanceMMO 的确定性版本；2002 后端总是保留。",
      "关闭是默认值；37 个参考记录在此设置下通过。", ""},
+    {"view_update", "原版游戏每次绘制画面时，都会让加分小球转向镜头。小球的位置会因此挪动一点点。极端情况下，"
+                    "你可能提前或晚一帧捡到小球。",
+     "默认开启，与原版一致。关闭后模拟更快，但这样录制的记录在原版游戏中回放时可能有差异。", ""},
     {"extra_x87", "TT Extra（分数球的六个小球）按 2002 TT_Gravity_RT.dll 的 x87 代码计算，轨道轴用 Intel CPU 的 rsqrtss；关闭则用 Ballanced 的 float 代码。",
      "用 capstone 读过 DLL 的代码；打开时 32/32 个判定记录的 ExtraPoint 事件与原版相同，关闭时 13/32。假设：原版机器是 Intel CPU。", ""},
     {"default_mat", "合成加载时由渲染管理器创建 Default Mat；关闭则在第一次需要它的绘制时才创建（不绘制的引擎永远不创建）。",
@@ -132,7 +135,7 @@ void tooltip(const bts_quirk_info& q) {
     if (!ImGui::BeginTooltip()) return;
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
     ImGui::TextColored(ui::col::vec(ui::col::bright), "%s", label(q));
-    ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", q.id);
+    if (std::strcmp(q.id, "view_update") != 0) ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", q.id);
     ImGui::Spacing();
     ImGui::TextUnformatted(description(q));
     ImGui::Spacing();
@@ -162,6 +165,7 @@ void switch_row(App& app, bts_record_id record, const bts_quirk_info& q, bool ap
     }
     ImGui::Indent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
     ui::note(q.locked ? locked_reason(q) : description(q));
+    if (std::strcmp(q.id, "view_update") == 0) ui::note(basis(q));
     ImGui::Unindent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
 }
 

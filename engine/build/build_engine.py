@@ -170,6 +170,7 @@ def main() -> int:
                                            if p.is_file())
     if not a.plain:
         host_files.append(REPO / "proto" / "bts_proto.h")   # the host speaks the frozen contract
+        host_files.append(REPO / "proto" / "bts_view_update.h")
         host_files.append(REPO / "proto" / "bts_snapshot.h")   # and its snapshot messages
         host_files.append(REPO / "proto" / "bts_view_ghosts.h")   # and the Game View's ghost balls
         if a.flavour == "render":   # the render engine alone picks and watches bodies (the others' ids stay)

@@ -208,7 +208,7 @@ uint64_t bts_session::world(const Record& r) const {
     h = bts::hash_text(h, r.ball_order);
     if (!r.map.hash.empty()) h = bts::hash_text(h, "map:" + r.map.hash);   // a custom map is another world
     const int32_t q[] = {r.quirks.legacy_edit, r.quirks.reset_precision, r.quirks.orig_random,
-                         r.quirks.extra_x87,   r.quirks.default_mat,     r.quirks.screen_modes};
+                         r.quirks.extra_x87,   r.quirks.default_mat,     r.quirks.screen_modes, r.quirks.view_update};
     return bts::hash_mix(h, q, sizeof q);
 }
 

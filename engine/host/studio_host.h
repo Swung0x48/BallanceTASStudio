@@ -67,11 +67,13 @@
 //                         time of the script phase from the level load on (CKScriptProfile.h); scripts: also every root
 //                         script, its hull building and its file loading; the total alone costs no clock read.
 //                         runs: write OUT/runs.tsv, how often every behavior ran from the engine's start on
+//   --view-update on|off  batch override. By default picture, camera or sound needs turn it on.
+//                         On uses at least camera+random for camera motion and particle bounds.
 //   --needs SET           batch only: what this host needs of the game, of picture, sound, camera and random (the shared
 //                         random sequence), joined by +, or the word nothing; without the option all four. That stays as it is to the
 //                         byte, with the ball at every tick, the events and the finish, and work that only serves the rest
 //                         is left out (host_needs.h). Names of sets: client (all), timeline (camera+random), simulation
-//                         (random), replay (nothing). Without random not with --tas-orig-random
+//                         or replay (nothing). Without random not with --tas-orig-random
 //   --trace               batch only: write OUT/trace.bin, a record of every frame, and say in the log what ran the scripts.
 //                         --trace-text, --snapshots and the options for tests ask for it too; without it done.json still
 //                         has the hash of all records
@@ -190,6 +192,7 @@ struct studio_host_args {
     std::string unwatched;      // CK2 reference tiers
     std::string script_image;   // CK2 reference script checks
     std::string script_profile; // --script-profile total|scripts|runs
+    std::string view_update;     // empty selects the default for the declared needs
     std::string declared;       // --needs, as it was given
     unsigned needs = host_needs::ALL;   // and the complete set
     std::filesystem::path hull_store;   // --hull-store DIR, absolute

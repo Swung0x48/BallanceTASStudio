@@ -17,6 +17,12 @@ carry it; the core refuses an engine with another version, and the engine refuse
 | 4 | `bts_trace_record` version 2, 392 to 440 bytes: the forces block at the end (`push_keys`, `push_other`, `inv_mass`, `damp_scale`, `gravity`, `psi_dt`; docs/engine.md 2.2) and the flag `BTS_TF_FORCES`, which the 2002 engine and the mod leave clear. The level blob gains the mesh class `BTS_MESH_BALL`: the three player balls' meshes, last, in their own space (its version stays 1). The view block is version 2 (its `pose_record` is the longer record). |
 | 5 | `bts_trace_record` version 3, 440 to 696 bytes: `pieces[4]` (`bts_trace_piece`, 64 bytes each) at the end: per stored contact the collision piece its partner touches (an id, the touched feature: point, edge or triangle with its point indices, and the partner object's world matrix at the PSI); id 0 where there is none (a ball partner, the 2002 engine, the mod). New message `BTS_MSG_PIECE` (`bts_msg_piece` + points + triangles): a piece, the first time an engine process meets it; its id is FNV-1a 64 of the bytes after the id. The view block is version 3. |
 
+`bts_view_update.h` extends LOAD for the source physics engine only.
+Bit 6 requests the per-step camera and score-ball update. Older players
+reject the unknown bit on LOAD. An absent bit retains the old simulation.
+This is additive to protocol 5, with no layout change or different meaning
+of existing flags. The core never sends this bit to a 2002 or retail player.
+
 The trace record, the events and the level blob did not change in version 2.
 
 `bts_trace_record.followers` (the small score balls in flight after the frame, docs/engine.md 3.2) took the byte

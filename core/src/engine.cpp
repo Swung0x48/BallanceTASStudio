@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "bts_view_update.h"
 
 #include "bts_retail.h"
 
@@ -576,6 +577,8 @@ void Engine::run_engine() {
     load.level = key_.level;
     load.boot_ticks = load.offset_ticks = load.reset_frame = load.movement_check = -1;
     load.load_flags = quirk_load_flags(key_.quirks) | (export_level_ ? uint32_t{BTS_LOAD_EXPORT_LEVEL} : 0u);
+    if (spec_.backend_flag == BTS_ENGINE_X87_SOFT && key_.quirks.view_update)
+        load.load_flags |= BTS_LOAD_VIEW_UPDATE;
     load.screen_modes = key_.quirks.screen_modes;
     std::snprintf(load.ball_order, sizeof load.ball_order, "%s", key_.ball_order.c_str());
     if (!send(BTS_MSG_LOAD, &load, sizeof load)) exited("while loading");

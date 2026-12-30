@@ -1309,6 +1309,7 @@ is with them.
 | `legacy_edit` | on | Before the level loads, the first `Set Position` of `Ball_Explosion_Wood`, `_Paper` and `_Stone` is deactivated and its links go to one Nop, so the old ball's pieces are never physicalized (TASSupport legacy mode's `OnLoadScript`, SimTool's `apply_tas_legacy_edit`). | SimTool `--tas`'s default; the reference records pass with it (5.1). Off is the game without TASSupport's legacy mode. | `BTS_LOAD_LEGACY_EDIT`; `--tas-no-legacy` |
 | `reset_precision` | off | The x87 model is reset to 24-bit precision at every level load, as BallanceMMO's hosts do. | Off is the 2002 game: 24 bits until the process's first hull, then 64 (BallanceMMO's TASX notes, `set_reset_precision_on_load`). | `BTS_LOAD_RESET_PRECISION`; `--tas-reset-precision` |
 | `orig_random` | off | Keeps the engine's own `Random` blocks in the trafo explosion scripts instead of BallanceMMO's deterministic one (BallanceMMO design 9.10). The 2002 backend never patches them, so the switch applies to the source physics only. | Off is SimTool `--tas`'s default; the reference records pass with it. | `BTS_LOAD_ORIG_RANDOM`; `--tas-orig-random` |
+| `view_update` | on in Studio | Turn the small score balls toward the camera every step, even without a picture. | The original game does this when drawing. Rounding can change the next position and, in an extreme case, the pickup frame. Off is faster. | Source engine only. `BTS_LOAD_VIEW_UPDATE` or `--view-update on` / `off` |
 | `extra_x87` | on | TT Extra (the score ball's six small balls) computes as the 2002 `TT_Gravity_RT.dll`'s x87 code on the x87 model (section 7); off runs the Ballanced float code, the engine before `0002`. | The DLL read with capstone; ExtraPoint events equal retail on 32/32 judged records on, 13/32 off (section 7). Assumption: the retail machines had Intel CPUs, whose `rsqrtss` the orbit axes use. | `BTS_LOAD_EXTRA_X87`; `--no-extra-x87` |
 | `default_mat` | on | The render manager's Default Mat is made when the composition loads (`0004`); off makes it only at the first draw of a mesh without a material, so never in an engine that does not draw. | Assumption: retail makes it at its first draw, which was not measured (9.2). On and off are byte-equal at 18 rows on the 37 records (the quirk switches' gate runs, 37 records, 2026-12-07). | `BTS_LOAD_DEFAULT_MAT`; `--no-default-mat` |
 | `screen_modes` | 18 | Rows of the `ScreenModes` list that `TT List ScreenModes` writes (`0003`, 9.1). Each row uses up one CK id, so the count moves every later id and the order of equal-priority scripts. | Retail lists the player's own D3D8 driver modes, so the count is per machine and unknown for the reference records (9.4). 18, the NULL rasterizer's list, keeps SR08 on retail to its last line; 5 loses it at 7171; 28 with the Default Mat follows HS09 to its end, which 18 leaves at 7565 (9.2). 1..1024. | `screen_modes` in LOAD; `--screen-modes N` |
@@ -1335,6 +1336,22 @@ rows it listed back (`listedRows`), and batch `done.json` reports it as `screen_
 | `physicalize_bounded_read` (source physics) | `0005`: Physicalize reads only the first 4 bytes of the paper ball's legacy 12-byte local 2 (9.5). | Off writes 8 bytes past an int on Physicalize's stack frame: undefined behaviour whose effect depends on the compiler's frame layout. The 2002 DLL with the same bound equals retail on SR09's 18 246 lines; no output moved (9.5). |
 | `phys2002_bounded_read` (2002 DLL) | The image patch at RVA 0x28E1: the 2002 Physicalize's read of local 2 copies at most 4 bytes (8.5). | Off crashes the 2002 DLL at the first paper ball respawn on level 9 (8.5). |
 | `crt_seed` | `srand(1)` after the engine starts (2.1). | Retail seeds `rand()` with the clock, which no run can repeat. The ball does not depend on it; decorations do. |
+
+### Batch view policy
+
+Studio stores `view_update` per record, default on. This applies to the source
+physics engine and its Game View. The 2002 backend and the original game
+keep their own behavior. The standalone batch default follows the requested
+needs. Camera, picture or sound enables the update. Pure replay, simulation
+and nothing leave it off and take the `nothing` library. Request `random`
+explicitly when a simulation needs the shared sequence alone.
+`--view-update on` or `--view-update off` overrides that default.
+
+With the update enabled the camera follows its target and the score
+sprites keep their child particle bounds. Supply at least the
+`camera+random` libraries. A headless trace can skip the other sprite
+bases. A picture or a reusable picture snapshot keeps them.
+The host needs a renderer with `CKViewUpdate.h` for this option.
 
 ### 10.3 Not quirks
 

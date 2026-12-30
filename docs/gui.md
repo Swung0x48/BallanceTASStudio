@@ -1063,9 +1063,14 @@ GUI: a quirk the core adds shows up with its English description. The Chinese la
 Chinese description, basis and locked reason come from a table in the window keyed by quirk id, with the core's
 English as the fallback.
 
+- **Turn score balls toward the camera** is on by default for the source engine and its Game View.
+  The original game does this while drawing. A small shift can change when a ball is collected.
+  Turning it off makes simulation faster, but recordings may play differently in the original game.
+  The 2002 backend and the original game ignore the switch. A change invalidates this record’s
+  previous trace and snapshot matches. It does not restart the session or the engine pool.
 - The header names the record it applies to, a DEFAULTS or QUIRKS badge, Reset to defaults, and the last run's SR and
   TraceHash (the engine's, which covers only the ball: a quirk that changes something else leaves it equal).
-- Switches: one checkbox each, with the description below; the tooltip gives the id, the description and the basis.
+- Switches: one checkbox each, with the description below; the tooltip gives the description and the basis. The score-ball switch also shows the warning inline.
   A quirk that does not apply to the project's backend says so ("x87-soft only") and is greyed: it cannot be ticked,
   since a change would re-simulate with no effect. Its current value still shows.
 - Counts (display modes): a checkbox "use the default (18)"; unticked, a number field (committed when it loses focus

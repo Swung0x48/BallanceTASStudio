@@ -38,6 +38,7 @@
 // Built with BTS_FAKE_PLAYER defined it is bts_fake_player, the retail game's stand-in (Windows only): see player_main.
 #include "bts_proto.h"
 #include "bts_snapshot.h"
+#include "bts_view_update.h"
 #ifdef BTS_FAKE_PLAYER
 #include "bts_retail.h"
 
@@ -1045,12 +1046,13 @@ int main(int argc, char** argv) {
             std::memcpy(&load, p.data(), sizeof load);
             level = load.level;
             sim.y = quirk_height(load);
+            if (!opt.phys2002 && !(load.load_flags & BTS_LOAD_VIEW_UPDATE)) sim.y += 0.01;
             if (opt.boot_ms) std::this_thread::sleep_for(std::chrono::milliseconds(opt.boot_ms));
             bts_msg_loaded loaded{};
             loaded.ok = !opt.fail_load;
             if (opt.fail_load) std::snprintf(loaded.error, sizeof loaded.error, "asked to fail");
             // As the host: unknown flags and a display-mode count outside 1..1024 are refused.
-            if ((load.load_flags & ~BTS_LOAD_KNOWN_FLAGS) || load.screen_modes == 0 || load.screen_modes > 1024) {
+            if ((load.load_flags & ~(BTS_LOAD_KNOWN_FLAGS | (opt.phys2002 ? 0u : BTS_LOAD_VIEW_UPDATE))) || load.screen_modes == 0 || load.screen_modes > 1024) {
                 loaded.ok = 0;
                 std::snprintf(loaded.error, sizeof loaded.error, "bad load flags or screen_modes");
             }
