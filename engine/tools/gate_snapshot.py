@@ -4,7 +4,7 @@ equals the straight run.
 
     python engine/tools/gate_snapshot.py --exe ENGINE --root GAME --reference DIR --out DIR
         [--records A,B] [--interval MS] [--seed N] [--shards N] [-j N] [--against DIR] [--compare SUMMARY]
-        [--witness] [--engine-args "ARGS"] [--pictures [--render-size WxH]] [--budget MB]
+        [--witness] [--host-args "ARGS"] [--engine-args "ARGS"] [--pictures [--render-size WxH]] [--budget MB]
         [--g4 [--edits N] [--edit-frames N] [--stale-control] [--no-stale]]
 
 Per record (REFERENCE/<record>/record.tas and meta.json):
@@ -21,7 +21,7 @@ Per record (REFERENCE/<record>/record.tas and meta.json):
                  with --witness the witness right after each restore and at every later state frame. The states are
                  split over --shards processes per record, each of whose straight run must equal `off` and keep as many
                  states as `on`; every restore that differs or loses the engine is run again alone in a fresh process.
-  edits          (--g4) edited continuations: per record --edits seeded edits (a key of the arrows held or released
+  edits          (--g4) edited continuations: per record --edits seeded edits and one at the frame of a state (a key of the arrows held or released
                  for --edit-frames frames from a seeded frame k at or after the first state), each played as --ss-edit
                  (the record to its end, then a restore of the newest state at or before k and the edited record to
                  its end) and compared with a run of the edited record from frame 0 without snapshots: trace.bin,
@@ -120,12 +120,13 @@ def field_at(byte):
     return name
 
 
-def run_engine(exe, root, raw, level, out, extra, timeout=3600):
+def run_engine(engine, root, raw, level, out, extra, timeout=3600):
+    """One batch run of `engine` (the program and the options every run gets)."""
     out.mkdir(parents=True, exist_ok=True)
     for f in ("done.json", "trace.bin", "events.bin", "level.bin", "ss_gate.json", "ss_states.json", "ss_edit.json"):
         (out / f).unlink(missing_ok=True)
         (out / "record" / f).unlink(missing_ok=True)
-    cmd = [exe, "--studio-host", "--batch", "--tas", str(raw), "--level", str(level), "--root", root, "--out", str(out)]
+    cmd = [engine[0], "--studio-host", "--batch", "--trace", *engine[1:], "--tas", str(raw), "--level", str(level), "--root", root, "--out", str(out)]
     with open(out / "host.log", "w") as log:
         rc = subprocess.run(cmd + extra, stdout=log, stderr=subprocess.STDOUT, timeout=timeout).returncode
     return rc
@@ -150,6 +151,7 @@ def same_outputs(a, b):
 
 
 KEY_BITS = (1, 2, 4, 8)   # up, down, left, right
+TRACE_HEADER = struct.Struct("<8sIIIIQ")   # magic, version, protocol, record size, 0, count
 FRAME = struct.Struct("<fI")
 
 
@@ -189,7 +191,10 @@ def ball_frames(events, first, end):
 def trace_records(path):
     """The records of a trace.bin with their input keys (bytes 12-15, an echo of the input) blanked."""
     data = path.read_bytes() if path.exists() else b""
-    return [data[i:i + 12] + b"\0\0\0\0" + data[i + 16:i + 392] for i in range(32, len(data), 392)] if data else []
+    if not data:
+        return []
+    size = TRACE_HEADER.unpack_from(data)[3]
+    return [data[i:i + 12] + b"\0\0\0\0" + data[i + 16:i + size] for i in range(TRACE_HEADER.size, len(data), size)]
 
 
 def changed_after(a, b, k):
@@ -253,6 +258,7 @@ def main():
     ap.add_argument("--no-g1", action="store_true", help="the read-only runs only, no continuations")
     ap.add_argument("--witness", action="store_true", help="a read-only run with the witness on, and the witness "
                     "compared in every continuation")
+    ap.add_argument("--host-args", default="", help="more engine arguments for every run, the straight ones included")
     ap.add_argument("--engine-args", default="", help="more engine arguments for the gate processes (negative "
                     "controls)")
     ap.add_argument("--budget", type=float, default=0, help="keep at most this many megabytes of states in every run"
@@ -267,7 +273,7 @@ def main():
                     "compare every continuation's pictures with the straight run's (the render build only)")
     ap.add_argument("--render-size", default="960x720", help="the picture size with --pictures")
     a = ap.parse_args()
-    exe, root, out = str(Path(a.exe).resolve()), str(Path(a.root).resolve()), Path(a.out).resolve()
+    engine, root, out = [str(Path(a.exe).resolve()), *a.host_args.split()], str(Path(a.root).resolve()), Path(a.out).resolve()
     ref = Path(a.reference)
     records = [r for r in a.records.split(",") if r]
     out.mkdir(parents=True, exist_ok=True)
@@ -285,7 +291,7 @@ def main():
         raws[r].write_bytes(unpack((ref / r / "record.tas").read_bytes()))
 
     # read only: off and on
-    jobs = {(r, m): pool.submit(run_engine, exe, root, raws[r], meta[r]["level"], out / r / m,
+    jobs = {(r, m): pool.submit(run_engine, engine, root, raws[r], meta[r]["level"], out / r / m,
                                 [] if m == "off" else interval + (witness if m == "witness" else []))
             for r in records for m in modes}
     g0 = {}
@@ -360,7 +366,7 @@ def main():
                 idx = ",".join(str(i) for i in range(k, n, a.shards))
                 extra = interval + witness + engine_args + picture_args(r, range(k, n, a.shards)) + \
                     ["--ss-gate", str(a.seed + k), "--ss-states", idx]
-                jobs[(r, k)] = pool.submit(run_engine, exe, root, raws[r], meta[r]["level"], out / r / f"gate_{k}", extra)
+                jobs[(r, k)] = pool.submit(run_engine, engine, root, raws[r], meta[r]["level"], out / r / f"gate_{k}", extra)
         shard_checks = {}
         for (r, k), job in sorted(jobs.items()):
             rc = job.result()
@@ -403,7 +409,7 @@ def main():
             for r, idx in left.items():
                 extra = interval + witness + engine_args + picture_args(r, idx) + \
                     ["--ss-gate", str(a.seed + 100 * round_), "--ss-states", ",".join(map(str, sorted(idx)))]
-                jobs[r] = pool.submit(run_engine, exe, root, raws[r], meta[r]["level"], out / r / f"rerun_{round_}", extra)
+                jobs[r] = pool.submit(run_engine, engine, root, raws[r], meta[r]["level"], out / r / f"rerun_{round_}", extra)
             for r, job in jobs.items():
                 job.result()
                 path = out / r / f"rerun_{round_}" / "ss_gate.json"
@@ -419,7 +425,7 @@ def main():
                 i = states_of[x["record"]].index(x["frame"])
                 extra = interval + witness + engine_args + picture_args(x["record"], [i]) + \
                     ["--ss-gate", str(a.seed), "--ss-states", str(i)]
-                alone[(x["record"], i)] = pool.submit(run_engine, exe, root, raws[x["record"]],
+                alone[(x["record"], i)] = pool.submit(run_engine, engine, root, raws[x["record"]],
                                                       meta[x["record"]]["level"], out / x["record"] / f"alone_{i}", extra)
         for (r, i), job in alone.items():
             job.result()
@@ -441,6 +447,10 @@ def main():
                        "largest_gap": largest_gap(frames_on), "first": frames_on[0] if frames_on else None,
                        "tail": played - frames_on[-1] if frames_on else None}
 
+    def states_on(r):
+        p = out / r / "on" / "ss_states.json"
+        return json.loads(p.read_text())["frames"] if p.exists() else []
+
     def make_plan(r):
         """The record's seeded edits (edit_<i>.raw) and stale-state case (edit_stale.raw), as --g4 plays them."""
         frames_on = gaps.get(r, {}).get("first")
@@ -459,10 +469,19 @@ def main():
             path = out / r / f"edit_{i}.raw"
             path.write_bytes(data)
             plan.append({"name": f"edit_{i}", "k": k, "key": bit, "hold": hold, "raw": path, "args": []})
+        # one more edit whose first frame is a state's own: that state holds, the later ones do not
+        at_state = sorted(set(where) & set(states_on(r)))
+        if a.edits and at_state:
+            rng = random.Random(f"{a.seed}:{r}:edit:state")
+            k, bit = rng.choice(at_state), rng.choice(KEY_BITS)
+            data, hold = edit_raw(raw, k, a.edit_frames, bit)
+            path = out / r / "edit_state.raw"
+            path.write_bytes(data)
+            plan.append({"name": "edit_state", "k": k, "key": bit, "hold": hold, "raw": path, "args": []})
         if not a.no_stale:
             rng = random.Random(f"{a.seed}:{r}:stale")
             span = max(1, (played - first) // 3)
-            on_frames = json.loads((out / r / "on" / "ss_states.json").read_text())["frames"]
+            on_frames = states_on(r)
             found = False
             live = set(where)
             for _ in range(1000):
@@ -493,11 +512,11 @@ def main():
             plan = plans[r]
             for e in plan:
                 jobs[(r, e["name"])] = pool.submit(
-                    run_engine, exe, root, raws[r], meta[r]["level"], out / r / e["name"],
+                    run_engine, engine, root, raws[r], meta[r]["level"], out / r / e["name"],
                     interval + ["--ss-edit", str(e["raw"]), "--ss-edit-from", str(e["k"])] + e["args"])
                 plain = "plain_" + e["name"].replace("edit_", "").replace("stale_keep", "stale")
                 if (r, plain) not in jobs:
-                    jobs[(r, plain)] = pool.submit(run_engine, exe, root, e["raw"], meta[r]["level"], out / r / plain, [])
+                    jobs[(r, plain)] = pool.submit(run_engine, engine, root, e["raw"], meta[r]["level"], out / r / plain, [])
                 e["plain_dir"] = plain
         for r in records:
             entries = []

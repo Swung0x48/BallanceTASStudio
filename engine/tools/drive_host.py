@@ -3,7 +3,7 @@
 only.
 
     python engine/tools/drive_host.py --exe ENGINE --root GAME --tas RAW --level N --batch DIR [--name PREFIX]
-        [--restore-at F] [--no-snapshots]
+        [--restore-at F] [--no-snapshots] [--host-args "ARGS"] [--view WxH]
 
 DIR is a batch run of the same record (gate_host.py's OUT/<record>: trace.bin, events.bin, level.bin). Five or six sessions,
 each in its own engine process, as the core does it: create the shared block and the control stream, launch the
@@ -27,9 +27,12 @@ engine, HELLO, LOAD, LOADED, RUN, (LEVEL,) DONE, BYE.
      first wrote (it plays the level's first frames itself) and plays to the end, equal; BYE and exit code 0.
      On an engine without the bit (x86p2002): CONFIG ignored, RESTORE answered REFUSED with "this engine keeps no
      snapshots", and the next RUN plays to the end equal to the batch run.
+     On an engine that sets BTS_ENGINE_SNAPSHOTS_HELD: held_session below.
   6. (--view WxH, the render engine) a picture of frame --view-frame drawn in a straight run with a view block, and
      the same frame drawn by another engine after a restore to a state before it, nothing drawn before in either:
      the view block's engine_frame is s - 1 right after the restore, and the two pictures are equal byte for byte.
+     Then once more with ghosts and a freely placed camera, where the restored engine has drawn another picture with
+     other ghosts and another camera before.
 Windows: a named pipe \\\\.\\pipe\\NAME and a named file mapping. Elsewhere: a Unix socket and POSIX shared memory
 (written, not yet run on those platforms).
 """
@@ -53,12 +56,12 @@ if WIN:
 else:
     from multiprocessing import shared_memory
 
-HELLO, LOADED, LEVEL, DONE, LOG = 1, 2, 3, 4, 5
+HELLO, LOADED, LEVEL, DONE, LOG, PIECE = 1, 2, 3, 4, 5, 6
 LOAD, RUN, CANCEL, BYE = 0x101, 0x102, 0x103, 0x104
 STOP_AT_FINISH, WAIT_FOR_INPUT = 1, 4
 LEGACY_EDIT, EXPORT_LEVEL, EXTRA_X87, DEFAULT_MAT = 1, 8, 16, 32
 END_NAMES = {0: "input", 1: "finish", 2: "gameover", 3: "end_frame", 4: "cancelled", 5: "error"}
-SHM_MAGIC, PROTO = 0x4D535442, 3   # BTS_PROTO_VERSION
+SHM_MAGIC, PROTO = 0x4D535442, 5   # BTS_PROTO_VERSION
 # proto/bts_snapshot.h
 SAVED, RESTORED, SS_CONFIG, RESTORE = 0x301, 0x302, 0x381, 0x382
 ENGINE_SNAPSHOTS, SS_VERIFY, SNAPSHOT_VERSION = 1 << 4, 1, 2
@@ -67,7 +70,15 @@ RESTORED_FMT = struct.Struct("<IIqQQ256s")      # bts_msg_restored, 288 bytes
 CONFIG_FMT = struct.Struct("<IIII1024s32s")     # bts_msg_snapshot_config, 1072 bytes
 RESTORE_FMT = struct.Struct("<qII64s")          # bts_msg_restore, 80 bytes
 OUTCOMES = {0: "ok", 1: "refused", 2: "lost"}
-RECORD, PAGE = 392, 4096
+# the snapshots an engine holds
+SNAP_SAVED, SNAP_RESTORED, SNAP_USAGE = 0x311, 0x312, 0x313
+SNAP_CONFIG, SNAP_RESTORE, SNAP_DROP = 0x391, 0x392, 0x393
+ENGINE_SNAPSHOTS_HELD, HELD_VERSION = 1 << 5, 3
+USAGE_FMT = struct.Struct("<QQII")              # bts_snap_usage, then the dropped frames
+SNAP_SAVED_FMT = struct.Struct("<qQII")         # bts_msg_snap_saved before its usage
+SNAP_RESTORED_FMT = struct.Struct("<IIqQ256s")  # bts_msg_snap_restored, 280 bytes
+SNAP_CONFIG_FMT = struct.Struct("<IIQII")       # bts_msg_snap_config, 24 bytes
+RECORD, PAGE = 696, 4096                         # sizeof(bts_trace_record)
 HEADER = struct.Struct("<IIQQQQQQIIQQ48x")             # bts_shm_header up to the counters (128 bytes)
 C_INPUT, C_CONSUMED, C_TRACE, C_EVENTS, C_CANCEL = 128, 192, 256, 320, 384
 DONE_FMT = struct.Struct("<IiqqdQ256s")
@@ -192,13 +203,15 @@ class Stream:
             self.sock.sendall(data)
 
     def receive(self, timeout=600, on_saved=None, quiet=False):
-        """The next message other than LOG (logs are printed unless quiet) and SAVED (handed to on_saved)."""
+        """The next message other than PIECE, LOG (printed unless quiet) and SAVED (handed to on_saved)."""
         while True:
             kind, payload = self.queue.get(timeout=timeout)
             if kind is None:
                 raise EOFError("the engine closed the stream")
-            if kind == SAVED and on_saved is not None:
-                on_saved(payload)
+            if kind in (SAVED, SNAP_SAVED) and on_saved is not None:
+                on_saved(kind, payload)
+                continue
+            if kind == PIECE:
                 continue
             if kind != LOG:
                 return kind, payload
@@ -215,6 +228,10 @@ class Stream:
             os.unlink(self.name)
 
 
+def engine_args(a):
+    return (["--physics", a.physics] if a.physics else []) + a.host_args.split()
+
+
 def session(a, tag, frames, initial_count, runs, during=None, around_load=None):
     """One engine process. runs: [(run flags, end frame)], sent one after another (a later RUN continues where the
     last stopped); during(block, stream) runs while the first one plays; around_load(stream, when) runs "before" and
@@ -225,7 +242,7 @@ def session(a, tag, frames, initial_count, runs, during=None, around_load=None):
     block.counter(C_INPUT, initial_count)
     stream = Stream(name)
     t0 = time.perf_counter()
-    physics = ["--physics", a.physics] if a.physics else []
+    physics = engine_args(a)
     proc = subprocess.Popen([a.exe, "--studio-host", "--pipe", stream.name, "--shm", block.name, "--root", a.root] + physics,
                             stdout=subprocess.DEVNULL, stderr=open(Path(a.batch) / f"ipc-{tag}.log", "w"))
     try:
@@ -291,6 +308,9 @@ class Engine:
         self.block.counter(C_INPUT, len(frames) if initial_count is None else initial_count)
         self.stream = Stream(self.name)
         self.saved = []   # (frame, bytes, file): the states this engine wrote into the store folder
+        self.held = {}    # frame -> bytes: the snapshots the engine holds, by what its messages said
+        self.evicted = []   # the frames it dropped for the budget
+        self.usage = None   # the last (total bytes, budget, count)
         self.store = Path(log_dir) / "store"   # one folder for the engines of a session
         self.store.mkdir(parents=True, exist_ok=True)
         self.tag = f"e{os.getpid()}-{tag}"[:31]
@@ -305,12 +325,61 @@ class Engine:
         _, self.engine_flags, _, _ = struct.unpack_from("<IIII", hello)
         self.level = b""
 
-    def _saved(self, payload):
+    def _usage(self, payload, at):
+        total, budget, count, dropped = USAGE_FMT.unpack_from(payload, at)
+        gone = struct.unpack_from(f"<{dropped}q", payload, at + USAGE_FMT.size)
+        for f in gone:
+            del self.held[f]
+        self.evicted += gone
+        self.usage = (total, budget, count)
+        return gone
+
+    def usage_fits(self):
+        """What the engine says it holds is what its messages add up to, within the budget."""
+        total, budget, count = self.usage
+        return (sum(self.held.values()), len(self.held)) == (total, count) and (total <= budget or count <= 2)
+
+    def ask_usage(self, kind, payload):
+        """A SNAP_CONFIG or SNAP_DROP and the frames its USAGE names."""
+        self.stream.send(kind, payload)
+        kind, payload = self.receive()
+        assert kind == SNAP_USAGE, kind
+        return self._usage(payload, 0)
+
+    def hold(self, interval_ms, budget=0, verify=True):
+        if not interval_ms:
+            self.held = {}
+        return self.ask_usage(SNAP_CONFIG, SNAP_CONFIG_FMT.pack(HELD_VERSION, interval_ms, budget, int(verify), 0))
+
+    def drop(self, first_changed):
+        self.held = {f: b for f, b in self.held.items() if first_changed < 0 or f <= first_changed}
+        return self.ask_usage(SNAP_DROP, struct.pack("<q", first_changed))
+
+    def go_back(self, frame, timeout=600):
+        """A SNAP_RESTORE and its answer."""
+        self.stream.send(SNAP_RESTORE, struct.pack("<q", frame))
+        kind, payload = self.receive(timeout)
+        assert kind == SNAP_RESTORED, kind
+        outcome, us, at, event_bytes, reason = SNAP_RESTORED_FMT.unpack(payload)
+        return {"outcome": OUTCOMES.get(outcome, outcome), "restore_us": us, "frame": at, "event_bytes": event_bytes,
+                "reason": reason.split(b"\0")[0].decode()}
+
+    def _saved(self, kind, payload):
+        if kind == SNAP_SAVED:
+            f, b, _, _ = SNAP_SAVED_FMT.unpack_from(payload)
+            self.saved.append((f, b, ""))
+            self.held[f] = b
+            self._usage(payload, SNAP_SAVED_FMT.size)
+            return
         f, b, us, _, name = SAVED_FMT.unpack_from(payload)
         self.saved.append((f, b, name.split(b"\0")[0].decode()))
 
     def receive(self, timeout=600):
         return self.stream.receive(timeout, self._saved, self.quiet)
+
+    @property
+    def holds(self):
+        return bool(self.engine_flags & ENGINE_SNAPSHOTS_HELD)
 
     @property
     def snapshots(self):
@@ -384,13 +453,14 @@ class Engine:
 class ViewBlock:
     """The Game View's block (bts_proto.h, bts_view_header) as core/src/view.cpp makes it: the header, then two picture
     slots of width x height x 4 bytes. Windows only (a named file mapping)."""
-    VIEW_MAGIC, VIEW_VERSION = 0x57565442, 1
+    VIEW_MAGIC, VIEW_VERSION = 0x57565442, 3
     TARGET, ENGINE_FRAME, PUBLISHED, SLOTS = 64, 136, 144, 192   # offsets of the fields read and written here
 
     def __init__(self, name, width, height):
         self.width, self.height = width, height
         pixels = width * height * 4
-        first, slot = align(840), align(pixels)   # sizeof(bts_view_header) is 840
+        self.ghosts_at = align(448 + RECORD)            # BTS_VIEW_GHOST_OFFSET: after the header
+        first, slot = align(self.ghosts_at + 528), align(pixels)   # sizeof(bts_view_ghost_block) is 528
         self.size = first + 2 * slot
         self.name = name
         self.mem = mmap.mmap(-1, self.size, tagname=name)
@@ -403,6 +473,13 @@ class ViewBlock:
 
     def target(self, frame):
         struct.pack_into("<q", self.mem, self.TARGET, frame)
+
+    def extras(self, serial, ghosts, camera, yaw, pitch, distance, pos):
+        """The ghosts [(ball type, color, matrix)] and the view's own camera (bts_view_ghosts.h)."""
+        body = b"".join(struct.pack("<II12f", t, c, *m) for t, c, m in ghosts).ljust(8 * 56, b"\0")
+        struct.pack_into("<IIQQII", self.mem, self.ghosts_at, 0x54534847, 2, 0, serial, len(ghosts), 0)
+        self.mem[self.ghosts_at + 32:self.ghosts_at + 32 + len(body)] = body
+        struct.pack_into("<I6fI", self.mem, self.ghosts_at + 32 + len(body), camera, yaw, pitch, distance, *pos, 0)
 
     def engine_frame(self):
         return struct.unpack_from("<q", self.mem, self.ENGINE_FRAME)[0]
@@ -422,51 +499,75 @@ class ViewBlock:
         return frame, bytes(self.mem[offset:offset + w * h * 4])
 
 
-def view_session(a, frames, trace_bin, check):
+def view_session(a, frames, trace_bin, check, extras=False):
     """The render engine with a view block: a picture of frame t drawn in a straight run, and the same frame drawn
-    after a restore to a state before it (nothing drawn before either): the pictures are equal byte for byte, and the
-    view block's engine_frame is s - 1 right after the restore."""
+    after a restore to a state before it: the pictures are equal byte for byte, and the view block's engine_frame is
+    s - 1 right after the restore. Nothing is drawn before either; with `extras` both show ghosts from a freely placed
+    camera, and the engine that is restored has drawn a frame with other ghosts from another camera before."""
     w, h = (int(x) for x in a.view.split("x"))
     n = len(trace_bin) // RECORD
     t = a.view_frame
+    ball = struct.unpack_from("<12f", trace_bin, RECORD * t + 72)   # ball_matrix
     pics = []
+
+    def ghosts(count, color):
+        return [(1 + i % 3, color + i, ball[:9] + (ball[9] + 3 * (i + 1), ball[10] + 1, ball[11])) for i in range(count)]
+
+    def shown(vb):
+        if extras:   # FREE: behind and above the ball, looking down on it
+            vb.extras(7, ghosts(4, 0x30A0FF), 2, 0, 25, 1, (ball[9], ball[10] + 15, ball[11] - 30))
+
+    name = "ghosts and free camera, " if extras else ""
     for tag in ("view-straight", "view-restore"):
-        vb = ViewBlock(f"{a.name}-{os.getpid()}-{tag}-v", w, h)
-        e = Engine(a.exe, a.root, tag, frames, a.batch, a.name, args=["--render", a.view, "--view-shm", vb.name])
+        full_tag = tag + ("-extras" if extras else "")
+        vb = ViewBlock(f"{a.name}-{os.getpid()}-{full_tag}-v", w, h)
+        e = Engine(a.exe, a.root, full_tag, frames, a.batch, a.name,
+                   args=["--render", a.view, "--view-shm", vb.name] + engine_args(a))
         try:
-            e.load(a.level)
+            ok, error = e.load(a.level)
+            if not ok:
+                raise RuntimeError("LOAD failed: " + error)
             if tag == "view-straight":
+                shown(vb)
                 vb.target(t)
                 d = e.run(1, STOP_AT_FINISH)
-                check("straight run with a view block ends as the batch run", d["frames_played"] == n and
+                check(f"{name}straight run with a view block ends as the batch run", d["frames_played"] == n and
                       e.block.trace() == trace_bin, str(d))
             else:
-                e.config(2000)
+                e.hold(2000) if e.holds else e.config(2000)
+                if extras:
+                    vb.extras(5, ghosts(7, 0xFF4020), 1, 70, 10, 2, (0, 0, 0))   # ORBIT
+                    vb.target(t + 700)
                 d = e.run(1, STOP_AT_FINISH)
+                if extras:
+                    pic = vb.picture()
+                    check(f"{name}a picture was drawn before the restore", pic is not None and pic[0] == t + 700)
                 # the SR tail's frames after the finish are ticked as well
-                check("engine_frame at the end of the run", vb.engine_frame() >= n - 1, str(vb.engine_frame()))
-                r = e.restore(t - 1)
-                s = r["frame"]
-                check("RESTORE before frame t", r["outcome"] == "ok", str(r))
-                check("engine_frame is s - 1 right after the restore", vb.engine_frame() == s - 1,
-                      f"{vb.engine_frame()} (s {s})")
+                check(f"{name}engine_frame at the end of the run", vb.engine_frame() >= n - 1, str(vb.engine_frame()))
+                r = e.go_back(t - 1) if e.holds else e.restore(t - 1)
+                at = r["frame"]
+                check(f"{name}RESTORE before frame t", r["outcome"] == "ok", str(r))
+                check(f"{name}engine_frame is s - 1 right after the restore", vb.engine_frame() == at - 1,
+                      f"{vb.engine_frame()} (s {at})")
+                shown(vb)
                 vb.target(t)
                 d = e.run(2, STOP_AT_FINISH, t + 1)
-                check("the run from s draws frame t and stops after it", d["end"] == "end_frame" and
+                check(f"{name}the run from s draws frame t and stops after it", d["end"] == "end_frame" and
                       vb.engine_frame() == t, f"{d['end']} engine_frame {vb.engine_frame()}")
-                check("its records equal the batch run's", e.block.trace() == trace_bin[:RECORD * (t + 1)])
+                check(f"{name}its records equal the batch run's", e.block.trace() == trace_bin[:RECORD * (t + 1)])
             pic = vb.picture()
-            check(f"{tag}: a picture of frame {t}", pic is not None and pic[0] == t, str(pic and pic[0]))
+            check(f"{full_tag}: a picture of frame {t}", pic is not None and pic[0] == t, str(pic and pic[0]))
             # a drawn scene, not a blank picture: many distinct pixel values
-            colours = len({pic[1][i:i + 4] for i in range(0, len(pic[1]), 4 * 97)}) if pic else 0
-            check(f"{tag}: the picture is not blank", colours >= 64, f"{colours} distinct pixels in a sample")
+            colors = len({pic[1][i:i + 4] for i in range(0, len(pic[1]), 4 * 97)}) if pic else 0
+            check(f"{full_tag}: the picture is not blank", colors >= 64, f"{colors} distinct pixels in a sample")
             pics.append(pic[1] if pic else None)
-            check(f"{tag}: exit code 0", e.bye() == 0)
+            check(f"{full_tag}: exit code 0", e.bye() == 0)
         finally:
             e.close()
             vb.mem.close()
-    check(f"the picture of frame {t} after the restore equals the straight run's", pics[0] is not None and
+    check(f"{name}the picture of frame {t} after the restore equals the straight run's", pics[0] is not None and
           pics[0] == pics[1], f"{sum(x != y for x, y in zip(pics[0] or b'', pics[1] or b''))} bytes differ")
+    return pics[0]
 
 
 def event_bytes_before(events, frame):
@@ -493,6 +594,7 @@ def main():
     ap.add_argument("--physics", choices=["source", "2002"], help="passed to the engine (x86p2002 build)")
     ap.add_argument("--restore-at", type=int, default=2000, help="the frame of the first RESTORE of session 5")
     ap.add_argument("--no-snapshots", action="store_true", help="skip session 5")
+    ap.add_argument("--host-args", default="", help="more engine arguments for every engine")
     ap.add_argument("--view", help="WxH: session 6, the render engine with a view block (Windows)")
     ap.add_argument("--view-frame", type=int, default=5000, help="the frame session 6 draws")
     a = ap.parse_args()
@@ -500,7 +602,9 @@ def main():
     raw = Path(a.tas).read_bytes()
     frames = [raw[i:i + 8] for i in range(0, len(raw), 8)]
     batch = Path(a.batch)
-    trace_bin = (batch / "trace.bin").read_bytes()[TRACE_HEADER:]
+    trace_bin = (batch / "trace.bin").read_bytes()
+    assert struct.unpack_from("<I", trace_bin, 16)[0] == RECORD, "the batch run's records have another size"
+    trace_bin = trace_bin[TRACE_HEADER:]
     events_bin = (batch / "events.bin").read_bytes()
     level_bin = (batch / "level.bin").read_bytes()
     failures = 0
@@ -522,10 +626,10 @@ def main():
     want = (2, done["physics_sha256"]) if done["physics"] == "2002" else (1, "")
     check("HELLO's physics equals the batch run's", (d["engine_flags"] & 0xF, d["physics_sha256"]) == want,
           f"flags {d['engine_flags']}, {d['pointer_bits']}-bit, sha256 '{d['physics_sha256'][:16]}'")
-    # the snapshot capability: the x87-soft engines (with and without drawing), never the 2002 physics
-    check("HELLO's snapshot bit", bool(d["engine_flags"] & ENGINE_SNAPSHOTS) == (done["physics"] != "2002" and
-                                                                                 "x86p2002" not in d["build"]),
-          f"flags {d['engine_flags']}")
+    # the snapshot capability: the x87-soft engines (with and without drawing), never the 2002 physics; and never both
+    both = d["engine_flags"] & (ENGINE_SNAPSHOTS | ENGINE_SNAPSHOTS_HELD)
+    check("HELLO's snapshot bits", not both if done["physics"] == "2002" or "x86p2002" in d["build"]
+          else both in (0, ENGINE_SNAPSHOTS, ENGINE_SNAPSHOTS_HELD), f"flags {d['engine_flags']}")
 
     print("2. edit ahead of the playhead (WAIT_FOR_INPUT)")
     k = a.edit_at
@@ -586,19 +690,23 @@ def main():
         snapshot_session(a, frames, trace_bin, events_bin, level_bin, check)
     if a.view:
         print("6. the view block after a restore")
-        view_session(a, frames, trace_bin, check)
+        plain = view_session(a, frames, trace_bin, check)
+        check("ghosts and the camera change the picture", view_session(a, frames, trace_bin, check, True) != plain)
     print("drive_host:", "PASS" if failures == 0 else f"FAIL ({failures})")
     return 1 if failures else 0
 
 
 def snapshot_session(a, frames, trace_bin, events_bin, level_bin, check):
-    physics = ["--physics", a.physics] if a.physics else []
+    physics = engine_args(a)
     e = Engine(a.exe, a.root, "snapshots", frames, a.batch, a.name, args=physics, quiet=False)
     try:
         ok, error = e.load(a.level)
         if not ok:
             raise RuntimeError("LOAD failed: " + error)
         n = len(trace_bin) // RECORD
+        if e.holds:
+            held_session(a, e, frames, trace_bin, events_bin, level_bin, check)
+            return
         if not e.snapshots:
             print("   no snapshots in HELLO: a RESTORE must be refused and change nothing")
             e.config(2000)
@@ -705,6 +813,108 @@ def snapshot_session(a, frames, trace_bin, events_bin, level_bin, check):
         check("exit code 0", e.bye() == 0)
     finally:
         e.close()
+
+
+def held_session(a, e, frames, trace_bin, events_bin, level_bin, check):
+    """The snapshots an engine holds: the messages about files are refused; CONFIG, a cancelled run, RESTORE and the run
+    to the end; a refused RESTORE after which the engine plays on; the input changed at a snapshot's own frame and
+    between two, DROP, RESTORE and a run equal to a straight run of the changed input in another process; a smaller
+    budget, between runs and during one; interval 0."""
+    n = len(trace_bin) // RECORD
+
+    def equal(d):
+        return d["frames_played"] == n and e.block.trace() == trace_bin and e.block.events() == events_bin
+
+    e.config(2000)
+    r = e.restore(a.restore_at)
+    check("the messages about files: RESTORE refused", r["outcome"] == "refused" and
+          r["reason"] == "this engine keeps no snapshots", r["reason"])
+    r = e.go_back(a.restore_at)
+    check("RESTORE with no snapshot refused", r["outcome"] == "refused" and bool(r["reason"]), r["reason"])
+    e.hold(2000)
+    check("CONFIG answered: none held, 512 MiB", e.usage == (0, 512 << 20, 0), str(e.usage))
+    e.stream.send(SNAP_CONFIG, SNAP_CONFIG_FMT.pack(HELD_VERSION + 1, 0, 1, 0, 0))
+    e.drop(-1)
+    check("a CONFIG of another version changes nothing", e.usage == (0, 512 << 20, 0), str(e.usage))
+
+    def cancel(eng):
+        while eng.block.counter(C_TRACE) < a.cancel_at:
+            time.sleep(0.001)
+        eng.stream.send(CANCEL, struct.pack("<II", 1, 0))
+
+    d = e.run(1, 0, -1, cancel)
+    states = [x[0] for x in e.saved]
+    check("SAVED during the run", d["end"] == "cancelled" and bool(states) and states == sorted(set(states)) and
+          states[-1] <= d["frames_played"] and e.usage_fits(), f"{states}, usage {e.usage}")
+    before = e.counters()
+    r = e.go_back(states[0] - 1)
+    check("RESTORE before the first snapshot refused, nothing changed", r["outcome"] == "refused" and r["frame"] == -1 and
+          bool(r["reason"]) and e.counters() == before, r["reason"])
+    d = e.run(2, 0, before["trace_count"] + 200)
+    check("and the engine plays on", d["end"] == "end_frame" and
+          e.block.trace() == trace_bin[:RECORD * (before["trace_count"] + 200)], str(d))
+    want = max(f for f in e.held if f <= a.restore_at)
+    r, k = e.go_back(a.restore_at), e.counters()
+    print("  ", r, k)
+    check("RESTORE: the newest at or before the frame, and the block's counters", r["outcome"] == "ok" and
+          r["frame"] == want == k["trace_count"] == k["frames_consumed"] and
+          k["event_bytes"] == r["event_bytes"] == event_bytes_before(events_bin, want), f"want {want}")
+    d = e.run(3, STOP_AT_FINISH)
+    check("the run to the end equals the batch run", equal(d) and e.level == level_bin, str(d))
+    check("the usage adds up", e.usage_fits(), str(e.usage))
+
+    held = sorted(e.held)
+    for i, k in enumerate((held[len(held) // 2], held[len(held) // 2] + 137)):
+        changed = list(frames)
+        for f in range(k, min(k + 50, len(frames))):
+            delta, keys = struct.unpack("<fI", frames[f])
+            changed[f] = struct.pack("<fI", delta, keys ^ 0x4)
+        plain = Engine(a.exe, a.root, f"edited-{i}", changed, a.batch, a.name, args=engine_args(a))
+        try:
+            plain.load(a.level)
+            want_d = plain.run(1, STOP_AT_FINISH)
+            want_out = plain.block.trace(), plain.block.events()
+            plain.bye()
+        finally:
+            plain.close()
+        for what, input_, out in (("changed", changed, want_out), ("changed back", frames, (trace_bin, events_bin))):
+            newest = max(f for f in e.held if f <= k)
+            e.write_input(0, input_, len(input_))
+            e.drop(k)
+            fits = e.usage_fits() and max(e.held) == newest
+            r = e.go_back(k)
+            d = e.run(10 + i, STOP_AT_FINISH)
+            check(f"input {what} from frame {k}: DROP, RESTORE of {newest} and the run equal a straight run",
+                  fits and r["outcome"] == "ok" and r["frame"] == newest and
+                  (e.block.trace(), e.block.events()) == out, f"{r['outcome']} {r['frame']}, {d['end']} {d['frames_played']}")
+        check("the change changed the run", want_out[0] != trace_bin, str(want_d["frames_played"]))
+
+    def rule(held, budget):
+        """What the budget leaves: the snapshot goes whose neighbors are then the closest, of equals the older."""
+        held = dict(held)
+        while len(held) > 2 and sum(held.values()) > budget:
+            fs = sorted(held)
+            del held[min((c - a_, b) for a_, b, c in zip(fs, fs[1:], fs[2:]))[1]]
+        return held
+
+    budget = e.usage[0] // 3
+    first, want = min(e.held), rule(e.held, budget)
+    gone = e.hold(2000, budget)
+    check("a smaller budget drops at once, by the rule", bool(gone) and e.held == want and e.usage_fits() and
+          min(e.held) == first, f"{len(gone)} dropped, {e.usage}")
+    e.drop(first)
+    r = e.go_back(n)
+    e.evicted = []
+    d = e.run(20, STOP_AT_FINISH)
+    check("and during a run: the run is equal, the first stays", r["frame"] == first and equal(d) and
+          bool(e.evicted) and e.usage_fits() and min(e.held) == first, f"{len(e.evicted)} dropped, {e.usage}")
+    r = e.go_back(n // 2)
+    d = e.run(21, STOP_AT_FINISH)
+    check("a RESTORE of one that is left and the run", r["outcome"] == "ok" and equal(d), str(r))
+    e.hold(0)
+    r = e.go_back(n)
+    check("interval 0 drops all", e.usage[0] == 0 and e.usage[2] == 0 and r["outcome"] == "refused", r["reason"])
+    check("exit code 0", e.bye() == 0)
 
 
 if __name__ == "__main__":
