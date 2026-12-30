@@ -31,14 +31,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-// TT_Gravity_RT/Behaviors/Extra.cpp (common patch 0009): the small-ball list as plain values.
-struct TTExtraNode {
-    CK_ID ball;
-    VxVector position;
-    float force;
-    bool flag;
-};
-int TTExtraListGet(CKBehavior *beh, TTExtraNode *out, int max);
 // BallanceMMOServer/sim/null_managers.cpp (common patch 0009): the null sound manager's state.
 namespace bmmo::sim {
 struct null_sound_source {
@@ -63,7 +55,6 @@ bool null_sound_source_set(void *source, const null_sound_source &in);
 bool null_sound_minions_get(CKContext *context, std::vector<null_sound_minion> &out);
 bool null_sound_minions_set(CKContext *context, const std::vector<null_sound_minion> &in);
 }  // namespace bmmo::sim
-void TTExtraListSet(CKBehavior *beh, const TTExtraNode *nodes, int count);
 // TT_ParticleSystems_RT/ParticleManager.cpp (common patch 0009): a particle block's emitter as pointer-free bytes.
 class ParticleEmitter;
 ParticleEmitter *BtsParticleEmitterOf(CKBehavior *beh);
@@ -92,7 +83,7 @@ namespace {
 
 const char *const kPartNames[CK_PART_COUNT] = {
     "ck_time", "tt_time", "beobjects", "messages", "scenes",
-    "arrays", "entities", "render_lists", "2d_entities", "tt_extra", "tt_shadow", "particles", "input", "sound",
+    "arrays", "entities", "render_lists", "2d_entities", "tt_shadow", "particles", "input", "sound",
     "groups", "attributes", "heap_parameters", "opaque_blocks", "2d_derived", "materials", "lights", "cameras",
     "textures", "scene_environment", "meshes", "tt_sky", "render_callbacks", "render_context", "dependency_options", "objects",
     "allocator"};
@@ -104,7 +95,7 @@ const CKGUID kTTSkyGuid(0x36691920, 0x3b261630);
 // Blocks that hold a set opaque local (an address, a buffer, an object array or a curve), by prototype name. A block
 // of a prototype not in this table holding one makes the state unrestorable: what its local points to is not known.
 //   handled:  its heap state has a handler (the physics blocks' IVP handles: the force, joint, spring, collision and
-//             contact handlers and the block resets; TT Extra);
+//             contact handlers and the block resets);
 //   constant: the local is set once and what it points to does not change after (settings or a handle made at the
 //             block's first run), read in the block's source; its bytes are kept in the state and compared (an address
 //             included: states never leave the process), so a claim that does not hold refuses or fails the restore;
@@ -122,7 +113,6 @@ const opaque_rule kOpaqueTable[] = {
     {"Set Physics Spring", "handled"},
     {"PhysicsCollDetection", "handled"},
     {"PhysicsContinuousContact", "handled"},
-    {"TT Extra", "handled"},
     {"Particle Systems", "handled"},   // the emitter (CK_PARTICLES); the local is the emitter's address
     {"Op", "constant"},                // the operation's function, found once
     {"Calculator", "handled"},         // the expression parsed into a node stack: parsed again when a restore changes
@@ -203,7 +193,7 @@ uint32_t id_of(CKObject *o) { return o ? static_cast<uint32_t>(o->GetID()) : 0u;
 const char *name_of(CKObject *o) { return o && o->GetName() ? o->GetName() : ""; }
 
 // The opaque parameter types of BallanceMMO's script capture (script_replay is_opaque): their bytes are an address or
-// a container, not a value. Their blocks' heap state is the business of the handlers (TT Extra, the physics blocks).
+// a container, not a value. Their blocks' heap state is the business of the handlers for the physics blocks.
 bool opaque(const CKGUID &g) {
     return g == CKPGUID_POINTER || g == CKPGUID_OBJECTARRAY || g == CKPGUID_VOIDBUF || g == CKPGUID_2DCURVE;
 }
@@ -429,8 +419,9 @@ bool holds_opaque(CKBehavior *b) {
     for (int k = 0; k < b->GetLocalParameterCount(); ++k) {
         CKParameter *p = b->GetLocalParameter(k);
         if (!p || !(p->GetGUID() == CKPGUID_POINTER || p->GetGUID() == CKPGUID_VOIDBUF)) continue;
-        // Script snapshots already carry this buffer as a plain value.
-        if (p->GetGUID() == CKPGUID_VOIDBUF && k == 0 && b->GetPrototypeGuid() == kTTShadowGuid) continue;
+        // Script snapshots carry these buffers as plain values.
+        if (p->GetGUID() == CKPGUID_VOIDBUF && ((k == 0 && b->GetPrototypeGuid() == kTTShadowGuid) ||
+                                              (k == 1 && b->GetPrototypeGuid() == kTTExtraGuid))) continue;
         const auto *v = static_cast<const uint8_t *>(p->GetReadDataPtr(FALSE));
         const int n = p->GetDataSize();
         for (int i = 0; v && i < n; ++i)
@@ -977,7 +968,6 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
     }
     scripts.take(s.scripts);
     {
-        writer x{s.parts[CK_EXTRA]};
         writer sh{s.parts[CK_SHADOW]};
         writer pa{s.parts[CK_PARTICLES]};
         writer sk{s.parts[CK_SKY]};
@@ -999,15 +989,6 @@ void BtsCkAccess::capture(CKContext *ctx, ck_state &s, std::shared_ptr<const ck_
                 BtsSkyGet(b, &image);
                 sk.put(id_of(b));
                 write_sky(sk, image);
-            }
-            if (b->IsUsingFunction() && b->GetPrototypeGuid() == kTTExtraGuid) {
-                // the accessor returns the list's length and fills at most the room it is given
-                std::vector<TTExtraNode> nodes(static_cast<size_t>(std::max(0, TTExtraListGet(b, nullptr, 0))));
-                const int n = std::min(TTExtraListGet(b, nodes.data(), static_cast<int>(nodes.size())),
-                                       static_cast<int>(nodes.size()));
-                x.put(id_of(b)), x.put(n);
-                for (int k = 0; k < n; ++k)
-                    x.put(nodes[k].ball), x.put(nodes[k].position), x.put(nodes[k].force), x.put(nodes[k].flag);
             }
         }
     }
@@ -2490,26 +2471,6 @@ bool BtsCkAccess::restore_ck(CKContext *ctx, const ck_state &s, const ck_options
             }
         }
         if (!r.done()) return fail("scenes");
-    }
-    if (!o.omits(CK_EXTRA)) {   // C6 TT Extra lists, rebuilt where they differ
-        reader r{s.parts[CK_EXTRA]};
-        while (!r.bad && r.at < r.b.size()) {
-            auto *b = static_cast<CKBehavior *>(ctx->GetObject(r.get<uint32_t>()));
-            const int n = r.get<int>();
-            if (n < 0 || static_cast<size_t>(n) > r.b.size()) return fail("tt_extra");
-            std::vector<TTExtraNode> want(static_cast<size_t>(n));
-            for (TTExtraNode &x : want)
-                x.ball = r.get<CK_ID>(), x.position = r.get<VxVector>(), x.force = r.get<float>(), x.flag = r.get<bool>();
-            if (!b) return fail("tt_extra");
-            std::vector<TTExtraNode> have(static_cast<size_t>(std::max(0, TTExtraListGet(b, nullptr, 0))));
-            const int m = TTExtraListGet(b, have.data(), static_cast<int>(have.size()));
-            bool same = m == n;
-            for (int k = 0; same && k < n; ++k)
-                same = have[k].ball == want[k].ball && !std::memcmp(&have[k].position, &want[k].position, sizeof(VxVector)) &&
-                       have[k].force == want[k].force && have[k].flag == want[k].flag;
-            if (!same) TTExtraListSet(b, want.data(), n);
-        }
-        if (!r.done()) return fail("tt_extra");
     }
     if (!o.omits(CK_PARTICLES)) {   // C6 particle emitters
         reader r{s.parts[CK_PARTICLES]};

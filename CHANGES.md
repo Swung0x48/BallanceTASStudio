@@ -11,6 +11,7 @@
 | Load time | Studio applies BallanceMMO's own session patches, passes restored contacts their owner, disables lookup timing outside profiling and enables the convex cache. Optional stores reuse unpacked files and collision hulls. Valid entries should produce the same world. The player uses physics_RT's bounded read for old Physicalize data in place of a local patch. |
 | Snapshots | reCK2 saves scripts, physics_RT saves the solver and Studio restores objects and random state. Checks compare resumed play with uninterrupted play. The CK2 reference saves scripts through CK's script image and exports object paths and state records for comparison. reCK2 script snapshots remain in memory. Neither player imports these files. The GUI explains refusals for unsupported addresses and incompatible script states. |
 | TT Simple Shadow | Script snapshots save the local buffer. Studio recreates a missing shadow material at its saved ID so restored floors can refer to it. |
+| TT Extra | Restore the balls through the script parameters. This preserves their previous positions during flight without rebuilding a list. |
 | Diagnostics | The CK2 reference supports the unwatched playback tiers and checks script changes against a full read. Timings, behavior counts, activity logs, object dumps and kernel checks help locate replay differences. They should leave game results unchanged. |
 
 ## General cleanup

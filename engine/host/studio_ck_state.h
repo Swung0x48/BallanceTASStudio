@@ -45,7 +45,6 @@ enum ck_part : int {
     CK_ENTITIES,    // 3D entities: parent, children order, matrices, flags, boxes
     CK_RENDER,      // render manager: moved entities, last frame's entities
     CK_2D,          // 2D entities: rects, flags, parent, children order, material, z order
-    CK_EXTRA,       // TT Extra small-ball lists
     CK_SHADOW,      // TT Simple Shadow material IDs
     CK_PARTICLES,   // particle emitters: values, particle pools (links as indices), impacts
     CK_INPUT,       // null input manager: keys, previous keys, edges

@@ -36,8 +36,6 @@ Why each hunk:
   reachable through CKInputManager, and Key Event blocks read them. null_sound_source_get / _set and
   null_sound_minions_get / _set: a null source's playing flag never clears on its own and Wave Player reads it; the
   minions Play Sound Instance makes are kept by the manager (its protected list, reached from the subclass).
-- Extra.cpp: TTExtraListGet / TTExtraListSet. TT Extra keeps its small balls in a heap list only this file knows; the
-  nodes' previous positions decide when a ball is collected.
 - ParticleManager.cpp: BtsParticleEmitterOf / BtsEmitterSave / BtsEmitterLoad. A particle block's emitter draws
   rand() when it emits and its live particles decide how many draws a frame takes, so its state (the object's values,
   the particle pool with its links, the impacts) is part of the rand stream; it is private to the plug-in.
@@ -343,59 +341,6 @@ index 234ecaf..73266eb 100644
 +    else memcpy( o + 1, n.v, sizeof(n.v) );
 +  }
 +  return nts->nb_node;
-+}
-diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp
-index 1fa2926..c6e4aee 100644
---- a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp
-+++ b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp
-@@ -1167,3 +1167,48 @@ CKERROR ExtraCallBack(const CKBehaviorContext &behcontext)
- 
-     return CKBR_OK;
- }
-+
-+// Ballance TAS Studio savestates (common patch 0009): the block's small-ball list, which only this file knows, as plain
-+// values (the ball by CK id), and a list made again from them with this file's own new and delete. The nodes' previous
-+// positions decide when a ball is collected, so a restore must give them back exactly.
-+struct TTExtraNode
-+{
-+    CK_ID ball;
-+    VxVector position;
-+    float force;
-+    bool flag;
-+};
-+
-+int TTExtraListGet(CKBehavior *beh, TTExtraNode *out, int max)
-+{
-+    SmallBall *head = NULL;
-+    beh->GetLocalParameterValue(SMALLBALL_LIST, &head);
-+    int count = 0;
-+    for (SmallBall *n = head; n; n = n->next, ++count)
-+        if (count < max)
-+        {
-+            out[count].ball = n->ball ? n->ball->GetID() : 0;
-+            out[count].position = n->position;
-+            out[count].force = n->force;
-+            out[count].flag = n->flag;
-+        }
-+    return count;
-+}
-+
-+// Frees the live list (memory only: the balls are CK objects the restore puts back on its own) and builds the given one.
-+void TTExtraListSet(CKBehavior *beh, const TTExtraNode *nodes, int count)
-+{
-+    SmallBall *head = NULL;
-+    beh->GetLocalParameterValue(SMALLBALL_LIST, &head);
-+    while (head)
-+    {
-+        SmallBall *next = head->next;
-+        delete head;
-+        head = next;
-+    }
-+    CKContext *context = beh->GetCKContext();
-+    for (int i = count; i-- > 0;)
-+        head = new SmallBall(head, (CK3dEntity *)context->GetObject(nodes[i].ball), nodes[i].position, nodes[i].force,
-+                             nodes[i].flag);
-+    beh->SetLocalParameterValue(SMALLBALL_LIST, &head, sizeof(head));
 +}
 diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Sky.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Sky.cpp
 index e9df626..c330b18 100644
