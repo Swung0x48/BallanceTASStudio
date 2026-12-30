@@ -1,0 +1,23 @@
+# BallanceTASStudio for reCK2
+
+`reck2` lets Studio replay recordings and check restored frames with reCK2. We compared it with our main line, Swung0x48/BallanceTASStudio `main` at [`5d8328fa9543`](https://github.com/Swung0x48/BallanceTASStudio/commit/5d8328fa95438762bb7c2608b4941cfeb9bc5c07) on 2026-12-30. The player needs downstream libraries. The general cleanup could go back to `main`, but we have kept it here while reCK2 is unfinished.
+
+## Integration
+
+| Change | Use and effect on game results |
+| --- | --- |
+| Script adapter | The reCK2 adapter is a build option, off by default. With `RECK2_HOST_API_AVAILABLE`, Studio can export scripts for compilation, load libraries, wait for missing code or fall back to interpretation. These paths should agree on game results. |
+| Batch playback | Studio shares BallanceMMO's load edits. `--needs` selects graphics, sound, camera updates and random draws. Reduced runs aim to preserve ball motion, events and the finish. Omitted outputs can differ from the original game. |
+| Load time | Optional stores reuse unpacked files and collision hulls. Valid entries should produce the same world. The player uses physics_RT's bounded read for old Physicalize data in place of a local patch. |
+| Snapshots | reCK2 saves scripts, physics_RT saves the solver and Studio restores objects and random state. Checks compare resumed play with uninterrupted play. Script snapshots are memory-only, so file export, cold import, file comparisons and snapshots over IPC are disabled. |
+| Diagnostics | Timings, behavior counts, activity logs, object dumps and kernel checks help locate replay differences. They should leave game results unchanged. |
+
+## General cleanup
+
+- A paired run alternates worlds on one thread, keeping random draws and x87 precision separate so each plays as it would alone.
+- Batch runs can skip unused frame data and exit after writing output. Android reports unsupported shared memory. Neither changes game rules.
+- When migrating or clearing settings, Studio shows the size of old snapshots. The option to clear them starts checked. Playback rebuilds them from the start without affecting projects or logs.
+
+## Upstream changes missing here
+
+Only the comparison notes are missing. `main` compares 30 recordings with the original game, lists 17 frames with score differences and explains how to repeat the comparison and measure the Test block's unconnected operand.
