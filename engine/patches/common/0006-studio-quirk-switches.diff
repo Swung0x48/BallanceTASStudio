@@ -54,9 +54,9 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/E
 
  #define TERRATOOLS_GUID CKGUID(0x56495254, 0x4f4f4c53)
 
-@@ -140,6 +141,13 @@
- const char *indices[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
- static_assert(sizeof(indices) / sizeof(indices[0]) == TTExtra::SmallBalls::Capacity);
+@@ -132,6 +133,26 @@
+     EXTRA_NONE = -1
+ } ExtraState;
 
 +// Ballance TAS Studio (docs/engine.md 10): the context's switch; off runs the formulas in float.
 +static bool X87Extra(CKContext *context)
@@ -65,10 +65,41 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/E
 +    return !man || man->GetStudioSwitches().extraX87;
 +}
 +
- static VxScalar Difference(VxScalarContext &arithmetic, float first, float second)
++#ifdef RECK2_SITE
++// A site runs only with all inputs off. Its operand follows the current buffer
++// through parameter moves and resizes.
++static TTExtra::SmallBalls *GetSmallBalls(CKBehavior *beh)
++{
++    reck2::blocks::BufferLocal local;
++    beh->GetLocalParameterValue(SMALLBALL_LIST, &local);
++    if (local.size != sizeof(TTExtra::SmallBalls))
++        return nullptr;
++    auto *data = static_cast<TTExtra::SmallBalls *>(local.data);
++    return data && data->Valid(local.owner) ? data : nullptr;
++}
++#else
+ static TTExtra::SmallBalls *GetSmallBalls(CKBehavior *beh)
  {
-     return VxScalarSubtract(arithmetic, VxScalarLoad(arithmetic, first), VxScalarLoad(arithmetic, second));
-@@ -471,7 +479,9 @@
+     return TTExtra::SmallBalls::Get(beh->GetLocalParameter(SMALLBALL_LIST), beh->GetID());
+@@ -449,6 +470,17 @@
+     return CKBR_OK;
+ }
+
++#endif
++
++static ::CKContext *BallContext(CKContext *context)
++{
++#ifdef RECK2_SITE
++    return context->real;
++#else
++    return context;
++#endif
++}
++
+ int ExecuteExtraOnIdle(const CKBehaviorContext &behcontext, TTExtra::SmallBalls &smallBalls)
+ {
+     CKBehavior *beh = behcontext.Behavior;
+@@ -473,7 +505,9 @@
      target->GetPosition(&targetPos);
 
      TTMovementStep movement;
@@ -79,23 +110,25 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/E
      {
          float rotationSpeed;
          beh->GetInputParameterValue(ROTATION_SPEED, &rotationSpeed);
-@@ -481,6 +491,7 @@
-         rotationSpeed *= timeValue;
+@@ -484,16 +518,26 @@
+         const XWORD control = VxGetFPUControlWord();
 
          VxVector pos;
 +        VxMatrix mat;
 
          for (int i = 0; i < smallBalls.count; ++i)
          {
-@@ -489,8 +500,17 @@
+             auto &node = smallBalls.items[i];
+-            auto *entity = node.Resolve(context);
++            auto *entity = node.Resolve(BallContext(context));
              if (!entity)
                  return CKBR_PARAMETERERROR;
              entity->GetPosition(&pos, target);
--            const VxMatrix &mat = node.rotation.Get(i, rotationSpeed);
+-            const VxMatrix &mat = node.rotation.Get(i, rotationSpeed, control);
 -            const VxVector newPos = movement.Orbit(pos, mat);
 +            VxVector newPos;
 +            if (x87Game)
-+                newPos = movement.Orbit(pos, node.rotation.Get(i, rotationSpeed));
++                newPos = movement.Orbit(pos, node.rotation.Get(i, rotationSpeed, control));
 +            else
 +            {
 +                TTExtra::GetIdleRotation(mat, i, rotationSpeed, false);
@@ -107,7 +140,16 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/E
              entity->SetPosition(&newPos, target);
          }
      }
-@@ -589,6 +609,7 @@
+@@ -544,7 +588,7 @@
+         for (int i = 0; i < smallBalls.count; ++i)
+         {
+             auto &node = smallBalls.items[i];
+-            auto *entity = node.Resolve(context);
++            auto *entity = node.Resolve(BallContext(context));
+             if (!entity)
+                 return CKBR_PARAMETERERROR;
+             entity->GetPosition(&node.position);
+@@ -592,11 +636,12 @@
      awayForce *= timeValue;
 
      TTMovementStep movement;
@@ -115,7 +157,13 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/E
      VxVector pos;
      for (int i = 0; i < smallBalls.count; ++i)
      {
-@@ -601,7 +622,11 @@
+         auto &node = smallBalls.items[i];
+-        auto *entity = node.Resolve(behcontext.Context);
++        auto *entity = node.Resolve(BallContext(behcontext.Context));
+         if (!entity)
+             return CKBR_PARAMETERERROR;
+         VxVector oldPos = node.position;
+@@ -604,7 +649,11 @@
          entity->GetPosition(&pos);
          node.position = pos;
 
@@ -128,7 +176,7 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/E
          entity->SetPosition(&newPos);
      }
 
-@@ -641,6 +666,7 @@
+@@ -644,6 +693,7 @@
      beh->GetLocalParameterValue(TIME_VALUE, &timeValue);
 
      TTMovementStep movement;
@@ -136,7 +184,16 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/E
      VxVector pos;
      int activatedBallCount = 0;
      for (int i = 0; i < smallBalls.count; ++i)
-@@ -656,7 +682,8 @@
+@@ -651,7 +701,7 @@
+         auto &node = smallBalls.items[i];
+         if (!node.flag)
+             continue;
+-        auto *entity = node.Resolve(context);
++        auto *entity = node.Resolve(BallContext(context));
+         if (!entity)
+             return CKBR_PARAMETERERROR;
+
+@@ -659,7 +709,8 @@
 
          float collDistance = 2.0f;
          beh->GetInputParameterValue(EXTRA_POINTS_COLLDISTANCE, &collDistance);
@@ -146,7 +203,7 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/E
          {
              ++activatedBallCount;
              node.flag = FALSE;
-@@ -707,7 +734,11 @@
+@@ -710,7 +761,11 @@
              VxVector oldPos = node.position;
              node.position = pos;
 
@@ -159,6 +216,57 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/E
              entity->SetPosition(&newPos);
          }
      }
+@@ -752,6 +807,7 @@
+     return ret;
+ }
+
++#ifndef RECK2_SITE
+ int DeactivateExtra(const CKBehaviorContext &behcontext)
+ {
+     CKBehavior *beh = behcontext.Behavior;
+@@ -827,11 +883,21 @@
+     return CKBR_OK;
+ }
+
++#endif
++
+ int Extra(const CKBehaviorContext &behcontext)
+ {
+     CKBehavior *beh = behcontext.Behavior;
+     CKContext *context = behcontext.Context;
+
++#ifdef RECK2_SITE
++    CKBOOL activationStatus = FALSE, initialized = FALSE, exactness;
++    float timeValue;
++    beh->GetLocalParameterValue(INITIALIZED, &initialized);
++    beh->GetLocalParameterValue(ACTIVATION_STATUS, &activationStatus);
++    if (!activationStatus || !initialized)
++        return CKBR_ACTIVATENEXTFRAME;
++#else
+     CKBOOL activationStatus = FALSE;
+     if (beh->IsInputActive(OFF))
+     {
+@@ -904,6 +970,7 @@
+             return CKBR_ACTIVATENEXTFRAME;
+     }
+
++#endif
+     auto *smallBalls = GetSmallBalls(beh);
+     if (!smallBalls)
+         return CKBR_ACTIVATENEXTFRAME;
+@@ -932,6 +999,7 @@
+     return CKBR_ACTIVATENEXTFRAME;
+ }
+
++#ifndef RECK2_SITE
+ CKERROR ExtraCallBack(const CKBehaviorContext &behcontext)
+ {
+     CKBehavior *beh = behcontext.Behavior;
+@@ -987,3 +1055,4 @@
+
+     return CKBR_OK;
+ }
++#endif
 diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/ExtraRotation.h b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/ExtraRotation.h
 --- a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/ExtraRotation.h
 +++ b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/ExtraRotation.h
