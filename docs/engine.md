@@ -1387,6 +1387,7 @@ $ENGINE --studio-host --batch ... --render 960x720 --view-frames 5000,15000 --vi
 - `--view-frames LIST` (batch): draw and save only these frames as `DIR/frame_<i>.png` (`--view-dir`, default the
   working directory at start-up). `--view-draw-every N` also draws every N-th frame without reading it back (a
   diagnostic for 11.3). `--view-ghost-test` draws 8 ghosts at the player ball in every frame drawn (11.5).
+  `--view-elsewhere` draws each picture again after a draw from another place (the snapshot gate).
 
 ### 11.2 The draw rule
 

@@ -105,7 +105,8 @@ The old size (`snapshot_budget_mb`) is not carried over.
 - `scripts/gate_edits.py` (docs/cli.md): seeded edits through the CLI on real engines, each compared with a run from
   frame 0.
 - `engine/tools/gate_snapshot.py`: one engine in batch mode restores every snapshot in a shuffled order and plays on; every
-  record, event and picture must equal the straight run's. With `--witness`, a second look at the world that does not use
+  record, event and picture must equal the straight run's. A picture after a restore is taken after a draw from another
+  place, so that one that depends on earlier draws fails. With `--witness`, a second look at the world that does not use
   the service (each object's own `Save`, matrices, order lists, bodies) is compared as well. `--ss-edit*` does the same
   with edits. The options are listed in `engine/host/studio_host.h`; `--host-args` gives options to every run, and batch
   runs need `--interpret` or a script library.

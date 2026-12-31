@@ -47,7 +47,8 @@ Pictures (--pictures, the render build only): the gate processes draw into a hid
 960x720) the frames of a seeded list: for each of their states s, frame s (the first frame played after the restore),
 a frame 1-40 frames later and one 600-12 000 frames later (at most the run's last frame). The straight run keeps its
 pictures in memory; each continuation draws the listed frames from its state on and compares them with the straight
-run's byte for byte. Its count must equal the straight pictures at or after the state. A restore whose run is
+run's byte for byte. Both draw each frame again after a draw from another place (--view-elsewhere): the straight run
+keeps the first picture, a continuation the last. Its count must equal the straight pictures at or after the state. A restore whose run is
 otherwise equal but whose pictures differ is picture_differs; the differing pictures (restored, straight, a mask)
 are saved under <process>/pictures/, and the first played restore of a process saves its first equal ones as a sample.
 Outcomes of a restore: pass (played to the end, everything equal), restored (verified, not played: the first half of a
@@ -356,7 +357,8 @@ def main():
             rng = random.Random(f"{a.seed}:{r}:{s}")
             near, far = s + rng.randint(1, 40), s + rng.randint(600, 12000)
             want.update(f for f in (s, near, min(far, last)) if s <= f <= last)
-        return ["--render", a.render_size, "--view-frames", ",".join(str(f) for f in sorted(want)), "--ss-pictures"]
+        return ["--render", a.render_size, "--view-frames", ",".join(str(f) for f in sorted(want)), "--ss-pictures",
+                "--view-elsewhere"]
 
     restores = []
     if not a.no_g1:
