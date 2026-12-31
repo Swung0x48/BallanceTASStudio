@@ -389,11 +389,11 @@ void snapshot_rows(App& app) {
     ImGui::TextUnformatted(tr("s of game time", "秒（游戏时间）"));
     ImGui::EndDisabled();
 
-    const char* memory_tip = tr("The most memory the snapshots may take in each engine; the Game View has an engine of "
-                                "its own. When it is full, snapshots are thinned out and stay spread over the whole "
+    const char* memory_tip = tr("How much snapshot data each engine may hold in memory (its process grows by somewhat "
+                                "more). The Game View has an engine of its own. When it is full, snapshots are thinned out and stay spread over the whole "
                                 "record. Snapshots go when their engine closes, so a record opened again plays from "
                                 "its start once. Default 512 MB.",
-                                "每个引擎中快照最多占用的内存；游戏画面使用自己的引擎。用满后会抽掉一部分快照，留下的"
+                                "每个引擎的内存中最多保存多少快照数据（进程实际占用会更多一些）。游戏画面使用自己的引擎。用满后会抽掉一部分快照，留下的"
                                 "仍分布在整个记录上。引擎关闭后快照随之消失，所以再次打开记录时会从头模拟一次。"
                                 "默认 512 MB。");
     row_label(tr("Snapshot memory", "快照内存"));
