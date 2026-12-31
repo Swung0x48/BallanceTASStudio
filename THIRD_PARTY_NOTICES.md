@@ -35,7 +35,7 @@ x87 SOFT model. The `render` flavour adds `BMMO_SIM_RENDER=ON` (OpenGL rasterize
 
 | Component | Pinned version | License | License file |
 |---|---|---|---|
-| BallanceMMO (its SimTool) | `456074e3` | BSD 3-Clause | `BallanceMMO/LICENSE` |
+| BallanceMMO (its SimTool) | `108f8e9c` | BSD 3-Clause | `BallanceMMO/LICENSE` |
 | mimalloc (x64soft and render) | `b6d7aea7` | MIT | `mimalloc/LICENSE` |
 | Ballanced (open reimplementation of the Virtools engine; top-level repository) | `0b9b65a0` | MIT | `Ballanced/LICENSE` |
 | NeMo2 (the engine modules of Ballanced) | `ead3819b` | Apache-2.0 | `NeMo2/LICENSE` |
@@ -43,8 +43,8 @@ x87 SOFT model. The `render` flavour adds `BMMO_SIM_RENDER=ON` (OpenGL rasterize
 | CK2 | `3e425a20` | Apache-2.0 | `CK2/LICENSE` |
 | VxMath | `1c6499df` | Apache-2.0 | `VxMath/LICENSE` |
 | RenderEngine (null rasterizer in the simulation engines, OpenGL in the render flavour) | `59b2f76a` | Apache-2.0 | `RenderEngine/LICENSE` |
-| CKBuildingBlocks | `c8a49fc3` | Apache-2.0 | `BuildingBlocks/LICENSE` |
-| physics_RT | `b2f4dd52` | Apache-2.0 | `physics_RT/LICENSE` |
+| CKBuildingBlocks | `f56c19be` | Apache-2.0 | `BuildingBlocks/LICENSE` |
+| physics_RT | `b4b5855a` | Apache-2.0 | `physics_RT/LICENSE` |
 | ParameterOperations | `ea94b36b` | Apache-2.0 | `ParameterOperations/LICENSE` |
 | Plugins (Virtools loader, WAV reader, and in the render flavour the image reader) | `3308205e` | Apache-2.0 | `Plugins/LICENSE` |
 | IVP physics source | `d108b44f` | treated as physics_RT's by the maintainer's decision, see note 1 | none of its own |

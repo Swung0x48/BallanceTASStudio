@@ -371,6 +371,7 @@ public:
         CKScriptProfile next;
         next.PerScript = script_profile_.PerScript;
         next.PerBehavior = script_profile_.PerBehavior;
+        run_names_.clear(), run_counts_.clear();
         return std::exchange(script_profile_, next);
     }
     // With --script-profile runs: how often every behavior ran since then. A restore puts the state's counts back.
@@ -415,7 +416,7 @@ private:
     // The host's half of a snapshot: every member a frame changes, as bytes, and back.
     mutable std::optional<uint64_t> level_digest_;
     uint64_t level_digest() const;
-    void save_host(std::vector<uint8_t> &out) const;
+    void save_host(std::vector<uint8_t> &out);
     bool read_host(const std::vector<uint8_t> &in, bool apply, std::string &error);
     bool load_host(const std::vector<uint8_t> &in, std::string &error);
 
@@ -432,7 +433,7 @@ private:
     CKIpionManager *phys_ = nullptr;   // the source physics' manager; null with the 2002 DLL
     // Every SetPhysicsForce block of the scene, and whether its root script is Gameplay_Ingame (the keys' forces);
     // taken with the level blob, the scripts are all loaded then, and again (due) when the player enters a level later
-    // in the run, whose modules are other objects, and after a restore, which may go back past such an entry.
+    // in the run, whose modules are other objects. A restore needs no census: it is refused if a script came or went.
     std::vector<std::pair<CK_ID, bool>> force_blocks_;
     bool force_census_due_ = false;
     bool p2002_ = false;               // the 2002 DLL runs the physics
@@ -441,6 +442,11 @@ private:
     int screen_mode_rows_ = -1;
     bool default_mat_present_ = false;
     CKScriptProfile script_profile_;
+    // The rows of script_profile_ as the host's part of a snapshot names them, and their counts. Good while the number
+    // of rows is the same: the engine only adds to them, and who replaces them clears these.
+    void name_runs();
+    std::vector<uint8_t> run_names_;
+    std::vector<uint64_t *> run_counts_;
 
     int64_t frame_ = 0;            // the next input frame
     int64_t event_frame_ = 0;      // the frame the next events belong to (tail frames continue the count)
@@ -1460,7 +1466,18 @@ uint64_t Host::level_digest() const {
     return *level_digest_;
 }
 
-void Host::save_host(std::vector<uint8_t> &out) const {
+void Host::name_runs() {
+    if (run_counts_.size() == script_profile_.Runs.size()) return;
+    run_names_.clear(), run_counts_.clear();
+    host_writer w{run_names_};
+    for (auto &[behavior, n] : script_profile_.Runs) {
+        w.put(behavior.first), w.put(static_cast<uint32_t>(behavior.second.size()));
+        run_names_.insert(run_names_.end(), behavior.second.begin(), behavior.second.end());
+        run_counts_.push_back(&n);
+    }
+}
+
+void Host::save_host(std::vector<uint8_t> &out) {
     out.clear();
     host_writer w{out};
     w.put(frame_), w.put(event_frame_), w.put(last_delta_), w.put(game_time_), w.put(sr_);
@@ -1477,11 +1494,10 @@ void Host::save_host(std::vector<uint8_t> &out) const {
     out.insert(out.end(), events_.begin(), events_.end());
     const uint64_t level_hash = level_digest();
     w.put(static_cast<uint64_t>(level_.size())), w.put(level_hash);
-    w.put(static_cast<uint32_t>(script_profile_.Runs.size()));
-    for (const auto &[behavior, n] : script_profile_.Runs) {
-        w.put(behavior.first), w.put(n), w.put(static_cast<uint32_t>(behavior.second.size()));
-        out.insert(out.end(), behavior.second.begin(), behavior.second.end());
-    }
+    name_runs();
+    w.put(static_cast<uint32_t>(run_counts_.size())), w.put(static_cast<uint64_t>(run_names_.size()));
+    out.insert(out.end(), run_names_.begin(), run_names_.end());
+    for (const uint64_t *n : run_counts_) w.put(*n);
 }
 
 // With `apply` the members become the state's. Without it nothing changes, and the answer is whether they could.
@@ -1510,20 +1526,37 @@ bool Host::read_host(const std::vector<uint8_t> &in, bool apply, std::string &er
     for (wait_watch &x : waits_) take(x.active);
     const auto [events, events_end] = text(r.get<uint64_t>());
     const uint64_t level_size = r.get<uint64_t>(), level_hash = r.get<uint64_t>();
-    decltype(script_profile_.Runs) runs;
-    for (uint32_t left = r.get<uint32_t>(); left && !r.bad; --left) {
-        const CK_ID id = r.get<CK_ID>();
-        const uint64_t n = r.get<uint64_t>();
-        const auto [what, what_end] = text(r.get<uint32_t>());
-        runs.emplace(std::pair(id, std::string(what, what_end)), n);
+    const uint32_t count = r.get<uint32_t>();
+    const auto [names, names_end] = text(r.get<uint64_t>());
+    const size_t counts = r.at;
+    text(uint64_t{count} * sizeof(uint64_t));
+    const size_t end = r.at;
+    name_runs();
+    const bool renamed = !std::equal(names, names_end, run_names_.begin(), run_names_.end());
+    if (renamed) {
+        r.at = static_cast<size_t>(names - in.begin());
+        for (uint32_t left = count; left && !r.bad; --left) r.get<CK_ID>(), text(r.get<uint32_t>());
+        r.bad |= r.at != counts;
+        r.at = end;
     }
     if (r.bad || r.at != in.size()) error = "the host's part does not read back";
     else if (level_size != level_.size() || level_hash != level_digest()) error = "it was taken in another level";
     if (!error.empty()) return false;
     if (!apply) return true;
     events_.assign(events, events_end);
-    script_profile_.Runs = std::move(runs);
-    force_census_due_ = true;
+    if (renamed) {
+        script_profile_.Runs.clear();
+        r.at = static_cast<size_t>(names - in.begin());
+        for (uint32_t left = count; left; --left) {
+            const CK_ID id = r.get<CK_ID>();
+            const auto [what, what_end] = text(r.get<uint32_t>());
+            script_profile_.Runs.emplace_hint(script_profile_.Runs.end(), std::pair(id, std::string(what, what_end)), 0);
+        }
+        run_names_.clear(), run_counts_.clear();
+        name_runs();
+    }
+    r.at = counts;
+    for (uint64_t *n : run_counts_) *n = r.get<uint64_t>();
     score_balls_.clear();   // followers()'s cache: found again from the restored scene
     score_entities_ = -1;
     return true;
