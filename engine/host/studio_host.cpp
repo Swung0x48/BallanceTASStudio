@@ -2876,6 +2876,7 @@ struct Outcome {
     run_result end;
     CKScriptProfile load, frames;   // with --script-profile runs
     studio_witness::Witness world;  // after the last frame
+    size_t interpreted = 0;         // scripts with neither printed nor stitched code; no part of the comparison
 
     std::string differs(CKContext *ctx, const Outcome &o) const {
         for (size_t i = 0; i < std::min(trace.size(), o.trace.size()); ++i)
@@ -2916,6 +2917,7 @@ bool play_movie(const studio_host_args &a, const std::vector<bts_input_frame> &i
     out.level = host.level_blob();
     fill_done(out.done, host, 0, out.end);
     studio_witness::take(host.context(), out.world, true);
+    for (const auto &m : host.shelf().missing) out.interpreted += !m.stitched;
     if (like) error = out.differs(host.context(), *like);
     if (write) {
         if (!write_batch(a, host, out.trace, true, a.out_dir, out.end, {})) error = "cannot write the outputs";
@@ -2974,7 +2976,8 @@ int play_at_once(const studio_host_args &a) {
         std::string error;
         if (p.error.empty() && !play_movie(p.options, p.input, alone, &p.first, true, error)) p.error = "round 1 against a run alone: " + error;
         wrong += !p.error.empty();
-        log("at once: %zu, level %d: %s", i + 1, p.options.level, p.error.empty() ? "equal" : p.error.c_str());
+        log("at once: %zu, level %d: %s; %zu scripts interpreted", i + 1, p.options.level, p.error.empty() ? "equal" : p.error.c_str(),
+            p.first.interpreted);
     }
     log("at once: %zu worlds, %d rounds, %.3f s, %d differ", players.size(), a.at_once, seconds, wrong);
     return wrong ? 1 : 0;
