@@ -280,7 +280,6 @@ void bts_session::begin_run(Tracked& t, std::shared_ptr<Engine> engine, int64_t 
         run.drawn = std::atomic_ref(h->published).load(std::memory_order_acquire);
         std::atomic_ref(h->target).store(viewed(t) ? t.want : -1, std::memory_order_release);
     }
-    engine->set_stall_timeout(spec_.stall_timeout_ms);
     if (shows) {
         run.released = t.want + 1;
         engine->start_run(run.id, run.flags | BTS_RUN_WAIT_FOR_INPUT,
@@ -449,7 +448,6 @@ std::shared_ptr<Engine> bts_session::split(int32_t record, int64_t& released, in
     if (!t.need_run || !t.follows || !t.run || !t.run->shows || t.run->ending || t.run->restoring) return nullptr;
     released = t.run->released, played = t.run->played;
     std::shared_ptr<Engine> engine = std::move(t.run->engine);
-    engine->set_stall_timeout(Engine::kNoStall);
     t.run.reset();
     return engine;
 }

@@ -141,9 +141,6 @@ public:
     const fs::path& scratch() const { return scratch_; }
     // The process id once started (0 before), from any thread.
     uint64_t pid() const { return pid_; }
-    // How long a run or a restore may stand still before the process is killed (EngineSpec's until this is called).
-    void set_stall_timeout(int ms) { stall_ms_ = ms; }
-    static constexpr int kNoStall = 24 * 3600 * 1000;
     // A render engine's view block (bts_proto.h), set by the view that launched it: it lives as long as the engine.
     std::shared_ptr<os::SharedMemory> pictures;
     // It has played its record to the end: its snapshots serve every frame.
@@ -222,7 +219,6 @@ private:
     bool run_requested_ = false;
     bool run_open_ = false;  // a run was given and its DONE not yet pushed (under mutex_)
     uint32_t run_id_ = 0, run_flags_ = 0;
-    std::atomic<int> stall_ms_;
     std::atomic<bool> stop_{false}, cancel_{false}, failed_{false}, worker_done_{false}, input_grew_{false};
     std::string build_, physics_sha256_;
     uint32_t proto_version_ = 0;

@@ -487,7 +487,8 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   session: each call takes the one it needs.
 - **Processes.** Each render engine is an `Engine` (the session's client: HELLO, LOAD with the record's level, quirks
   and ball order, a live RUN) plus a view block, started with `--render WxH --view-shm NAME`. They are paced by the
-  view, so they have no stall timeout; they are stopped by quit, BYE and their handle. Instead the view fails the
+  view, so they have no stall timeout (one the session drives has: "One engine"); they are stopped by quit, BYE and
+  their handle. Instead the view fails the
   exact engine when it owes frames (its input runs past the next frame and no DONE came) and its frame has not moved
   for 60 s of polling (`hang_timeout_ms`; a driver or display server that hangs). The clock runs only while frames are
   owed, so an engine waiting at its target for any time is not hung, and each poll adds at most 1 s, so a view that
@@ -590,8 +591,8 @@ render engine (the `render` flavour's picture mode, docs/engine.md 11). The GUI'
   - **A target before the first snapshot** is played by another engine from the load. The one with the snapshots is set
     aside (`aside_`, at most one, not made a poser) and taken back for the next target its snapshots are nearer to.
   - **An edit** (a new version of the same record) keeps the exact engine: its snapshots after the first changed frame k
-    are dropped, its records are cut at k, and a run that has not read frame k yet, on an engine with no snapshot after
-    k, is given the changed frames and goes on. Otherwise the target is reached by a restore or a replay. The engine set
+    are dropped, its records are cut at k, and a run that has not read frame k yet is given the changed frames and goes
+    on. Otherwise the target is reached by a restore or a replay. The engine set
     aside is closed. Another record, level, quirks or ball order retires all of them as before.
   - **Fail closed for pictures.** A render run that continued from a snapshot is checked against the session's trace
     like any other. When it differs in the frames it wrote, its pictures (and preview) from that snapshot on are
@@ -621,6 +622,33 @@ step's build,
 otherwise quiet): SR01 from the start to 15 000 1.56-1.58 s, then back to 5 000 0.56 s; HS04 to 30 000 4.4-4.5 s;
 HS04 to 45 000, past its LevelFinish, the last frame 39 792 after 5.4-5.6 s; the UI frame with an exact picture shown
 0.81 ms mean, 0.77 median, 2.15 max (1600 x 1000, 2 211 frames).
+
+### One engine
+
+With `bts_view_options.share` (the GUI's Game View) and snapshots on, the view and the session given to `bts_view_poll`
+use one render engine for the record shown. It makes the trace, keeps the snapshots and draws.
+
+- **The session drives it.** In each poll the view says which frame it wants (`bts_session::share`, `show`) and copies the
+  pictures. It launches the engine, because the picture size, the camera and the ghosts are its own, and gives it to the
+  session when a run needs one (`needs_engine`, `run_on`). `Engine` is held by `shared_ptr`; the view block lives with it.
+- **The trace's run** draws the wanted frame when it passes it. When the frame lies behind it, the run is stopped, its
+  frames stay in the trace, and a **picture run** starts: a restore, a run whose input ends at the frame, and the engine
+  waits there. Seeks and playback raise or replace it. Once the picture is there and nothing has moved for 0.2 s, an
+  unfinished trace is continued from its end. The client sees one run: no second RUN_STARTED, and `bts_session_busy` is
+  about the trace only.
+- **An edit** goes through the session as without a view. The frame shown is drawn on the way to the end.
+- **Playback while the trace is incomplete.** The engine goes to the view for good (`split`), which plays on with it as on
+  an engine of its own, and the trace gets another render engine, from frame 0. When the target rests and that one has the
+  whole record, the view changes to it and its own ends. A frame before the first snapshot is served in the same way.
+- **A trace another engine made** (the Game View was closed, or another record was shown): the view's engine plays the
+  record once in a *quiet* run, for the snapshots. The trace stays complete and every frame is compared with it.
+- **The view stops polling** (closed, hidden, another record): after 30 polls of the session the engine is a home engine
+  like any other. The next engine the record needs is headless again. `BTS_SIM_VIEWED` says before the first poll that a
+  view will show the record, so its first run waits for the view's engine that long.
+- **Failures.** When the shared engine ends with an error or a restore is refused or lost, the record has two engines
+  for the rest of the session, as without `share`.
+- **Checks.** Picture runs repeat frames of the trace and the session compares them. A trace that a render engine made is
+  also played from frame 0 by a headless engine once the engines are idle (docs/snapshots.md, "Checks").
 
 ## Engines and setup
 

@@ -29,8 +29,7 @@ int64_t ms_since(Clock::time_point t) {
 }  // namespace
 
 Engine::Engine(const EngineSpec& spec, LoadKey key, int64_t capacity, bool export_level, std::shared_ptr<Signal> signal)
-    : spec_(spec), key_(std::move(key)), export_level_(export_level), signal_(std::move(signal)),
-      stall_ms_(spec.stall_timeout_ms) {
+    : spec_(spec), key_(std::move(key)), export_level_(export_level), signal_(std::move(signal)) {
     // Whole input pages, so the page generations cover every frame.
     capacity_ = (std::max<int64_t>(capacity, 1) + BTS_INPUT_PAGE_FRAMES - 1) / BTS_INPUT_PAGE_FRAMES * BTS_INPUT_PAGE_FRAMES;
     unique_ = os::unique_name();
@@ -670,9 +669,9 @@ void Engine::do_restore(int64_t frame) {
             process_->wait(1000);
             exited("during a restore");
         }
-        if (ms_since(start) > stall_ms_) {
+        if (ms_since(start) > spec_.stall_timeout_ms) {
             process_->kill();
-            fail(BTS_E_ENGINE, who() + " did not answer a restore within " + std::to_string(stall_ms_) +
+            fail(BTS_E_ENGINE, who() + " did not answer a restore within " + std::to_string(spec_.stall_timeout_ms) +
                                    " ms and was killed (PID " + std::to_string(process_->pid()) + ")");
         }
     }
@@ -726,10 +725,10 @@ void Engine::play_run() {
         // reads its results after the last record, and may hang or sit in a hidden dialog there.
         bool outstanding = !live || seen_records_ < input || cancel_sent;
         if (!outstanding || seen_records_ + seen_event_bytes_ != before) last_progress = Clock::now();
-        if (ms_since(last_progress) > stall_ms_) {
+        if (ms_since(last_progress) > spec_.stall_timeout_ms) {
             process_->kill();
             copy_shared();
-            fail(BTS_E_ENGINE, who() + " made no progress for " + std::to_string(stall_ms_) +
+            fail(BTS_E_ENGINE, who() + " made no progress for " + std::to_string(spec_.stall_timeout_ms) +
                                    " ms and was killed (PID " + std::to_string(process_->pid()) + ")");
         }
         // Records accumulate in the shared block; collecting them every millisecond or so is enough.

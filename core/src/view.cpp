@@ -23,6 +23,9 @@ uint64_t align64(uint64_t v) { return (v + 63) & ~uint64_t{63}; }
 
 // A target this far past the engine's frame is a jump, not playback: a preview is shown while the engine gets there.
 constexpr int64_t kFarAhead = 600;
+// The engines of the view are paced by the view and a poser never finishes its frame: no stall kill (they are
+// stopped by quit, BYE or their handle). But one that the session drives, too, has the session's limit, and never poses.
+constexpr int kNoStall = 24 * 3600 * 1000;
 constexpr int64_t kInputHeadroom = 16384;
 constexpr int64_t kMinCapacity = 65536;
 // The shared engine goes back to an unfinished trace when nothing has moved for this long.
@@ -64,9 +67,7 @@ int64_t first_difference(const std::vector<bts_frame>& a, const std::vector<bts_
 }  // namespace
 
 bts_view::bts_view(ViewSpec spec) : spec_(std::move(spec)), signal_(std::make_shared<Signal>()) {
-    // The engines of the view are paced by the view and a poser never finishes its frame: no stall kill (they are
-    // stopped by quit, BYE or their handle).
-    spec_.engine.stall_timeout_ms = Engine::kNoStall;
+    if (!spec_.share || !snapshots()) spec_.engine.stall_timeout_ms = kNoStall;
 }
 
 bts_view::~bts_view() {
