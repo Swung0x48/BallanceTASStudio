@@ -65,9 +65,9 @@ struct Pick {
 // ---- Play after the finish ----------------------------------------------------------------------------------------
 // While playback runs past the record's last frame (App::tail_ms), a second render view, opened with past_finish,
 // plays a copy of the record with frames without keys appended (the last delta), so the picture shows what the game
-// does after LevelFinish: its score tally. The copy lives in a project of its own; its engine is its own and
-// plays the record from its start first, undrawn, which begins kTailAheadS before the playback comes to the finish. The playback ends a second after the board has counted the
-// points and the lives down to 0 (the tally is over), or at the copy's end.
+// does after LevelFinish: its score tally. The copy lives in a project of its own; its engine is its own and plays the
+// record from its start first, undrawn, which begins kTailAheadS before the playback comes to the finish. The playback
+// ends a second after the board has counted the points and the lives down to 0 (the tally is over), or at the copy's end.
 constexpr double kTailMaxS = 40;   // the most game time appended
 constexpr double kTailAheadS = 20; // seconds before the finish at which its engine starts
 constexpr double kTailStillS = 1;  // the points and lives unchanged this long after a change: the tally is over

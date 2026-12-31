@@ -1231,7 +1231,7 @@ empty game folder or scratch folder row says "not set" once, in its field. Every
   on again, the slider back). The note under the table says that the engines never restart by themselves. The
   process slider is saved when it is let go. The values are compared as the engines read them (`App::engine_settings`,
   `App::view_settings`), so another way of writing the same value does not wait: snapshots unset, `on` and `2`, a
-  budget of 1024 and none, a process count of 0 and none. A row a command-line option overrides in this run does
+  memory of 512 and none, a process count of 0 and none. A row a command-line option overrides in this run does
   not wait: the option stays in force after a restart too; nor does a row of the backend that is not running. The
   setup wizard's Finish follows the same rule. While no session is open (the backend not set up yet, or nothing
   simulated) nothing simulates: the setup is checked again and the records that waited for it are simulated. What
@@ -2019,14 +2019,14 @@ On the GUI's own tree (34 pictures, every one looked at whole):
 - Real engine, no edit: SR01 simulated (20 587 frames, LevelFinish, TraceHash 9457cc005e379549), the idle status
   "States 38 · 54 MB" (Chinese "快照 38 个 · 54 MB").
 - Real engine, Shift on 6 000-6 049 with the playhead at 9 000: "continued from the snapshot of frame 5 809", the run
-  to game over at 11 597 (TraceHash 526e492a35d674e9), the status "Continued from frame 5 809 · snapshots 21 · 30 MB"
+  to game over at 11 597 (TraceHash 526e492a35d674e9), the status "Continued from frame 5 809 · states 21 · 30 MB"
   (English and Chinese, at 1600 × 1000 in the menu bar and at 1920 × 1080 in the toolbar). Its tooltip: "21
   snapshots, 30 MB, from frame 529 to 11 089", "1 continued from a snapshot, 0 replayed after a restore was not
   possible", "A replay from frame 0 gave the same result as the continued run" (the session's own check), English and
   Chinese. The same edit with snapshots off: no snapshot line, no status when idle, the same TraceHash
   526e492a35d674e9.
 - Real engine, Shift on 100-119 (before the first state, 529): the status "Replayed from frame 0: no snapshot before
-  the edit · snapshots 38 · 54 MB", the log "The edit is before the first snapshot, at frame 529." (English, Chinese,
+  the edit · states 38 · 54 MB", the log "The edit is before the first snapshot, at frame 529." (English, Chinese,
   Chinese at 1920 wide).
 - Fake engine, edit at 1 500 with the playhead at 2 000: continued from 1 057; caught mid-run (`--frame-sleep-us
   1000`, 600 ms after the edit) "Simulating · 7% · 1 632 / 20 590 · 0.61 s · continued from frame 1 057" (English,
@@ -2049,7 +2049,7 @@ the next start of the program)"); a real lost restore (the engine's test switch 
 6 000 帧）", the status "replayed from frame 0: the snapshot could not be put back", the replay equal to the same edit
 with snapshots off. On the tree the product gate checked (12 shots, all looked at): Settings ("On" / 开启, 2 s, 1024 MB),
 the status tooltip "38 snapshots, 54 MB, from frame 529 to 20 065." / "38 个快照，54 MB，从第 529 帧到第 20 065 帧。", a
-continued run ("Continued from frame 5 809 · snapshots 21 · 30 MB"), the Timeline's bar after the edit, and the Game View
+continued run ("Continued from frame 5 809 · states 21 · 30 MB"), the Timeline's bar after the edit, and the Game View
 after seeks 9 000 → 7 000 → 4 000 → 2 000, frame 2 000 EXACT; "snapshot" / "快照" throughout.
 
 Not run: the 2002 DLL backend's real engine in the GUI (the no-capability path ran with the fake engine's

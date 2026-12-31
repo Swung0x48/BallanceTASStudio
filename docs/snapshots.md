@@ -63,7 +63,8 @@ An engine never holds a snapshot that has consumed an input frame the record no 
   another record closes it.
 - An edit cuts the engine's snapshots as above. The picture is then reached by a restore.
 - Any failure plays the target from the load once: the picture comes later, never a wrong one.
-- The play after the finish (docs/gui.md) has an engine of its own and plays the record from frame 0 first.
+- The play after the finish (docs/gui.md) has an engine of its own, which plays the record from frame 0 first and keeps
+  no snapshots.
 
 ## Checks
 
