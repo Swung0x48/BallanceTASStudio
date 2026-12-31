@@ -2878,11 +2878,11 @@ struct Outcome {
     studio_witness::Witness world;  // after the last frame
 
     std::string differs(CKContext *ctx, const Outcome &o) const {
+        for (size_t i = 0; i < std::min(trace.size(), o.trace.size()); ++i)
+            if (std::memcmp(&trace[i], &o.trace[i], sizeof(trace[i]))) return "frame " + std::to_string(i);
         if (std::memcmp(&done, &o.done, sizeof(done)) || end.tail_frames != o.end.tail_frames ||
             std::memcmp(&end.sr_at_finish, &o.end.sr_at_finish, sizeof(double)))
             return "the end";
-        for (size_t i = 0; i < trace.size(); ++i)
-            if (std::memcmp(&trace[i], &o.trace[i], sizeof(trace[i]))) return "frame " + std::to_string(i);
         if (events != o.events) return "the events";
         if (level != o.level) return "the level blob";
         if (load.Runs != o.load.Runs || frames.Runs != o.frames.Runs) return "how often a behavior ran";
