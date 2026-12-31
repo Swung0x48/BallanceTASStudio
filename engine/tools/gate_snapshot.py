@@ -39,9 +39,8 @@ Per record (REFERENCE/<record>/record.tas and meta.json):
                  leaves the smallest gap between its neighbours (ties: the older), never the oldest or the newest, and
                  the states held at the end must be the ones the replay holds. The largest gap between kept states is
                  reported per record.
-The states an engine keeps over the protocol are files of the core's store (docs/snapshots.md, "The store"):
-gate_snapshot_files.py gates them across processes, drive_host.py over the control stream, and
-scripts/gate_edits.py and gate_reference.py through the program.
+drive_host.py gates the snapshots over the control stream, scripts/gate_edits.py and gate_reference.py through the
+program.
 A record passes only with at least one state; every state must have exactly one `each` restore, and every restore
 whose continuation was found equal must have compared every frame after its state and every kept state after it.
 Pictures (--pictures, the render build only): the gate processes draw into a hidden window (--render-size, default
@@ -71,7 +70,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from tas_raw import unpack  # noqa: E402
 
-RECORD_FORMAT = "<qfIdddIHHBBBBiiiiI12f3d4d3f3f3f3fff" + "II3f3fff" * 4
+RECORD_FORMAT = "<qfIdddIHHBBBBiiiiI12f3d4d3f3f3f3fff" + "II3f3fff" * 4 + "3f3fff3ff" + "64I"
 NAMES = ("frame delta_ms keys game_time_ms sr_ms ivp_time psi_count psis_this_frame flags ball_type contact_count "
          "contact_total followers sector points lives life_bonus ball_name").split()
 GROUPS = [("ball_matrix", 12), ("ivp_pos", 3), ("ivp_quat", 4), ("velocity", 3), ("angular_velocity", 3),
@@ -79,6 +78,8 @@ GROUPS = [("ball_matrix", 12), ("ivp_pos", 3), ("ivp_quat", 4), ("velocity", 3),
 for _c in range(4):
     GROUPS += [(f"contact{_c}.other", 1), (f"contact{_c}.kind", 1), (f"contact{_c}.normal", 3),
                (f"contact{_c}.point", 3), (f"contact{_c}.pressure", 1), (f"contact{_c}.gap", 1)]
+GROUPS += [("push_keys", 3), ("push_other", 3), ("inv_mass", 1), ("damp_scale", 1), ("gravity", 3), ("psi_dt", 1),
+           ("pieces", 64)]
 
 
 def field_offsets():

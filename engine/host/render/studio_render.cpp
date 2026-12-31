@@ -4,11 +4,12 @@
 // "Default Mat" is made at the composition load in every build (engine/patches/common/0004, docs/engine.md 9).
 
 #include "studio_render.h"
-#include "studio_ck_state.h"
 #include "bts_proto.h"
 #include "headless_engine.hpp"
 
 #include "CKAll.h"
+#include "CKSceneGraph.h"
+#include "RCKRenderManager.h"
 
 #include <SDL3/SDL.h>
 
@@ -149,18 +150,25 @@ bool wait_shot(picture &p) {
     return true;
 }
 
+// Which transparent objects a draw keeps in its list depends on their stamp of the render context's draw count, which
+// begins again every second of the clock. With these in its place the list depends on the draws alone.
+constexpr CKDWORD kNotSeen = 0xFFFFFFFFu, kSeenLast = 0xFFFFFFFEu;   // before and after a draw
+void stamp_transparent(CKContext *ctx, CKDWORD value) {
+    auto &listed = static_cast<RCKRenderManager *>(ctx->GetRenderManager())->m_SceneGraphRootNode.m_TransparentObjects;
+    for (int k = 0; k < listed.Size(); ++k)
+        if (listed[k].m_Node) listed[k].m_Node->m_TimeFpsCalc = value;
+}
+
 // Render and optionally read the finished frame. The game
 // limits the frame rate (CK_FRAMERATE_LIMIT), which makes Render() wait for the vertical blank: unless --render-vsync,
-// the time manager's frame-rate mode is FREE during Render() only and restored before the next tick. The
-// transparent objects a draw keeps do not depend on the wall-clock time since the last draw
-// (BtsCkAccess::before_render, after_render).
+// the time manager's frame-rate mode is FREE during Render() only and restored before the next tick.
 double render(CKRenderContext *rc, bool shot, bool repaint = false) {
     CKContext *ctx = rc->GetCKContext();
     CKTimeManager *tm = ctx->GetTimeManager();
     const CKDWORD fps_mode = tm->GetLimitOptions() & CK_FRAMERATE_MASK;
     const bool free = !g.vsync && fps_mode != 0;
     if (free) tm->ChangeLimitOptions(CK_FRAMERATE_FREE);
-    BtsCkAccess::before_render(ctx);
+    stamp_transparent(ctx, kNotSeen);
     const auto t0 = clock_type::now();
     CKERROR e;
     if (repaint) {
@@ -174,7 +182,7 @@ double render(CKRenderContext *rc, bool shot, bool repaint = false) {
     }
     const double ms = std::chrono::duration<double, std::milli>(clock_type::now() - t0).count();
     if (shot) g_have_shot = e == CK_OK && read_dump(rc, g_shot);
-    BtsCkAccess::after_render(ctx);
+    stamp_transparent(ctx, kSeenLast);
     if (free) tm->ChangeLimitOptions(static_cast<CK_FRAMERATE_LIMITS>(fps_mode));
     if (e != CK_OK) std::fprintf(stderr, "render: Render() returned %d\n", static_cast<int>(e));
     return ms;

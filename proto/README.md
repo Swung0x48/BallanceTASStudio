@@ -81,9 +81,7 @@ carries it.
 | 1 | First version, added in protocol 3 (as `bts_savestate.h`): states in the memory of the engine that took them. |
 | 2 | A snapshot is a file in a store folder. CONFIG names the folder and a file tag and has no budget; SAVED names the file and lists no drops; RESTORE names a file and its frame instead of a frame limit and a drop mark; RESTORED has no count of states held. Renamed from savestate: the file, `BTS_SNAPSHOT_VERSION`, `BTS_ENGINE_SNAPSHOTS`, `BTS_MSG_SNAPSHOT_*`, `bts_msg_snapshot_config`. |
 | 3 | Snapshots in the engine's memory, beside the messages about files: `BTS_ENGINE_SNAPSHOTS_HELD` and the `BTS_MSG_SNAP_*` messages (0x0311-0x0313, 0x0391-0x0393), by frame, with a memory budget. No layout of version 2 changes. |
-
-The messages about files (`BTS_ENGINE_SNAPSHOTS`, `BTS_MSG_SNAPSHOT_CONFIG`, `BTS_MSG_SAVED`, `BTS_MSG_RESTORE`,
-`BTS_MSG_RESTORED`) are still in the header, but no engine offers them and the core does not use them.
+| 4 | The messages about files (`BTS_ENGINE_SNAPSHOTS`, `BTS_MSG_SNAPSHOT_CONFIG`, `BTS_MSG_SAVED`, `BTS_MSG_RESTORE`, `BTS_MSG_RESTORED`) are gone. The others are as they were. |
 
 What a core does with an engine that holds its own snapshots:
 

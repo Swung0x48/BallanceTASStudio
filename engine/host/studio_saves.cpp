@@ -2,8 +2,6 @@
 
 #if BMMO_CK_SNAPSHOTS
 
-#include "studio_ck_state.h"
-
 #include <chrono>
 #include <cmath>
 #include <utility>
@@ -128,14 +126,14 @@ CKSnapshotResult engine_saves::save(int64_t frame, std::string &error) {
 }
 
 void engine_saves::take_witness(int64_t frame, held &now) {
-    now.witness = std::make_shared<bts_ss::ck_witness>();
-    BtsCkAccess::witness(ctx_, *now.witness);
+    now.witness = std::make_shared<studio_witness::Witness>();
+    studio_witness::take(ctx_, *now.witness);
     witness_report_.objects = static_cast<int>(now.witness->chunks.size());
     witness_report_.skipped = now.witness->skipped;
     const std::string at = "frame " + std::to_string(frame) + ": ";
-    bts_ss::ck_witness twice;
-    BtsCkAccess::witness(ctx_, twice);
-    if (const std::string d = BtsCkAccess::compare_witness(ctx_, *now.witness, twice); !d.empty()) {
+    studio_witness::Witness twice;
+    studio_witness::take(ctx_, twice);
+    if (const std::string d = studio_witness::compare(ctx_, *now.witness, twice); !d.empty()) {
         if (!witness_report_.unstable++) witness_report_.instability = at + d;
     }
     const CKSNAPSHOT after = service_->Save();
@@ -155,7 +153,7 @@ bool engine_saves::compare(int64_t frame, const held &now) {
             first_difference_ = "frame " + std::to_string(frame) + ": " + service_->GetLastErrorText();
     }
     if (kept.witness && now.witness) {
-        const std::string d = BtsCkAccess::compare_witness(ctx_, *kept.witness, *now.witness);
+        const std::string d = studio_witness::compare(ctx_, *kept.witness, *now.witness);
         if (!d.empty()) {
             ++witness_differing_;
             if (first_witness_.empty()) first_witness_ = "frame " + std::to_string(frame) + ": " + d;
@@ -230,9 +228,9 @@ restore_info engine_saves::restore(int64_t frame_max, int64_t drop) {
     }
     next_mark_ = it->second.next_mark;
     if (it->second.witness) {
-        bts_ss::ck_witness now;
-        BtsCkAccess::witness(ctx_, now);
-        out.witness = BtsCkAccess::compare_witness(ctx_, *it->second.witness, now);
+        studio_witness::Witness now;
+        studio_witness::take(ctx_, now);
+        out.witness = studio_witness::compare(ctx_, *it->second.witness, now);
     }
     log_.push_back({'r', out.frame, 0});
     out.ok = true;

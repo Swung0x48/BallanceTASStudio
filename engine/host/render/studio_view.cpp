@@ -42,7 +42,6 @@
 #endif
 #include "studio_render.h"
 #include "studio_host.h"
-#include "studio_ck_state.h"
 #include "bts_proto.h"
 #include "bts_view_ghosts.h"
 #include "bts_view_probe.h"
@@ -193,8 +192,7 @@ uint64_t read_extras(Extras &out) {
 // The render-context callback: every ghost drawn with its ball type's mesh in two passes. The colour pass has no
 // texture and the ghost's colour as the material's colours (lit, so the ball keeps its shape), mostly opaque; the
 // grain pass draws the ball's own textured materials faintly over it, so its type still shows. The materials are put
-// back after each ghost. Each mesh's picture record is kept before its first ghost and written back after the last
-// (BtsCkAccess::mesh_keep), since a draw with other materials builds other render groups in it.
+// back after each ghost.
 constexpr float kGhostColourAlpha = 0.6f, kGhostGrainAlpha = 0.25f;
 
 void draw_ghosts(CKRenderContext *dev, void *arg) {
@@ -209,17 +207,12 @@ void draw_ghosts(CKRenderContext *dev, void *arg) {
         VXBLEND_MODE src, dst;
     };
     std::vector<saved> materials;
-    std::vector<std::pair<CKMesh *, bts_ss::bytes>> kept;
     for (const bts_view_ghost &gh : list) {
         if (gh.ball_type < 1 || gh.ball_type > 3) continue;
         auto *ball = static_cast<CK3dEntity *>(
             ctx->GetObjectByNameAndParentClass(const_cast<char *>(balls[gh.ball_type - 1]), CKCID_3DENTITY, nullptr));
         CKMesh *mesh = ball ? ball->GetCurrentMesh() : nullptr;
         if (!mesh) continue;
-        if (std::none_of(kept.begin(), kept.end(), [&](const auto &k) { return k.first == mesh; })) {
-            kept.emplace_back(mesh, bts_ss::bytes{});
-            BtsCkAccess::mesh_keep(mesh, kept.back().second);
-        }
         const VxColor colour(float((gh.colour >> 16) & 0xFF) / 255.0f, float((gh.colour >> 8) & 0xFF) / 255.0f,
                              float(gh.colour & 0xFF) / 255.0f, 1.0f);
         materials.clear();
@@ -270,10 +263,6 @@ void draw_ghosts(CKRenderContext *dev, void *arg) {
             m.m->SetDestBlend(m.dst);
         }
     }
-    for (const auto &k : kept)
-        if (!BtsCkAccess::mesh_put_back(ctx, k.first, k.second))
-            fail(std::string("the mesh ") + (k.first->GetName() ? k.first->GetName() : "?") +
-                 " could not be put back after the ghost balls were drawn");
 }
 
 // --view-ghost-test: 8 ghosts of every type at the player ball's matrix, one unit apart, in the Compare colours.

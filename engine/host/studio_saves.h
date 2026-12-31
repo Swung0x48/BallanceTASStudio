@@ -8,6 +8,7 @@
 
 #include "snapshot_adapter.hpp"
 #include "headless_engine.hpp"
+#include "studio_witness.h"
 
 #include <cstdint>
 #include <functional>
@@ -22,8 +23,6 @@ public:
 };
 
 #if BMMO_CK_SNAPSHOTS
-
-namespace bts_ss { struct ck_witness; }
 
 namespace studio_saves {
 
@@ -116,7 +115,7 @@ private:
         CKSNAPSHOT number = 0;
         size_t bytes = 0;
         double next_mark = 0;   // the game time the next snapshot is due at
-        std::shared_ptr<bts_ss::ck_witness> witness;
+        std::shared_ptr<studio_witness::Witness> witness;
     };
     bool open(std::string &error);
     CKSnapshotResult save(int64_t frame, std::string &error);

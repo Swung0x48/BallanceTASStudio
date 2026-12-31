@@ -6,7 +6,7 @@ diff --git a/BallanceMMOServer/CMakeLists.txt b/BallanceMMOServer/CMakeLists.txt
              sim/headless_engine.cpp sim/headless_engine.hpp
 +            sim/studio_host.cpp sim/studio_ipc.cpp sim/studio_host.h sim/bts_proto.h
 +            sim/studio_script_adapter.cpp sim/studio_script_adapter.h
-+            sim/studio_snapshot.cpp sim/studio_snapshot.h sim/studio_ck_state.cpp sim/studio_ck_state.h
++            sim/studio_witness.cpp sim/studio_witness.h
 +            sim/studio_saves.cpp sim/studio_saves.h
 +            sim/studio_rand.cpp sim/studio_rand.h
              sim/tas_legacy_edit.cpp sim/tas_legacy_edit.hpp

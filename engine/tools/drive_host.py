@@ -17,17 +17,8 @@ engine, HELLO, LOAD, LOADED, RUN, (LEVEL,) DONE, BYE.
   3. cancel: RUN without a stop; a CANCEL once the engine passes frame C: DONE must say cancelled, and the records it
      wrote must equal the batch run's prefix.
   4. a RUN to an end frame and a second RUN that continues; a LOAD with another ball order and a second LOAD refused.
-  5. snapshots, on an engine that sets BTS_ENGINE_SNAPSHOTS in HELLO: CONFIG (a state every 2 s, written as files
-     into a store folder), a RUN cancelled at C, RESTORE of the newest state at or before --restore-at (the block's
-     trace_count, frames_consumed and event_bytes are those of that state), the run to the end equal to the batch
-     run; a RESTORE after FINISH, input_count lowered (the run ends there) and raised again (the run continues to
-     the end); a RESTORE of a file that is not there (REFUSED, the block's counters unchanged, the next RUN
-     refused), then a RESTORE that succeeds and the run to the end; a CONFIG without the verify (a RESTORE and the
-     run to the end, equal); then a second engine process that has only loaded the level restores a file the
-     first wrote (it plays the level's first frames itself) and plays to the end, equal; BYE and exit code 0.
-     On an engine without the bit (x86p2002): CONFIG ignored, RESTORE answered REFUSED with "this engine keeps no
-     snapshots", and the next RUN plays to the end equal to the batch run.
-     On an engine that sets BTS_ENGINE_SNAPSHOTS_HELD: held_session below.
+  5. snapshots: on an engine that sets BTS_ENGINE_SNAPSHOTS_HELD in HELLO, held_session below. On one without the
+     bit (x86p2002): CONFIG and RESTORE are ignored, and the next RUN plays to the end equal to the batch run.
   6. (--view WxH, the render engine) a picture of frame --view-frame drawn in a straight run with a view block, and
      the same frame drawn by another engine after a restore to a state before it, nothing drawn before in either:
      the view block's engine_frame is s - 1 right after the restore, and the two pictures are equal byte for byte.
@@ -63,17 +54,10 @@ LEGACY_EDIT, EXPORT_LEVEL, EXTRA_X87, DEFAULT_MAT = 1, 8, 16, 32
 END_NAMES = {0: "input", 1: "finish", 2: "gameover", 3: "end_frame", 4: "cancelled", 5: "error"}
 SHM_MAGIC, PROTO = 0x4D535442, 5   # BTS_PROTO_VERSION
 # proto/bts_snapshot.h
-SAVED, RESTORED, SS_CONFIG, RESTORE = 0x301, 0x302, 0x381, 0x382
-ENGINE_SNAPSHOTS, SS_VERIFY, SNAPSHOT_VERSION = 1 << 4, 1, 2
-SAVED_FMT = struct.Struct("<qQII64s")           # bts_msg_saved, 88 bytes
-RESTORED_FMT = struct.Struct("<IIqQQ256s")      # bts_msg_restored, 288 bytes
-CONFIG_FMT = struct.Struct("<IIII1024s32s")     # bts_msg_snapshot_config, 1072 bytes
-RESTORE_FMT = struct.Struct("<qII64s")          # bts_msg_restore, 80 bytes
 OUTCOMES = {0: "ok", 1: "refused", 2: "lost"}
-# the snapshots an engine holds
 SNAP_SAVED, SNAP_RESTORED, SNAP_USAGE = 0x311, 0x312, 0x313
 SNAP_CONFIG, SNAP_RESTORE, SNAP_DROP = 0x391, 0x392, 0x393
-ENGINE_SNAPSHOTS_HELD, HELD_VERSION = 1 << 5, 3
+ENGINE_SNAPSHOTS_HELD, SNAPSHOT_VERSION = 1 << 5, 4
 USAGE_FMT = struct.Struct("<QQII")              # bts_snap_usage, then the dropped frames
 SNAP_SAVED_FMT = struct.Struct("<qQII")         # bts_msg_snap_saved before its usage
 SNAP_RESTORED_FMT = struct.Struct("<IIqQ256s")  # bts_msg_snap_restored, 280 bytes
@@ -203,13 +187,13 @@ class Stream:
             self.sock.sendall(data)
 
     def receive(self, timeout=600, on_saved=None, quiet=False):
-        """The next message other than PIECE, LOG (printed unless quiet) and SAVED (handed to on_saved)."""
+        """The next message other than PIECE, LOG (printed unless quiet) and SNAP_SAVED (handed to on_saved)."""
         while True:
             kind, payload = self.queue.get(timeout=timeout)
             if kind is None:
                 raise EOFError("the engine closed the stream")
-            if kind in (SAVED, SNAP_SAVED) and on_saved is not None:
-                on_saved(kind, payload)
+            if kind == SNAP_SAVED and on_saved is not None:
+                on_saved(payload)
                 continue
             if kind == PIECE:
                 continue
@@ -299,7 +283,8 @@ def load(stream, level, ball_order=b"ckid"):
 
 class Engine:
     """One engine process driven message by message (the snapshot sessions): the shared block holds `frames`, the
-    first `initial_count` of them counted. SAVED messages are collected in `saved` whenever a message is awaited."""
+    first `initial_count` of them counted. The frames of its SAVED messages are collected in `saved` whenever a message is
+    awaited."""
 
     def __init__(self, exe, root, tag, frames, log_dir, name="bts-drive", initial_count=None, args=(), quiet=True):
         self.name = f"{name}-{os.getpid()}-{tag}"
@@ -307,13 +292,10 @@ class Engine:
         self.block.write_frames(0, frames)
         self.block.counter(C_INPUT, len(frames) if initial_count is None else initial_count)
         self.stream = Stream(self.name)
-        self.saved = []   # (frame, bytes, file): the states this engine wrote into the store folder
+        self.saved = []   # the frames of all the snapshots it has taken
         self.held = {}    # frame -> bytes: the snapshots the engine holds, by what its messages said
         self.evicted = []   # the frames it dropped for the budget
         self.usage = None   # the last (total bytes, budget, count)
-        self.store = Path(log_dir) / "store"   # one folder for the engines of a session
-        self.store.mkdir(parents=True, exist_ok=True)
-        self.tag = f"e{os.getpid()}-{tag}"[:31]
         self.quiet = quiet
         self.proc = subprocess.Popen([exe, "--studio-host", "--pipe", self.stream.name, "--shm", self.block.name,
                                       "--root", root] + list(args), stdout=subprocess.DEVNULL,
@@ -349,7 +331,7 @@ class Engine:
     def hold(self, interval_ms, budget=0, verify=True):
         if not interval_ms:
             self.held = {}
-        return self.ask_usage(SNAP_CONFIG, SNAP_CONFIG_FMT.pack(HELD_VERSION, interval_ms, budget, int(verify), 0))
+        return self.ask_usage(SNAP_CONFIG, SNAP_CONFIG_FMT.pack(SNAPSHOT_VERSION, interval_ms, budget, int(verify), 0))
 
     def drop(self, first_changed):
         self.held = {f: b for f, b in self.held.items() if first_changed < 0 or f <= first_changed}
@@ -364,15 +346,11 @@ class Engine:
         return {"outcome": OUTCOMES.get(outcome, outcome), "restore_us": us, "frame": at, "event_bytes": event_bytes,
                 "reason": reason.split(b"\0")[0].decode()}
 
-    def _saved(self, kind, payload):
-        if kind == SNAP_SAVED:
-            f, b, _, _ = SNAP_SAVED_FMT.unpack_from(payload)
-            self.saved.append((f, b, ""))
-            self.held[f] = b
-            self._usage(payload, SNAP_SAVED_FMT.size)
-            return
-        f, b, us, _, name = SAVED_FMT.unpack_from(payload)
-        self.saved.append((f, b, name.split(b"\0")[0].decode()))
+    def _saved(self, payload):
+        f, b, _, _ = SNAP_SAVED_FMT.unpack_from(payload)
+        self.saved.append(f)
+        self.held[f] = b
+        self._usage(payload, SNAP_SAVED_FMT.size)
 
     def receive(self, timeout=600):
         return self.stream.receive(timeout, self._saved, self.quiet)
@@ -381,10 +359,6 @@ class Engine:
     def holds(self):
         return bool(self.engine_flags & ENGINE_SNAPSHOTS_HELD)
 
-    @property
-    def snapshots(self):
-        return bool(self.engine_flags & ENGINE_SNAPSHOTS)
-
     def load(self, level, ball_order=b"ckid"):
         flags = LEGACY_EDIT | EXPORT_LEVEL | EXTRA_X87 | DEFAULT_MAT   # the default switches (docs/engine.md 10)
         self.stream.send(LOAD, struct.pack("<iiiiiIIIiI128s", level, -1, -1, -1, -1, 0, flags, 0, -1, 0, ball_order))
@@ -392,10 +366,6 @@ class Engine:
         assert kind == LOADED, kind
         ok, _ = struct.unpack_from("<II", loaded)
         return ok, loaded[8:].split(b"\0")[0].decode()
-
-    def config(self, interval_ms, flags=SS_VERIFY, version=SNAPSHOT_VERSION, reserved=0):
-        self.stream.send(SS_CONFIG, CONFIG_FMT.pack(version, int(interval_ms), flags, reserved,
-                                                    str(self.store.resolve()).encode(), self.tag.encode()))
 
     def run(self, run_id, flags, end_frame=-1, during=None, timeout=3600):
         """A RUN and its DONE (fields as a dict); a LEVEL on the way is kept in self.level."""
@@ -411,22 +381,6 @@ class Engine:
         return {"run_id": run_id, "end": END_NAMES.get(reason, reason), "frames_played": played,
                 "finish_frame": finish, "sr_ms": sr, "trace_hash": f"{trace_hash:016x}",
                 "error": err.split(b"\0")[0].decode()}
-
-    def restore(self, frame_max, saved=None, flags=0, timeout=600):
-        """Restores the newest state at or before frame_max among `saved` (default: this engine's own files; another
-        engine's list restores its files). With none there, a file that does not exist is asked for, which the
-        engine refuses."""
-        fit = [x for x in (self.saved if saved is None else saved) if x[0] <= frame_max]
-        frame, name = (max(fit)[0], max(fit)[2]) if fit else (max(frame_max, 0), "none.snap")
-        self.stream.send(RESTORE, RESTORE_FMT.pack(frame, flags, 0, name.encode()))
-        kind, payload = self.receive(timeout)
-        if kind == LEVEL:   # an engine that had not run yet plays the level's first frames before it restores
-            self.level = payload
-            kind, payload = self.receive(timeout)
-        assert kind == RESTORED, kind
-        outcome, us, frame, event_bytes, _, reason = RESTORED_FMT.unpack(payload)
-        return {"outcome": OUTCOMES.get(outcome, outcome), "restore_us": us, "frame": frame,
-                "event_bytes": event_bytes, "reason": reason.split(b"\0")[0].decode()}
 
     def counters(self):
         return {"trace_count": self.block.counter(C_TRACE), "frames_consumed": self.block.counter(C_CONSUMED),
@@ -537,7 +491,7 @@ def view_session(a, frames, trace_bin, check, extras=False):
                 check(f"{name}straight run with a view block ends as the batch run", d["frames_played"] == n and
                       e.block.trace() == trace_bin, str(d))
             else:
-                e.hold(2000) if e.holds else e.config(2000)
+                e.hold(2000)
                 if extras:
                     vb.extras(5, ghosts(7, 0xFF4020), 1, 70, 10, 2, (0, 0, 0))   # ORBIT
                     vb.target(t + 700)
@@ -547,7 +501,7 @@ def view_session(a, frames, trace_bin, check, extras=False):
                     check(f"{name}a picture was drawn before the restore", pic is not None and pic[0] == t + 700)
                 # the SR tail's frames after the finish are ticked as well
                 check(f"{name}engine_frame at the end of the run", vb.engine_frame() >= n - 1, str(vb.engine_frame()))
-                r = e.go_back(t - 1) if e.holds else e.restore(t - 1)
+                r = e.go_back(t - 1)
                 at = r["frame"]
                 check(f"{name}RESTORE before frame t", r["outcome"] == "ok", str(r))
                 check(f"{name}engine_frame is s - 1 right after the restore", vb.engine_frame() == at - 1,
@@ -629,10 +583,10 @@ def main():
     want = (2, done["physics_sha256"]) if done["physics"] == "2002" else (1, "")
     check("HELLO's physics equals the batch run's", (d["engine_flags"] & 0xF, d["physics_sha256"]) == want,
           f"flags {d['engine_flags']}, {d['pointer_bits']}-bit, sha256 '{d['physics_sha256'][:16]}'")
-    # the snapshot capability: the x87-soft engines (with and without drawing), never the 2002 physics; and never both
-    both = d["engine_flags"] & (ENGINE_SNAPSHOTS | ENGINE_SNAPSHOTS_HELD)
-    check("HELLO's snapshot bits", not both if done["physics"] == "2002" or "x86p2002" in d["build"]
-          else both in (0, ENGINE_SNAPSHOTS, ENGINE_SNAPSHOTS_HELD), f"flags {d['engine_flags']}")
+    # the snapshot capability: the x87-soft engines (with and without drawing), never the 2002 physics
+    held = bool(d["engine_flags"] & ENGINE_SNAPSHOTS_HELD)
+    check("HELLO's snapshot bit", held != (done["physics"] == "2002" or "x86p2002" in d["build"]),
+          f"flags {d['engine_flags']}")
 
     print("2. edit ahead of the playhead (WAIT_FOR_INPUT)")
     k = a.edit_at
@@ -709,117 +663,23 @@ def snapshot_session(a, frames, trace_bin, events_bin, level_bin, check):
         n = len(trace_bin) // RECORD
         if e.holds:
             held_session(a, e, frames, trace_bin, events_bin, level_bin, check)
-            return
-        if not e.snapshots:
-            print("   no snapshots in HELLO: a RESTORE must be refused and change nothing")
-            e.config(2000)
-            r = e.restore(a.restore_at)
-            print("  ", r)
-            check("RESTORE refused: this engine keeps no snapshots",
-                  r["outcome"] == "refused" and r["reason"] == "this engine keeps no snapshots", r["reason"])
+        else:
+            print("   no snapshots in HELLO: a CONFIG and a RESTORE are ignored")
+            e.stream.send(SNAP_CONFIG, SNAP_CONFIG_FMT.pack(SNAPSHOT_VERSION, 2000, 0, 1, 0))
+            e.stream.send(SNAP_RESTORE, struct.pack("<q", a.restore_at))
             d = e.run(1, STOP_AT_FINISH)
             print("  ", d)
             check("the next RUN plays to the end", d["end"] in ("finish", "input") and d["frames_played"] == n)
             check("records, events and level blob equal the batch run's",
                   e.block.trace() == trace_bin and e.block.events() == events_bin and e.level == level_bin)
             check("no SAVED message", not e.saved)
-            check("exit code 0", e.bye() == 0)
-            return
-        e.config(2000)
-        c = a.cancel_at
-
-        def cancel(eng):
-            while eng.block.counter(C_TRACE) < c:
-                time.sleep(0.001)
-            eng.stream.send(CANCEL, struct.pack("<II", 1, 0))
-
-        d = e.run(1, 0, -1, cancel)
-        print("  ", d)
-        check("first RUN cancelled after C", d["end"] == "cancelled" and d["frames_played"] >= c, str(d["frames_played"]))
-        states = [x[0] for x in e.saved]
-        check("SAVED during the run, each after its frame's record", bool(states) and states == sorted(states)
-              and states[-1] <= d["frames_played"], f"{len(states)} states, {states[:4]}...")
-        want = max((f for f in states if f <= a.restore_at), default=None)
-        r = e.restore(a.restore_at)
-        print("  ", r, e.counters())
-        k = e.counters()
-        check("RESTORE at or before the frame asked: the newest state there", r["outcome"] == "ok" and r["frame"] == want,
-              f"{r['outcome']} {r['frame']} (want {want}) {r['reason']}")
-        s = r["frame"]
-        check("the block's counters are the state's", k["trace_count"] == s and k["frames_consumed"] == s and
-              k["event_bytes"] == r["event_bytes"] == event_bytes_before(events_bin, s),
-              f"{k}, RESTORED event_bytes {r['event_bytes']}, batch {event_bytes_before(events_bin, s)}")
-        d = e.run(2, STOP_AT_FINISH)
-        print("  ", d)
-        check("the run from the state ends as the batch run", d["frames_played"] == n and d["end"] in ("finish", "input"))
-        check("records, events and level blob equal the batch run's",
-              e.block.trace() == trace_bin and e.block.events() == events_bin and e.level == level_bin)
-        held = sorted(set(x[0] for x in e.saved))
-        mid = held[len(held) // 2]
-        r = e.restore(mid)
-        print("  ", r)
-        check("RESTORE after FINISH", r["outcome"] == "ok" and r["frame"] == mid, f"{r['outcome']} {r['reason']}")
-        # between DONE and RUN the input belongs to the core, which may lower input_count (and raise it again)
-        e.write_input(0, [], mid + 100)
-        d = e.run(3, STOP_AT_FINISH)
-        check("with input_count lowered to s + 100 the run ends there", d["end"] == "input" and
-              d["frames_played"] == mid + 100, str(d))
-        e.write_input(0, [], len(frames))
-        d = e.run(30, STOP_AT_FINISH)
-        check("the run from it equals the batch run again", d["frames_played"] == n and
-              e.block.trace() == trace_bin and e.block.events() == events_bin, str(d))
-        before = e.counters()
-        r = e.restore(held[0] - 1)   # no state there: a file that does not exist is asked for
-        print("  ", r)
-        check("RESTORE of a file that is not there refused, nothing changed",
-              r["outcome"] == "refused" and r["frame"] == -1 and e.counters() == before,
-              f"{r['reason']}; {e.counters()}")
-        d = e.run(4, STOP_AT_FINISH)
-        check("the next RUN refused", d["end"] == "error" and e.counters() == before, d["error"])
-        r = e.restore(n)
-        check("a RESTORE that succeeds unlocks the engine", r["outcome"] == "ok" and r["frame"] == held[-1],
-              f"{r['outcome']} {r['frame']} {r['reason']}")
-        d = e.run(5, STOP_AT_FINISH)
-        check("and the run to the end equals the batch run", d["frames_played"] == n and
-              e.block.trace() == trace_bin and e.block.events() == events_bin, str(d))
-        # a CONFIG without the verify: a restore still restores (its verify capture is skipped)
-        e.config(2000, 0)
-        third = held[len(held) // 3]
-        r = e.restore(third)
-        d = e.run(6, STOP_AT_FINISH)
-        check("CONFIG without the verify: RESTORE and the run to the end equal the batch run",
-              r["outcome"] == "ok" and r["frame"] == third and d["frames_played"] == n and
-              e.block.trace() == trace_bin and e.block.events() == events_bin, f"{r['outcome']} {r['frame']} {d}")
-        # any engine restores a file: a second process, which has only loaded the level, takes one the first wrote
-        # (it plays the level's first frames itself, then restores) and plays to the end
-        e2 = Engine(a.exe, a.root, "snapshots-2", frames, a.batch, a.name, args=physics, quiet=False)
-        try:
-            ok, error = e2.load(a.level)
-            check("the second engine loads", ok, error)
-            e2.config(2000)
-            r = e2.restore(mid, saved=e.saved)
-            print("  ", r, e2.counters())
-            k = e2.counters()
-            check("a second engine process restores the first's file", r["outcome"] == "ok" and r["frame"] == mid,
-                  f"{r['outcome']} {r['frame']} {r['reason']}")
-            check("its block's counters are the state's", k["trace_count"] == mid and k["frames_consumed"] == mid and
-                  k["event_bytes"] == r["event_bytes"] == event_bytes_before(events_bin, mid), str(k))
-            d = e2.run(1, STOP_AT_FINISH)
-            print("  ", d)
-            size = len(trace_bin) // n
-            check("its run from the state ends as the batch run, with the records from the state on and every event",
-                  d["frames_played"] == n and d["end"] in ("finish", "input") and
-                  e2.block.trace()[mid * size:] == trace_bin[mid * size:] and e2.block.events() == events_bin, str(d))
-            check("the second engine's exit code 0", e2.bye() == 0)
-        finally:
-            e2.close()
         check("exit code 0", e.bye() == 0)
     finally:
         e.close()
 
 
 def held_session(a, e, frames, trace_bin, events_bin, level_bin, check):
-    """The snapshots an engine holds: the messages about files are refused; CONFIG, a cancelled run, RESTORE and the run
+    """The snapshots an engine holds: CONFIG, a cancelled run, RESTORE and the run
     to the end; a refused RESTORE after which the engine plays on; the input changed at a snapshot's own frame and
     between two, DROP, RESTORE and a run equal to a straight run of the changed input in another process; a smaller
     budget, between runs and during one; interval 0."""
@@ -828,15 +688,11 @@ def held_session(a, e, frames, trace_bin, events_bin, level_bin, check):
     def equal(d):
         return d["frames_played"] == n and e.block.trace() == trace_bin and e.block.events() == events_bin
 
-    e.config(2000)
-    r = e.restore(a.restore_at)
-    check("the messages about files: RESTORE refused", r["outcome"] == "refused" and
-          r["reason"] == "this engine keeps no snapshots", r["reason"])
     r = e.go_back(a.restore_at)
     check("RESTORE with no snapshot refused", r["outcome"] == "refused" and bool(r["reason"]), r["reason"])
     e.hold(2000)
     check("CONFIG answered: none held, 512 MiB", e.usage == (0, 512 << 20, 0), str(e.usage))
-    e.stream.send(SNAP_CONFIG, SNAP_CONFIG_FMT.pack(HELD_VERSION + 1, 0, 1, 0, 0))
+    e.stream.send(SNAP_CONFIG, SNAP_CONFIG_FMT.pack(SNAPSHOT_VERSION + 1, 0, 1, 0, 0))
     e.drop(-1)
     check("a CONFIG of another version changes nothing", e.usage == (0, 512 << 20, 0), str(e.usage))
 
@@ -846,7 +702,7 @@ def held_session(a, e, frames, trace_bin, events_bin, level_bin, check):
         eng.stream.send(CANCEL, struct.pack("<II", 1, 0))
 
     d = e.run(1, 0, -1, cancel)
-    states = [x[0] for x in e.saved]
+    states = list(e.saved)
     check("SAVED during the run", d["end"] == "cancelled" and bool(states) and states == sorted(set(states)) and
           states[-1] <= d["frames_played"] and e.usage_fits(), f"{states}, usage {e.usage}")
     before = e.counters()
@@ -867,6 +723,17 @@ def held_session(a, e, frames, trace_bin, events_bin, level_bin, check):
     check("the usage adds up", e.usage_fits(), str(e.usage))
 
     held = sorted(e.held)
+    # between DONE and RUN the input belongs to the core, which may lower input_count and raise it again
+    mid = held[len(held) // 2]
+    r = e.go_back(mid)
+    e.write_input(0, [], mid + 100)
+    d = e.run(4, STOP_AT_FINISH)
+    e.write_input(0, [], len(frames))
+    check("with input_count lowered to s + 100 the run ends there", r["frame"] == mid and d["end"] == "input" and
+          d["frames_played"] == mid + 100, str(d))
+    d = e.run(5, STOP_AT_FINISH)
+    check("and raised again it goes on to the end", equal(d), str(d))
+
     for i, k in enumerate((held[len(held) // 2], held[len(held) // 2] + 137)):
         changed = list(frames)
         for f in range(k, min(k + 50, len(frames))):
@@ -917,7 +784,6 @@ def held_session(a, e, frames, trace_bin, events_bin, level_bin, check):
     e.hold(0)
     r = e.go_back(n)
     check("interval 0 drops all", e.usage[0] == 0 and e.usage[2] == 0 and r["outcome"] == "refused", r["reason"])
-    check("exit code 0", e.bye() == 0)
 
 
 if __name__ == "__main__":

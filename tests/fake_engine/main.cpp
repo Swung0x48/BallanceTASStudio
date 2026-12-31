@@ -1034,7 +1034,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!recv_msg(&type, p)) break;
-        if (type >= BTS_MSG_SNAPSHOT_FIRST && type <= BTS_MSG_SNAPSHOT_LAST)
+        if (type >= BTS_MSG_SNAP_SAVED && type <= BTS_MSG_SNAP_DROP)
             send_log(0, "fake engine: snapshot message " + std::to_string(type));
         if (type == BTS_MSG_LOAD && p.size() >= sizeof(bts_msg_load)) {
             bts_msg_load load;
@@ -1088,7 +1088,7 @@ int main(int argc, char** argv) {
             on_drop(p);
         } else if (type == BTS_MSG_BYE) {
             break;
-        } else if (type >= BTS_MSG_SNAPSHOT_FIRST && type <= BTS_MSG_SNAPSHOT_LAST) {
+        } else if (type >= BTS_MSG_SNAP_SAVED && type <= BTS_MSG_SNAP_DROP) {
             send_log(2, "fake engine: unknown snapshot message " + std::to_string(type));
         }
     }
