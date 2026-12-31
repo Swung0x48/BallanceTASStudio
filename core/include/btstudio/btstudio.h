@@ -633,7 +633,9 @@ enum bts_sim_flags {
      * its engine after it caught up (BTS_NOTICE_CAUGHT_UP). */
     BTS_SIM_LIVE = 1u << 0,
     BTS_SIM_NO_STOP_AT_FINISH = 1u << 1,  /* play the input past LevelFinish */
-    BTS_SIM_NO_STOP_AT_GAMEOVER = 1u << 2
+    BTS_SIM_NO_STOP_AT_GAMEOVER = 1u << 2,
+    /* A view opened with share is about to show the record: the run waits for that view's engine for some polls. */
+    BTS_SIM_VIEWED = 1u << 3
 };
 
 /* Opens a session on a project. The session follows the project's edits: a record it simulates is re-simulated
@@ -829,6 +831,10 @@ typedef struct bts_view_options {
      * input past LevelFinish (a GameOver still ends it), so frames appended after the finish show what the game does
      * then, its score tally among them (the Game View's play after the finish, docs/gui.md). */
     int32_t past_finish;
+    /* 1: one engine for the record shown, the view's render engine: it also makes the trace of the session given to
+     * bts_view_poll, when that session is x87-soft and keeps snapshots (docs/core.md "One engine"). Then
+     * bts_view_set_target only notes the target and bts_view_poll does the rest. */
+    int32_t share;
 } bts_view_options;
 
 enum bts_view_target_flags {

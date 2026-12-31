@@ -1002,6 +1002,7 @@ BTS_API bts_status bts_view_open(const bts_view_options* o, bts_view** out) {
         if (opt.cache > 0) spec.cache = opt.cache;
         if (opt.hang_timeout_ms > 0) spec.hang_ms = opt.hang_timeout_ms;
         spec.past_finish = opt.past_finish != 0;
+        spec.share = opt.share != 0;
         if (spec.past_finish) spec.snapshot_interval_ms = 0;  // it plays forward to its end once
         std::error_code ec;
         fs::create_directories(spec.engine.scratch_dir, ec);

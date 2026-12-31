@@ -226,6 +226,7 @@ struct App {
     // project's backend is not set up (run_setup()) it only follows the record: no engine is started only to fail, and
     // restart_session() simulates it once the setup is done.
     void simulate(bts_record_id id);
+    uint32_t sim_flags(bts_record_id id) const;
     void simulate_all();
     void cancel(bts_record_id id);
     // Closes the session (its traces, levels and snapshots go with it) and opens a new one with the current

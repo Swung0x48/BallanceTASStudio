@@ -57,12 +57,34 @@ struct bts_session final : bts::ProjectListener {
     void info(bts_session_info& out);
     void engines(std::vector<bts_engine_state>& out);
 
+    // ---- One engine with the Game View (docs/core.md "One engine"). The view calls these in its poll. ----
+    // It shows frame `want` of the record, in pictures from a view block of block_size bytes. While these calls keep
+    // coming the record's runs play on render engines the view gives. False: the two have an engine each.
+    bool share(int32_t record, int64_t want, size_t block_size);
+    bool needs_engine(int32_t record) const;
+    void run_on(int32_t record, std::shared_ptr<bts::Engine> engine);
+    // The record's render engine (null: none, or it is stopping or restoring).
+    struct Drawing {
+        std::shared_ptr<bts::Engine> engine;
+        bool playing = false;  // in a run; its pictures after the first `drawn` are that run's
+        bool rests = false;    // the trace is complete and the engine has played all of it
+        uint64_t drawn = 0;
+    };
+    Drawing drawing(int32_t record) const;
+    // behind: the engine has to go to a snapshot before `want` for its picture.
+    // holds: it stays there although the trace is not complete.
+    void show(int32_t record, bool behind, bool holds, bool follows);
+    // Playback while the trace waits for the engine: the view keeps the engine, its run given `released` input frames
+    // and played `played`, and the trace gets another. Null: no such case.
+    std::shared_ptr<bts::Engine> split(int32_t record, int64_t& released, int64_t& played);
+    const std::shared_ptr<bts::Signal>& signal() const { return signal_; }
+
     void record_changed(int32_t record, int64_t first, int64_t old_count, int64_t new_count) override;
     void record_removed(int32_t record) override;
 
 private:
     struct Run {
-        std::unique_ptr<bts::Engine> engine;
+        std::shared_ptr<bts::Engine> engine;
         uint32_t id = 0;
         uint64_t version = 0;     // the record version the engine's input matches
         int64_t check_limit = 0;  // frames below this were valid at the start and are checked, not taken
@@ -81,6 +103,12 @@ private:
         std::vector<bts_trace::Event> expect;  // a restored run: the cached events of frames [s, check_limit), in order
         size_t expect_next = 0;
         bool events_checked = false;
+        // With the Game View. quiet: every frame is checked, nothing of the trace changes: the trace is complete and
+        // the engine plays for its snapshots, or (shows) the run draws the view's frame and waits there.
+        bool quiet = false, shows = false;
+        bool yields = false;    // the trace's run, stopped for a picture; the rest is played later
+        int64_t released = 0;   // shows: the input frames given
+        uint64_t drawn = 0;     // pictures its engine had published when it started
     };
     struct Tracked {
         int32_t record = 0;
@@ -94,7 +122,7 @@ private:
         std::optional<Run> run;
         // Snapshots: the engine that last played the record, kept between runs with the record's snapshots in its
         // memory (while a run plays, it is the run's). Every edit reaches it, so all of them fit the record.
-        std::unique_ptr<bts::Engine> home;
+        std::shared_ptr<bts::Engine> home;
         Clock::time_point home_used{};
         bool ss_fault = false;        // a check found a restored run wrong: no more snapshots for the record
         bool no_capability = false;   // its engine keeps no snapshots
@@ -105,12 +133,21 @@ private:
         int64_t last_restore_frame = -1;
         double last_restore_ms = -1;
         std::string last_refusal;
+        // With the Game View: what it last asked for.
+        int unseen = kUnseen;    // polls since then
+        int64_t want = -1;
+        size_t block_size = 0;
+        bool behind = false, follows = false;
+        bool resumes = false;    // the next run goes on with one that yielded: no notices
+        bool apart = false;      // the shared engine failed: two engines
     };
+    // The view's word holds for this many polls without a call (it closed, is hidden, or shows another record).
+    static constexpr int kUnseen = 30;
     // The re-check from frame 0 (docs/snapshots.md, "Checks"): one at a time, on an engine without snapshots.
     struct Recheck {
         int32_t record = 0;
         uint64_t version = 0;
-        std::unique_ptr<bts::Engine> engine;
+        std::shared_ptr<bts::Engine> engine;
         int64_t next_frame = 0;
         size_t next_event = 0;
     };
@@ -126,16 +163,25 @@ private:
     void schedule();
     void start(Tracked& t);
     void take_level(bts::EngineOutput& out, const bts::LoadKey& key);
-    void retire(std::unique_ptr<bts::Engine> engine);
-    void begin_run(Tracked& t, std::unique_ptr<bts::Engine> engine, int64_t first, int64_t check_limit);
+    void retire(std::shared_ptr<bts::Engine> engine);
+    void begin_run(Tracked& t, std::shared_ptr<bts::Engine> engine, int64_t first, int64_t check_limit, bool shows);
     void restored(Tracked& t, const bts::RestoreResult& rr);
     void merge_discarded(Tracked& t, bts::EngineOutput& out);
     bool keeps_states(const Tracked& t) const;
     static const bts::Engine* holder(const Tracked& t);  // the engine with the record's snapshots, or null
-    std::unique_ptr<bts::Engine> launch(const Tracked& t);
-    void to_home(Tracked& t, std::unique_ptr<bts::Engine> engine);
+    std::shared_ptr<bts::Engine> launch(const Tracked& t);
+    void to_home(Tracked& t, std::shared_ptr<bts::Engine> engine);
     void snapshot_fault(Tracked& t, int64_t frame, const std::string& text);
     void replay_from(Tracked& t, int64_t frame);
+    bool complete(const Tracked& t) const;                      // the trace is the current version's whole one
+    bool viewed(const Tracked& t) const;                        // the view shares its engine
+    static bool draws(const Tracked& t, const bts::Engine* e);  // a render engine with the view's picture size
+    bool due(const Tracked& t) const;                           // the trace, or the view's engine, needs a run
+    static bool picture_possible(const Tracked& t, int64_t snapshot);
+    bool picture_due(const Tracked& t) const;                   // the idle engine goes to the view's frame
+    void set_running(Tracked& t);
+    void stop(Tracked& t);
+    void keep(Tracked& t, std::shared_ptr<bts::Engine> engine, bool usable);  // as the record's home, or retire it
     void start_recheck(Tracked& t);
     void drain_recheck();
     void drop_recheck(bool again);
@@ -149,8 +195,8 @@ private:
     std::chrono::milliseconds debounce_;
     std::shared_ptr<bts::Signal> signal_;
     std::map<int32_t, Tracked> tracked_;
-    std::unique_ptr<bts::Engine> spare_;
-    std::vector<std::unique_ptr<bts::Engine>> graveyard_;
+    std::shared_ptr<bts::Engine> spare_;
+    std::vector<std::shared_ptr<bts::Engine>> graveyard_;
     std::map<std::pair<int32_t, std::string>, std::unique_ptr<bts_level>> levels_;
     bts::PieceTable pieces_;
     std::deque<Notice> notices_;

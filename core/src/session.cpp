@@ -4,6 +4,7 @@
 #include <atomic>
 #include <climits>
 #include <cstring>
+#include <utility>
 
 using bts::Engine;
 using bts::EngineOutput;
@@ -64,6 +65,11 @@ std::string event_differs(const bts_event& ev, const std::string& text, const bt
     return {};
 }
 
+// The view block of a render engine, null of another.
+bts_view_header* view_block(const Engine& e) {
+    return e.pictures ? reinterpret_cast<bts_view_header*>(e.pictures->data()) : nullptr;
+}
+
 const char* failure_text(RestoreResult::Outcome o) {
     switch (o) {
         case RestoreResult::Outcome::refused: return "the engine refused the restore: ";
@@ -86,7 +92,7 @@ bts_session::bts_session(bts::Project* project, const bts::EngineSpec& spec, int
 bts_session::~bts_session() {
     std::erase(project_->listeners, this);
     // Tell every engine to stop first, then join them, so they shut down in parallel.
-    std::vector<std::unique_ptr<Engine>> all = std::move(graveyard_);
+    std::vector<std::shared_ptr<Engine>> all = std::move(graveyard_);
     for (auto& [id, t] : tracked_) {
         if (t.run) all.push_back(std::move(t.run->engine));
         if (t.home) all.push_back(std::move(t.home));
@@ -122,7 +128,7 @@ void bts_session::notify(int32_t kind, int32_t record, int64_t first, int64_t co
     notices_.push_back(std::move(n));
 }
 
-void bts_session::retire(std::unique_ptr<Engine> engine) {
+void bts_session::retire(std::shared_ptr<Engine> engine) {
     if (!engine) return;
     engine->retire();
     graveyard_.push_back(std::move(engine));
@@ -141,9 +147,9 @@ void bts_session::simulate(int32_t record, int32_t priority, uint32_t flags) {
     t.priority = priority;
     t.flags = flags;
     t.wanted = true;
-    bool current = t.trace->state == BTS_TRACE_COMPLETE && t.trace->version == r.version;
+    if (flags & BTS_SIM_VIEWED) t.unseen = 0;
     // A run still ending after a cancel does not count; the new one starts when it is gone.
-    if ((!t.run || t.run->ending) && !current) {
+    if ((!t.run || t.run->ending) && !complete(t)) {
         t.need_run = true;
         t.due = Clock::now();
     }
@@ -160,6 +166,7 @@ void bts_session::cancel(int32_t record) {
         t.run->ending = true;
         if (!t.run->restoring) t.run->engine->cancel();  // a restore is answered first; the run is then not started
     }
+    if ((!t.run || t.run->shows) && t.trace->state == BTS_TRACE_RUNNING) t.trace->state = BTS_TRACE_CANCELLED;
 }
 
 bts_trace* bts_session::trace(int32_t record) { return track(record).trace.get(); }
@@ -172,7 +179,7 @@ const bts_level* bts_session::level(int32_t level, const std::string& map_hash) 
 bool bts_session::busy() const {
     // The automatic re-check from frame 0 does not count: it is background work that nothing waits for.
     return std::any_of(tracked_.begin(), tracked_.end(),
-                       [](const auto& kv) { return kv.second.run || (kv.second.wanted && kv.second.need_run); });
+                       [](const auto& kv) { return (kv.second.run && !kv.second.run->quiet) || (kv.second.wanted && kv.second.need_run); });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -183,13 +190,13 @@ bool bts_session::keeps_states(const Tracked& t) const { return ss_on_ && !t.ss_
 const Engine* bts_session::holder(const Tracked& t) { return t.run ? t.run->engine.get() : t.home.get(); }
 
 // A new engine for the record: it takes snapshots while it plays, when the record keeps them.
-std::unique_ptr<Engine> bts_session::launch(const Tracked& t) {
+std::shared_ptr<Engine> bts_session::launch(const Tracked& t) {
     const Record& r = project_->record(t.record);
-    return std::make_unique<Engine>(spec_, load_key(r), std::max(input_need(r, t.flags) + kInputHeadroom, kMinCapacity),
+    return std::make_shared<Engine>(spec_, load_key(r), std::max(input_need(r, t.flags) + kInputHeadroom, kMinCapacity),
                                     !levels_.count({r.level, r.map.hash}), signal_);
 }
 
-void bts_session::to_home(Tracked& t, std::unique_ptr<Engine> engine) {
+void bts_session::to_home(Tracked& t, std::shared_ptr<Engine> engine) {
     retire(std::move(t.home));
     t.home = std::move(engine);
     t.home_used = Clock::now();
@@ -198,13 +205,20 @@ void bts_session::to_home(Tracked& t, std::unique_ptr<Engine> engine) {
         Tracked* oldest = nullptr;
         int homes = 0;
         for (auto& [id, o] : tracked_)
-            if (o.home) {
+            if (o.home && !viewed(o)) {
                 ++homes;
                 if (!oldest || o.home_used < oldest->home_used) oldest = &o;
             }
         if (homes <= ss_.homes || !oldest) break;
         retire(std::move(oldest->home));
     }
+}
+
+void bts_session::keep(Tracked& t, std::shared_ptr<Engine> engine, bool usable) {
+    if (usable && keeps_states(t) && engine->snapshots() && engine->key() == load_key(project_->record(t.record)))
+        to_home(t, std::move(engine));
+    else
+        retire(std::move(engine));
 }
 
 // A check found a run that continued from a snapshot wrong (or the engine's own check did): the record keeps no more
@@ -234,7 +248,18 @@ void bts_session::replay_from(Tracked& t, int64_t frame) {
     }
 }
 
-void bts_session::begin_run(Tracked& t, std::unique_ptr<Engine> engine, int64_t first, int64_t check_limit) {
+void bts_session::set_running(Tracked& t) {
+    t.caught_up = false;
+    if (t.run->quiet) return;
+    const Record& r = project_->record(t.record);
+    t.trace->state = BTS_TRACE_RUNNING;
+    t.trace->version = r.version;
+    t.trace->level = r.level;
+    t.trace->level_data = level(r.level, r.map.hash);
+    t.trace->error.clear();
+}
+
+void bts_session::begin_run(Tracked& t, std::shared_ptr<Engine> engine, int64_t first, int64_t check_limit, bool shows) {
     const Record& r = project_->record(t.record);
     Run run;
     run.id = next_run_id_++;
@@ -249,16 +274,25 @@ void bts_session::begin_run(Tracked& t, std::unique_ptr<Engine> engine, int64_t 
         for (const auto& e : t.trace->events)
             if (e.ev.frame >= first && e.ev.frame < check_limit) run.expect.push_back(e);
     }
-    engine->start_run(run.id, run.flags, r.frames);
+    run.shows = shows;
+    run.quiet = shows || complete(t);
+    if (bts_view_header* h = view_block(*engine)) {
+        run.drawn = std::atomic_ref(h->published).load(std::memory_order_acquire);
+        std::atomic_ref(h->target).store(viewed(t) ? t.want : -1, std::memory_order_release);
+    }
+    engine->set_stall_timeout(spec_.stall_timeout_ms);
+    if (shows) {
+        run.released = t.want + 1;
+        engine->start_run(run.id, run.flags | BTS_RUN_WAIT_FOR_INPUT,
+                          std::vector<bts_frame>(r.frames.begin(), r.frames.begin() + run.released));
+    } else {
+        engine->start_run(run.id, run.flags, r.frames);
+    }
     run.engine = std::move(engine);
     t.run = std::move(run);
-    t.caught_up = false;
-    t.trace->state = BTS_TRACE_RUNNING;
-    t.trace->version = r.version;
-    t.trace->level = r.level;
-    t.trace->level_data = level(r.level, r.map.hash);
-    t.trace->error.clear();
-    notify(BTS_NOTICE_RUN_STARTED, t.record, first, 0, static_cast<int32_t>(t.run->id));
+    set_running(t);
+    if (t.run->quiet) return;
+    if (!std::exchange(t.resumes, false)) notify(BTS_NOTICE_RUN_STARTED, t.record, first, 0, static_cast<int32_t>(t.run->id));
 }
 
 // The answer to a restore of a run that is still wanted (not discarded).
@@ -266,9 +300,10 @@ void bts_session::restored(Tracked& t, const RestoreResult& rr) {
     Run& run = *t.run;
     run.restoring = false;
     const Record& r = project_->record(t.record);
-    std::unique_ptr<Engine> engine = std::move(run.engine);
+    std::shared_ptr<Engine> engine = std::move(run.engine);
     const int64_t v = run.frame_max;
-    const bool user_cancel = run.ending;
+    const bool shows = run.shows, quiet = run.quiet;
+    const bool user_cancel = run.ending || (shows && !picture_possible(t, rr.frame));  // (or the view moved on)
     t.run.reset();
     if (rr.outcome == RestoreResult::Outcome::ok) {
         ++t.restores;
@@ -277,13 +312,15 @@ void bts_session::restored(Tracked& t, const RestoreResult& rr) {
         if (user_cancel) {
             // Cancelled while the restore was under way: the engine stays home, no run starts.
             bts_trace& tr = *t.trace;
-            tr.state = tr.version == r.version && tr.valid == static_cast<int64_t>(r.frames.size()) ? BTS_TRACE_COMPLETE
-                                                                                                   : BTS_TRACE_CANCELLED;
+            if (!quiet)
+                tr.state = tr.version == r.version && tr.valid == static_cast<int64_t>(r.frames.size()) ? BTS_TRACE_COMPLETE
+                                                                                                       : BTS_TRACE_CANCELLED;
             to_home(t, std::move(engine));
             return;
         }
-        notify(BTS_NOTICE_RESTORED, t.record, rr.frame, 0, static_cast<int32_t>(std::min<uint32_t>(rr.restore_us, INT32_MAX)));
-        begin_run(t, std::move(engine), rr.frame, v);
+        if (!quiet && !t.resumes)
+            notify(BTS_NOTICE_RESTORED, t.record, rr.frame, 0, static_cast<int32_t>(std::min<uint32_t>(rr.restore_us, INT32_MAX)));
+        begin_run(t, std::move(engine), rr.frame, v, shows);
         return;
     }
     // Refused, lost, no answer: the engine goes, and the record is played again from frame 0 on a fresh engine.
@@ -293,9 +330,11 @@ void bts_session::restored(Tracked& t, const RestoreResult& rr) {
     ++t.refusals;
     t.last_refusal = rr.reason;
     notify(BTS_NOTICE_RESTORE_REFUSED, t.record, v, 0, code, rr.reason);
+    if (engine->pictures) t.apart = true;
     retire(std::move(engine));
     // A lost restore is the engine's own check (or the restore itself) failing: the record's snapshots go off.
     if (rr.outcome == RestoreResult::Outcome::lost) snapshot_fault(t, v, failure_text(rr.outcome) + rr.reason);
+    if (quiet) return;  // (the trace, if it still needs a run, has it due)
     if (user_cancel) {
         t.trace->state = BTS_TRACE_CANCELLED;
         return;
@@ -307,7 +346,6 @@ void bts_session::restored(Tracked& t, const RestoreResult& rr) {
 // (or the restore answered), its engine becomes the record's home again if it can still restore.
 void bts_session::merge_discarded(Tracked& t, EngineOutput& out) {
     Run& run = *t.run;
-    const Record& r = project_->record(t.record);
     bool ended = false, usable = false;
     if (out.restored) {
         run.restoring = false;
@@ -319,10 +357,101 @@ void bts_session::merge_discarded(Tracked& t, EngineOutput& out) {
         usable = out.done_msg.end_reason != BTS_END_ERROR;
     }
     if (!ended) return;
-    std::unique_ptr<Engine> engine = std::move(run.engine);
+    std::shared_ptr<Engine> engine = std::move(run.engine);
     t.run.reset();
-    if (usable && keeps_states(t) && engine->snapshots() && engine->key() == load_key(r)) to_home(t, std::move(engine));
-    else retire(std::move(engine));
+    keep(t, std::move(engine), usable);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// One engine with the Game View (docs/core.md "One engine")
+
+bool bts_session::complete(const Tracked& t) const {
+    return t.trace->state == BTS_TRACE_COMPLETE && t.trace->version == project_->record(t.record).version;
+}
+
+bool bts_session::viewed(const Tracked& t) const {
+    return t.unseen < kUnseen && t.wanted && !t.apart && keeps_states(t) && !(t.flags & BTS_SIM_LIVE);
+}
+
+bool bts_session::draws(const Tracked& t, const Engine* e) {
+    return e && e->pictures && e->pictures->size() == t.block_size;
+}
+
+// The view's engine also plays a record whose trace another engine made: it needs the snapshots.
+bool bts_session::due(const Tracked& t) const {
+    if (!t.wanted || t.run) return false;
+    if (t.need_run) return t.due <= Clock::now();
+    return viewed(t) && complete(t) && !(draws(t, t.home.get()) && t.home->whole);
+}
+
+// The view's frame has a trace, and the snapshot of frame s is before it.
+bool bts_session::picture_possible(const Tracked& t, int64_t s) { return s >= 0 && s <= t.want && t.want < t.trace->valid; }
+
+bool bts_session::picture_due(const Tracked& t) const {
+    return t.behind && !t.run && viewed(t) && draws(t, t.home.get()) && picture_possible(t, t.home->snapshot_before(t.want));
+}
+
+bool bts_session::share(int32_t record, int64_t want, size_t block_size) {
+    auto it = tracked_.find(record);
+    if (it == tracked_.end()) return false;
+    Tracked& t = it->second;
+    t.unseen = 0;
+    t.want = want;
+    t.block_size = block_size;
+    t.home_used = Clock::now();
+    if (!viewed(t)) return false;
+    const Engine* e = holder(t);
+    if (draws(t, e) && !(t.run && (t.run->ending || t.run->restoring)))
+        std::atomic_ref(view_block(*e)->target).store(want, std::memory_order_release);
+    return true;
+}
+
+bool bts_session::needs_engine(int32_t record) const {
+    const Tracked& t = tracked_.at(record);
+    return viewed(t) && due(t) && !draws(t, t.home.get());
+}
+
+void bts_session::run_on(int32_t record, std::shared_ptr<Engine> engine) {
+    Tracked& t = tracked_.at(record);
+    retire(std::move(t.home));
+    t.need_run = false;
+    begin_run(t, std::move(engine), 0, t.trace->valid, false);
+}
+
+bts_session::Drawing bts_session::drawing(int32_t record) const {
+    const Tracked& t = tracked_.at(record);
+    if (!draws(t, holder(t)) || (t.run && (t.run->ending || t.run->restoring))) return {};
+    if (!t.run) return {t.home, false, complete(t) && t.home->whole, 0};
+    return {t.run->engine, true, t.run->shows && complete(t) && t.run->engine->whole, t.run->drawn};
+}
+
+void bts_session::stop(Tracked& t) {
+    if (t.run->ending || t.run->restoring) return;
+    t.run->ending = t.run->yields = true;
+    t.run->engine->cancel();
+}
+
+void bts_session::show(int32_t record, bool behind, bool holds, bool follows) {
+    Tracked& t = tracked_.at(record);
+    t.behind = behind;
+    t.follows = follows;
+    if (!t.run) return;
+    Run& run = *t.run;
+    if (behind || (run.shows && t.need_run && (t.want >= t.trace->valid || !(holds || follows)))) return stop(t);
+    if (!run.shows || t.want < run.released || t.want >= t.trace->valid) return;
+    const auto& frames = project_->record(record).frames;
+    if (run.engine->write_ahead(run.released, frames.data(), run.released, t.want + 1) == Engine::Ahead::Written)
+        run.released = t.want + 1;
+}
+
+std::shared_ptr<Engine> bts_session::split(int32_t record, int64_t& released, int64_t& played) {
+    Tracked& t = tracked_.at(record);
+    if (!t.need_run || !t.follows || !t.run || !t.run->shows || t.run->ending || t.run->restoring) return nullptr;
+    released = t.run->released, played = t.run->played;
+    std::shared_ptr<Engine> engine = std::move(t.run->engine);
+    engine->set_stall_timeout(Engine::kNoStall);
+    t.run.reset();
+    return engine;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -342,9 +471,10 @@ void bts_session::record_changed(int32_t record, int64_t first, int64_t old_coun
     t.check = BTS_SNAPSHOT_CHECK_NONE;
     t.check_forced = false;
     t.restored_version = 0;
+    t.resumes = false;
     // A run whose level, ball order or quirks changed cannot follow (set_load_key, set_quirk). Nor can one whose
     // engine holds snapshots past the edit, from an earlier pass: they have to go first.
-    if (t.run && !t.run->ending && !t.run->restoring && t.run->engine->key() == load_key(r) &&
+    if (t.run && !t.run->ending && !t.run->restoring && !t.run->quiet && t.run->engine->key() == load_key(r) &&
         !t.run->engine->holds_after(first) &&
         t.run->engine->write_ahead(first, r.frames.data(), old_count, new_count) == Engine::Ahead::Written) {
         // Ahead of the playhead: the running engine plays the edited frames, nothing restarts. Cached frames from
@@ -367,7 +497,9 @@ void bts_session::record_changed(int32_t record, int64_t first, int64_t old_coun
         Run& run = *t.run;
         if (keeps_states(t) && run.engine->snapshots() && run.engine->key() == load_key(r)) {
             run.engine->input_changed(first);
-            if (!run.discard) {
+            if (run.shows && t.follows && !run.ending && !run.restoring && first >= run.released) {
+                // Playback before the edit goes on (split).
+            } else if (!run.discard) {
                 run.discard = run.ending = true;
                 if (!run.restoring) run.engine->cancel();
             }
@@ -473,7 +605,7 @@ void bts_session::merge(Tracked& t) {
     }
     if (n) {
         tr.advance_valid(out.first_frame + n);
-        notify(BTS_NOTICE_TRACE, t.record, out.first_frame, n);
+        if (!run.quiet) notify(BTS_NOTICE_TRACE, t.record, out.first_frame, n);
     }
 
     // A restored run's events below the edit point are checked in order against the cache's (check 1).
@@ -527,7 +659,7 @@ void bts_session::merge(Tracked& t) {
         return;
     }
 
-    if (out.caught_up) {
+    if (out.caught_up && !run.quiet) {
         t.caught_up = true;
         notify(BTS_NOTICE_CAUGHT_UP, t.record, tr.count);
     }
@@ -538,6 +670,27 @@ void bts_session::finish_run(Tracked& t, const bts_msg_done& d, const std::strin
     bts_trace& tr = *t.trace;
     const Record& r = project_->record(t.record);
     bool current = t.run->version == r.version;
+    std::shared_ptr<Engine> engine = std::move(t.run->engine);
+    const bool quiet = t.run->quiet, shows = t.run->shows, drew = engine->pictures != nullptr;
+    if (d.end_reason == BTS_END_ERROR && drew) {
+        // Perhaps only the drawing fails: from now on a headless engine makes the trace, and the view has its own.
+        t.apart = true;
+        notify(BTS_NOTICE_LOG, t.record, 0, 0, 2, "the Game View and the simulation have an engine each from now on: " +
+                                                      (error.empty() ? std::string(d.error) : error));
+        t.run.reset();
+        retire(std::move(engine));
+        if (!quiet) replay_from(t, tr.valid);
+        return;
+    }
+    if (shows || (d.end_reason == BTS_END_CANCELLED && (quiet || t.run->yields))) {
+        if (!quiet) {  // the rest is played after the picture
+            t.need_run = t.resumes = t.wanted;
+            t.due = Clock::now();
+            if (!t.wanted) tr.state = BTS_TRACE_CANCELLED;
+        }
+        t.run.reset();
+        return keep(t, std::move(engine), d.end_reason != BTS_END_ERROR);
+    }
     int64_t frames = static_cast<int64_t>(r.frames.size());
     const int64_t from_state = t.run->restored_from;
     // A run that continued from a snapshot reports the TraceHash of the whole run from frame 0; the cache's frames
@@ -579,8 +732,7 @@ void bts_session::finish_run(Tracked& t, const bts_msg_done& d, const std::strin
             tr.error = error.empty() ? std::string(d.error) : error;
             notify(BTS_NOTICE_ENGINE_ERROR, t.record, d.frames_played, 0, 0, tr.error);
     }
-    notify(BTS_NOTICE_RUN_FINISHED, t.record, d.frames_played, 0, d.end_reason, tr.error);
-    std::unique_ptr<Engine> engine = std::move(t.run->engine);
+    if (!quiet) notify(BTS_NOTICE_RUN_FINISHED, t.record, d.frames_played, 0, d.end_reason, tr.error);
     t.run.reset();
     if (hash_fault) {
         snapshot_fault(t, from_state, "the run that continued from the snapshot of frame " + std::to_string(from_state) +
@@ -592,11 +744,10 @@ void bts_session::finish_run(Tracked& t, const bts_msg_done& d, const std::strin
     if (engine->loaded() && !engine->snapshots()) t.no_capability = true;
     // An engine that holds the record's states stays its home: after FINISH, GAMEOVER, the end of the input or a cancel,
     // not after an error.
-    if (keeps_states(t) && engine->snapshots() && d.end_reason != BTS_END_ERROR && engine->key() == load_key(r))
-        to_home(t, std::move(engine));
-    else
-        retire(std::move(engine));
-    if (from_state >= 0 && current && tr.state == BTS_TRACE_COMPLETE) t.restored_version = r.version;
+    engine->whole = complete(t);
+    keep(t, std::move(engine), d.end_reason != BTS_END_ERROR);
+    // (a trace the render engine made is checked from frame 0 too: no second engine has played it)
+    if ((from_state >= 0 || drew) && !quiet && complete(t)) t.restored_version = r.version;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -604,14 +755,18 @@ void bts_session::finish_run(Tracked& t, const bts_msg_done& d, const std::strin
 
 void bts_session::start(Tracked& t) {
     const Record& r = project_->record(t.record);
-    t.need_run = false;
+    const bool shows = picture_due(t);
+    if (!shows) t.need_run = false;
+    t.behind = false;
     const bts::LoadKey key = load_key(r);
     const int64_t need = input_need(r, t.flags);
     // The record's own engine goes back to its newest snapshot at or before the trace's valid frames and plays on.
     const int64_t v = t.trace->valid;
-    std::unique_ptr<Engine> engine = std::move(t.home);
-    if (engine && keeps_states(t) && engine->key() == key && engine->capacity() >= need && engine->restore(v, r.frames)) {
+    std::shared_ptr<Engine> engine = std::move(t.home);
+    if (engine && keeps_states(t) && engine->key() == key && engine->capacity() >= need && engine->restore(shows ? t.want : v, r.frames)) {
         Run run;
+        run.shows = shows;
+        run.quiet = shows || complete(t);
         run.version = r.version;
         run.check_limit = v;
         run.frame_max = v;
@@ -619,30 +774,29 @@ void bts_session::start(Tracked& t) {
         run.restoring = true;
         run.engine = std::move(engine);
         t.run = std::move(run);
-        t.caught_up = false;
-        t.trace->state = BTS_TRACE_RUNNING;
-        t.trace->version = r.version;
-        t.trace->level = r.level;
-        t.trace->level_data = level(r.level, r.map.hash);
-        t.trace->error.clear();
+        set_running(t);
         return;
     }
     // Otherwise another engine replays the record from frame 0: everything still valid is simulated again and checked.
     retire(std::move(engine));
+    if (viewed(t)) {  // the view gives an engine (run_on)
+        t.need_run = !complete(t);
+        return;
+    }
     if (spare_ && spare_->idle() && spare_->key() == key && spare_->capacity() >= need) engine = std::move(spare_);
     else engine = launch(t);
     if (keeps_states(t)) engine->configure(ss_.interval_ms, ss_.budget_bytes);
-    begin_run(t, std::move(engine), 0, v);
+    begin_run(t, std::move(engine), 0, v, false);
 }
 
 void bts_session::schedule() {
-    auto now = Clock::now();
     std::vector<Tracked*> ready;
     int running = 0;
     bool ending = false;  // a cancelled or released run will give its engine back
     for (auto& [id, t] : tracked_) {
-        if (t.run) ++running, ending = ending || t.run->ending;
-        if (t.wanted && t.need_run && !t.run && t.due <= now) ready.push_back(&t);
+        if (picture_due(t)) start(t);
+        if (t.run && !t.run->shows) ++running, ending = ending || t.run->ending;
+        if (due(t) && !needs_engine(id)) ready.push_back(&t);
     }
     // The re-check from frame 0 runs at background priority: it gives its engine to any run that needs one.
     if (recheck_ && !ready.empty() && running + 1 >= pool_size_) drop_recheck(true);
@@ -663,7 +817,7 @@ void bts_session::schedule() {
             break;
         }
         start(*t);
-        if (!first) first = t;
+        if (!first && !viewed(*t)) first = t;
         ++running;
     }
     // Keep one engine booted with the key of the first-ranked run and room for its input, so its next run (usually the
@@ -675,7 +829,7 @@ void bts_session::schedule() {
         if (!(spare_ && spare_->idle() && spare_->key() == key && spare_->capacity() >= input_need(r, first->flags))) {
             retire(std::move(spare_));
             int64_t capacity = std::max(static_cast<int64_t>(r.frames.size()) * 2 + kInputHeadroom, kMinCapacity);
-            spare_ = std::make_unique<Engine>(spec_, key, capacity, !levels_.count({r.level, r.map.hash}), signal_);
+            spare_ = std::make_shared<Engine>(spec_, key, capacity, !levels_.count({r.level, r.map.hash}), signal_);
         }
     }
     // The re-check from frame 0 (check 4), one at a time: one asked for by bts_session_verify as soon as the pool has
@@ -686,7 +840,7 @@ void bts_session::schedule() {
     Tracked* pick = nullptr;
     for (auto& [id, t] : tracked_) {
         const Record& r = project_->record(t.record);
-        if (t.run || t.trace->state != BTS_TRACE_COMPLETE || t.trace->version != r.version) continue;
+        if ((t.run && !t.run->shows) || !complete(t)) continue;
         if (t.check == BTS_SNAPSHOT_CHECK_PENDING && t.check_forced) {
             if (running < pool_size_) {
                 pick = &t;
@@ -704,7 +858,7 @@ void bts_session::schedule() {
 void bts_session::start_recheck(Tracked& t) {
     const Record& r = project_->record(t.record);
     // A fresh engine that never gets a CONFIG: it keeps no snapshots and plays the version from frame 0.
-    auto engine = std::make_unique<Engine>(spec_, load_key(r),
+    auto engine = std::make_shared<Engine>(spec_, load_key(r),
                                            std::max(static_cast<int64_t>(r.frames.size()) + kInputHeadroom, kMinCapacity),
                                            false, signal_);
     engine->start_run(next_run_id_++, run_flags(t.flags & ~uint32_t{BTS_SIM_LIVE}), r.frames);
@@ -812,6 +966,7 @@ void bts_session::pump() {
     }
     for (auto& [id, t] : tracked_) {
         if (t.run) merge(t);
+        if (t.run && t.run->shows && !viewed(t)) stop(t);
         if (t.home) {
             // An idle home engine: its log lines, and its death (found here, or at the next edit) without a notice.
             EngineOutput out = t.home->take();
@@ -824,6 +979,7 @@ void bts_session::pump() {
 }
 
 void bts_session::poll(bts_notice* out, int32_t max, int32_t* count) {
+    for (auto& [id, t] : tracked_) t.unseen = std::min(t.unseen + 1, kUnseen);
     pump();
     delivered_.clear();
     int32_t n = 0;
@@ -847,7 +1003,7 @@ bts_status bts_session::wait(int32_t timeout_ms) {
     int running = 0;
     bool ending = false, caught_up = false;
     for (const auto& [id, t] : tracked_) {
-        if (!t.run) continue;
+        if (!t.run || t.run->shows) continue;
         ++running;
         ending = ending || t.run->ending;
         caught_up = caught_up || (t.run->live && t.caught_up && !t.run->ending);
@@ -855,7 +1011,7 @@ bts_status bts_session::wait(int32_t timeout_ms) {
     // A caught-up live run the next poll's schedule() releases for queued work (none while a run is already ending).
     bool releasable = caught_up && !ending;
     for (const auto& [id, t] : tracked_) {
-        if (!t.wanted || !t.need_run || t.run) continue;
+        if (!t.wanted || !t.need_run || t.run || needs_engine(id)) continue;
         // A run already due gets an engine in the next poll if the pool has room, or that poll releases a caught-up
         // live run for it. Otherwise the run waits for a running engine to finish, which raises the signal.
         if (t.due <= now) {
@@ -954,7 +1110,7 @@ void bts_session::engines(std::vector<bts_engine_state>& out) {
         out.push_back(s);
     };
     for (auto& [id, t] : tracked_) {
-        if (t.run) add(t.run->engine.get(), BTS_ENGINE_ROLE_RUN, id, t.run->played);
+        if (t.run) add(t.run->engine.get(), t.run->shows ? BTS_ENGINE_ROLE_VIEW : BTS_ENGINE_ROLE_RUN, id, t.run->played);
         add(t.home.get(), BTS_ENGINE_ROLE_HOME, id, -1);
     }
     if (recheck_) add(recheck_->engine.get(), BTS_ENGINE_ROLE_CHECK, recheck_->record, recheck_->next_frame);

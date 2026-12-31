@@ -317,6 +317,7 @@ void update_view(App& app) {
         o.game_root = root.empty() ? nullptr : root.c_str();
         o.width = w;
         o.height = h;
+        o.share = 1;
         if (bts_view_open(&o, &g.view) != BTS_OK) {
             g.view = nullptr;
             g.open_error = bts_last_error();
@@ -339,7 +340,8 @@ void update_view(App& app) {
         // (the Script debugger sets its scripts while it is drawn; closed, none)
         if (!shell::window_open("scripts")) bts_view_set_script_watch(g.view, nullptr, 0);
     }
-    if (app.record) bts_view_set_target(g.view, app.project, app.record, app.frame, app.playing ? BTS_VIEW_FOLLOW : 0);
+    // (while a project is being opened the record waits for the new session, whose engine is the view's too)
+    if (app.record && !app.opening()) bts_view_set_target(g.view, app.project, app.record, app.frame, app.playing ? BTS_VIEW_FOLLOW : 0);
     g.st.struct_size = sizeof g.st;
     double seek_ms = g.st.last_seek_ms;
     if (bts_view_poll(g.view, app.session, &g.st) != BTS_OK) app.log_line(3, std::string("Game View: ") + bts_last_error());
