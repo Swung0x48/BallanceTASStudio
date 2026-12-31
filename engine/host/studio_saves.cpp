@@ -22,7 +22,10 @@ public:
         return ok ? nullptr : say("the host's part cannot be written");
     }
     CKSTRING Check(CKSnapshotReader &in) const override { return read(in, false); }
-    CKSTRING Load(CKSnapshotReader &in) override { return read(in, true); }
+    CKSTRING Load(CKSnapshotReader &in) override {
+        in.OwnStateOnly();
+        return read(in, true);
+    }
 
 private:
     CKSTRING read(CKSnapshotReader &in, bool apply) const {
