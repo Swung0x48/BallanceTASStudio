@@ -371,6 +371,7 @@ public:
         CKScriptProfile next;
         next.PerScript = script_profile_.PerScript;
         next.PerBehavior = script_profile_.PerBehavior;
+        run_names_.clear(), run_counts_.clear();
         return std::exchange(script_profile_, next);
     }
     // With --script-profile runs: how often every behavior ran since then. A restore puts the state's counts back.
@@ -442,7 +443,7 @@ private:
     bool default_mat_present_ = false;
     CKScriptProfile script_profile_;
     // The rows of script_profile_ as the host's part of a snapshot names them, and their counts. Good while the number
-    // of rows is the same: the engine only adds to them.
+    // of rows is the same: the engine only adds to them, and who replaces them clears these.
     void name_runs();
     std::vector<uint8_t> run_names_;
     std::vector<uint64_t *> run_counts_;
@@ -1551,7 +1552,7 @@ bool Host::read_host(const std::vector<uint8_t> &in, bool apply, std::string &er
             const auto [what, what_end] = text(r.get<uint32_t>());
             script_profile_.Runs.emplace_hint(script_profile_.Runs.end(), std::pair(id, std::string(what, what_end)), 0);
         }
-        run_counts_.clear();
+        run_names_.clear(), run_counts_.clear();
         name_runs();
     }
     r.at = counts;
