@@ -2045,7 +2045,7 @@ the same edit with snapshots off; an edit at 100 replayed with "no snapshot befo
 snapshot text; the Timeline's bar (below); the Game View with snapshots on at frames 9 000, 4 000, 2 000 and 7 000,
 each EXACT with no mismatch; the fault bar at display scale 1.5 on two lines in English and Chinese with the sentence as
 it was then ("until the engines restart (Restart engines, a change of the settings or the backend, opening a project, or
-the next start of the program)"); a real lost restore (the engine's test switch `--ss-test lose`): the bar "快照无法准确恢复（第
+the next start of the program)"); a real lost restore (`--ss-test lose`, a test switch the engine had then): the bar "快照无法准确恢复（第
 6 000 帧）", the status "replayed from frame 0: the snapshot could not be put back", the replay equal to the same edit
 with snapshots off. On the tree the product gate checked (12 shots, all looked at): Settings ("On" / 开启, 2 s, 1024 MB),
 the status tooltip "38 snapshots, 54 MB, from frame 529 to 20 065." / "38 个快照，54 MB，从第 529 帧到第 20 065 帧。", a

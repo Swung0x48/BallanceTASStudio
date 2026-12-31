@@ -679,7 +679,7 @@ def snapshot_session(a, frames, trace_bin, events_bin, level_bin, check):
 
 
 def held_session(a, e, frames, trace_bin, events_bin, level_bin, check):
-    """The snapshots an engine holds: CONFIG, a cancelled run, RESTORE and the run
+    """The snapshots an engine holds: CONFIG, a canceled run, RESTORE and the run
     to the end; a refused RESTORE after which the engine plays on; the input changed at a snapshot's own frame and
     between two, DROP, RESTORE and a run equal to a straight run of the changed input in another process; a smaller
     budget, between runs and during one; interval 0."""

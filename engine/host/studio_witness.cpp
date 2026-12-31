@@ -62,7 +62,7 @@ bool unsaveable_type(const CKParameterTypeDesc *t) {
 
 // The fixed rule for the objects whose CKSaveObjectState is not taken: those whose save reaches a parameter of a type
 // whose save function is not usable (unsaveable_type): such a parameter itself, a BeObject with such an attribute
-// parameter, a data array with such a column; and behaviours (below). Decided from the structure, never by catching a
+// parameter, a data array with such a column; and behaviors (below). Decided from the structure, never by catching a
 // fault.
 bool unsaveable(CKParameter *p) { return p && unsaveable_type(p->GetParameterType()); }
 bool witness_skips(CKContext *ctx, CKObject *o) {
@@ -78,7 +78,7 @@ bool witness_skips(CKContext *ctx, CKObject *o) {
         return prototype && std::ranges::any_of(kMadeAgain, [&](const char *name) { return !std::strcmp(name, prototype); });
     }
     // A building block's memory save holds no run state (it returns before its locals), and a graph's holds its
-    // sub-behaviours' local parameters, dependency options among them; the local parameters are witnessed as objects
+    // sub-behaviors' local parameters, dependency options among them; the local parameters are witnessed as objects
     // of their own.
     if (o->GetClassID() == CKCID_BEHAVIOR) return true;
     if (o->GetClassID() == CKCID_DATAARRAY) {

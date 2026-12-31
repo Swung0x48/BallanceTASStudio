@@ -120,18 +120,9 @@ player does (TASSupport, BallrainIO, the Studio's mod), not with the "Load Level
 (section 2.4). It is a common patch because it changes the game's script state in every flavour; the gates showed
 no change of the trace, the events or the level (5.1).
 
-`engine/patches/common/0009-studio-savestate-access.diff` gives the snapshot code (`docs/snapshots.md`) access to
-the run-time state it copies: `friend` declarations in the CK2 and render classes and in TT_Toolbox's time manager,
-whose members are protected, functions beside the particle emitters and the Calculator that save and restore them, and
-two members of CK2's object manager that put an object back at its number. It changes no behavior. BallanceMMO has the
-state of the null input and sound managers, the friend for the tick count and the forced `studio_rand.h`, which sends
-every `rand()` of the game's libraries to a per-engine generator equal to the UCRT's.
-
-`engine/patches/common/0010-studio-snapshot-portable.diff` is what a snapshot needs to be read by another engine
-process (the older system): a `friend` in `CKMessage`, so a restore makes a frame's messages again from
-their fields, and the Calculator's node export, which writes a float node's float and no longer the other bytes of its
-union (they were whatever the memory held, so two processes exported different bytes for one expression). Neither
-changes what the game computes.
+Snapshots need no patch here: reCK2's service saves the engine's state (`docs/snapshots.md`). BallanceMMO has the friend
+for the tick count and the forced `studio_rand.h`, which sends every `rand()` of the game's libraries to a per-engine
+generator equal to the UCRT's.
 
 `engine/patches/common/0012-utf8-code-page.diff` adds `engine/host/studio_utf8.manifest` to the SimTool executable
 on MSVC: the engine process's code page is UTF-8 (`activeCodePage`, Windows 10 1903 and later). The engine reads its
@@ -164,9 +155,8 @@ difference; `OFF` builds the model only.
 Host sources (`engine/host/`): `studio_host.h` (arguments, entry, IPC functions), `studio_host.cpp` (the run, the
 readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or Unix socket, shared block mapping),
 `studio_saves.h/.cpp` (the snapshots held in memory through reCK2's service: when one is taken and which one goes),
-`studio_snapshot.h/.cpp` and `studio_ck_state.h/.cpp` (the older snapshot system, for comparison, and the gate's
-witness), `studio_rand.h/.cpp` and
-`studio_rand_state.h` (the `rand` redirect). The snapshot files are compiled out of x86p2002.
+`studio_witness.h/.cpp` (the snapshot gate's own look at the world, without the service), `studio_rand.h/.cpp` and
+`studio_rand_state.h` (the `rand` redirect). The snapshot files are empty in x86p2002.
 
 The snapshot protocol (`proto/bts_snapshot.h`, `docs/snapshots.md`) is in every flavour's hash: `build_engine.py`
 copies the header beside `bts_proto.h` into the build. The gated engines with it are those of section 5.1.
@@ -259,7 +249,7 @@ launches the engine. The engine connects, maps the block (checking magic, versio
   reach only the engine log.
 - **Snapshots** (x64soft and render; `proto/bts_snapshot.h`, `docs/snapshots.md`): HELLO sets
   `BTS_ENGINE_SNAPSHOTS_HELD`; SNAP_CONFIG, SNAP_DROP and SNAP_RESTORE are served between runs; SNAP_SAVED is sent
-  during a run with each snapshot; SNAP_RESTORED answers every SNAP_RESTORE. x86p2002 does not set the flag. With `--ss-test` (alone) an IPC engine takes the test switches of `engine/host/studio_host.h`.
+  during a run with each snapshot; SNAP_RESTORED answers every SNAP_RESTORE. x86p2002 does not set the flag.
 - **BYE**, or the stream closing: exit.
 
 During a run only CANCEL and BYE are read from the stream; anything else is dropped (a snapshot message sent during
@@ -553,10 +543,6 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   run's `done.json`. Session 2 runs with the record's length as `end_frame`, so a record that ends with its input
   (HS09) ends; the second RUN of session 4 may end with the input as well.
 - `compare_records.py DIR_A DIR_B` compares two runs' `trace.bin` field by field (section 8.4).
-- `gate_snapshot_files.py` (the older system) is the gate of snapshots as files: one process plays
-  a record and writes every state (`--ss-export`), a fresh process plays only to its first state, restores a file
-  and plays to the end (`--ss-cold-import DIR --ss-cold-frame F`), and a third restores a state the second took;
-  both runs must equal the first's.
 - `gate_snapshot.py` (`docs/snapshots.md`) runs the snapshot gates in batch mode: read only (snapshots off,
   on, and with the witness, byte-equal; `--against DIR` compares the `off` runs with an earlier gate output) and the
   continuations (`--ss-gate` in several processes per record, `--shards`, `--seed`; `--witness`; `--engine-args` for
@@ -567,14 +553,10 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   replayed against its thinning rule) and, in the render flavour, the pictures (`--pictures [--render-size WxH]`:
   the gate processes draw a seeded list of frames into the hidden window, and every continuation's pictures must be
   byte-equal to the straight run's). The engine's batch options for it (`--snapshots`, `--snapshot-budget`,
-  `--ss-gate`, `--ss-states`, `--ss-witness`, `--ss-dump`, `--ss-edit RAW` with `--ss-edit-from K` and
-  `--ss-edit-stale A,P,Q[,T]`, `--ss-pictures`, `--rand-selftest` and the test switches `--ss-capture-at`,
-  `--ss-omit`, `--ss-corrupt`, `--ss-test`, `--ss-keep-stale`, `--ss-keep-render`; `--snapshot-system` chooses between
-  reCK2's snapshots and the older system) are listed in
-  `engine/host/studio_host.h`; they are refused in IPC mode (except `--ss-test` alone)
-  and by x86p2002. Its verdict counts restores forward that are refused apart and fails on any other refusal, a
-  lost, differing, unplayed or crashed restore. (Its `--ipc` mode went with the engine-held store: the messages are
-  `drive_host.py`'s, another process's files `gate_snapshot_files.py`'s.)
+  `--ss-gate`, `--ss-states`, `--ss-witness`, `--ss-edit RAW` with `--ss-edit-from K` and
+  `--ss-edit-stale A,P,Q[,T]`, `--ss-pictures`, `--rand-selftest` and the test switches `--ss-capture-at`
+  and `--ss-keep-stale`) are listed in `engine/host/studio_host.h`; they are refused in IPC mode and by x86p2002. Its verdict counts restores forward that are refused apart and fails on any other refusal, a
+  lost, differing, unplayed or crashed restore. The messages are `drive_host.py`'s.
 
 ### 5.1 Latest results
 
@@ -1218,7 +1200,7 @@ the compiler. None of the sanitizer reports is its cause.
 
 A later AddressSanitizer and UndefinedBehaviorSanitizer build of x64soft with the snapshot host (gcc,
 RelWithDebInfo, captures and restores on SR01, HS01 and HS09, the host before the named collision surfaces of
-`docs/snapshots.md`) reported nothing in the host files or in the code patch `0009` adds. In older engine code it also
+`docs/snapshots.md`) reported nothing in the host files or in the code patch `0009` of that time added. In older engine code it also
 reported, besides the rows above: an alloc-dealloc mismatch during the composition load (`CKFileObject::CleanData`
 frees with `delete[]` a chunk `CreateCKStateChunk` made with `new`) and a null source to `memcpy` in
 `CKStateChunk.cpp`. Not changed: a fix there would be a patch of its own.
@@ -1234,7 +1216,7 @@ socket and POSIX shared memory). AddressSanitizer reported nothing. UndefinedBeh
 locations already listed above, in every process: TT Extra's `ExtraState` 7 (`Extra.cpp:919`), the IVP hash overflow
 (`ivp_mindist.cxx:455`), the misaligned loads and stores in `VxTimeProfilerSDL3.cpp`, `CKStateChunk.cpp` (1424, 1533)
 and `DatabaseManager.cpp:320`, and the null source of a `memcpy` in `CKStateChunk.cpp:1388`. Nothing in the host
-files, in the code patch `0009` adds, or in the protocol code.
+files, in the code patch `0009` of that time added, or in the protocol code.
 
 **TT Extra.** CK has one `CKBehaviorContext`, inside the `CKContext` (offset 0x1C0 in the retail `CK2.dll`).
 - The retail `CKBehavior::ExecuteFunction` (0x240048C4) passes that struct to the building block's function.
@@ -1547,9 +1529,7 @@ block of the view block (`proto/bts_view_ghosts.h`, proto/README.md); an engine 
   build multiplied the materials' colours by the ghost's: over the brown wood texture and the orange sky the blue and
   the green ghosts looked alike. No object is made, shown, hidden or moved. A mesh drawn with other materials builds
   other render groups and texture channels in it (and a hidden ball's mesh, never drawn, gets them for the first
-  time), so the callback keeps each ghost mesh's picture record (the snapshot's mesh record) before its first ghost
-  and writes it back after the last, as a restore does (`BtsCkAccess::mesh_keep`, `mesh_put_back`); a record that
-  cannot be written back stops the engine.
+  time). Those are drawing's own, are built again when needed, and are saved and restored with the mesh by a snapshot.
 - **Why not copies.** A first build copied the three balls 8 times at frame 0 (as the SpiritTrail mod does), hidden
   and shown only for a picture. The copies alone changed the world: the level blob gained their 24 names (moving
   name indices, so the contacts' `other` in the trace), and with the names left out, the game's own later copies
@@ -1565,7 +1545,7 @@ block of the view block (`proto/bts_view_ghosts.h`, proto/README.md); an engine 
 - **Checks (`--view-ghost-test`).** In batch mode this draws 8 ghosts at the player ball (each ball type) on every frame
   drawn. The 37 reference records, run with `--render 640x480 --view-draw-every 5 --view-ghost-test`, gave
   `trace.bin`, `level.bin` and `events.bin` byte-equal to the x64soft engine's on 37/37. The state of HS01_4741 at
-  frame 10033 (`--ss-dump`, drawing every fifth frame) with ghosts and without: equal in every part except those that
+  frame 10033 (`--ss-dump`, an option of that time, drawing every fifth frame) with ghosts and without: equal in every part except those that
   differ between two runs without ghosts as well (entities, 2D entities, particles, the 2D derived rects, the
   allocator, and the parameters of TT GetMemoryStatus); before the mesh put-back its meshes part was 51 KB larger.
   `--ss-gate 7` with ghosts: SR06_1_29_838_264 49 played and equal, 0 lost; HS01_4741 gives the same counts with ghosts
