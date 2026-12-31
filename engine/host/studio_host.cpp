@@ -58,6 +58,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cstddef>
 #include <cmath>
@@ -75,6 +76,7 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -119,12 +121,15 @@ std::string physics_sha256(const studio_host_args &a) {
 const char *build_name(const studio_host_args &a) { return use_2002(a) ? "bts-engine phys2002" : "bts-engine x87soft"; }
 
 void log(const char *fmt, ...) {
-    va_list ap;
+    va_list ap, again;
     va_start(ap, fmt);
-    std::fputs("studio-host: ", stderr);
-    std::vfprintf(stderr, fmt, ap);
-    std::fputc('\n', stderr);
+    va_copy(again, ap);
+    std::string line(static_cast<size_t>(std::max(0, std::vsnprintf(nullptr, 0, fmt, again))) + 1, '\0');
+    std::vsnprintf(line.data(), line.size(), fmt, ap);
+    va_end(again);
     va_end(ap);
+    line.back() = '\n';
+    std::fputs(("studio-host: " + line).c_str(), stderr);   // whole lines, whoever else writes
 }
 void log_line(const std::string &line) { log("%s", line.c_str()); }
 
@@ -2099,7 +2104,7 @@ int snapshot_gate(const studio_host_args &a, const std::filesystem::path &out, H
     int refused_forward = 0;   // a restore forward may be refused (an object of the later state not made yet)
     int picture_differ = 0;
     const bool pictures = a.ss_pictures;
-    g_picture_check.dir = out / "pictures";
+    if (pictures) g_picture_check.dir = out / "pictures";
     bool sample_saved = false;   // the first played restore's first equal pictures are saved as a sample
     for (size_t k = 0; k < plan.size(); ++k) {
         const step &st = plan[k];
@@ -2164,7 +2169,7 @@ int snapshot_gate(const studio_host_args &a, const std::filesystem::path &out, H
             if (!rr.error.empty() && end_diff.empty()) end_diff = "error: " + rr.error;
             if (first_bad >= 0 || !end_diff.empty()) outcome = "differs";
         }
-        g_picture_check.comparing = false;
+        if (pictures) g_picture_check.comparing = false;
         const picture_check &pc = g_picture_check;
         const bool played = ri.ok && st.play && pictures;
         const int g2_compared = ss.compared() - compared_before, g2_differ = ss.differing() - differing_before;
@@ -2862,6 +2867,120 @@ bool play_pair(const studio_host_args &a, std::string &error) {
     return true;
 }
 
+#if BMMO_CK_SNAPSHOTS
+// Everything one run of a movie gives.
+struct Outcome {
+    std::vector<bts_trace_record> trace;
+    std::vector<uint8_t> events, level;
+    bts_msg_done done{};
+    run_result end;
+    CKScriptProfile load, frames;   // with --script-profile runs
+    studio_witness::Witness world;  // after the last frame
+
+    std::string differs(CKContext *ctx, const Outcome &o) const {
+        if (std::memcmp(&done, &o.done, sizeof(done)) || end.tail_frames != o.end.tail_frames ||
+            std::memcmp(&end.sr_at_finish, &o.end.sr_at_finish, sizeof(double)))
+            return "the end";
+        for (size_t i = 0; i < trace.size(); ++i)
+            if (std::memcmp(&trace[i], &o.trace[i], sizeof(trace[i]))) return "frame " + std::to_string(i);
+        if (events != o.events) return "the events";
+        if (level != o.level) return "the level blob";
+        if (load.Runs != o.load.Runs || frames.Runs != o.frames.Runs) return "how often a behavior ran";
+        return studio_witness::compare(ctx, world, o.world);
+    }
+};
+
+// One world from its start to its end on the calling thread. `like`: the same movie's outcome to compare with.
+bool play_movie(const studio_host_args &a, const std::vector<bts_input_frame> &input, Outcome &out,
+                const Outcome *like, bool write, std::string &error) {
+    Host host(a);
+    host.enable_snapshots(a.snapshot_ms);
+    if (!host.load(scheme_from(a), error)) return false;
+    const Host::Turn turn(host);
+    out.load = host.take_script_profile();
+    out.trace.reserve(input.size());
+    out.end = run(host, BTS_RUN_STOP_AT_FINISH | (a.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u), -1, kDefaultSrTail,
+        [&](int64_t f, bts_input_frame &in) {
+            if (f >= static_cast<int64_t>(input.size())) return 0;
+            in = input[static_cast<size_t>(f)];
+            return 1;
+        },
+        [&](const bts_trace_record &rec) {
+            out.trace.push_back(rec);
+            return true;
+        });
+    error = out.end.error;
+    if (out.end.end_reason == BTS_END_ERROR) return false;
+    out.frames = host.take_script_profile();
+    out.events = host.events();
+    out.level = host.level_blob();
+    fill_done(out.done, host, 0, out.end);
+    studio_witness::take(host.context(), out.world);
+    if (like) error = out.differs(host.context(), *like);
+    if (write) {
+        if (!write_batch(a, host, out.trace, true, a.out_dir, out.end, {})) error = "cannot write the outputs";
+        write_runs(std::filesystem::path(a.out_dir) / "runs.tsv", out.load, out.frames);
+        log_missing_scripts(a, host.shelf());
+    }
+    if (a.ss_gate && error.empty() &&
+        snapshot_gate(a, a.out_dir, host, *host.saves(), input, out.trace, out.done, out.end, out.frames))
+        error = "a restore differs";
+    return error.empty();
+}
+
+// --at-once ROUNDS: every movie on a thread of its own, ROUNDS times, each time in a new world. The threads start the even
+// rounds together, so that worlds load at the same time, and the odd ones as they come, so that worlds start and end beside
+// others that play. The first rounds are compared with a run of the movie alone, made last: nothing is warm for the threads.
+int play_at_once(const studio_host_args &a) {
+    struct Player {
+        studio_host_args options;
+        std::vector<bts_input_frame> input;
+        Outcome first;
+        std::string error;
+    };
+    std::vector<Player> players(1 + a.with.size());
+    std::error_code ec;
+    for (size_t i = 0; i < players.size(); ++i) {
+        Player &p = players[i];
+        p.options = a;
+        if (i) p.options.level = a.with[i - 1].first, p.options.tas = a.with[i - 1].second;
+        p.options.out_dir = (std::filesystem::path(a.out_dir) / std::to_string(i + 1)).string();
+        std::filesystem::create_directories(p.options.out_dir, ec);
+        if (!read_movie(p.options.tas, p.input)) {
+            log("--at-once: cannot read %s", p.options.tas.c_str());
+            return 2;
+        }
+        p.options.tas = std::filesystem::absolute(p.options.tas, ec).string();
+    }
+    const auto began = std::chrono::steady_clock::now();
+    std::barrier together(static_cast<std::ptrdiff_t>(players.size()));
+    std::vector<std::thread> threads;
+    for (Player &p : players)
+        threads.emplace_back([&] {
+            for (int round = 0; round < a.at_once; ++round) {
+                if (round % 2 == 0) together.arrive_and_wait();
+                Outcome next;
+                std::string error;
+                if (p.error.empty() && !play_movie(p.options, p.input, round ? next : p.first, round ? &p.first : nullptr, false, error))
+                    p.error = "round " + std::to_string(round + 1) + ": " + error;
+            }
+        });
+    for (std::thread &t : threads) t.join();
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    int wrong = 0;
+    for (size_t i = 0; i < players.size(); ++i) {
+        Player &p = players[i];
+        Outcome alone;
+        std::string error;
+        if (p.error.empty() && !play_movie(p.options, p.input, alone, &p.first, true, error)) p.error = "round 1 against a run alone: " + error;
+        wrong += !p.error.empty();
+        log("at once: %zu, level %d: %s", i + 1, p.options.level, p.error.empty() ? "equal" : p.error.c_str());
+    }
+    log("at once: %zu worlds, %d rounds, %.3f s, %d differ", players.size(), a.at_once, seconds, wrong);
+    return wrong ? 1 : 0;
+}
+#endif
+
 int run_batch(const studio_host_args &a) {
     std::vector<bts_input_frame> frames;
     if (!read_movie(a.tas, frames) || a.level <= 0 || a.out_dir.empty()) {
@@ -3391,6 +3510,11 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
             host.pair_level = std::atoi(argv[++i]);
             host.pair_tas = argv[++i];
         }
+        else if (arg == "--at-once" && has_value) host.at_once = std::atoi(argv[++i]);
+        else if (arg == "--with" && i + 2 < argc) {
+            const int level = std::atoi(argv[++i]);
+            host.with.emplace_back(level, argv[++i]);
+        }
         else if (arg == "--stop-at-gameover") host.stop_at_gameover = true;
         else if (arg == "--out" && has_value) host.out_dir = argv[++i];
         else if (arg == "--trace-text" && has_value) host.trace_text = argv[++i];
@@ -3459,6 +3583,7 @@ int studio_host_main(const studio_host_args &args) {
     // taken again for done.json). A crash dump goes to the output directory (batch) or to the core's scratch
     // directory, the working directory the core starts the engine in, never into the game copy.
     studio_host_args host = args;
+    if (host.at_once > 0) host.script_profile = "runs", host.trace = true;
     std::error_code ec;
     if (!host.root.empty()) host.root = std::filesystem::absolute(host.root, ec).string();
     if (!host.out_dir.empty()) host.out_dir = std::filesystem::absolute(host.out_dir, ec).string();
@@ -3541,6 +3666,13 @@ int studio_host_main(const studio_host_args &args) {
             rc = play_pair(host, error) ? 0 : 1;
             if (rc) log("pair: %s", error.c_str());
         }
+    }
+    else if (host.at_once > 0 || !host.with.empty()) {
+#if BMMO_CK_SNAPSHOTS
+        if (host.batch && host.at_once > 0 && host.level > 0 && !host.out_dir.empty()) rc = play_at_once(host);
+        else
+#endif
+            log("--at-once ROUNDS and --with LEVEL RAW need a source-physics batch");
     }
     else if (host.batch) rc = run_batch(host);
     else if (!host.pipe.empty() && !host.shm.empty()) rc = run_ipc(host);

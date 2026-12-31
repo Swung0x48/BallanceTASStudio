@@ -138,6 +138,8 @@ struct studio_host_args {
     int pair_level = 0;         // --pair LEVEL RAW, alternate one input from each, second output in OUT/pair
     std::string pair_tas;
     bool pair_menu = false;     // --pair-menu, keep another world in the menu
+    int at_once = 0;            // --at-once ROUNDS, a check: this movie and those of --with, each on a thread of its own
+    std::vector<std::pair<int, std::string>> with;   // --with LEVEL RAW
     bool stop_at_gameover = false;
     std::string physics;        // --physics: "source" or "2002"; "" = the build's default
     std::string out_dir, trace_text, pipe, shm;
