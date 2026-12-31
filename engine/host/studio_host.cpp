@@ -76,7 +76,6 @@
 #include <numeric>
 #include <random>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -416,7 +415,7 @@ private:
     // The host's half of a snapshot: every member a frame changes, as bytes, and back.
     mutable std::optional<uint64_t> level_digest_;
     uint64_t level_digest() const;
-    void save_host(std::vector<uint8_t> &out) const;
+    void save_host(std::vector<uint8_t> &out);
     bool read_host(const std::vector<uint8_t> &in, bool apply, std::string &error);
     bool load_host(const std::vector<uint8_t> &in, std::string &error);
 
@@ -442,6 +441,11 @@ private:
     int screen_mode_rows_ = -1;
     bool default_mat_present_ = false;
     CKScriptProfile script_profile_;
+    // The rows of script_profile_ as the host's part of a snapshot names them, and their counts. Good while the number
+    // of rows is the same: the engine only adds to them.
+    void name_runs();
+    std::vector<uint8_t> run_names_;
+    std::vector<uint64_t *> run_counts_;
 
     int64_t frame_ = 0;            // the next input frame
     int64_t event_frame_ = 0;      // the frame the next events belong to (tail frames continue the count)
@@ -1461,7 +1465,18 @@ uint64_t Host::level_digest() const {
     return *level_digest_;
 }
 
-void Host::save_host(std::vector<uint8_t> &out) const {
+void Host::name_runs() {
+    if (run_counts_.size() == script_profile_.Runs.size()) return;
+    run_names_.clear(), run_counts_.clear();
+    host_writer w{run_names_};
+    for (auto &[behavior, n] : script_profile_.Runs) {
+        w.put(behavior.first), w.put(static_cast<uint32_t>(behavior.second.size()));
+        run_names_.insert(run_names_.end(), behavior.second.begin(), behavior.second.end());
+        run_counts_.push_back(&n);
+    }
+}
+
+void Host::save_host(std::vector<uint8_t> &out) {
     out.clear();
     host_writer w{out};
     w.put(frame_), w.put(event_frame_), w.put(last_delta_), w.put(game_time_), w.put(sr_);
@@ -1478,11 +1493,10 @@ void Host::save_host(std::vector<uint8_t> &out) const {
     out.insert(out.end(), events_.begin(), events_.end());
     const uint64_t level_hash = level_digest();
     w.put(static_cast<uint64_t>(level_.size())), w.put(level_hash);
-    w.put(static_cast<uint32_t>(script_profile_.Runs.size()));
-    for (const auto &[behavior, n] : script_profile_.Runs) {
-        w.put(behavior.first), w.put(n), w.put(static_cast<uint32_t>(behavior.second.size()));
-        out.insert(out.end(), behavior.second.begin(), behavior.second.end());
-    }
+    name_runs();
+    w.put(static_cast<uint32_t>(run_counts_.size())), w.put(static_cast<uint64_t>(run_names_.size()));
+    out.insert(out.end(), run_names_.begin(), run_names_.end());
+    for (const uint64_t *n : run_counts_) w.put(*n);
 }
 
 // With `apply` the members become the state's. Without it nothing changes, and the answer is whether they could.
@@ -1512,31 +1526,36 @@ bool Host::read_host(const std::vector<uint8_t> &in, bool apply, std::string &er
     const auto [events, events_end] = text(r.get<uint64_t>());
     const uint64_t level_size = r.get<uint64_t>(), level_hash = r.get<uint64_t>();
     const uint32_t count = r.get<uint32_t>();
-    const size_t runs = r.at;
-    for (uint32_t left = count; left && !r.bad; --left) {
-        r.get<CK_ID>(), r.get<uint64_t>();
-        text(r.get<uint32_t>());
+    const auto [names, names_end] = text(r.get<uint64_t>());
+    const size_t counts = r.at;
+    text(uint64_t{count} * sizeof(uint64_t));
+    const size_t end = r.at;
+    name_runs();
+    const bool renamed = !std::equal(names, names_end, run_names_.begin(), run_names_.end());
+    if (renamed) {
+        r.at = static_cast<size_t>(names - in.begin());
+        for (uint32_t left = count; left && !r.bad; --left) r.get<CK_ID>(), text(r.get<uint32_t>());
+        r.bad |= r.at != counts;
+        r.at = end;
     }
     if (r.bad || r.at != in.size()) error = "the host's part does not read back";
     else if (level_size != level_.size() || level_hash != level_digest()) error = "it was taken in another level";
     if (!error.empty()) return false;
     if (!apply) return true;
     events_.assign(events, events_end);
-    // The part has the rows in the map's order: those that are there keep their names.
-    r.at = runs;
-    auto row = script_profile_.Runs.begin();
-    for (uint32_t left = count; left; --left) {
-        const CK_ID id = r.get<CK_ID>();
-        const uint64_t n = r.get<uint64_t>();
-        const auto [what, what_end] = text(r.get<uint32_t>());
-        const std::string_view name(reinterpret_cast<const char *>(in.data()) + (what - in.begin()), what_end - what);
-        const auto end = script_profile_.Runs.end();
-        while (row != end && std::pair(row->first.first, std::string_view(row->first.second)) < std::pair(id, name))
-            row = script_profile_.Runs.erase(row);
-        if (row != end && row->first.first == id && row->first.second == name) row++->second = n;
-        else script_profile_.Runs.emplace_hint(row, std::pair(id, std::string(name)), n);
+    if (renamed) {
+        script_profile_.Runs.clear();
+        r.at = static_cast<size_t>(names - in.begin());
+        for (uint32_t left = count; left; --left) {
+            const CK_ID id = r.get<CK_ID>();
+            const auto [what, what_end] = text(r.get<uint32_t>());
+            script_profile_.Runs.emplace_hint(script_profile_.Runs.end(), std::pair(id, std::string(what, what_end)), 0);
+        }
+        run_counts_.clear();
+        name_runs();
     }
-    script_profile_.Runs.erase(row, script_profile_.Runs.end());
+    r.at = counts;
+    for (uint64_t *n : run_counts_) *n = r.get<uint64_t>();
     score_balls_.clear();   // followers()'s cache: found again from the restored scene
     score_entities_ = -1;
     return true;
