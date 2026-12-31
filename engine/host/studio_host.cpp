@@ -76,6 +76,7 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -432,7 +433,7 @@ private:
     CKIpionManager *phys_ = nullptr;   // the source physics' manager; null with the 2002 DLL
     // Every SetPhysicsForce block of the scene, and whether its root script is Gameplay_Ingame (the keys' forces);
     // taken with the level blob, the scripts are all loaded then, and again (due) when the player enters a level later
-    // in the run, whose modules are other objects, and after a restore, which may go back past such an entry.
+    // in the run, whose modules are other objects. A restore needs no census: it is refused if a script came or went.
     std::vector<std::pair<CK_ID, bool>> force_blocks_;
     bool force_census_due_ = false;
     bool p2002_ = false;               // the 2002 DLL runs the physics
@@ -1510,20 +1511,32 @@ bool Host::read_host(const std::vector<uint8_t> &in, bool apply, std::string &er
     for (wait_watch &x : waits_) take(x.active);
     const auto [events, events_end] = text(r.get<uint64_t>());
     const uint64_t level_size = r.get<uint64_t>(), level_hash = r.get<uint64_t>();
-    decltype(script_profile_.Runs) runs;
-    for (uint32_t left = r.get<uint32_t>(); left && !r.bad; --left) {
-        const CK_ID id = r.get<CK_ID>();
-        const uint64_t n = r.get<uint64_t>();
-        const auto [what, what_end] = text(r.get<uint32_t>());
-        runs.emplace(std::pair(id, std::string(what, what_end)), n);
+    const uint32_t count = r.get<uint32_t>();
+    const size_t runs = r.at;
+    for (uint32_t left = count; left && !r.bad; --left) {
+        r.get<CK_ID>(), r.get<uint64_t>();
+        text(r.get<uint32_t>());
     }
     if (r.bad || r.at != in.size()) error = "the host's part does not read back";
     else if (level_size != level_.size() || level_hash != level_digest()) error = "it was taken in another level";
     if (!error.empty()) return false;
     if (!apply) return true;
     events_.assign(events, events_end);
-    script_profile_.Runs = std::move(runs);
-    force_census_due_ = true;
+    // The part has the rows in the map's order: those that are there keep their names.
+    r.at = runs;
+    auto row = script_profile_.Runs.begin();
+    for (uint32_t left = count; left; --left) {
+        const CK_ID id = r.get<CK_ID>();
+        const uint64_t n = r.get<uint64_t>();
+        const auto [what, what_end] = text(r.get<uint32_t>());
+        const std::string_view name(reinterpret_cast<const char *>(in.data()) + (what - in.begin()), what_end - what);
+        const auto end = script_profile_.Runs.end();
+        while (row != end && std::pair(row->first.first, std::string_view(row->first.second)) < std::pair(id, name))
+            row = script_profile_.Runs.erase(row);
+        if (row != end && row->first.first == id && row->first.second == name) row++->second = n;
+        else script_profile_.Runs.emplace_hint(row, std::pair(id, std::string(name)), n);
+    }
+    script_profile_.Runs.erase(row, script_profile_.Runs.end());
     score_balls_.clear();   // followers()'s cache: found again from the restored scene
     score_entities_ = -1;
     return true;
