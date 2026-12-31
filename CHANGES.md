@@ -19,6 +19,7 @@
 | TT Simple Shadow | Script snapshots save the local buffer. Studio recreates a missing shadow material at its saved ID so restored floors can refer to it. |
 | TT Extra | Restore the balls through the script parameters. This preserves their previous positions during flight without rebuilding a list. |
 | Diagnostics | The CK2 reference takes the client, timeline and replay sets of `--needs` and writes states for comparison (`--export-states`, reCK2's `hosts/states`). Timings, behavior counts, activity logs, object dumps and kernel checks help locate replay differences. They should leave game results unchanged. |
+| Several worlds | The simulation tool can play several movies at once, each on a thread of its own, and compares them with runs alone. The comparison leaves out what holds only for the process: free memory and the lifetimes of TT Extra's small balls. Studio itself does not use this yet. |
 
 ## General cleanup
 
