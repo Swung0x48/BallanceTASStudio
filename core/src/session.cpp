@@ -276,6 +276,9 @@ void bts_session::begin_run(Tracked& t, std::shared_ptr<Engine> engine, int64_t 
     }
     run.shows = shows;
     run.quiet = shows || complete(t);
+    // The last tick's events of a run that was stopped there come again.
+    if (!run.quiet && std::erase_if(t.trace->events, [&](const auto& e) { return e.ev.frame >= check_limit; }))
+        ++t.trace->generation;
     if (bts_view_header* h = view_block(*engine)) {
         run.drawn = std::atomic_ref(h->published).load(std::memory_order_acquire);
         std::atomic_ref(h->target).store(viewed(t) ? t.want : -1, std::memory_order_release);
@@ -619,6 +622,7 @@ void bts_session::merge(Tracked& t) {
         }
         std::string text(reinterpret_cast<const char*>(out.events.data() + pos + sizeof ev), ev.text_length);
         pos += ev.size;
+        if (run.quiet && ev.frame >= run.check_limit) continue;  // (the last tick's: the trace has them)
         if (ev.frame < run.check_limit) {  // the cache already has the events before the edit point
             if (from_state && event_fault.empty()) {
                 if (run.expect_next >= run.expect.size())

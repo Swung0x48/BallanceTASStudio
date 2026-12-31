@@ -18,13 +18,18 @@ struct Shared {
     std::string scratch = u8(test_dir() / "scratch");
     std::vector<std::string> args;
 
-    explicit Shared(std::vector<std::string> view_args = {}) : args(std::move(view_args)) {
+    explicit Shared(std::vector<std::string> view_args = {}, const std::vector<std::string>& session_args = {})
+        : args(std::move(view_args)) {
         REQUIRE_OK(bts_settings_set("snapshots", "1"));
         REQUIRE_OK(bts_project_new(&p));
         REQUIRE_OK(bts_record_create(p, "r", 1, 3000, 264, &r));
         bts_session_options so{sizeof so};
         so.engine_path = BTS_FAKE_ENGINE;
         so.scratch_dir = scratch.c_str();
+        std::vector<const char*> argv;
+        for (auto& a : session_args) argv.push_back(a.c_str());
+        so.engine_args = argv.data();
+        so.engine_arg_count = int32_t(argv.size());
         REQUIRE_OK(bts_session_open(p, &so, &s));
         open_view();
         REQUIRE_OK(bts_settings_set("snapshots", nullptr));
@@ -200,6 +205,27 @@ TEST_CASE("share: a view opened later, and closed again") {
     h.picture(1600);
     CHECK(h.engines() == 1);
     CHECK(h.faults == 0);
+}
+
+TEST_CASE("share: the events of the last tick stay single when the record is played again for its snapshots") {
+    const std::vector<std::string> args = {"--tail-frames", "3", "--tail-event"};
+    Shared h(args, args);
+    REQUIRE_OK(bts_edit_set_keys(h.p, h.r, 0, 3000, BTS_KEY_UP, BTS_KEY_UP));  // finishes
+    REQUIRE_OK(bts_session_simulate(h.s, h.r, BTS_PRIORITY_EDITING, 0));
+    bts_view* v = std::exchange(h.v, nullptr);
+    h.until([&] { return !bts_session_busy(h.s); });
+    bts_trace* t = nullptr;
+    REQUIRE_OK(bts_trace_get(h.s, h.r, &t));
+    REQUIRE(h.trace().finish_frame > 0);
+    const int64_t events = bts_trace_event_count(t);
+    h.v = v;
+    h.target(3000);
+    h.until([&] { return h.st.state == BTS_VIEW_PAST_END && h.engines() == 1; });
+    REQUIRE_OK(bts_session_verify(h.s, h.r));  // (starts once the engine has played the record)
+    bts_snapshot_info i{sizeof i};
+    h.until([&] { return bts_session_snapshots(h.s, h.r, &i) == BTS_OK && i.check >= BTS_SNAPSHOT_CHECK_PASSED; });
+    CHECK(i.check == BTS_SNAPSHOT_CHECK_PASSED);
+    CHECK(bts_trace_event_count(t) == events);
 }
 
 TEST_CASE("share: when the shared engine fails, the trace and the pictures have an engine each") {
