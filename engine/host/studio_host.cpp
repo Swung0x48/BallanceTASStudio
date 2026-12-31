@@ -1135,9 +1135,11 @@ void Host::fill(bts_trace_record &r, const bts_input_frame &in) {
     ball_name_.clear();
     if (CK3dEntity *ball = current_ball()) {
         flags |= BTS_TF_BALL;
-        ball_name_ = ball->GetName() ? ball->GetName() : "-";
-        r.ball_type = ball_type_of(ball->GetName());
-        r.ball_name = name_index(ball);
+        if (records_) {
+            ball_name_ = ball->GetName() ? ball->GetName() : "-";
+            r.ball_type = ball_type_of(ball->GetName());
+            r.ball_name = name_index(ball);
+        }
         put_matrix(r.ball_matrix, ball->GetWorldMatrix());
         if (records_ && read_ivp(ball, r)) {
             flags |= BTS_TF_IVP;
@@ -2931,6 +2933,8 @@ bool play_movie(const studio_host_args &a, const std::vector<bts_input_frame> &i
     host.enable_snapshots(a.snapshot_ms);
     if (!host.load(scheme_from(a), error)) return false;
     const Host::Turn turn(host);
+    const bool checked = is_checked(a);
+    if (!checked) host.keep_no_records();
     out.load = host.take_script_profile();
     out.trace.reserve(input.size());
     out.end = run(host, BTS_RUN_STOP_AT_FINISH | (a.stop_at_gameover ? BTS_RUN_STOP_AT_GAMEOVER : 0u), -1, kDefaultSrTail,
@@ -2953,8 +2957,8 @@ bool play_movie(const studio_host_args &a, const std::vector<bts_input_frame> &i
     for (const auto &m : host.shelf().missing) out.interpreted += !m.stitched;
     if (like) error = out.differs(host.context(), *like);
     if (write) {
-        if (!write_batch(a, host, out.trace, true, a.out_dir, out.end, {})) error = "cannot write the outputs";
-        write_runs(std::filesystem::path(a.out_dir) / "runs.tsv", out.load, out.frames);
+        if (!write_batch(a, host, out.trace, checked, a.out_dir, out.end, {})) error = "cannot write the outputs";
+        if (a.script_profile == "runs") write_runs(std::filesystem::path(a.out_dir) / "runs.tsv", out.load, out.frames);
         log_missing_scripts(a, host.shelf());
     }
     if (a.ss_gate && error.empty() &&
@@ -3619,7 +3623,6 @@ int studio_host_main(const studio_host_args &args) {
     // taken again for done.json). A crash dump goes to the output directory (batch) or to the core's scratch
     // directory, the working directory the core starts the engine in, never into the game copy.
     studio_host_args host = args;
-    if (host.at_once > 0) host.script_profile = "runs", host.trace = true;
     std::error_code ec;
     if (!host.root.empty()) host.root = std::filesystem::absolute(host.root, ec).string();
     if (!host.out_dir.empty()) host.out_dir = std::filesystem::absolute(host.out_dir, ec).string();
