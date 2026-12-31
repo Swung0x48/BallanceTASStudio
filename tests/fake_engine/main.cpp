@@ -80,7 +80,7 @@ struct Options {
     bool fail_load = false, no_hello = false, phys2002 = false;
     bool piece = false;  // --piece: the floor contact names a collision piece (a triangle), sent once per process
     int exit_early = -1, tail_frames = 0;
-    bool tail_event = false;  // the fake player's tail_event knob: an event in the last SR tail tick, as the mod's can be
+    bool tail_event = false;  // --tail-event, the fake player's tail_event knob: an event in the last SR tail tick, as the mod's can be
     double ivp0 = 0;
     long long gameover_at = -1;  // the fake player's gameover_at knob: GameOver after this frame
     bool digits = false;         // the fake player's digits knob: the frame number written on each picture
@@ -967,6 +967,7 @@ int main(int argc, char** argv) {
         else if (a == "--phys2002") opt.phys2002 = true;
         else if (a == "--piece") opt.piece = true;
         else if (a == "--ivp0") opt.ivp0 = std::atof(v), ++i;
+        else if (a == "--tail-event") opt.tail_event = true;
         else if (a == "--tail-frames") opt.tail_frames = std::atoi(v), ++i;
         else if (a == "--view-shm") opt.view_shm = v, ++i;
         else if (a == "--render") ++i;

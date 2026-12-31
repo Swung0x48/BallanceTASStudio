@@ -400,6 +400,24 @@ TEST_CASE("snapshots: a run that finished the level restores too, and an edit be
     check_equal(h, r, {});
 }
 
+TEST_CASE("snapshots: a finish found again after a longer version keeps the events of its last tick") {
+    const std::vector<std::string> args = {"--tail-frames", "3", "--tail-event"};
+    Harness h({args});
+    bts_record_id r = h.record(3000, 132, BTS_KEY_UP);
+    REQUIRE_OK(bts_session_simulate(h.s, r, BTS_PRIORITY_EDITING, 0));
+    h.settle(r);
+    const int64_t finish = h.info(r).frames;
+    REQUIRE_OK(bts_edit_set_keys(h.p, r, 250, 2750, BTS_KEY_UP, 0));
+    h.settle(r);
+    REQUIRE(h.info(r).frames > finish);
+    REQUIRE_OK(bts_edit_undo(h.p));
+    h.settle(r);
+    CHECK(h.info(r).frames == finish);
+    check_equal(h, r, args);
+    REQUIRE_OK(bts_session_verify(h.s, r));
+    h.until([&] { return h.states(r).check == BTS_SNAPSHOT_CHECK_PASSED; });
+}
+
 TEST_CASE("snapshots: a refused restore replays from frame 0 by itself") {
     const auto args = far_with({"--refuse-restore", "1"});
     Harness h({args});

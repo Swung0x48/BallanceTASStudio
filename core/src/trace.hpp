@@ -89,6 +89,7 @@ struct bts_trace {
     std::string differs(int64_t frame, const bts_trace_record& r, int skip = -1) const;
     // Frames from k on become stale (they keep showing until replaced).
     void invalidate(int64_t k);
+    // Drops the stale frames and events from n on.
     void truncate(int64_t n);
     void add_event(const bts_event& ev, std::string text);
     // Drops stale events below `valid` after valid advanced.
