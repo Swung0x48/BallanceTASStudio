@@ -1011,10 +1011,11 @@ bool Host::find_blocks(std::string &error) {
 // After a tick: the Switch On Message events of the next frame.
 void Host::read_messages() {
     for (const switch_watch &w : switches_) {
+        auto *owner = static_cast<CKBeObject *>(ctx_->GetObject(w.owner));
+        if (!owner || owner->GetLastFrameMessageCount() == 0) continue;   // nearly always
         auto *script = static_cast<CKBehavior *>(ctx_->GetObject(w.script));
         auto *som = static_cast<CKBehavior *>(ctx_->GetObject(w.block));
-        auto *owner = static_cast<CKBeObject *>(ctx_->GetObject(w.owner));
-        if (!script || !som || !owner || !script->IsActive() || !som->IsActive()) continue;
+        if (!script || !som || !script->IsActive() || !som->IsActive()) continue;
         for (int i = 0; i < owner->GetLastFrameMessageCount(); ++i)
             if (owner->GetLastFrameMessage(i)->GetMsgType() == w.message) {
                 pending_.push_back(w.code);
