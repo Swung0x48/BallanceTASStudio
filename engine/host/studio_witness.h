@@ -24,7 +24,9 @@ struct Witness {
     int skipped = 0;                                       // objects the fixed list leaves out
 };
 
-void take(CKContext *ctx, Witness &out);
+// `other_world`: to be compared with a witness of another run. Then the parameters that hold addresses or what the
+// machine is doing are left out too.
+void take(CKContext *ctx, Witness &out, bool other_world = false);
 // What differs, or "".
 std::string compare(CKContext *ctx, const Witness &a, const Witness &b);
 

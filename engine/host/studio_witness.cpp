@@ -65,6 +65,17 @@ bool unsaveable_type(const CKParameterTypeDesc *t) {
 // parameter, a data array with such a column; and behaviors (below). Decided from the structure, never by catching a
 // fault.
 bool unsaveable(CKParameter *p) { return p && unsaveable_type(p->GetParameterType()); }
+// The blocks whose parameters differ from run to run: the machine's free memory, the list of the small balls' addresses.
+constexpr const char *kThisRunOnly[] = {"TT GetMemoryStatus", "TT Extra"};
+const char *owner_block(CKParameter *p) {
+    CKObject *owner = p->GetOwner();
+    return owner && owner->GetClassID() == CKCID_BEHAVIOR ? static_cast<CKBehavior *>(owner)->GetPrototypeName() : nullptr;
+}
+bool this_run_only(CKObject *o) {
+    if (!CKIsChildClassOf(o, CKCID_PARAMETER)) return false;
+    const char *block = owner_block(static_cast<CKParameter *>(o));
+    return block && std::ranges::any_of(kThisRunOnly, [&](const char *name) { return !std::strcmp(name, block); });
+}
 bool witness_skips(CKContext *ctx, CKObject *o) {
     if (CKIsChildClassOf(o, CKCID_PARAMETER)) {
         auto *p = static_cast<CKParameter *>(o);
@@ -72,9 +83,7 @@ bool witness_skips(CKContext *ctx, CKObject *o) {
         // The address local of such a block names what a restore makes again elsewhere (a Calculator's node stack, a
         // physics handle, a sky's entity). Every other such parameter is witnessed.
         if (p->GetGUID() != CKPGUID_POINTER && p->GetGUID() != CKPGUID_VOIDBUF) return false;
-        CKObject *owner = p->GetOwner();
-        const char *prototype = owner && owner->GetClassID() == CKCID_BEHAVIOR
-                                    ? static_cast<CKBehavior *>(owner)->GetPrototypeName() : nullptr;
+        const char *prototype = owner_block(p);
         return prototype && std::ranges::any_of(kMadeAgain, [&](const char *name) { return !std::strcmp(name, prototype); });
     }
     // A building block's memory save holds no run state (it returns before its locals), and a graph's holds its
@@ -126,14 +135,14 @@ void hash_sections(const std::vector<uint8_t> &buf, std::vector<std::pair<uint32
 }
 }  // namespace
 
-void take(CKContext *ctx, Witness &out) {
+void take(CKContext *ctx, Witness &out, bool other_world) {
     out = {};
     CKObjectManager *om = ctx->m_ObjectManager;
     std::vector<uint8_t> buf;
     for (int id = 1; id <= om->m_ObjectCount; ++id) {
         CKObject *o = om->GetObject(id);
         if (!o) continue;
-        if (witness_skips(ctx, o)) {
+        if (witness_skips(ctx, o) || (other_world && this_run_only(o))) {
             ++out.skipped;
             continue;
         }

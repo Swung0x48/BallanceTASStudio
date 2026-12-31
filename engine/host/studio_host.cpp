@@ -2915,7 +2915,7 @@ bool play_movie(const studio_host_args &a, const std::vector<bts_input_frame> &i
     out.events = host.events();
     out.level = host.level_blob();
     fill_done(out.done, host, 0, out.end);
-    studio_witness::take(host.context(), out.world);
+    studio_witness::take(host.context(), out.world, true);
     if (like) error = out.differs(host.context(), *like);
     if (write) {
         if (!write_batch(a, host, out.trace, true, a.out_dir, out.end, {})) error = "cannot write the outputs";
