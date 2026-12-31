@@ -9,8 +9,8 @@ record was closed) are in this file's history.
 
 ## Where they live
 
-In the memory of the engine process that took them, and nowhere else. They go with the process. The timeline's engines
-and the Game View's render engine are separate processes, and each keeps its own.
+In the memory of the engine process that took them, and nowhere else. They go with the process. The record the Game View
+shows has one engine for the timeline and the pictures (docs/core.md, "One engine"), so one set of them.
 
 Taking one and putting it back is reCK2's job (`CKSnapshotManager`; reCK2's `docs/snapshots.md`). It holds the scripts,
 the objects, the physics and, in the render engine, what the pictures depend on. The Studio adds its own state: the next
@@ -56,6 +56,9 @@ An engine never holds a snapshot that has consumed an input frame the record no 
 
 ## The Game View
 
+When it shares the timeline's engine, the session restores for both (docs/core.md, "One engine"). With an engine of its
+own (Compare, a playback while the timeline is incomplete, after a failure):
+
 - A target behind the engine, or more than 600 frames ahead with a snapshot more than 600 frames ahead, restores and
   plays to the target. Only the target is drawn.
 - A target before the engine's first snapshot is played by another engine from frame 0. The engine with the snapshots
@@ -74,10 +77,10 @@ A run that continued from a snapshot is checked, and a difference turns the reco
 1. the frames between the snapshot and the edit, field by field against the trace, and their events;
 2. the engine's own comparison after the restore;
 3. the TraceHash of the whole run against the trace;
-4. once the engines are idle, the record played from frame 0 on a fresh engine without snapshots, compared on every
+4. once the engines are idle, also for a trace that a render engine made from frame 0: the record played from frame 0 on a fresh engine without snapshots, compared on every
    frame, every event and the end. `bts_session_verify` asks for it at once; it gives way to any run.
 
-The Game View compares its frames with the session's trace. After a difference it restores nothing more for the record.
+The Game View's pictures come from runs that are compared with the trace on every frame. After a difference it restores nothing more for the record.
 
 ## Settings
 
@@ -102,7 +105,8 @@ The old size (`snapshot_budget_mb`) is not carried over.
 - `scripts/gate_edits.py` (docs/cli.md): seeded edits through the CLI on real engines, each compared with a run from
   frame 0.
 - `engine/tools/gate_snapshot.py`: one engine in batch mode restores every snapshot in a shuffled order and plays on; every
-  record, event and picture must equal the straight run's. With `--witness`, a second look at the world that does not use
+  record, event and picture must equal the straight run's. A picture after a restore is taken after a draw from another
+  place, so that one that depends on earlier draws fails. With `--witness`, a second look at the world that does not use
   the service (each object's own `Save`, matrices, order lists, bodies) is compared as well. `--ss-edit*` does the same
   with edits. The options are listed in `engine/host/studio_host.h`; `--host-args` gives options to every run, and batch
   runs need `--interpret` or a script library.

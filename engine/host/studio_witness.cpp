@@ -34,7 +34,8 @@ struct writer {
 };
 
 uint32_t id_of(CKObject *o) { return o ? static_cast<uint32_t>(o->GetID()) : 0u; }
-const XObjectPointerArray &list(CKContext *ctx, CK_CLASSID c) { return ctx->GetObjectListByType(c, TRUE); }
+// A copy: CK fills one list of its own at every call.
+XObjectPointerArray list(CKContext *ctx, CK_CLASSID c) { return ctx->GetObjectListByType(c, TRUE); }
 
 // An entity's scene-graph node: the scalars the render manager keeps per node, the parent and the children in order
 // (as their entities' ids). The time stamp m_TimeFpsCalc is left out; the caller has it.
@@ -174,7 +175,7 @@ void take(CKContext *ctx, Witness &out, bool other_world) {
     out.section_at.push_back(static_cast<uint32_t>(out.sections.size()));
     // Every member of every 3D entity and its node, pointers as CK ids, arrays by their contents.
     writer w{out.entities};
-    const XObjectPointerArray &es = list(ctx, CKCID_3DENTITY);
+    const XObjectPointerArray es = list(ctx, CKCID_3DENTITY), scenes = list(ctx, CKCID_SCENE);
     for (int i = 0; i < es.Size(); ++i) {
         auto *e = static_cast<RCK3dEntity *>(es[i]);
         out.entity_at.emplace_back(id_of(e), out.entities.size());
@@ -193,7 +194,6 @@ void take(CKContext *ctx, Witness &out, bool other_world) {
         w.put(e->m_Children.Size());
         for (int k = 0; k < e->m_Children.Size(); ++k) w.put(id_of(e->m_Children[k]));
         w.put(e->m_LocalBoundingBox), w.put(e->m_WorldBoundingBox), w.put(e->m_HierarchicalBox), w.put(e->m_RenderExtents);
-        const XObjectPointerArray &scenes = list(ctx, CKCID_SCENE);
         for (int k = 0; k < scenes.Size(); ++k)
             w.put(static_cast<uint8_t>(e->IsInScene(static_cast<CKScene *>(scenes[k])) ? 1 : 0));
         write_node(w, e->m_SceneGraphNode);

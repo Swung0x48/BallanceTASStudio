@@ -141,6 +141,10 @@ public:
     const fs::path& scratch() const { return scratch_; }
     // The process id once started (0 before), from any thread.
     uint64_t pid() const { return pid_; }
+    // A render engine's view block (bts_proto.h), set by the view that launched it: it lives as long as the engine.
+    std::shared_ptr<os::SharedMemory> pictures;
+    // It has played its record to the end: its snapshots serve every frame.
+    bool whole = false;
     // What the process is doing now (bts_engine_activity), for an inspector.
     int32_t activity() const;
 

@@ -266,7 +266,9 @@ A drag is one undo step: `bts_edit_begin` at the start, edits while dragging, `b
 `gui/windows/game_view.cpp` drives the core's game view (docs/core.md "Game view"). The view is opened when the
 window is first drawn with the headless source chosen (the render engine: `--render-engine`, else the user setting
 `engine.render`, set in Settings → User, else the bundled one; the game folder: `--game-root`, else `game_root.x87soft`), and closed when
-the window is closed (the shell calls `win::game_view_close`) or the GUI exits. A change of the engine, the game folder
+the window is closed (the shell calls `win::game_view_close`) or the GUI exits. With snapshots on, the record shown has
+one engine for its simulation and its pictures, the render engine (`bts_view_options.share`, docs/core.md "One engine");
+`App::sim_flags` announces it when a simulation starts. A change of the engine, the game folder
 or the picture size reopens it (an open view takes a changed game folder, process count or snapshot setting only
 once the engines restart, while a session is open: Settings → User). Each UI frame the window sets the target to the playhead (`BTS_VIEW_FOLLOW` while
 playing) and polls; neither call waits, and the main loop does not sleep while the view still waits for a picture

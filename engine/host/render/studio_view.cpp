@@ -10,6 +10,9 @@
 //   --view-draw-every N      batch mode, a diagnostic: also draw (without reading back) every N-th frame
 //   --view-ghost-test        batch mode, a diagnostic: every frame drawn has 8 ghosts at the player ball (a check that
 //                            ghosts leave the world as it is)
+//   --view-elsewhere         batch mode, a diagnostic: every picture is drawn, then the frame from another place, then the
+//                            picture again. A run that went to a snapshot keeps the second one, any other the first
+//                            (the snapshot gate: a picture must not depend on the draws before it)
 //   --view-camera-test Y,P,D batch mode, a diagnostic: every frame drawn is seen from the Game View's own camera (yaw,
 //                            pitch in degrees, distance factor; a check that it leaves the world as it is)
 //
@@ -88,6 +91,7 @@ struct options {
     std::set<long long> frames;
     long long draw_every = 0;
     bool ghost_test = false;
+    bool elsewhere = false;
     bool camera_test = false;  // --view-camera-test YAW,PITCH,DISTANCE
     float cam_yaw = 0, cam_pitch = 0, cam_distance = 1;
     // --view-camera-object (diagnostic): the own camera as a camera object of its own the viewpoint is attached to
@@ -899,7 +903,7 @@ void pick_test(CKContext *ctx, long long frame) {
 // for the draw and back to the game camera after.
 CKCamera *g_object_camera = nullptr;
 
-void render_from_object(CKRenderContext *rc, bool read, const Extras &extras, bool repaint) {
+void render_from_object(CKRenderContext *rc, bool read, const Extras &extras) {
     CKCamera *game = rc->GetAttachedCamera();
     CKContext *ctx = rc->GetCKContext();
     if (!g_object_camera) {
@@ -907,7 +911,7 @@ void render_from_object(CKRenderContext *rc, bool read, const Extras &extras, bo
         std::fprintf(stderr, "render: view: camera object made (id %u)\n", unsigned(g_object_camera->GetID()));
     }
     if (!game) {
-        shared::render(rc, read, repaint);
+        shared::render(rc, read);
         return;
     }
     CKCamera *cam = g_object_camera;
@@ -921,17 +925,17 @@ void render_from_object(CKRenderContext *rc, bool read, const Extras &extras, bo
     g_hook_extras = extras, g_hook_ctx = ctx;
     own_camera(cam);
     rc->AttachViewpointToCamera(cam);
-    shared::render(rc, read, repaint);
+    shared::render(rc, read);
     rc->AttachViewpointToCamera(game);
 }
 
-// shared::render with the ghosts drawn into it, seen from the Game View's own camera when it is on.
-void render_with(CKRenderContext *rc, bool read, const Extras &extras, bool repaint = false) {
+// shared::render with the ghosts drawn into it, seen from the Game View's own camera when it is on. The step is prepared.
+void render_with(CKRenderContext *rc, bool read, const Extras &extras) {
     void *arg = const_cast<std::vector<bts_view_ghost> *>(&extras.ghosts);
     if (!extras.ghosts.empty()) rc->AddPostRenderCallBack(draw_ghosts, arg, FALSE, FALSE);
     const bool own = extras.camera == BTS_VIEW_CAMERA_ORBIT || extras.camera == BTS_VIEW_CAMERA_FREE;
     if (own && o.camera_object) {
-        render_from_object(rc, read, extras, repaint);
+        render_from_object(rc, read, extras);
         if (!extras.ghosts.empty()) rc->RemovePostRenderCallBack(draw_ghosts, arg);
         return;
     }
@@ -948,7 +952,7 @@ void render_with(CKRenderContext *rc, bool read, const Extras &extras, bool repa
         if (game) eye->SetWorldMatrix(game->GetWorldMatrix(), FALSE);
         own_camera(eye);
     }
-    shared::render(rc, read, repaint);
+    shared::render(rc, read);
     keep_pick_camera(rc);
     if (own && eye) {
         if (game) rc->AttachViewpointToCamera(game);
@@ -1030,6 +1034,7 @@ void pose(CKContext *ctx, const bts_trace_record &r) {
         pose(ctx, r);
         Extras extras;
         const uint64_t serial = read_extras(extras);
+        shared::prepare(rc);
         render_with(rc, true, extras);
         int w = 0, h = 0;
         if (!shared::take_shot(w, h, rgba)) fail("the read-back of a posed frame failed");
@@ -1038,6 +1043,16 @@ void pose(CKContext *ctx, const bts_trace_record &r) {
         served = seq;
         at(g_view->pose_done).store(seq, std::memory_order_release);
     }
+}
+
+// Above the game's camera and looking up: the sky box is in view and the floors are not.
+Extras elsewhere(CKRenderContext *rc) {
+    Extras e;
+    const CK3dEntity *eye = rc->GetAttachedCamera() ? rc->GetAttachedCamera() : rc->GetViewpoint();
+    const VxMatrix &m = eye->GetWorldMatrix();
+    e.camera = BTS_VIEW_CAMERA_FREE, e.pitch = -80.0f;
+    e.pos[0] = m[3][0], e.pos[1] = m[3][1] + 40.0f, e.pos[2] = m[3][2];
+    return e;
 }
 
 void after_tick(headless_engine &engine) {
@@ -1051,6 +1066,10 @@ void after_tick(headless_engine &engine) {
         bmmo::sim::UpdateViewWithoutDrawing(engine.render_context(), engine.view_mode());
         return;
     }
+    static long long last_frame = -1;
+    static bool resumed = false;
+    resumed |= frame != last_frame + 1;
+    last_frame = frame;
     CKContext *ctx = engine.context();
     g_engine = &engine;
     if (g_probe || o.probe_test) track(engine);
@@ -1071,7 +1090,12 @@ void after_tick(headless_engine &engine) {
         if (!g_view && o.ghost_test) extras.ghosts = test_ghosts(ctx);
         if (!g_view && o.camera_test)
             extras.camera = BTS_VIEW_CAMERA_ORBIT, extras.yaw = o.cam_yaw, extras.pitch = o.cam_pitch, extras.distance = o.cam_distance;
-        render_with(engine.render_context(), read, extras);
+        shared::prepare(engine.render_context());
+        if (o.elsewhere) {
+            render_with(engine.render_context(), read && !resumed, extras);
+            render_with(engine.render_context(), false, elsewhere(engine.render_context()));
+        }
+        render_with(engine.render_context(), read && (resumed || !o.elsewhere), extras);
         if (read && g_view) g_drawn_frame = frame, g_drawn_serial = serial;
         if (!g_view && o.probe_test) probe_test(ctx, frame);
         if (!g_view && read && !o.pick_points.empty()) pick_test(ctx, frame);
@@ -1113,8 +1137,9 @@ void waiting() {
     const uint64_t serial = read_extras(extras);
     if (frame == g_drawn_frame && serial == g_drawn_serial) return;
     const auto t0 = clock_type::now();
-    const bool prepared = frame == g_drawn_frame || g_engine->view_mode() != bmmo::sim::view_update::off;
-    render_with(g_engine->render_context(), true, extras, prepared);
+    if (frame != g_drawn_frame && g_engine->view_mode() == bmmo::sim::view_update::off)
+        shared::prepare(g_engine->render_context());
+    render_with(g_engine->render_context(), true, extras);
     std::vector<unsigned char> rgba;
     int w = 0, h = 0;
     if (!shared::take_shot(w, h, rgba)) fail("the read-back of frame " + std::to_string(frame) + " failed");
@@ -1146,6 +1171,7 @@ bool studio_view_take_options(std::vector<char *> &args) {
         else if (a == "--view-frames" && has) ok = parse_list(args[++i], o.frames);
         else if (a == "--view-draw-every" && has) o.draw_every = std::atoll(args[++i]);
         else if (a == "--view-ghost-test") o.ghost_test = true;
+        else if (a == "--view-elsewhere") o.elsewhere = true;
         else if (a == "--view-camera-object") o.camera_object = true;
         else if (a == "--view-probe-test") o.probe_test = true;
         else if (a == "--view-script-test") o.script_test = true;

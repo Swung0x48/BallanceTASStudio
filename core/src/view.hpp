@@ -33,19 +33,23 @@ struct ViewSpec {
     bool past_finish = false;  // the runs play the input past LevelFinish (bts_view_options.past_finish)
     uint32_t snapshot_interval_ms = 0;   // game time between the render engine's snapshots; 0: off
     uint64_t snapshot_budget_bytes = 0;  // the most they take in its memory
+    bool share = false;  // one engine with the session given to poll (bts_view_options.share)
 };
 
 // One render engine process and its view block (bts_proto.h).
 struct ViewProc {
-    std::unique_ptr<os::SharedMemory> mem;
-    std::unique_ptr<Engine> engine;
+    std::shared_ptr<os::SharedMemory> mem;
+    std::shared_ptr<Engine> engine;
     LoadKey key;
     uint64_t version = 0;  // the record version of its run's input
     bool run_given = false;
     int64_t released = 0;                   // input frames written
-    // The trace of this record version the engine played (record i = frame i). A restore keeps the records past its
-    // snapshot (they are of the same version) and the run from it writes over them; an edit cuts them at its frame.
+    // The trace of this record version the engine played (record i = frame base + i). A restore keeps the records past
+    // its snapshot (they are of the same version) and the run from it writes over them; an edit cuts them at its frame.
+    // base is 0 but for an engine the session drove before.
     std::vector<bts_trace_record> records;
+    int64_t base = 0;
+    int64_t end() const { return base + static_cast<int64_t>(records.size()); }
     // Records below it are the current run's, or from before the snapshot it started from; the ones past it are an
     // earlier run's, kept until the current run writes them again (and checked again only then).
     int64_t written = 0;
@@ -124,7 +128,19 @@ struct bts_view {
     void engines(std::vector<bts_engine_state>& out);  // bts_view_engines
 
 private:
+    // One engine with the session (docs/core.md "One engine"). lent_: exact_ is the session's, which drives it; the view
+    // says what it wants to see and takes the pictures. share(): that, at a poll; false: exact_ is the view's own.
+    bool lent_ = false;
+    bool share();
+    void adopt(std::shared_ptr<bts::Engine> engine);
+    void let_go();  // exact_ ends, or stays the session's
+    bool settled() const;
+    size_t block_size() const;
     std::unique_ptr<bts::ViewProc> launch();
+    std::unique_ptr<bts::ViewProc> fresh(int64_t frame);  // for a run to frame: the spare when it fits, else a new one
+    void act();             // what the last targets and edits ask of the exact engine
+    void keep_poses();      // the exact engine's records, for previews of an older run
+    void take_picture();    // the exact engine's newest picture into the cache
     bool snapshots() const { return spec_.snapshot_interval_ms > 0 && spec_.snapshot_budget_bytes > 0; }
     // Restores may serve the current record: snapshots on, and no fault found for it (by the view or the session).
     bool restores() const;
@@ -173,6 +189,7 @@ private:
     bool check(bts_session* session);
     const bts::ViewPicture* exact_picture(int64_t frame) const;
     void note_end();
+    void set_end(int64_t frame);
     int64_t drawn_target() const;  // the target, or the run's last frame when the target is past it
     std::string failure_text(bts::ViewProc& p) const;
 
@@ -188,6 +205,12 @@ private:
     std::vector<bts_frame> frames_;
     int64_t target_ = -1;
     bool follow_ = false;
+    bool moved_ = false;              // the target moved and act() has not seen it
+    std::optional<int64_t> edited_;   // the first frame changed that act() has not seen
+    Clock::time_point touched_{};     // the last move of the target, the camera or the ghosts
+    bts_session* session_ = nullptr;  // the one of this poll (null outside a poll)
+    uint64_t lender_ = 0;             // the serial of the session that exact_ is shared with
+    std::optional<std::pair<float, float>> pick_waits_;  // a pick until the engine stands at its frame
     int64_t end_ = -1;        // the run's last frame (it stopped at LevelFinish or GameOver), -1 until known
     bool end_tried_ = false;  // the replay to end_ for a target past it was made
 

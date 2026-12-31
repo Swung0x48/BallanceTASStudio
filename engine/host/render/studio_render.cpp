@@ -9,6 +9,7 @@
 
 #include "CKAll.h"
 #include "CKSceneGraph.h"
+#include "RCK3dEntity.h"
 #include "RCKRenderManager.h"
 
 #include <SDL3/SDL.h>
@@ -150,43 +151,86 @@ bool wait_shot(picture &p) {
     return true;
 }
 
-// Which transparent objects a draw keeps in its list depends on their stamp of the render context's draw count, which
-// begins again every second of the clock. With these in its place the list depends on the draws alone.
-constexpr CKDWORD kNotSeen = 0xFFFFFFFFu, kSeenLast = 0xFFFFFFFEu;   // before and after a draw
-void stamp_transparent(CKContext *ctx, CKDWORD value) {
-    auto &listed = static_cast<RCKRenderManager *>(ctx->GetRenderManager())->m_SceneGraphRootNode.m_TransparentObjects;
-    for (int k = 0; k < listed.Size(); ++k)
-        if (listed[k].m_Node) listed[k].m_Node->m_TimeFpsCalc = value;
-}
+// A draw leaves the world as the step left it, but for caches and the shadow's channels. It turns sprites to the eye,
+// TT Sky moves its box there, and the frustum tests mark what they saw, which TT Simple Shadow reads at the next draw.
+// Kept, a picture would depend on the draws before it, and a snapshot on the Game View's camera. The list of transparent
+// objects starts empty for the same reason.
+class unchanged_world {
+    struct entity {
+        RCK3dEntity *e;
+        VxMatrix local, world;
+        VxRect extents;
+        CKDWORD flags, seen;
+    };
+    CKRenderContext *rc_;
+    RCKRenderManager &manager_;
+    VxMatrix view_;
+    int moved_;
+    std::vector<entity> entities_;
 
-// Render and optionally read the finished frame. The game
-// limits the frame rate (CK_FRAMERATE_LIMIT), which makes Render() wait for the vertical blank: unless --render-vsync,
-// the time manager's frame-rate mode is FREE during Render() only and restored before the next tick.
-double render(CKRenderContext *rc, bool shot, bool repaint = false) {
-    CKContext *ctx = rc->GetCKContext();
-    CKTimeManager *tm = ctx->GetTimeManager();
+public:
+    explicit unchanged_world(CKRenderContext *rc)
+        : rc_(rc), manager_(*static_cast<RCKRenderManager *>(rc->GetCKContext()->GetRenderManager())),
+          view_(rc->GetViewTransformationMatrix()), moved_(manager_.m_MovedEntities.Size()) {
+        const XObjectPointerArray &all = rc->GetCKContext()->GetObjectListByType(CKCID_3DENTITY, TRUE);
+        entities_.reserve(all.Size());
+        for (int i = 0; i < all.Size(); ++i) {
+            auto *e = static_cast<RCK3dEntity *>(all[i]);
+            CKSceneGraphNode *n = e->m_SceneGraphNode;
+            entities_.push_back({e, e->m_LocalMatrix, e->m_WorldMatrix, e->m_RenderExtents, e->m_MoveableFlags,
+                                 n ? n->GetFlags() & CKSGN_FRUSTUM_MASK : 0});
+            if (n) n->ClearFlags(CKSGN_FRUSTUM_MASK);
+        }
+    }
+    unchanged_world(const unchanged_world &) = delete;
+    ~unchanged_world() {
+        constexpr CKDWORD caches = VX_MOVEABLE_UPTODATE | VX_MOVEABLE_WORLDALIGNED | VX_MOVEABLE_INVERSEWORLDMATVALID;
+        for (const entity &k : entities_) {
+            CKSceneGraphNode *n = k.e->m_SceneGraphNode;
+            if (std::memcmp(&k.local, &k.e->m_LocalMatrix, sizeof k.local) ||
+                std::memcmp(&k.world, &k.e->m_WorldMatrix, sizeof k.world)) {
+                k.e->m_LocalMatrix = k.local;
+                k.e->m_WorldMatrix = k.world;
+                k.e->m_MoveableFlags = k.flags & ~caches;
+                if (n) n->InvalidateBox(TRUE);
+            }
+            k.e->m_RenderExtents = k.extents;
+            if (n) n->ClearFlags(CKSGN_FRUSTUM_MASK), n->SetFlags(k.seen);
+        }
+        manager_.m_MovedEntities.Resize(moved_);
+        auto &listed = manager_.m_SceneGraphRootNode.m_TransparentObjects;
+        for (int k = 0; k < listed.Size(); ++k)
+            if (listed[k].m_Node) listed[k].m_Node->ClearInTransparentList();
+        listed.Resize(0);
+        rc_->SetViewTransformationMatrix(view_);
+    }
+};
+
+// Draws the step that UpdateViewWithoutDrawing has prepared, as often as asked, and optionally reads the picture. The
+// game limits the frame rate (CK_FRAMERATE_LIMIT), which makes a draw wait for the vertical blank: unless
+// --render-vsync, the time manager's frame-rate mode is FREE during the draw only and restored before the next tick.
+double render(CKRenderContext *rc, bool shot) {
+    CKTimeManager *tm = rc->GetCKContext()->GetTimeManager();
     const CKDWORD fps_mode = tm->GetLimitOptions() & CK_FRAMERATE_MASK;
     const bool free = !g.vsync && fps_mode != 0;
     if (free) tm->ChangeLimitOptions(CK_FRAMERATE_FREE);
-    stamp_transparent(ctx, kNotSeen);
     const auto t0 = clock_type::now();
     CKERROR e;
-    if (repaint) {
-        // The simulation has already prepared this step. Repainting while
-        // paused must not run the target cameras' LookAt a second time.
+    {
+        const unchanged_world world(rc);
         e = rc->Clear();
         if (e == CK_OK) e = rc->DrawScene();
         if (e == CK_OK) e = rc->BackToFront();
-    } else {
-        e = rc->Render();
     }
     const double ms = std::chrono::duration<double, std::milli>(clock_type::now() - t0).count();
     if (shot) g_have_shot = e == CK_OK && read_dump(rc, g_shot);
-    stamp_transparent(ctx, kSeenLast);
     if (free) tm->ChangeLimitOptions(static_cast<CK_FRAMERATE_LIMITS>(fps_mode));
-    if (e != CK_OK) std::fprintf(stderr, "render: Render() returned %d\n", static_cast<int>(e));
+    if (e != CK_OK) std::fprintf(stderr, "render: the draw returned %d\n", static_cast<int>(e));
     return ms;
 }
+
+// The part of the game's draw that the simulation sees.
+void prepare(CKRenderContext *rc) { bmmo::sim::UpdateViewWithoutDrawing(rc, bmmo::sim::view_update::full); }
 
 // How many CK objects exist and the highest id (render-only object creation shifts later objects' ids).
 void count_objects(CKContext *ctx, long long frame) {
@@ -341,6 +385,7 @@ void pose_frames(headless_engine &engine) {
         }
         const auto t0 = clock_type::now();
         pose(engine.context(), records[static_cast<size_t>(k)]);
+        prepare(rc);
         render(rc, mode != readback::dump);
         picture p;
         const bool have = read_back(rc, mode, p);
@@ -371,6 +416,7 @@ void after_tick(headless_engine &engine) {
     if (frame < 0 && mode != readback::none) mode = readback::none;   // boot and hidden ticks: render only
 
     if (mode == readback::dump_in_callback) rc->AddPostSpriteRenderCallBack(dump_in_callback, nullptr, TRUE);
+    prepare(rc);
     const double render_ms = render(rc, mode == readback::shot || (mode == readback::shot_async && wanted));
     if (mode == readback::dump_in_callback && frame >= 0 && frame % 1000 == 0)
         std::fprintf(stderr, "render: frame %lld: DumpToMemory in a post-sprite callback returned %d\n", frame,
@@ -474,7 +520,8 @@ void studio_render_install(int frame0_tick) {
 // For studio_view.cpp (studio_render.h).
 namespace studio_render_shared {
 void check_driver(headless_engine &engine) { ::check_driver(engine); }
-double render(CKRenderContext *rc, bool shot, bool repaint) { return ::render(rc, shot, repaint); }
+void prepare(CKRenderContext *rc) { ::prepare(rc); }
+double render(CKRenderContext *rc, bool shot) { return ::render(rc, shot); }
 
 bool take_shot(int &width, int &height, std::vector<unsigned char> &rgba) {
     picture p;

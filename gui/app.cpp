@@ -1082,6 +1082,11 @@ void App::close_session() {
     ++changes;
 }
 
+// The Game View is about to show the record: its run waits for the view's engine.
+uint32_t App::sim_flags(bts_record_id id) const {
+    return id == record && workspace == Workspace::edit && game_view_open && !original_game() ? BTS_SIM_VIEWED : 0;
+}
+
 void App::simulate(bts_record_id id) {
     bts_record_info i = info(id);
     if (!i.id) return;
@@ -1104,7 +1109,7 @@ void App::simulate(bts_record_id id) {
     int32_t priority = id == record ? BTS_PRIORITY_EDITING
                        : id == compare_reference || id == compare_other ? BTS_PRIORITY_COMPARE
                                                                         : BTS_PRIORITY_BACKGROUND;
-    check(bts_session_simulate(session, id, priority, 0), "simulate");
+    check(bts_session_simulate(session, id, priority, sim_flags(id)), "simulate");
 }
 
 void App::simulate_all() {
@@ -1424,7 +1429,12 @@ bts_session* App::detach_session() {
 
 void App::start_opening(bts_session* old_session, bts_project* old_project) {
     bind_overrides();
-    std::vector<std::pair<bts_record_id, int32_t>> runs;
+    struct FirstRun {
+        bts_record_id id;
+        int32_t priority;
+        uint32_t flags;
+    };
+    std::vector<FirstRun> runs;
     if (run_setup_.ready)
         for (int32_t i = 0; i < bts_project_record_count(project); ++i) {
             const bts_record_id id = bts_project_record_at(project, i);
@@ -1433,7 +1443,8 @@ void App::start_opening(bts_session* old_session, bts_project* old_project) {
             followed_.insert(id);
             runs.push_back({id, id == record ? BTS_PRIORITY_EDITING
                                 : id == compare_reference || id == compare_other ? BTS_PRIORITY_COMPARE
-                                                                                 : BTS_PRIORITY_BACKGROUND});
+                                                                                 : BTS_PRIORITY_BACKGROUND,
+                            sim_flags(id)});
         }
     const std::string backend = this->backend();
     const std::string engine = engine_override(backend), root = game_root_override(backend);
@@ -1464,8 +1475,8 @@ void App::start_opening(bts_session* old_session, bts_project* old_project) {
             out.error = bts_last_error();
             return out;
         }
-        for (const auto& [id, priority] : runs)
-            if (bts_session_simulate(out.session, id, priority, 0) != BTS_OK) out.failed.push_back({id, bts_last_error()});
+        for (const auto& [id, priority, flags] : runs)
+            if (bts_session_simulate(out.session, id, priority, flags) != BTS_OK) out.failed.push_back({id, bts_last_error()});
         return out;
     });
 }

@@ -1387,24 +1387,33 @@ $ENGINE --studio-host --batch ... --render 960x720 --view-frames 5000,15000 --vi
 - `--view-frames LIST` (batch): draw and save only these frames as `DIR/frame_<i>.png` (`--view-dir`, default the
   working directory at start-up). `--view-draw-every N` also draws every N-th frame without reading it back (a
   diagnostic for 11.3). `--view-ghost-test` draws 8 ghosts at the player ball in every frame drawn (11.5).
+  `--view-elsewhere` draws each picture again after a draw from another place (the snapshot gate).
 
 ### 11.2 The draw rule
 
 - Boot and hidden ticks (before frame 0) are not drawn (render-spike 9, recommendation 6).
 - After frame i's tick, the engine draws and reads back only when i is the target. It then publishes the picture and
   stores i as its frame. On all other ticks, including boot, the host runs
-  `UpdateViewWithoutDrawing` when enabled. A drawn tick calls `Render` alone.
-  Both paths aim the camera before orienting visible score balls. The trace
+  `UpdateViewWithoutDrawing` when enabled. A drawn tick calls it as well and
+  then draws the scene, which leaves the world as it was (below). The trace
   continues to report the direction to the target.
 - When the run stops at LevelFinish or GameOver, the stopping frame's tick is followed by its after-tick hook like any
   other, so the core can draw the run's last frame by naming it as the target (a target past the end shows it).
 - The core paces the run: it writes the target first, then raises `input_count` to target + 1. The engine waits at the
   end of its input (`BTS_RUN_WAIT_FOR_INPUT`), so playback, stepping and jumps forward are the same path.
 - The read-back is the rasterizer's screenshot, requested from a post-sprite callback (render-spike 4.1), converted
-  to RGBA. The frame-rate limit is off around `Render()`. Around every draw the root node's listed transparent
-  objects get a fixed draw stamp (before: not seen in this draw; after: seen in the last one), because the render
-  context's own draw count restarts every wall-clock second, so what a draw keeps does not depend on the time since
-  the last draw (a snapshot restore can then put the list back; `docs/snapshots.md`). Nothing is hidden for the picture: the 2D frames are drawn
+  to RGBA. The frame-rate limit is off around the draw.
+- A draw puts the world back as the step left it, but for caches (`unchanged_world` in `studio_render.cpp`), so a picture
+  depends on the frame alone. A draw turns sprites to the eye, `TT Sky` moves its box there, and the frustum tests mark
+  each entity as seen or not. `TT Simple Shadow` skips the floors that the last draw marked as outside: after a jump the
+  ball had no shadow. Before a draw the marks are cleared; after it, matrices, marks, screen rectangles and the view
+  matrix go back, and the list of transparent objects is emptied. Two differences from the game: a shadow on a floor
+  that comes into view is there at once, not one frame later, and transparent objects that overlap may blend in another
+  order, because the game's list keeps the order of earlier frames (HS12 frame 40512: 33 pixels, by up to 2 of 255
+  levels). What stays after a draw is the shadow itself (a material channel of the floors under the ball) and what draws
+  build in meshes and entities (boxes, flags, material groups, a count of draws). It depends on what the camera saw, and
+  a snapshot keeps it; neither a run nor a picture depends on it.
+- Nothing is hidden for the picture: the 2D frames are drawn
 as the game's scripts show them (the main menu is closed at the load, 2.4; until patch `0008` the main menu's `M_*`
 entities were hidden as in the spike).
 - On Linux, when `WAYLAND_DISPLAY` is set and `SDL_VIDEO_DRIVER` is not, the engine uses X11 (XWayland) if `DISPLAY`
@@ -1492,9 +1501,8 @@ while the engine waits there, 11.5).
   The current renderer uses OpenGL and reads a finished frame through
   `DumpToMemory`. The older bgfx measurements below describe the original
   experiments. The `shot-async` diagnostic now reads only requested frames.
-- Drawing from elsewhere can make the render keep other drawing state (objects drawn for the first time build their
-  render groups, the transparent list differs), which is picture-only state of the same kind any turn of the game
-  camera gives; no run depends on it.
+- Drawing from elsewhere can make the render keep other caches (objects drawn for the first time build their render
+  groups), and a snapshot keeps them. Neither a run nor a picture depends on them.
 - **Check (`--view-camera-test YAW,PITCH,DISTANCE`).** In batch mode every frame drawn is seen from that camera. The 37
   reference records with `--render 640x480 --view-draw-every 5 --view-ghost-test --view-camera-test 70,30,2.5` gave
   `trace.bin`, `level.bin` and `events.bin` byte-equal to the x64soft engine's on 37/37.
