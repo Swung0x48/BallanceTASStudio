@@ -65,16 +65,24 @@ bool unsaveable_type(const CKParameterTypeDesc *t) {
 // parameter, a data array with such a column; and behaviors (below). Decided from the structure, never by catching a
 // fault.
 bool unsaveable(CKParameter *p) { return p && unsaveable_type(p->GetParameterType()); }
-// The blocks whose parameters differ from run to run: the machine's free memory, the list of the small balls' addresses.
-constexpr const char *kThisRunOnly[] = {"TT GetMemoryStatus", "TT Extra"};
+// What differs from world to world: the machine's free memory; in the record of TT Extra's small balls their lifetimes,
+// numbers of a counter that every context of the process shares (NextObjectLifetime in CK2), and nothing else there.
+struct ThisRunOnly {
+    const char *block;
+    CKGUID type;   // of its parameters; none: all of them
+};
+const ThisRunOnly kThisRunOnly[] = {{"TT GetMemoryStatus", CKGUID(0, 0)}, {"TT Extra", CKPGUID_VOIDBUF}};
 const char *owner_block(CKParameter *p) {
     CKObject *owner = p->GetOwner();
     return owner && owner->GetClassID() == CKCID_BEHAVIOR ? static_cast<CKBehavior *>(owner)->GetPrototypeName() : nullptr;
 }
 bool this_run_only(CKObject *o) {
     if (!CKIsChildClassOf(o, CKCID_PARAMETER)) return false;
-    const char *block = owner_block(static_cast<CKParameter *>(o));
-    return block && std::ranges::any_of(kThisRunOnly, [&](const char *name) { return !std::strcmp(name, block); });
+    auto *p = static_cast<CKParameter *>(o);
+    const char *block = owner_block(p);
+    return block && std::ranges::any_of(kThisRunOnly, [&](const ThisRunOnly &row) {
+        return !std::strcmp(row.block, block) && (!row.type.IsValid() || row.type == p->GetGUID());
+    });
 }
 bool witness_skips(CKContext *ctx, CKObject *o) {
     if (CKIsChildClassOf(o, CKCID_PARAMETER)) {
