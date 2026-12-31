@@ -48,8 +48,9 @@ Pictures (--pictures, the render build only): the gate processes draw into a hid
 a frame 1-40 frames later and one 600-12 000 frames later (at most the run's last frame). The straight run keeps its
 pictures in memory; each continuation draws the listed frames from its state on and compares them with the straight
 run's byte for byte. Both draw each frame again after a draw from another place (--view-elsewhere): the straight run
-keeps the first picture, a continuation the last. Its count must equal the straight pictures at or after the state. A restore whose run is
-otherwise equal but whose pictures differ is picture_differs; the differing pictures (restored, straight, a mask)
+keeps the first picture, a continuation the last. The draws are the same on both sides, so the gate does not see what a
+draw from elsewhere leaves in a state. A continuation must compare every straight picture at or after its state. A
+restore whose run is otherwise equal but whose pictures differ is picture_differs; the differing pictures (restored, straight, a mask)
 are saved under <process>/pictures/, and the first played restore of a process saves its first equal ones as a sample.
 Outcomes of a restore: pass (played to the end, everything equal), restored (verified, not played: the first half of a
 restore forward), differs (records, events or end), state_differs, witness_differs, picture_differs, refused (nothing

@@ -903,7 +903,7 @@ void pick_test(CKContext *ctx, long long frame) {
 // for the draw and back to the game camera after.
 CKCamera *g_object_camera = nullptr;
 
-void render_from_object(CKRenderContext *rc, bool read, const Extras &extras, bool repaint) {
+void render_from_object(CKRenderContext *rc, bool read, const Extras &extras) {
     CKCamera *game = rc->GetAttachedCamera();
     CKContext *ctx = rc->GetCKContext();
     if (!g_object_camera) {
@@ -911,7 +911,7 @@ void render_from_object(CKRenderContext *rc, bool read, const Extras &extras, bo
         std::fprintf(stderr, "render: view: camera object made (id %u)\n", unsigned(g_object_camera->GetID()));
     }
     if (!game) {
-        shared::render(rc, read, repaint);
+        shared::render(rc, read);
         return;
     }
     CKCamera *cam = g_object_camera;
@@ -925,17 +925,17 @@ void render_from_object(CKRenderContext *rc, bool read, const Extras &extras, bo
     g_hook_extras = extras, g_hook_ctx = ctx;
     own_camera(cam);
     rc->AttachViewpointToCamera(cam);
-    shared::render(rc, read, repaint);
+    shared::render(rc, read);
     rc->AttachViewpointToCamera(game);
 }
 
-// shared::render with the ghosts drawn into it, seen from the Game View's own camera when it is on.
-void render_with(CKRenderContext *rc, bool read, const Extras &extras, bool repaint = false) {
+// shared::render with the ghosts drawn into it, seen from the Game View's own camera when it is on. The step is prepared.
+void render_with(CKRenderContext *rc, bool read, const Extras &extras) {
     void *arg = const_cast<std::vector<bts_view_ghost> *>(&extras.ghosts);
     if (!extras.ghosts.empty()) rc->AddPostRenderCallBack(draw_ghosts, arg, FALSE, FALSE);
     const bool own = extras.camera == BTS_VIEW_CAMERA_ORBIT || extras.camera == BTS_VIEW_CAMERA_FREE;
     if (own && o.camera_object) {
-        render_from_object(rc, read, extras, repaint);
+        render_from_object(rc, read, extras);
         if (!extras.ghosts.empty()) rc->RemovePostRenderCallBack(draw_ghosts, arg);
         return;
     }
@@ -952,7 +952,7 @@ void render_with(CKRenderContext *rc, bool read, const Extras &extras, bool repa
         if (game) eye->SetWorldMatrix(game->GetWorldMatrix(), FALSE);
         own_camera(eye);
     }
-    shared::render(rc, read, repaint);
+    shared::render(rc, read);
     keep_pick_camera(rc);
     if (own && eye) {
         if (game) rc->AttachViewpointToCamera(game);
@@ -1034,6 +1034,7 @@ void pose(CKContext *ctx, const bts_trace_record &r) {
         pose(ctx, r);
         Extras extras;
         const uint64_t serial = read_extras(extras);
+        shared::prepare(rc);
         render_with(rc, true, extras);
         int w = 0, h = 0;
         if (!shared::take_shot(w, h, rgba)) fail("the read-back of a posed frame failed");
@@ -1089,11 +1090,12 @@ void after_tick(headless_engine &engine) {
         if (!g_view && o.ghost_test) extras.ghosts = test_ghosts(ctx);
         if (!g_view && o.camera_test)
             extras.camera = BTS_VIEW_CAMERA_ORBIT, extras.yaw = o.cam_yaw, extras.pitch = o.cam_pitch, extras.distance = o.cam_distance;
+        shared::prepare(engine.render_context());
         if (o.elsewhere) {
             render_with(engine.render_context(), read && !resumed, extras);
-            render_with(engine.render_context(), false, elsewhere(engine.render_context()), true);
+            render_with(engine.render_context(), false, elsewhere(engine.render_context()));
         }
-        render_with(engine.render_context(), read && (resumed || !o.elsewhere), extras, o.elsewhere);
+        render_with(engine.render_context(), read && (resumed || !o.elsewhere), extras);
         if (read && g_view) g_drawn_frame = frame, g_drawn_serial = serial;
         if (!g_view && o.probe_test) probe_test(ctx, frame);
         if (!g_view && read && !o.pick_points.empty()) pick_test(ctx, frame);
@@ -1135,8 +1137,9 @@ void waiting() {
     const uint64_t serial = read_extras(extras);
     if (frame == g_drawn_frame && serial == g_drawn_serial) return;
     const auto t0 = clock_type::now();
-    const bool prepared = frame == g_drawn_frame || g_engine->view_mode() != bmmo::sim::view_update::off;
-    render_with(g_engine->render_context(), true, extras, prepared);
+    if (frame != g_drawn_frame && g_engine->view_mode() == bmmo::sim::view_update::off)
+        shared::prepare(g_engine->render_context());
+    render_with(g_engine->render_context(), true, extras);
     std::vector<unsigned char> rgba;
     int w = 0, h = 0;
     if (!shared::take_shot(w, h, rgba)) fail("the read-back of frame " + std::to_string(frame) + " failed");

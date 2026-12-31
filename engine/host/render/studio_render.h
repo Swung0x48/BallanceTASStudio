@@ -43,7 +43,8 @@ namespace studio_render_shared {
 inline void* (*window)(int& width, int& height) = nullptr;
 inline void (*after_tick)(bmmo::sim::headless_engine&) = nullptr;
 void check_driver(bmmo::sim::headless_engine &engine);   // exits 3 unless the context is on OpenGL
-double render(CKRenderContext *rc, bool shot, bool repaint = false);           // Render() (frame-rate limit off), a screenshot requested
+void prepare(CKRenderContext *rc);   // once per step before its draws: what the simulation sees of a draw
+double render(CKRenderContext *rc, bool shot);   // draws (frame-rate limit off) and leaves the world unchanged
 // Waits for the screenshot render(rc, true) requested: RGBA8, alpha 255, row 0 at the top.
 bool take_shot(int &width, int &height, std::vector<unsigned char> &rgba);
 bool save_png(const std::string &path, int width, int height, const std::vector<unsigned char> &rgba);
