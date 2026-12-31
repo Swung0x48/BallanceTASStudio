@@ -86,8 +86,9 @@ The Game View compares its frames with the session's trace. After a difference i
 | `snapshot_memory_mb` | the most they take in each engine, in MB; default 512 |
 | `snapshot_homes` | idle engines kept with their snapshots; default 2 |
 
-A session and a view read them when they open. The memory of the program's engines is at most about the number of
-engines times this and the game itself: a simulation engine without snapshots takes some 70 MB, a render engine 300.
+A session and a view read them when they open. The budget counts the bytes of the snapshots; the process grows by more
+than that. HS12 (65 243 frames) has 136 snapshots of 245 MB, and its timeline engine takes 463 MB of private memory,
+against some 70 MB without snapshots.
 
 **Old files.** TAS Studio 1.12 and earlier kept snapshots as files in `snapshots` beside the settings, or in the folder
 of the setting `snapshot_dir`. Nothing reads them any more. `bts_old_snapshots_size` and `bts_old_snapshots_clear` find
