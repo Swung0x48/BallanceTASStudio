@@ -46,12 +46,9 @@ btstudio help
     unless the option is given, whatever the setting: it plays each record once and exits, so the states would cost
     their capture time and memory for no later edit. Only the x87soft backend keeps snapshots; `phys2002` always
     plays from frame 0;
-  - `--snapshot-budget MB` is the size the snapshot folder is held to (1 to 1048576; default: the setting
-    `snapshot_budget_mb`, else 1024). Snapshots are files in that folder (the setting `snapshot_dir`, else
-    `snapshots` in the settings' folder; one packed file per record while no session has it open), kept between runs
-    of the program: a record simulated before, or one that
-    begins like another, continues from them, also in its first run (docs/snapshots.md, "The store"). Over the
-    size, the ones used longest ago are removed.
+  - `--snapshot-memory MB` is the most the snapshots take in the memory of each engine (1 to 1048576; default: the
+    setting `snapshot_memory_mb`, else 512). Over it they are thinned out evenly. They go with the engine that holds
+    them (docs/snapshots.md).
 - **Engine and game root**: `--engine` / `--game-root`, else the environment variables `BTS_ENGINE` /
   `BTS_GAME_ROOT`, else the user settings `engine.<backend>` / `game_root.<backend>` (`btstudio settings`), else, for
   the engine, the one bundled beside the core library (docs/core.md "Engine resolution"). When a command fails and
@@ -174,7 +171,7 @@ REPL's `wait` also use:
 | `determinism_errors`, `first_mismatch` | frames of a re-run that differed from the cached trace before the edit point, and the first one; never ignored |
 | `error` | the engine or run error, `""` if none |
 | `wall_s` | seconds from the start of the run(s) to the end of the wait, engine launch and boot included |
-| `run_start` | with snapshots on: how the record's last run in this session started, `null` before its first run: `from_frame` (0, or the frame of the snapshot it continued from), `from_snapshot`, `restore_ms` (the restore's time, `null` for a run from frame 0), `reason` (why a run from frame 0 did not continue from a snapshot, `null` when it did) and `reason_text`. A record's first run in a session continues from a snapshot too when the folder holds one that fits it. Reasons: `first_run` (the record's first run in the session, and no stored snapshot fits it), `off` (snapshots are off for the record: the session, the backend, or an earlier difference or restore that could not be put back), `no_state` (no stored snapshot at or before the edit), `refused`, `lost`, `no_answer` (the restore did not happen; `reason_text` gives the engine's reason), `fault` (a check found the continued run wrong; `reason_text` says where) |
+| `run_start` | with snapshots on: how the record's last run in this session started, `null` before its first run: `from_frame` (0, or the frame of the snapshot it continued from), `from_snapshot`, `restore_ms` (the restore's time, `null` for a run from frame 0), `reason` (why a run from frame 0 did not continue from a snapshot, `null` when it did) and `reason_text`. Reasons: `first_run` (the record's first run in the session), `off` (snapshots are off for the record: the session, the backend, or an earlier difference or restore that could not be put back), `no_state` (no snapshot at or before the edit, or none at all: the engine that held them ended, was let go, or the record outgrew it), `refused`, `lost`, `no_answer` (the restore did not happen; `reason_text` gives the engine's reason), `fault` (a check found the continued run wrong; `reason_text` says where) |
 | `snapshots` | with snapshots on: `enabled` (the record keeps and uses snapshots now), `states`, `bytes`, `oldest_frame`, `newest_frame` (`null` if none), `restores` and `refusals` in this session, `last_restore_frame`, `last_restore_ms`, `last_refusal` (the reason, `""` if none), `check` (the check from frame 0 of the current version: `none`, `pending`, `passed`, `fault`) |
 | `notices[]` | `{kind, frame, text}`: `engine_error`, `determinism`, `restore_refused` (frame = the frame asked for, text = the reason), and engine `warning` / `error` log lines |
 
@@ -442,8 +439,8 @@ shows one, `settings KEY VALUE` sets and saves one, `settings --unset KEY` remov
 `engine.render` and `view.size` (the GUI's Game View), `ui.scale` (the GUI's interface scale, 0.75 to 2),
 `time_unit` (`game` or `physics`: the second the GUI's speeds and accelerations are shown per), `key.*`,
 `snapshots` (seconds of game time between
-snapshots, or `off`; unset or `on`: 2), `snapshot_budget_mb` (the size the snapshot folder is held to), `snapshot_dir` (the folder; default `snapshots` in the
-settings' folder), `snapshot_homes` (idle engines kept with a record's level loaded, default 2). Result: `path` (the settings file), `version` (the version the file is marked with, "" when none; docs/core.md), `values`, and in a REPL with an open session `note` when the line
+snapshots, or `off`; unset or `on`: 2), `snapshot_memory_mb` (the most they take in each engine, default 512),
+`snapshot_homes` (idle engines kept with a record's snapshots, default 2). Result: `path` (the settings file), `version` (the version the file is marked with, "" when none; docs/core.md), `values`, and in a REPL with an open session `note` when the line
 changed a setting the session read when it opened (the session keeps what it started with until `restart`).
 
 ### check
@@ -547,7 +544,7 @@ engines, a booted spare engine, the traces) and the undo history between lines. 
 | `undo`, `redo` | one step of the edit history | `undone` / `redone` (the step's label), `undo_steps`, `redo_steps` |
 | `wait [RECORD...]` | waits until no run is going or due | `records[]`: run summaries of the records named, or of every record the session has simulated |
 | `status [RECORD...]` | where each run is now, without waiting | `busy` (a run or a restore is going or due), `records[]`: run summaries (without `wall_s`) of the records named, or of every record the session has simulated |
-| `engines` | what the session runs with and its engine processes now (it takes what the engines have sent first, as `status` does); opens no session | `session` (`null` without one): `backend`, `engine`, `game_root`, `scratch_dir`, `pool_size`, `spare`, `snapshots` (`interval_s`, `null` when the session keeps none; `budget_mb`, the size the snapshot folder is held to; `stored_mb` and `stored`, what the folder holds now, for every record; `dir`, the folder; `homes`), as the session read them when it opened. `engines[]`: `role` (`run`, `home`: idle with a record's level loaded, `spare`, `check`: the check from frame 0, `ending`), `activity` (`starting`, `loading`, `playing`, `restoring`, `waiting`, `ended`), `record` (its name, or `null`), `level`, `pid`, `frame` and `frames` (a run or a check: how far the engine has played and the record's length; else `null`), `states`, `state_mb`, `memory_mb` (the process's private memory; `null` where the system does not tell), `build` |
+| `engines` | what the session runs with and its engine processes now (it takes what the engines have sent first, as `status` does); opens no session | `session` (`null` without one): `backend`, `engine`, `game_root`, `scratch_dir`, `pool_size`, `spare`, `snapshots` (`interval_s`, `null` when the session keeps none; `memory_mb`, the most in each engine; `held` and `held_mb`, what all engines hold now; `homes`), as the session read them when it opened. `engines[]`: `role` (`run`, `home`: idle with a record's level loaded, `spare`, `check`: the check from frame 0, `ending`), `activity` (`starting`, `loading`, `playing`, `restoring`, `waiting`, `ended`), `record` (its name, or `null`), `level`, `pid`, `frame` and `frames` (a run or a check: how far the engine has played and the record's length; else `null`), `states`, `state_mb`, `memory_mb` (the process's private memory; `null` where the system does not tell), `build` |
 | `restart` | closes the session: its engines stop, its traces and snapshots go with it, and the next run starts the engines with the settings as they are now | `closed` (whether a session was open) |
 
 - **Edits re-simulate.** After `sim`, the session follows the record: an `edit`, `undo` or `redo` that changes frames
@@ -561,14 +558,14 @@ engines, a booted spare engine, the traces) and the undo history between lines. 
 - The re-run's frames before the edit point are checked against the cached trace; a difference shows as
   `determinism_errors` / `first_mismatch` and a `determinism` notice, and is a bug to report.
 - Global options given on a REPL line stay in force for later lines. Changing `--engine`, `--game-root`, `--backend`
-  (or the project's `backend` setting), `--snapshots` or `--snapshot-budget` closes the session and opens a new one;
+  (or the project's `backend` setting), `--snapshots` or `--snapshot-memory` closes the session and opens a new one;
   its traces and snapshots are lost. So do `open` and `project new`.
 - A `settings` line never restarts the engines. The session reads its engine, the game folder, `pool_size`,
-  `scratch_dir` and the snapshot settings (`snapshots`, `snapshot_budget_mb`, `snapshot_homes`) when it opens;
+  `scratch_dir` and the snapshot settings (`snapshots`, `snapshot_memory_mb`, `snapshot_homes`) when it opens;
   a line that changes what a session would read of them while one is open is saved, leaves the session alone and
   says so in its result's `note`. The values are compared as the engines read them, and only those the session
   reads count: a row of the other backend, a row an option overrides (`--engine`, `--game-root`, `--snapshots`,
-  `--snapshot-budget`), a snapshot row on a 2002 session, or a value put back to what the session started with
+  `--snapshot-memory`), a snapshot row on a 2002 session, or a value put back to what the session started with
   has no note. Until the engines restart, the commands keep reporting what the open session
   does (`states`' `interval_s`, the summary's `run_start` and `snapshots`). `restart` closes the session (result:
   `closed`, whether one was open): its engines stop, its traces and snapshots are lost, and the next run opens a
@@ -685,20 +682,13 @@ python scripts/gate_edits.py --cli build/x64/bin/btstudio --engine ENGINE --game
   included); per record the edits continued from a snapshot and the replays from frame 0 by reason. One record at a
   time by default (`-j`): a session keeps up to three engines (its record's, a booted spare and the check from frame 0).
 
-Result, 2026-12-10, the engines of the snapshot store (`bts-x64soft-ba5ba279-14b8ba71`): seed 1, 6 records of 6
-levels, 3 edits each: 18 of 18 equal, all continued from a snapshot file of the store, `verify` passed 18 of 18;
-`gate_reference.py` on the same engines PASS 37/37 (x64soft) and 6/6 (`--backend phys2002`, 6 records).
+Result, 2026-12-30, Windows x64, snapshots in the engine's memory (`bts-x64soft-8cc72b02-6be03213`), seed 1, all 37
+references, 3 edits each: **111 of 111 edits equal, all continued from a snapshot, `verify` passed 111 of 111**. The
+render engine (`bts-render-8cc72b02-8fa85c82`) on 2 records: 6 of 6, the same. The 2002 physics
+(`bts-x86p2002-8cc72b02-5574d434`) on 2 records: 6 of 6 equal, all from frame 0 with the reason `off`.
+`gate_reference.py --snapshots on`: PASS 37/37 on the x64soft engine and on the 2002 physics.
 
-Result, 2026-12-09, Windows x64, engine `bts-x64soft-ba5ba279-41699a95`, snapshots every 2 s, `pool_size` 1, the
-session's default budget: **seed 1, all 37 references, 3 edits each: 111 of 111 edits equal, all 111 continued from a
-snapshot, `verify` passed 111 of 111; seed 2, 8 records of 8 levels: 24 of 24, the same; seed 3 after a later fix
-of the core's restore wait, all 37: 111 of 111, the same**. No determinism notice, no
-replay from frame 0. The first changed frames reach 938-63 068 (seed 1) and the states restored 481-62 881, at most 915
-frames before the edit; the restores took 18.3 ms median and 70.3 ms at most (seed 1, two records at a time). On the
-2002 backend (`bts-x86p2002-ba5ba279-c4f70c2b`, 12 edits on 2 records over two runs) every edit replayed from frame 0
-with the reason `off` and was equal.
-
-Edit to complete in one session (`pool_size` 1, from `edit` to the end of its run; the same edit replayed from frame 0
+Edit to complete in one session, measured on 2026-12-09 with the snapshots of that time (`pool_size` 1, from `edit` to the end of its run; the same edit replayed from frame 0
 for comparison, trace hashes equal; other jobs on the machine):
 
 | Record | Edit at | Continued from | With snapshots | Replayed from frame 0 |

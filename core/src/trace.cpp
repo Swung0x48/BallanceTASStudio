@@ -284,7 +284,7 @@ void bts_trace::truncate(int64_t n) {
     valid = std::min(valid, n);
     const auto& f = trace_fields();
     for (size_t i = 0; i < columns_.size(); ++i) columns_[i].resize(size_t(n) * f[i].elem_size());
-    std::erase_if(events, [&](const Event& e) { return e.ev.frame >= n; });
+    // (events past the last record stay: they are the current run's, from its last tick)
     std::erase_if(stale_events, [&](const Event& e) { return e.ev.frame >= n; });
     ++generation;
 }

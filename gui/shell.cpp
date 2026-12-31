@@ -984,8 +984,7 @@ void dialogs(App& app) {
     if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
         static const char* const spin[] = {"|", "/", "-", "\\"};
         ImGui::Text("%s  %s", spin[(ImGui::GetFrameCount() / 8) % 4],
-                    tr("Opening the project: the previous engines stop and the records' snapshots are prepared…",
-                       "正在打开工程：停止之前的引擎，准备记录的快照…"));
+                    tr("Opening the project: the previous engines stop…", "正在打开工程：停止之前的引擎…"));
         if (!app.opening()) ui::close_modal();
         ImGui::EndPopup();
     }
@@ -1048,10 +1047,11 @@ void dialogs(App& app) {
             char label[160];
             std::snprintf(label, sizeof label, tr("Also delete the old snapshot files (%s)", "同时删除旧快照文件（%s）"),
                           app.old_snapshot_size.c_str());
-            ImGui::Checkbox(label, &app.delete_old_snapshots);
-            ui::tip(tr("Uncheck to keep the snapshot files with either option.", "取消勾选后，两种选择都会保留快照文件。"));
-            ui::note(tr("Only playback rebuilds snapshots. Next time you open a record, it plays from the start.",
-                        "只有播放记录才能重新生成快照。删除后，每条记录下次打开时都会从头播放一次。"));
+            ImGui::Checkbox(label, &app.clear_old_snapshots);
+            ui::tip(tr("Uncheck to keep the files with either option; Settings can delete them later.",
+                       "取消勾选后，两种选择都会保留这些文件；以后可以在设置中删除。"));
+            ui::note(tr("This version keeps snapshots in memory and does not use these files.",
+                        "这个版本的快照保存在内存中，不再使用这些文件。"));
         }
         ImGui::PopTextWrapPos();
         ImGui::Spacing();
@@ -1061,8 +1061,7 @@ void dialogs(App& app) {
         ImGui::SameLine();
         const bool clear = ImGui::Button(tr("Clear and restart", "清除并重启"), wide);
         if (migrate || clear) {
-            if (!app.old_snapshot_size.empty() && app.delete_old_snapshots)
-                app.check(bts_snapshot_store_clear(), "delete old snapshots");
+            if (!app.old_snapshot_size.empty() && app.clear_old_snapshots) app.delete_old_snapshots();
             app.settings_older = false;
             if (migrate) {
                 if (app.check(bts_settings_migrate(), "migrate settings"))
@@ -1087,10 +1086,10 @@ void dialogs(App& app) {
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 34);
         ImGui::TextUnformatted(tr("Delete the settings and the window layout and restart the Studio? The game folders, "
                                   "engines, language, interface scale, key bindings and snapshot settings go back to "
-                                  "their defaults, and the setup wizard opens after the restart. Projects, snapshots and "
-                                  "logs stay.",
+                                  "their defaults, and the setup wizard opens after the restart. Projects and logs "
+                                  "stay.",
                                   "删除设置和窗口布局并重新启动本软件吗？游戏目录、引擎、语言、界面缩放、快捷键和快照设置都会恢复默认，"
-                                  "重启后会打开设置向导。工程、快照和日志不受影响。"));
+                                  "重启后会打开设置向导。工程和日志不受影响。"));
         ImGui::PopTextWrapPos();
         ImGui::TextColored(ui::col::vec(ui::col::faint), "%s", *bts_settings_path() ? bts_settings_path() : bts_config_dir());
         ImGui::Spacing();

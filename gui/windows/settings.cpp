@@ -338,13 +338,13 @@ void long_tip(const char* text) {
     ImGui::EndTooltip();
 }
 
-// The snapshot rows of the user table: the switch, the interval and the memory budget (the user settings snapshots,
-// seconds of game time or "off", and snapshot_budget_mb). The session reads them when it opens, so a change (the
+// The snapshot rows of the user table: the switch, the interval and the memory (the user settings snapshots, seconds
+// of game time or "off", and snapshot_memory_mb), and the files older versions left. The session reads them when it opens, so a change (the
 // switch at once, a number when its field is left) takes effect when the user restarts the engines.
 void snapshot_rows(App& app) {
     static double interval = 2.0;  // shown, and written when the switch goes on, while the setting is "off"
     const double kDefaultInterval = 2.0, kMinInterval = 0.5, kMaxInterval = 600;
-    const int kDefaultBudget = 1024, kMinBudget = 64, kMaxBudget = 1 << 20;
+    const int kDefaultMemory = 512, kMinMemory = 64, kMaxMemory = 1 << 16;
     const std::string value = user_setting("snapshots");
     const bool by_default = value.empty() || value == "on";  // unset or "on": on, every kDefaultInterval seconds
     char* end = nullptr;
@@ -389,31 +389,45 @@ void snapshot_rows(App& app) {
     ImGui::TextUnformatted(tr("s of game time", "秒（游戏时间）"));
     ImGui::EndDisabled();
 
-    const char* budget_tip = tr("The most disk space the snapshot folder may use, for all records together. Snapshots "
-                                "are kept between sessions, so a record opened again continues from them. A closed "
-                                "record's snapshots are one compressed file; while the record is open they are "
-                                "unpacked and take several times that space. When the folder is full, what was used "
-                                "longest ago is removed. Default 1024 MB.",
-                                "快照目录最多占用的磁盘空间（所有记录合计）。快照在两次启动之间会保留，再次打开记录时"
-                                "从快照继续。记录关闭时，它的快照压缩成一个文件；记录打开期间快照是解开的，占用的空间"
-                                "是压缩后的数倍。目录用满后，最久没用过的会被删除。默认 1024 MB。");
-    row_label(tr("Snapshot folder size", "快照目录大小"));
-    long_tip(budget_tip);
+    const char* memory_tip = tr("How much snapshot data each engine may hold in memory (its process grows by somewhat "
+                                "more). The Game View has an engine of its own. When it is full, snapshots are thinned out and stay spread over the whole "
+                                "record. Snapshots go when their engine closes, so a record opened again plays from "
+                                "its start once. Default 512 MB.",
+                                "每个引擎的内存中最多保存多少快照数据（进程实际占用会更多一些）。游戏画面使用自己的引擎。用满后会抽掉一部分快照，留下的"
+                                "仍分布在整个记录上。引擎关闭后快照随之消失，所以再次打开记录时会从头模拟一次。"
+                                "默认 512 MB。");
+    row_label(tr("Snapshot memory", "快照内存"));
+    long_tip(memory_tip);
     ImGui::BeginDisabled(!on);
-    int budget = std::atoi(user_setting("snapshot_budget_mb").c_str());
-    if (budget <= 0) budget = kDefaultBudget;
+    int memory = std::atoi(user_setting("snapshot_memory_mb").c_str());
+    if (memory <= 0) memory = kDefaultMemory;
     ImGui::SetNextItemWidth(field);
-    ImGui::InputInt("##ss_budget", &budget, 0, 0);
-    long_tip(budget_tip);
+    ImGui::InputInt("##ss_memory", &memory, 0, 0);
+    long_tip(memory_tip);
     if (ImGui::IsItemDeactivatedAfterEdit()) {
-        budget = budget > 0 ? std::clamp(budget, kMinBudget, kMaxBudget) : kDefaultBudget;
-        if (set_user_setting(app, "snapshot_budget_mb", budget == kDefaultBudget ? "" : std::to_string(budget)))
+        memory = memory > 0 ? std::clamp(memory, kMinMemory, kMaxMemory) : kDefaultMemory;
+        if (set_user_setting(app, "snapshot_memory_mb", memory == kDefaultMemory ? "" : std::to_string(memory)))
             app.engine_settings_changed();
     }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("MB");
+    ImGui::TextUnformatted(tr("MB in each engine", "MB（每个引擎）"));
     ImGui::EndDisabled();
+
+    static bool measured = false;
+    if (!measured) app.measure_old_snapshots(), measured = true;
+    const char* old_tip = tr("Snapshot files that older versions of TAS Studio left on the disk. This version does not use "
+                             "them; an older version makes them again when it needs them.",
+                             "旧版本 TAS Studio 留在磁盘上的快照文件。这个版本不使用它们；旧版本需要时会重新生成。");
+    row_label(tr("Old snapshot files", "旧快照文件"));
+    long_tip(old_tip);
+    ImGui::BeginDisabled(app.old_snapshot_size.empty());
+    if (ImGui::Button(tr("Delete##old_snapshots", "删除##old_snapshots"))) app.delete_old_snapshots();
+    long_tip(old_tip);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(app.old_snapshot_size.empty() ? tr("none", "无") : app.old_snapshot_size.c_str());
 }
 
 void user_tab(App& app) {

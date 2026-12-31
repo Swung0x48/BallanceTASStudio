@@ -128,7 +128,7 @@ state of the null input and sound managers, the friend for the tick count and th
 every `rand()` of the game's libraries to a per-engine generator equal to the UCRT's.
 
 `engine/patches/common/0010-studio-snapshot-portable.diff` is what a snapshot needs to be read by another engine
-process (`docs/snapshots.md`, "The store"): a `friend` in `CKMessage`, so a restore makes a frame's messages again from
+process (the older system): a `friend` in `CKMessage`, so a restore makes a frame's messages again from
 their fields, and the Calculator's node export, which writes a float node's float and no longer the other bytes of its
 union (they were whatever the memory held, so two processes exported different bytes for one expression). Neither
 changes what the game computes.
@@ -168,7 +168,7 @@ readers, the level blob, batch and IPC modes), `studio_ipc.cpp` (named pipe or U
 witness), `studio_rand.h/.cpp` and
 `studio_rand_state.h` (the `rand` redirect). The snapshot files are compiled out of x86p2002.
 
-The snapshot protocol (`proto/bts_snapshot.h`, `docs/snapshots.md` 9) is in every flavour's hash: `build_engine.py`
+The snapshot protocol (`proto/bts_snapshot.h`, `docs/snapshots.md`) is in every flavour's hash: `build_engine.py`
 copies the header beside `bts_proto.h` into the build. The gated engines with it are those of section 5.1.
 
 ## 2. Running the host
@@ -257,13 +257,12 @@ launches the engine. The engine connects, maps the block (checking magic, versio
 - **LOG**: the engine's log lines (the random-block patch, the legacy edit's links, the load and level-blob lines)
   go to the core as `BTS_MSG_LOG` level 1 besides stderr. SimTool's own `fprintf` lines (`tas: legacy: no script`)
   reach only the engine log.
-- **Snapshots** (x64soft and render; `proto/bts_snapshot.h`, `docs/snapshots.md` 9): HELLO sets
-  `BTS_ENGINE_SNAPSHOTS`; CONFIG and RESTORE are served between runs; SAVED is sent during a run after each
-  capture; RESTORED answers every RESTORE. x86p2002 answers RESTORE with REFUSED "this engine keeps no snapshots"
-  and ignores CONFIG. With `--ss-test` (alone) an IPC engine takes the test switches of `docs/snapshots.md` 8.4.
+- **Snapshots** (x64soft and render; `proto/bts_snapshot.h`, `docs/snapshots.md`): HELLO sets
+  `BTS_ENGINE_SNAPSHOTS_HELD`; SNAP_CONFIG, SNAP_DROP and SNAP_RESTORE are served between runs; SNAP_SAVED is sent
+  during a run with each snapshot; SNAP_RESTORED answers every SNAP_RESTORE. x86p2002 does not set the flag. With `--ss-test` (alone) an IPC engine takes the test switches of `engine/host/studio_host.h`.
 - **BYE**, or the stream closing: exit.
 
-During a run only CANCEL and BYE are read from the stream; anything else is dropped (a RESTORE or CONFIG sent during
+During a run only CANCEL and BYE are read from the stream; anything else is dropped (a snapshot message sent during
 a run too). Outside a run a message of
 an unknown type is answered with a LOG warning. The engine blocks while a large
 message (LEVEL, about 0.4-1.7 MB) waits in the stream, so the core must read the stream all the time.
@@ -545,8 +544,7 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
 - Not judged against retail (reported only; gate_simtool.py's NOT_JUDGED): HS09_6170_2_04_662 (its playback
   environment replaces physics modules), HS13_8484_4_17_833 and SR09_1_29_321_264 (playback environment lost),
   SR03_1_46_066_240 (needs a second playback), SR08_1_59_626_264 (an Env_B record). GATE A covers them too.
-- **drive_host.py**: four IPC sessions (five on an engine with snapshots, six with `--view WxH`; `docs/snapshots.md`
-  13, G3) against the batch run of the same record: the straight run (records, events
+- **drive_host.py**: four IPC sessions (five on an engine with snapshots, six with `--view WxH`; `docs/snapshots.md`) against the batch run of the same record: the straight run (records, events
   and level blob byte-equal), an edit ahead of the playhead (frames from K on written wrong, `input_count` K,
   `WAIT_FOR_INPUT`; once the engine waits at K they are rewritten under the seqlock and `input_count` raised: equal
   to the batch run), a CANCEL at frame 3000 (DONE cancelled, the records written equal the batch prefix), and a RUN
@@ -555,11 +553,11 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   run's `done.json`. Session 2 runs with the record's length as `end_frame`, so a record that ends with its input
   (HS09) ends; the second RUN of session 4 may end with the input as well.
 - `compare_records.py DIR_A DIR_B` compares two runs' `trace.bin` field by field (section 8.4).
-- `gate_snapshot_files.py` (`docs/snapshots.md`, "The store") is the gate of snapshots as files: one process plays
+- `gate_snapshot_files.py` (the older system) is the gate of snapshots as files: one process plays
   a record and writes every state (`--ss-export`), a fresh process plays only to its first state, restores a file
   and plays to the end (`--ss-cold-import DIR --ss-cold-frame F`), and a third restores a state the second took;
   both runs must equal the first's.
-- `gate_snapshot.py` (`docs/snapshots.md` 13) runs the snapshot gates in batch mode: read only (snapshots off,
+- `gate_snapshot.py` (`docs/snapshots.md`) runs the snapshot gates in batch mode: read only (snapshots off,
   on, and with the witness, byte-equal; `--against DIR` compares the `off` runs with an earlier gate output) and the
   continuations (`--ss-gate` in several processes per record, `--shards`, `--seed`; `--witness`; `--engine-args` for
   the negative controls; `--compare SUMMARY` lists the restores whose outcome changed), the edited continuations
@@ -573,7 +571,7 @@ python engine/tools/drive_host.py --exe runtime/engine/x64soft/build/BallanceMMO
   `--ss-edit-stale A,P,Q[,T]`, `--ss-pictures`, `--rand-selftest` and the test switches `--ss-capture-at`,
   `--ss-omit`, `--ss-corrupt`, `--ss-test`, `--ss-keep-stale`, `--ss-keep-render`; `--snapshot-system` chooses between
   reCK2's snapshots and the older system) are listed in
-  `engine/host/studio_host.h` and `docs/snapshots.md` 8.4; they are refused in IPC mode (except `--ss-test` alone)
+  `engine/host/studio_host.h`; they are refused in IPC mode (except `--ss-test` alone)
   and by x86p2002. Its verdict counts restores forward that are refused apart and fails on any other refusal, a
   lost, differing, unplayed or crashed restore. (Its `--ipc` mode went with the engine-held store: the messages are
   `drive_host.py`'s, another process's files `gate_snapshot_files.py`'s.)
@@ -656,10 +654,10 @@ replace the builds `bts-x64soft-ba5ba279-ac635513`, `bts-render-ba5ba279-460e21d
 x64soft, render NULL, x86 source and x86 2002, each against store7's run of the same flavour: `trace.bin`,
 `events.bin` and `level.bin` byte-equal on 37/37, GATE X 37/37, GATE R 32/32, GATE B finish, SR and events 32/32. Not
 rerun on these builds: `scripts/gate_reference.py` (it reads the records as 392 bytes and fails on today's 696-byte
-records, older than this change), `drive_host.py`, the snapshot gates of `docs/snapshots.md` 13 on the 37 records,
+records, older than this change), `drive_host.py`, the snapshot gates of `docs/snapshots.md` on the 37 records,
 GATE A, anything on Linux or macOS.
 
-Builds with the snapshot store (`docs/snapshots.md`, "The store"; snapshot version 2)
+Builds with the snapshot store (`docs/snapshots.md` of that time; snapshot version 2)
 `bts-x64soft-ba5ba279-14b8ba71`, `bts-render-ba5ba279-36263ec8` and `bts-x86p2002-ba5ba279-479d28b9`,
 2026-12-10 (`runtime/engine/store1`, the final host sources on the kept source trees): they replace the builds below as
 the product's engines. (A first form of the same day, `...-9da86f4a`, `...-7579c3aa` and `...-ba992c7e`, compressed
@@ -667,7 +665,7 @@ each snapshot file; these write them plain, read them through a mapping and take
 files and `proto/bts_snapshot.h`. `scripts/gate_reference.py` through the CLI: PASS 37/37 on x64soft (CLI = batch
 37/37, retail 32/32 judged, HS 32/32), PASS 6/6 on x86p2002 with `--backend phys2002` (6 records); `drive_host.py` on
 SR01: x64soft 37/37, render 50/50 with `--view`, x86p2002 22/22. The snapshot gates on these engines are in
-`docs/snapshots.md`, "The store", Gates. Not rerun on these builds: `gate_host.py` (GATE R, B and the byte-equality
+`docs/snapshots.md` of that time. Not rerun on these builds: `gate_host.py` (GATE R, B and the byte-equality
 with earlier builds; the CLI = batch and retail results above stand in for it on x64soft only), GATE A, GATE X,
 `events_vs_retail.py`, anything on Linux.
 
@@ -686,9 +684,9 @@ x86p2002 with `--backend phys2002`; not run on render. `drive_host.py` on SR01_1
 render 35/35, x86p2002 (2002 physics) 22/22, its snapshot session included. The snapshot gates of `docs/snapshots.md`
 13 on these engines (compute: every state of all 37 references, the edited continuations and the IPC mode on all 37;
 render: read only on 37, continuations and pictures on 8) and the checks of 11.4 pass; the results are in
-`docs/snapshots.md`, section "Built". Not rerun on these builds: GATE A against plain SimTool and GATE X (the
+`docs/snapshots.md` of that time. Not rerun on these builds: GATE A against plain SimTool and GATE X (the
 byte-equality with the builds below stands for both), `events_vs_retail.py`, the render engine's snapshot and
-picture gates on Linux (the Linux results of these engines are in `docs/snapshots.md`, "Built").
+picture gates on Linux (the Linux results of these engines are in `docs/snapshots.md` of that time).
 
 Builds with the `followers` count (section 3.2) `bts-x64soft-ba5ba279-bd37c8d6`, `bts-x86p2002-ba5ba279-5db8de66`
 and `bts-render-ba5ba279-0b70c1e8`, 2026-12-08, fresh builds (`runtime/engine/final5`): they replace the builds with
@@ -1220,7 +1218,7 @@ the compiler. None of the sanitizer reports is its cause.
 
 A later AddressSanitizer and UndefinedBehaviorSanitizer build of x64soft with the snapshot host (gcc,
 RelWithDebInfo, captures and restores on SR01, HS01 and HS09, the host before the named collision surfaces of
-`docs/snapshots.md` 4b) reported nothing in the host files or in the code patch `0009` adds. In older engine code it also
+`docs/snapshots.md`) reported nothing in the host files or in the code patch `0009` adds. In older engine code it also
 reported, besides the rows above: an alloc-dealloc mismatch during the composition load (`CKFileObject::CleanData`
 frees with `delete[]` a chunk `CreateCKStateChunk` made with `new`) and a null source to `memcpy` in
 `CKStateChunk.cpp`. Not changed: a fix there would be a patch of its own.
@@ -1424,7 +1422,7 @@ $ENGINE --studio-host --batch ... --render 960x720 --view-frames 5000,15000 --vi
   to RGBA. The frame-rate limit is off around `Render()`. Around every draw the root node's listed transparent
   objects get a fixed draw stamp (before: not seen in this draw; after: seen in the last one), because the render
   context's own draw count restarts every wall-clock second, so what a draw keeps does not depend on the time since
-  the last draw (a snapshot restore can then put the list back; `docs/snapshots.md` item 23c). Nothing is hidden for the picture: the 2D frames are drawn
+  the last draw (a snapshot restore can then put the list back; `docs/snapshots.md`). Nothing is hidden for the picture: the 2D frames are drawn
 as the game's scripts show them (the main menu is closed at the load, 2.4; until patch `0008` the main menu's `M_*`
 entities were hidden as in the spike).
 - On Linux, when `WAYLAND_DISPLAY` is set and `SDL_VIDEO_DRIVER` is not, the engine uses X11 (XWayland) if `DISPLAY`

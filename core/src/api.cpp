@@ -3,12 +3,12 @@
 #include "common.hpp"
 #include "compare.hpp"
 #include "map.hpp"
+#include "old_snapshots.hpp"
 #include "project.hpp"
 #include "retail.hpp"
 #include "session.hpp"
 #include "settings.hpp"
 #include "setup.hpp"
-#include "snapstore.hpp"
 #include "tas.hpp"
 #include "view.hpp"
 
@@ -55,9 +55,13 @@ const Project& proj(const bts_project* p) {
 
 std::string str(const char* s) { return s ? s : ""; }
 
-fs::path snapshot_folder() {
-    std::lock_guard lock(settings_mutex());
-    return snapshot_settings(user_settings()).dir;
+OldSnapshots old_snapshot_files(bool clear) {
+    fs::path folder;
+    {
+        std::lock_guard lock(settings_mutex());
+        folder = old_snapshot_folder(user_settings());
+    }
+    return old_snapshots(folder, clear);
 }
 
 // Copies a filled result struct into the caller's, as far as the caller's struct_size reaches.
@@ -218,17 +222,22 @@ BTS_API bts_status bts_settings_clear(void) {
     });
 }
 
-BTS_API bts_status bts_snapshot_store_size(uint64_t* files, uint64_t* bytes) {
+BTS_API bts_status bts_old_snapshots_size(uint64_t* files, uint64_t* bytes) {
     return guard([&] {
         need(files, "files"), need(bytes, "bytes");
-        const auto size = snapshot_files(snapshot_folder(), false);
-        *files = size.count;
+        const OldSnapshots size = old_snapshot_files(false);
+        *files = size.files;
         *bytes = size.bytes;
     });
 }
 
-BTS_API bts_status bts_snapshot_store_clear(void) {
-    return guard([&] { snapshot_files(snapshot_folder(), true); });
+BTS_API bts_status bts_old_snapshots_clear(void) {
+    return guard([&] {
+        old_snapshot_files(true);
+        std::lock_guard lock(settings_mutex());
+        UserSettings& s = user_settings();
+        if (s.values.erase("snapshot_dir")) s.save();  // the folder's key goes with its files
+    });
 }
 
 BTS_API bts_status bts_settings_at(int32_t index, const char** key, const char** value) {
@@ -868,9 +877,8 @@ BTS_API bts_status bts_session_open(bts_project* p, const bts_session_options* o
         sv.interval_ms = opt.snapshot_interval_ms > 0 ? static_cast<uint32_t>(opt.snapshot_interval_ms)
                          : opt.snapshot_interval_ms < 0 ? 0u
                                                          : ss.interval_ms;
-        sv.budget_bytes = (opt.snapshot_budget_mb > 0 ? static_cast<uint64_t>(opt.snapshot_budget_mb) : ss.budget_mb) << 20;
+        sv.budget_bytes = (opt.snapshot_memory_mb > 0 ? static_cast<uint64_t>(opt.snapshot_memory_mb) : ss.memory_mb) << 20;
         sv.homes = ss.homes;
-        sv.dir = opt.snapshot_dir && *opt.snapshot_dir ? fs::absolute(path_from_utf8(opt.snapshot_dir)) : ss.dir;
         *out = new bts_session(&pr, spec, pool, opt.spare >= 0, opt.debounce_ms > 0 ? opt.debounce_ms : 30, sv);
     });
 }
@@ -976,14 +984,10 @@ BTS_API bts_status bts_view_open(const bts_view_options* o, bts_view** out) {
             spec.engine.game_root = root.empty() ? fs::path() : fs::absolute(path_from_utf8(root));
             std::string scratch = opt.scratch_dir ? opt.scratch_dir : us.get("scratch_dir");
             spec.engine.scratch_dir = fs::absolute(scratch.empty() ? fs::temp_directory_path() / "btstudio" : path_from_utf8(scratch));
-            // Snapshots as the sessions keep them: the render engine gets one engine's share of the session budget
-            // (docs/snapshots.md 7).
+            // Snapshots as the sessions' engines keep them.
             SnapshotSettings ss = snapshot_settings(us);
-            int pool = std::atoi(us.get("pool_size", "0").c_str());
-            if (pool <= 0) pool = os::default_pool_size();
             spec.snapshot_interval_ms = ss.interval_ms;
-            spec.snapshot_budget_bytes = ss.budget_mb << 20;
-            spec.snapshot_dir = ss.dir;
+            spec.snapshot_budget_bytes = ss.memory_mb << 20;
         }
         if (opt.width < 0 || opt.height < 0 || opt.width > 4096 || opt.height > 4096) fail(BTS_E_ARG, "bad picture size");
         if (opt.width > 0 || opt.height > 0) {
@@ -998,6 +1002,7 @@ BTS_API bts_status bts_view_open(const bts_view_options* o, bts_view** out) {
         if (opt.cache > 0) spec.cache = opt.cache;
         if (opt.hang_timeout_ms > 0) spec.hang_ms = opt.hang_timeout_ms;
         spec.past_finish = opt.past_finish != 0;
+        if (spec.past_finish) spec.snapshot_interval_ms = 0;  // it plays forward to its end once
         std::error_code ec;
         fs::create_directories(spec.engine.scratch_dir, ec);
         *out = new bts_view(std::move(spec));

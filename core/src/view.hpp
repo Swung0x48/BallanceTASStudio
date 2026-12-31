@@ -1,15 +1,11 @@
 // The game view (design 10, docs/core.md "Game view"): pictures of one record drawn by the render engine. One engine
 // plays the record from its load and draws the frame the view asks for; an older engine that has gone past the target
-// turns into a poser that renders previews from trace records while the new one replays. With snapshots on, a seek
-// back (or far forward inside the frames already played) puts the same engine back to its newest state at or before
-// the target instead, and a new engine (a view opened, a record shown again, the first seek back) continues from the
-// newest state the store holds at or before the target whose records before it are known: an older engine's, or the
-// traces kept beside the states, which a record's pack keeps between runs of the program (docs/snapshots.md 11).
-// Whatever goes wrong there ends in a replay from the load. Runs on the API thread.
+// turns into a poser that renders previews from trace records while the new one replays. With snapshots on, a seek back
+// (or far forward inside the frames already played) puts the same engine back to its newest snapshot at or before the
+// target instead (docs/snapshots.md). Whatever goes wrong there ends in a replay from the load. Runs on the API thread.
 #pragma once
 
 #include "engine.hpp"
-#include "snapstore.hpp"
 #include "project.hpp"
 
 #include <bts_view_probe.h>
@@ -35,9 +31,8 @@ struct ViewSpec {
     int cache = 16;       // exact pictures kept by frame
     int hang_ms = 60000;  // the exact engine owes frames and has not moved for this long of polling: it failed
     bool past_finish = false;  // the runs play the input past LevelFinish (bts_view_options.past_finish)
-    uint32_t snapshot_interval_ms = 0;   // game time between the render engine's states; 0: snapshots off
-    uint64_t snapshot_budget_bytes = 0;  // the store folder's size
-    fs::path snapshot_dir;               // the store folder (the sessions' own)
+    uint32_t snapshot_interval_ms = 0;   // game time between the render engine's snapshots; 0: off
+    uint64_t snapshot_budget_bytes = 0;  // the most they take in its memory
 };
 
 // One render engine process and its view block (bts_proto.h).
@@ -49,9 +44,9 @@ struct ViewProc {
     bool run_given = false;
     int64_t released = 0;                   // input frames written
     // The trace of this record version the engine played (record i = frame i). A restore keeps the records past its
-    // state (they are of the same version) and the run from it writes over them; an edit cuts them at its frame.
+    // snapshot (they are of the same version) and the run from it writes over them; an edit cuts them at its frame.
     std::vector<bts_trace_record> records;
-    // Records below it are the current run's, or from before the state it started from; the ones past it are an
+    // Records below it are the current run's, or from before the snapshot it started from; the ones past it are an
     // earlier run's, kept until the current run writes them again (and checked again only then).
     int64_t written = 0;
     bool done = false;                      // DONE came (FINISH, GAMEOVER, INPUT or an error)
@@ -59,21 +54,16 @@ struct ViewProc {
     bool unlinked = false;
     uint64_t seen = 0;  // pictures copied
     bool posing = false;
-    // A restore in progress (docs/snapshots.md 11): the run is being cancelled, the RESTORE is to be sent, or its
+    // A restore in progress: the run is being cancelled, the RESTORE is to be sent, or its
     // answer is awaited. Records and pictures that come meanwhile are not taken.
     enum class Phase { run, cancel, ask, answer } phase = Phase::run;
-    int64_t ask_max = -1;       // the frame the restore to send (ask) or sent (answer) may not pass
-    uint64_t asked_version = 0; // the record version the restore sent was chosen for
     std::optional<RestoreResult> answer;
     uint32_t end_reason = 0;    // the DONE's end reason, once done
     bool dead = false;          // it failed while it waited after its run's DONE: no restore, the next seek replays
     int64_t cut = Engine::kNoFrame;  // an edit's frame: records at or past it from the run before a restore are not taken
-    // The lowest state a run of this engine continued from (kNoFrame: every run of it played from the load). Records
+    // The lowest snapshot a run of this engine continued from (kNoFrame: every run of it played from the load). Records
     // and pictures from it on may come from a restored run.
     int64_t first_state = Engine::kNoFrame;
-    int64_t own_frame = -1;   // the engine's frame when the RESTORE went out (a restore past it goes forward)
-    bool forward = false;     // the restore sent goes forward of own_frame
-    bool asked_again = false; // a refused restore forward was asked again at own_frame
     uint64_t id = 0;          // this process's number in the view (a pick names the engine it went to)
     bts_view_header* h() { return reinterpret_cast<bts_view_header*>(mem->data()); }
     bts_view_probe_block* probe() { return reinterpret_cast<bts_view_probe_block*>(mem->data() + BTS_VIEW_PROBE_OFFSET); }
@@ -135,33 +125,17 @@ struct bts_view {
 
 private:
     std::unique_ptr<bts::ViewProc> launch();
-    bool snapshots() const { return spec_.snapshot_interval_ms > 0 && spec_.snapshot_budget_bytes > 0 && store_; }
-    // The store's snapshots that fit the record's input now. They are the render engine's own: a snapshot is for
-    // the engine build that took it, so the sessions' engines' files never fit here.
-    std::vector<bts::SnapStore::Entry> fitting() const;
-    void adopt(bts::ViewProc& p, const bts::EngineOutput& out);
+    bool snapshots() const { return spec_.snapshot_interval_ms > 0 && spec_.snapshot_budget_bytes > 0; }
     // Restores may serve the current record: snapshots on, and no fault found for it (by the view or the session).
     bool restores() const;
     // A restored render run differs from the session's trace: the record's restores end for the life of the view and
     // the target is replayed from the load.
     void restore_fault();
-    void start(int64_t frame);  // a new exact run to `frame` (the old one becomes the poser or retires)
-    // The new exact engine gets the records known without playing them, then restores the newest stored state at or
-    // before frame that they reach, instead of playing from the load. False: it plays from the load (no such state,
-    // or replay_once_), with those records known.
-    bool start_from_state(int64_t frame);
-    // The records of this version from frame 0 known without playing them: the traces the store keeps beside its
-    // states, chained from frame 0, or an older engine's (pose_records_) when they reach further. fit: fitting().
-    void known_records(const std::vector<bts::SnapStore::Entry>& fit, std::vector<bts_trace_record>& out);
-    // A restore to state s: the engine's records before s that it has not played are taken from known_.
-    void take_known(bts::ViewProc& p, int64_t s);
-    // The current record's states become its pack (none when its restores faulted), so a later view, also in a later
-    // run of the program, continues from them.
-    void pack_current();
+    void start(int64_t frame);  // a new exact run to `frame` (the old one is set aside, becomes the poser or retires)
     // To `frame` behind the exact engine's frame (or past a run that ended): a restore when one can serve, else start.
     void seek(int64_t frame);
     bool can_pose(bts::ViewProc& p) const;
-    int64_t restore_point(bts::ViewProc& p, int64_t frame) const;  // the state a restore to frame would use, or -1
+    int64_t restore_point(bts::ViewProc& p, int64_t frame) const;  // the snapshot a restore to frame would use, or -1
     void begin_restore();       // cancel the exact run, then RESTORE for the target
     void advance_restore();     // the exact engine's restore, one step further when it can go
     void run_from_state(int64_t s);
@@ -204,12 +178,6 @@ private:
 
     bts::ViewSpec spec_;
     std::shared_ptr<bts::Signal> signal_;
-    bts::SnapStore* store_ = nullptr;
-    uint64_t world_base_ = 0;
-    uint64_t world_of(const bts::LoadKey& key) const;  // what a state of an engine with this load is taken in
-    std::set<uint64_t> worlds_;  // the worlds whose folders the view's engines write into (held in the store)
-    uint64_t slot_ = 0;          // the current record's pack place (record_slot)
-    bool replay_once_ = false;   // a restore failed: the next start plays from the load
     uint32_t next_run_ = 1;
 
     // What the pictures are of.
@@ -224,10 +192,12 @@ private:
     bool end_tried_ = false;  // the replay to end_ for a target past it was made
 
     std::unique_ptr<bts::ViewProc> exact_, spare_, poser_;
+    // An exact engine set aside with its snapshots while a new one serves a target before the first of them: it is the
+    // exact one again for the next target it can go back to.
+    std::unique_ptr<bts::ViewProc> aside_;
     std::vector<std::string> engine_builds_;  // engines()' texts
     std::vector<std::unique_ptr<bts::ViewProc>> graveyard_;
     std::vector<bts_trace_record> pose_records_;  // an older run's records still valid for posing
-    std::vector<bts_trace_record> known_;  // records of this version known without playing them (known_records)
     bool want_preview_ = false;
 
     std::map<int64_t, std::shared_ptr<bts::ViewPicture>> cache_;  // exact pictures of the current version

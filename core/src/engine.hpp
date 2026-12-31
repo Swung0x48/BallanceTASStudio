@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <utility>
 
@@ -68,21 +69,18 @@ struct LoadKey {
     bool operator==(const LoadKey&) const = default;
 };
 
-// The answer to Engine::restore (proto/bts_snapshot.h, RESTORED).
+// The answer to Engine::restore (proto/bts_snapshot.h, SNAP_RESTORED).
 struct RestoreResult {
     enum class Outcome {
-        ok,       // the engine is at state `frame`; the next run plays from there
-        refused,  // nothing changed (no state fits, the state cannot be proven right, or no capability)
-        lost,     // the restore failed after it began, or its verify differed: the engine is unusable
+        ok,       // the engine is at the snapshot of `frame`; the next run plays from there
+        refused,  // nothing changed
+        lost,     // the restore failed after it began, or its check differed: the engine is unusable
         failed    // no answer: the engine did not answer within the stall limit (it was killed), ended, or the answer
                   // was malformed. The engine is failed.
     };
     Outcome outcome = Outcome::failed;
     int64_t frame = -1;         // s on ok, else -1
-    uint32_t restore_us = 0;    // the engine's time for the restore and its verify
-    uint64_t event_bytes = 0;   // ok: the event area's length at s
-    std::vector<uint8_t> events;  // ok: the events of every frame before s (whole bts_event records), which came
-                                  // with the snapshot: for a caller that has not got them from an earlier run
+    uint32_t restore_us = 0;    // the engine's time for the restore and its check
     std::string reason;         // refused, lost, failed: why
 };
 
@@ -103,14 +101,6 @@ struct EngineOutput {
     // The answer to the last Engine::restore, once it came. On ok, records and events taken from the engine before the
     // restore and not yet taken are dropped, so the next records of this engine start at frame s.
     std::optional<RestoreResult> restored;
-    // The states the engine took and wrote into the store folder (SAVED), in order. The records of every frame
-    // before a state's frame are in this output or an earlier one.
-    struct Saved {
-        int64_t frame = 0;
-        uint64_t bytes = 0;
-        std::string file;  // its name in the store folder
-    };
-    std::vector<Saved> saved;
 };
 
 class Engine {
@@ -155,33 +145,39 @@ public:
     int32_t activity() const;
 
     // ---- Snapshots (proto/bts_snapshot.h). Every call is on the API thread; the worker sends the messages. ----
+    // They live in the engine's process and end with it. An engine that plays on never holds one that an edit made
+    // wrong: whoever changes the input calls input_changed, and does not write ahead of the playhead while
+    // holds_after says that the engine has snapshots past the change (of an earlier pass over those frames).
 
-    // HELLO set BTS_ENGINE_SNAPSHOTS (false before HELLO, and for the 2002-physics engine and the retail game).
+    // HELLO set BTS_ENGINE_SNAPSHOTS_HELD (false before HELLO, and for the 2002-physics engine and the retail game).
     bool snapshots() const;
-    // Whether and where the engine takes states: sent as CONFIG once the engine has loaded and is between runs
-    // (before its first run, or after a DONE). The engine writes a file per state into `store` (the folder exists)
-    // and reports each as EngineOutput::saved. interval_ms 0 takes none. Without the capability nothing is sent.
-    void configure(uint32_t interval_ms, const fs::path& store, uint32_t flags = BTS_SS_VERIFY);
+    // Asks for a snapshot every interval of game time (0: none), of at most budget_bytes together. Sent once the
+    // engine has loaded and is between runs; without the capability nothing is sent.
+    void configure(uint32_t interval_ms, uint64_t budget_bytes);
+    // The frames of the snapshots a restore can choose from, ascending.
+    std::vector<int64_t> snapshot_frames() const;
+    // The newest of them at or before `frame`; -1: none.
+    int64_t snapshot_before(int64_t frame) const;
+    bool holds_after(int64_t frame) const;
+    // Input frame k is the first that differs from what the engine was given: the snapshots after k go (at once
+    // here, in the engine before its next restore or run). The one of k was taken before k was played and stays.
+    void input_changed(int64_t k);
+    // What they take, as the engine last said.
+    bts_snap_usage usage() const;
     // The engine has loaded, has played at least one run, the DONE of its last run has come and been taken by take(),
-    // no restore is outstanding (its answer taken too), and it has not failed or lost a restore: a RESTORE or a new run
+    // no restore is outstanding (its answer taken too), and it has not failed or lost a restore: a restore or a new run
     // may follow. Only an engine with the capability that was configured with an interval above 0 waits for more after
-    // a DONE; every other engine ends after its run as before, and this stays false for it. (idle() keeps its meaning:
-    // never given a run.)
+    // a DONE; every other engine ends after its run, and this stays false for it.
     bool between_runs() const;
-    // Asks the engine to put itself at the state of `frame` that the file `file` of the store folder holds, on the
-    // input `frames` (written into the shared block first; frames [0, frame) of it are the ones the snapshot was
-    // taken on). The engine may be between runs, wherever it is in the record, or never have run at all (it then
-    // plays the level's first frames itself before it restores). False when it cannot be asked (it failed, lost a
-    // restore, a run or a restore is under way, the input does not fit): nothing is sent. True: the answer comes as
-    // EngineOutput::restored, within the stall limit (no answer: outcome failed, and the process is killed). The
-    // take() that carries it holds no records, events, DONE or level of an earlier run; it may hold log lines.
-    // After ok the next start_run plays from frame s: start_run still writes the whole input [0, n), and the run's
-    // records start at s. After refused or lost no start_run may follow; the caller retires the engine.
-    bool restore(const std::string& file, int64_t frame, const std::vector<bts_frame>& frames);
+    // Asks the engine to go to its newest snapshot at or before `frame`, with the input `frames` (written into the
+    // shared block first). False when it cannot be asked (not between_runs(), no such snapshot, the input does not
+    // fit): nothing is sent. True: the answer comes as EngineOutput::restored, within the stall limit (no answer:
+    // outcome failed, and the process is killed). The take() that carries it holds no records, events, DONE or level
+    // of an earlier run; it may hold log lines. After ok the next start_run plays from that snapshot: start_run still
+    // writes the whole input [0, n), and the run's records start there. After any other outcome the caller retires
+    // the engine.
+    bool restore(int64_t frame, const std::vector<bts_frame>& frames);
     static constexpr int64_t kNoFrame = std::numeric_limits<int64_t>::max();
-    // The states this engine has written (SAVED) and their bytes, for an inspector.
-    int32_t states_written() const;
-    uint64_t bytes_written() const;
 
 private:
     void work();
@@ -194,9 +190,8 @@ private:
     void end_with_error(EngineOutput& o, int64_t frames_played);  // a DONE with BTS_END_ERROR; mutex_ held
     [[noreturn]] void exited(const std::string& when);  // the process ended: fails with its exit code
     void play_run();                        // one RUN, until its DONE (or stop)
-    void send_config();                     // the pending CONFIG, if any
-    void do_restore();                      // the pending RESTORE, until its RESTORED
-    bool between_runs_locked() const;       // between_runs(); mutex_ held
+    void do_restore(int64_t frame);         // one SNAP_RESTORE, until its answer
+    void take_usage(const bts_snap_usage& usage, const std::vector<uint8_t>& payload, size_t head);  // mutex_ held
     bts_shm_header* header() { return reinterpret_cast<bts_shm_header*>(shm_->data()); }
     bool retail() const { return spec_.launch == EngineSpec::Launch::retail; }
     std::string who() const { return retail() ? "the game" : "engine"; }  // the subject of the failure texts
@@ -228,20 +223,21 @@ private:
     bool run_given_ = false;  // API thread only
 
     // Snapshots, under mutex_ (proto/bts_snapshot.h). The worker serves several runs only while the engine has the
-    // capability and was configured with an interval (keep_runs_); every other engine ends after its DONE, as before.
-    bool ss_capable_ = false;                  // HELLO set BTS_ENGINE_SNAPSHOTS
-    bool keep_runs_ = false;                   // the last configure() asked for states
-    bool config_pending_ = false;              // configure() called, CONFIG not yet sent
-    bts_msg_snapshot_config config_{};
-    bool restore_pending_ = false;             // restore() called, RESTORE not yet sent
+    // capability and was configured with an interval (keep_runs_); every other engine ends after its DONE.
+    bool ss_capable_ = false;                  // HELLO set BTS_ENGINE_SNAPSHOTS_HELD
+    bool keep_runs_ = false;                   // the last configure() asked for snapshots
+    std::optional<bts_msg_snap_config> config_;    // configure() called, not yet sent
+    int64_t drop_ = kNoFrame;                  // input_changed() called, SNAP_DROP not yet sent: its frame
+    bool drop_after_run_ = false;              // ...called while a run was open: sent after that run
+    std::optional<int64_t> restore_;           // restore() called, not yet sent: its frame
+    int64_t restore_want_ = -1;                // the snapshot the restore sent must go to
     bool restore_waiting_ = false;             // restore() called, its answer not yet pushed
     bool restore_untaken_ = false;             // restore() called, its answer not yet taken
-    bts_msg_restore restore_msg_{};
+    std::set<int64_t> held_;                   // the snapshots a restore can choose from
+    bts_snap_usage usage_{};
     bool between_ = false;                     // the worker waits for a run after a DONE (keep_runs_)
     bool done_taken_ = false;                  // the last run's DONE went out through take()
     bool lost_ = false;                        // a restore answered LOST: the engine is unusable
-    int32_t states_written_ = 0;               // SAVED messages
-    uint64_t bytes_written_ = 0;
 
     // Worker state.
     std::vector<uint8_t> rx_;

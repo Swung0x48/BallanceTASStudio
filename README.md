@@ -54,9 +54,8 @@ The full design is [docs/design.md](docs/design.md); section 19 lists what is bu
   original level or a custom map. A map file that went missing or changed is marked until it is chosen again.
 - **Snapshots** (on by default, a state every 2 s of game time; Settings or `--snapshots`): after an edit the
   record continues from the newest snapshot at or before the edit instead of from frame 0, and the Game View seeks
-  back the same way. Snapshots are files in one folder that every engine writes and restores and that is kept
-  between sessions (held to a size, the ones used longest ago removed first), so a record opened again, or one
-  that begins like another, is not simulated from its start ([docs/snapshots.md](docs/snapshots.md)).
+  back the same way. They live in the engines' memory and go when the engines close
+  ([docs/snapshots.md](docs/snapshots.md)).
 - **Platforms:** Windows is the main platform; the core, CLI and GUI also build and pass their tests on Linux and on
   macOS (Apple silicon, macOS 13.3 or later). The render engine was tried on Linux only in WSL2 (WSLg, X11, a CPU
   renderer): the Game View picture works there. On macOS it draws with Metal. Playing in the original game is
@@ -85,7 +84,7 @@ game's HS on the 32 finished reference records; a run in the game is still the p
 The core, the CLI and the tests (CMake ≥ 3.24, a C++20 compiler, Ninja):
 
 ```sh
-git submodule update --init third_party/miniz third_party/yyjson third_party/zstd third_party/doctest
+git submodule update --init third_party/miniz third_party/yyjson third_party/doctest
 cmake -S . -B build/x64 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo   # on Windows, from a VS x64 developer prompt
 cmake --build build/x64                                             # -> build/x64/bin/btstudio
 ctest --test-dir build/x64                                          # offline: fake engine, no game

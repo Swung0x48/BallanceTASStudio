@@ -100,8 +100,8 @@ struct Context {
     std::string game_root;  // --game-root, else BTS_GAME_ROOT, else ""
     std::string backend;    // --backend, else the project's setting, else x87soft
     double timeout_s = 0;   // --timeout for waits on runs; 0 = none (the core's own load and stall timeouts apply)
-    int32_t snapshot_ms = 0;         // --snapshots: game time between states; 0 = the setting, -1 = off
-    int32_t snapshot_budget_mb = 0;  // --snapshot-budget; 0 = the setting
+    int32_t snapshot_ms = 0;         // --snapshots: game time between two; 0 = the setting, -1 = off
+    int32_t snapshot_memory_mb = 0;  // --snapshot-memory; 0 = the setting
 
     bts_project* project = nullptr;
     bts_session* session = nullptr;
@@ -118,7 +118,7 @@ struct Context {
 std::string env_utf8(const char* name);
 bool file_exists(const std::string& path);
 
-// Takes the global options (--json, --engine, --game-root, --backend, --timeout, --snapshots, --snapshot-budget)
+// Takes the global options (--json, --engine, --game-root, --backend, --timeout, --snapshots, --snapshot-memory)
 // into the context.
 void apply_globals(Context& ctx, const Args& args);
 // Runs one command (argv[0] is the command name). Returns the result; throws Error.

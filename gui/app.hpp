@@ -292,7 +292,7 @@ struct App {
     void request_reload();
     bool reload();
     bool reload_asked = false;
-    // A project just opened (or reloaded): the old session is closed (its engines stop, its snapshots are packed) and
+    // A project just opened (or reloaded): the old session is closed (its engines stop) and
     // the new one started with every record's run on a thread, so the UI keeps drawing; until then there is no
     // session, and the shell shows a short "Opening the project…" note that holds input back.
     bool opening() const { return opening_.valid(); }
@@ -348,8 +348,11 @@ struct App {
     void ask_settings_migration(const char* version, std::function<void()> then);
     bool settings_older = false;
     std::string settings_older_version;  // the file's mark, "" when it has none
-    std::string old_snapshot_size;      // measured once, empty when there are no files
-    bool delete_old_snapshots = true;
+    bool clear_old_snapshots = true;    // the dialog's box
+    // The snapshot files of older versions, which nothing reads any more: their size as text, "" when there are none.
+    std::string old_snapshot_size;
+    void measure_old_snapshots();
+    void delete_old_snapshots();
     std::function<void()> settings_then;
     bool clear_asked = false;
     bool restart_clear = false;

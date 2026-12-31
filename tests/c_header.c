@@ -11,10 +11,9 @@
 /* The header's static_assert runs only in C++; this checks the C layout (a negative array size fails to compile). */
 typedef char bts_retail_result_is_128_bytes[sizeof(bts_retail_result) == 128 ? 1 : -1];
 /* bts_snapshot.h checks its own sizes in C as well; these repeat them where the C build is tested. */
-typedef char bts_snapshot_config_is_1072_bytes[sizeof(bts_msg_snapshot_config) == 1072 ? 1 : -1];
-typedef char bts_saved_is_88_bytes[sizeof(bts_msg_saved) == 88 ? 1 : -1];
-typedef char bts_restore_is_80_bytes[sizeof(bts_msg_restore) == 80 ? 1 : -1];
-typedef char bts_restored_is_288_bytes[sizeof(bts_msg_restored) == 288 ? 1 : -1];
+typedef char bts_snap_config_is_24_bytes[sizeof(bts_msg_snap_config) == 24 ? 1 : -1];
+typedef char bts_snap_saved_is_48_bytes[sizeof(bts_msg_snap_saved) == 48 ? 1 : -1];
+typedef char bts_snap_restored_is_280_bytes[sizeof(bts_msg_snap_restored) == 280 ? 1 : -1];
 typedef char bts_view_ghost_is_56_bytes[sizeof(bts_view_ghost) == 56 ? 1 : -1];
 typedef char bts_view_ghost_block_is_528_bytes[sizeof(bts_view_ghost_block) == 528 ? 1 : -1];
 typedef char bts_view_body_contact_is_80_bytes[sizeof(bts_view_body_contact) == 80 ? 1 : -1];
@@ -27,7 +26,7 @@ uint32_t bts_test_c_header(void) {
     bts_session_options o = {sizeof o};
     bts_notice n;
     bts_retail_result r = {BTS_RETAIL_VERSION};
-    bts_msg_snapshot_config c = {BTS_SNAPSHOT_VERSION};
+    bts_msg_snap_config c = {BTS_SNAPSHOT_VERSION};
     bts_snapshot_info si = {sizeof si};
     (void)n;
     return o.struct_size + bts_api_version() + r.version - BTS_RETAIL_VERSION + c.version - BTS_SNAPSHOT_VERSION +

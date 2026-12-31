@@ -1,6 +1,6 @@
 // The game view against the fake engine's picture mode: a target forward, a seek back (a new run from the load), the
 // check against the session's trace, and an edit refusing the pictures past it. With snapshots on, seeks back restore
-// the render engine (docs/snapshots.md 11), and every way a restore can fail ends in a replay from the load.
+// the render engine (docs/snapshots.md), and every way a restore can fail ends in a replay from the load.
 #include "common.hpp"
 
 #include <cmath>
@@ -42,13 +42,6 @@ struct ViewHarness {
         vo.engine_args = argv.data();
         vo.engine_arg_count = int32_t(argv.size());
         vo.hang_timeout_ms = hang_ms;
-        open_view();
-    }
-    // The view closed and opened again with the same options (as the GUI's next run does): what it keeps of the
-    // record is in the store.
-    void reopen_view() {
-        bts_view_close(v);
-        v = nullptr;
         open_view();
     }
     ~ViewHarness() {
@@ -141,19 +134,12 @@ struct ViewHarness {
     }
 
 private:
-    // Each harness keeps its view's snapshots in a folder of its own: the store keeps them between views (a record's
-    // pack), and the records of every case are alike.
     void open_view() {
-        static int harnesses = 0;
-        if (snapshot_dir_.empty()) snapshot_dir_ = u8(test_dir() / ("view-snapshots-" + std::to_string(++harnesses)));
         if (*snapshots_) REQUIRE_OK(bts_settings_set("snapshots", snapshots_));
-        REQUIRE_OK(bts_settings_set("snapshot_dir", snapshot_dir_.c_str()));
         const bts_status opened = bts_view_open(&vo, &v);
         if (*snapshots_) REQUIRE_OK(bts_settings_set("snapshots", nullptr));
-        REQUIRE_OK(bts_settings_set("snapshot_dir", nullptr));
         REQUIRE_OK(opened);
     }
-    std::string snapshot_dir_;
     bts_view_options vo{sizeof vo};
     const char* snapshots_ = "";
     std::vector<std::string> args, session_args;
@@ -400,7 +386,7 @@ TEST_CASE("view: a target in the SR tail after LevelFinish is past the run's end
     SUBCASE("snapshots on") { sr_tail_is_past_end("0.5"); }
 }
 
-// ---- Snapshots (docs/snapshots.md 11): the fake render engine keeps a state every 0.5 s of game time (every 132
+// ---- Snapshots: the fake render engine takes one every 0.5 s of game time (every 132
 // frames at 264 fps: states at frames 133, 265, ..., 397, ..., 925, ...). A restored seek back keeps the records the view holds past the target
 // (they are of the same version); a replay from the load starts them again, so the count tells the two apart.
 
@@ -436,8 +422,8 @@ TEST_CASE("view: with snapshots a seek back restores the render engine") {
     h.wait_records(2501);
     h.exact(100);  // before the first state: a replay from the load
     h.wait_records(101);
-    h.exact(2000);  // forward: the same run goes on
-    h.wait_records(2001);
+    h.exact(2000);  // the first engine again, from its snapshot at 1981
+    h.wait_records(2501);
     h.checked();
     // Repeated seeks, back and forward, to seeded targets inside the frames played.
     std::mt19937 rng(20261209);
@@ -459,7 +445,7 @@ TEST_CASE("view: a far seek forward inside the frames played restores") {
     ViewHarness h({"--frame-sleep-us", "1000"}, -1, 0, "0.5");
     h.until([&] { return bts_session_busy(h.s) == 0; });
     h.exact(2500);
-    h.wait_records(2501);  // the view learns the engine's states with its records
+    h.wait_records(2501);  // the view learns the engine's snapshots with its records
     h.exact(400);
     h.wait_records(2501);
     h.exact(2300);
@@ -520,38 +506,6 @@ TEST_CASE("view: a restore that fails replays from the load") {
     h.checked();
 }
 
-// A restore forward the engine refuses (here every one: --refuse-forward) changed nothing: the view asks once more at
-// the engine's own frame (400 + 1: the state at 397) and plays forward from there to the target, with no replay from
-// the load (which would leave 2301 records, not 2501).
-TEST_CASE("view: a refused restore forward is asked again at the engine's frame") {
-    ViewHarness h({"--frame-sleep-us", "1000", "--refuse-forward"}, -1, 0, "0.5");
-    h.until([&] { return bts_session_busy(h.s) == 0; });
-    h.exact(2500);
-    h.wait_records(2501);
-    h.exact(400);
-    h.wait_records(2501);
-    h.exact(2300);  // far ahead: the restore forward is refused, the one at 401 serves
-    h.wait_records(2501);
-    h.exact(1000);  // and back again: the engine restores as before
-    h.wait_records(2501);
-    h.checked();
-}
-
-// The same with many log lines right behind every restore's answer: the core's reader is still reading them when the view
-// takes the refusal and asks again. The second RESTORE must still go out and be answered (it once waited for an answer
-// to a message never sent, until the view's restore wait gave up and replayed from the load: 2301 records).
-TEST_CASE("view: a restore asked right after the last one's answer is sent") {
-    ViewHarness h({"--frame-sleep-us", "1000", "--refuse-forward", "--log-after-restore-kb", "32768"}, -1, 0, "0.5");
-    h.until([&] { return bts_session_busy(h.s) == 0; });
-    h.exact(2500);
-    h.wait_records(2501);
-    h.exact(400);
-    h.wait_records(2501);
-    h.exact(2300);
-    h.wait_records(2501);
-    h.checked();
-}
-
 // Fail closed for pictures: a render run that continued from a state and differs from the session's trace (here the
 // fake render engine's restored runs are wrong from the state on) is not shown on. The view replays the target from
 // the load and never restores that record again; the replays from the load are right.
@@ -594,11 +548,10 @@ TEST_CASE("view: a record whose snapshots the session turned off is not restored
     h.checked();
 }
 
-// The stale state only the view can reach: after a restore back the engine holds states ahead of its playhead; an edit
-// ahead of the playhead (here: the deltas from frame 1000 on doubled, so the states' frames move) makes those states
-// stale although the engine never played the edited frames. The next restore must drop them (drop_after = the
-// edit's frame): without it the old input's state at an old mark t would serve the seek to t and the run would
-// differ from the session's trace.
+// After a restore back the engine holds snapshots ahead of its playhead; an edit ahead of the playhead (here: the deltas
+// from frame 1000 on doubled, so the snapshots' frames move) makes those wrong although the engine never played the
+// edited frames. They have to go: the old input's snapshot at an old mark t would serve the seek to t, and the run
+// would differ from the session's trace.
 TEST_CASE("view: an edit ahead of the playhead, then a seek back") {
     ViewHarness h({}, -1, 0, "0.5");
     h.until([&] { return bts_session_busy(h.s) == 0; });
@@ -613,7 +566,7 @@ TEST_CASE("view: an edit ahead of the playhead, then a seek back") {
     REQUIRE_OK(bts_edit_set_frames(h.p, h.r, 1000, int64_t(f.size()) - 1000, f.data() + 1000));
     REQUIRE_OK(bts_view_set_target(h.v, h.p, h.r, 400, 0));
     h.poll();
-    h.wait_records(1000);  // cut at the edit; the run waits at 400 and goes on with the new frames
+    h.wait_records(1000);  // cut at the edit
     h.exact(1500);
     h.wait_records(1501);
     h.idle(100);  // the states of the run to 1500 are known
@@ -631,11 +584,10 @@ TEST_CASE("view: an edit ahead of the playhead, then a seek back") {
     h.checked();
 }
 
-// An edit while the RESTORE is on its way: its drop_after did not know the edit, so the state it answers with (925) is
-// after the edit (700) and must not be played from; the view asks again. Played from 925 the records would stop at
-// the edit (the run's records would not join them).
+// An edit while the restore is on its way: the snapshot it answers with (925) is after the edit (700) and must not be
+// played from; the view asks again, here while the core still reads the many log lines right behind the first answer.
 TEST_CASE("view: an edit while a restore is on its way") {
-    ViewHarness h({"--restore-delay-ms", "500"}, -1, 0, "0.5");
+    ViewHarness h({"--restore-delay-ms", "500", "--log-after-restore-kb", "32768"}, -1, 0, "0.5");
     h.until([&] { return bts_session_busy(h.s) == 0; });
     h.exact(2500);
     h.wait_records(2501);
@@ -685,10 +637,10 @@ TEST_CASE("view: a record switch starts another engine; its seeks back restore i
     h.checked();
 }
 
-// The poser rule with snapshots: a seek back that a state serves restores the exact engine in place, also the first
-// one (the records past the target stay); a seek back before the first state replays from the load with a new engine,
-// and the old one becomes the poser.
-TEST_CASE("view: with previews a seek back restores in place, and a replay makes the poser") {
+// A seek back that a snapshot serves restores the exact engine in place, also the first one (the records past the target
+// stay). One before the first snapshot replays from the load with a new engine; the old one is set aside with its
+// snapshots and serves again as soon as it can.
+TEST_CASE("view: a seek before the first snapshot sets the engine aside with the others") {
     ViewHarness h({}, -1, 0, "0.5", true);
     h.until([&] { return bts_session_busy(h.s) == 0; });
     h.exact(2500);
@@ -698,9 +650,9 @@ TEST_CASE("view: with previews a seek back restores in place, and a replay makes
     h.exact(100);   // before the first state: a new engine from the load
     h.wait_records(101);
     h.exact(1500);
-    h.wait_records(1501);
+    h.wait_records(2501);
     h.exact(600);
-    h.wait_records(1501);
+    h.wait_records(2501);
     h.checked();
 }
 
@@ -716,23 +668,6 @@ TEST_CASE("view: the first seek back restores") {
     h.wait_records(2501);
     h.checked();
     h.exact(2450);  // forward from there: the same run goes on
-    h.checked();
-}
-
-// A view opened again (the GUI's next run of the program) gets the record's states from its pack, with the records
-// before them from the traces beside them: a far target restores instead of playing from the load.
-TEST_CASE("view: a view opened later continues from the states the record's pack keeps") {
-    ViewHarness h({"--frame-sleep-us", "1000"}, -1, 0, "0.5");
-    h.until([&] { return bts_session_busy(h.s) == 0; });
-    h.exact(2500);
-    h.wait_records(2501);
-    h.reopen_view();
-    h.exact(2300);
-    CHECK(h.st.last_seek_ms < 1200);
-    h.wait_records(2301);
-    h.checked();
-    h.exact(100);  // before the first state: from the load
-    h.wait_records(101);
     h.checked();
 }
 

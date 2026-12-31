@@ -161,9 +161,9 @@ const std::map<std::string, int> kArity = {
     {"--probe", 0},    {"--copy", 1},        {"--mod", 1},       {"--yes", 0},      {"--verify", 0},
     {"--trace-text", 1}, {"--events", 1},    {"--visible", 0},   {"--keep-focus", 0}, {"--run-delay-ms", 1},
     {"--at", 1},       {"--pictures", 1},    {"--pause-ms", 1},  {"--size", 1},     {"--draw-all", 0},
-    {"--snapshots", 1}, {"--snapshot-budget", 1}};
+    {"--snapshots", 1}, {"--snapshot-memory", 1}};
 const std::vector<std::string> kGlobal = {"--json",    "--engine",     "--game-root",  "--backend",
-                                          "--config-dir", "--timeout", "--snapshots", "--snapshot-budget"};
+                                          "--config-dir", "--timeout", "--snapshots", "--snapshot-memory"};
 
 bool contains(const std::vector<std::string>& v, const std::string& s) {
     return std::find(v.begin(), v.end(), s) != v.end();
@@ -275,10 +275,10 @@ void apply_globals(Context& ctx, const Args& a) {
             ctx.snapshot_ms = int32_t(std::max(1.0, std::round(seconds * 1000)));
         }
     }
-    if (auto v = a.get("--snapshot-budget")) {
-        int64_t mb = parse_int(*v, "--snapshot-budget");
-        if (mb < 1 || mb > 1048576) usage("--snapshot-budget is MB, 1 to 1048576");
-        ctx.snapshot_budget_mb = int32_t(mb);
+    if (auto v = a.get("--snapshot-memory")) {
+        int64_t mb = parse_int(*v, "--snapshot-memory");
+        if (mb < 1 || mb > 1048576) usage("--snapshot-memory is MB, 1 to 1048576");
+        ctx.snapshot_memory_mb = int32_t(mb);
     }
 }
 
@@ -413,7 +413,7 @@ std::string session_reads(Context& ctx);
 // The options a session is opened with: another value closes the open one and opens a new one.
 std::string session_key(Context& ctx) {
     return ctx.engine + "|" + ctx.game_root + "|" + backend_of(ctx) + "|" + std::to_string(ctx.snapshot_ms) + "|" +
-           std::to_string(ctx.snapshot_budget_mb);
+           std::to_string(ctx.snapshot_memory_mb);
 }
 
 bts_session* session(Context& ctx) {
@@ -428,7 +428,7 @@ bts_session* session(Context& ctx) {
     o.game_root = ctx.game_root.empty() ? nullptr : ctx.game_root.c_str();
     o.spare = ctx.repl ? 0 : -1;  // a one-shot command runs each record once: a spare engine would only cost memory
     o.snapshot_interval_ms = ctx.snapshot_ms;
-    o.snapshot_budget_mb = ctx.snapshot_budget_mb;
+    o.snapshot_memory_mb = ctx.snapshot_memory_mb;
     if (bts_status st = bts_session_open(project(ctx), &o, &ctx.session); st != BTS_OK)
         throw Error{bts_status_name(st), bts_last_error() + setup_hint(ctx, backend)};
     ctx.session_key = key;
@@ -480,7 +480,7 @@ void run_started(Context& ctx, bts_record_id id, int64_t first) {
             r.reason_text = r.fault_text;
         } else if (!r.started) {
             r.reason = "first_run";
-            r.reason_text = "the record's first run in this session, and no stored snapshot fits it";
+            r.reason_text = "the record's first run in this session";
         } else if (!snapshots_of(ctx, id).enabled) {
             r.reason = "off";
             r.reason_text = r.lost    ? "an earlier restore could not be put back: snapshots are off for this record"
@@ -489,10 +489,10 @@ void run_started(Context& ctx, bts_record_id id, int64_t first) {
                             : backend_of(ctx) == "phys2002" ? "the 2002 physics keeps no snapshots"
                                                             : "snapshots are off, or the engine keeps none";
         } else {
-            // Any engine restores a stored snapshot, so a run from frame 0 means none fits before the edit.
+            // None before the edit, or none at all: the engine that had them ended, or the record outgrew it.
             r.reason = "no_state";
             r.reason_text = r.edit_frame >= 0 ? "no snapshot at or before frame " + std::to_string(r.edit_frame)
-                                               : std::string("no stored snapshot fits the record");
+                                               : std::string("no engine holds a snapshot of the record");
         }
     }
     r.started = true;
@@ -2058,7 +2058,7 @@ double setting_number(const std::string& key, double none) {
 
 // What a session opened now would read of the options and the settings, as the engines read them (two ways of
 // writing one value compare equal): the engine and the game folder of its backend (the option, else the setting),
-// the process count, the scratch folder and, on x87-soft, the snapshot interval with its budget and idle homes.
+// the process count, the scratch folder and, on x87-soft, the snapshot interval with its memory and idle engines.
 std::string session_reads(Context& ctx) {
     const std::string backend = backend_of(ctx);
     const int pool = std::atoi(setting("pool_size").c_str());
@@ -2068,9 +2068,9 @@ std::string session_reads(Context& ctx) {
     if (backend == "phys2002") return s;  // keeps no snapshots
     const int64_t every = snapshot_setting_interval(ctx);
     if (every < 0) return s + "|off";
-    const double budget = ctx.snapshot_budget_mb ? ctx.snapshot_budget_mb : setting_number("snapshot_budget_mb", 1024);
+    const double memory = ctx.snapshot_memory_mb ? ctx.snapshot_memory_mb : setting_number("snapshot_memory_mb", 512);
     const double homes = setting("snapshot_homes") == "0" ? 0 : std::min(setting_number("snapshot_homes", 2), 64.0);
-    return s + "|" + std::to_string(every) + "|" + std::to_string(int64_t(budget)) + "|" + std::to_string(int64_t(homes));
+    return s + "|" + std::to_string(every) + "|" + std::to_string(int64_t(memory)) + "|" + std::to_string(int64_t(homes));
 }
 
 yyjson_mut_val* cmd_settings(Context& ctx, const Args& a, Out& out) {
@@ -2158,10 +2158,9 @@ yyjson_mut_val* cmd_engines(Context& ctx, const Args& a, Out& out) {
     out.put(s, "spare", si.spare != 0);
     yyjson_mut_val* ss = out.obj();
     out.put(ss, "interval_s", si.snapshot_interval_ms > 0 ? out.num(si.snapshot_interval_ms / 1000.0) : out.null());
-    out.put(ss, "budget_mb", double(si.snapshot_budget_bytes) / mb);
-    out.put(ss, "stored_mb", double(si.snapshot_bytes) / mb);
-    out.put(ss, "stored", si.snapshot_count);
-    out.put(ss, "dir", si.snapshot_dir);
+    out.put(ss, "memory_mb", double(si.snapshot_budget_bytes) / mb);
+    out.put(ss, "held", si.snapshot_count);
+    out.put(ss, "held_mb", double(si.snapshot_bytes) / mb);
     out.put(ss, "homes", si.snapshot_homes);
     out.put(s, "snapshots", ss);
     out.put(o, "session", s);
@@ -2692,12 +2691,12 @@ const char* help_text() {
 
 Ranges A:B are frames A to B-1. Global options: --json, --engine EXE, --game-root DIR,
 --backend x87soft|phys2002, --timeout SECONDS, --config-dir DIR,
---snapshots off|on|SECONDS (on = a state every 2 s of game time; default in the REPL and for
+--snapshots off|on|SECONDS (on = one every 2 s of game time; default in the REPL and for
 states and verify: the setting snapshots, else on; any other one-shot command keeps none unless
 the option is given): after an edit the run continues from the newest snapshot at or before it
 instead of from frame 0, and wait, status and sim say which it did and why,
---snapshot-budget MB (all snapshots of the session together; default: the setting
-snapshot_budget_mb, else 1024).
+--snapshot-memory MB (the most the snapshots take in the memory of each engine; default: the
+setting snapshot_memory_mb, else 512).
 The game copy is --copy, else the setting retail.copy.
 btstudio --version prints the version.
 Exit codes: 0 ok, 1 failed, 2 usage error, 3 not available.

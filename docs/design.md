@@ -226,7 +226,7 @@ someone asks for it.
 ### 6.3 Cache files
 
 The trace (§9) lives in memory. With `--cache-dir` (on by default in the GUI, under `runtime/`) it is also written as
-`<hash of record + backend + engine build>.btstrace` (zstd frames), so reopening a project shows its routes without
+`<hash of record + backend + engine build>.btstrace`, so reopening a project shows its routes without
 simulating. A cache is used only when its key matches exactly.
 
 ## 7. Editing model
@@ -329,7 +329,7 @@ DLL memory at known offsets. That loader and those offsets existed in Ballrain (
 - An edit at frame k makes every trace frame ≥ k stale. The stale part keeps showing, dimmed, until new frames replace
   it, so the map does not blink.
 - The new run starts from the newest usable start point at or before k: frame 0, or with snapshots on the newest
-  snapshot at or before k (docs/snapshots.md 10). Frames before k that the run passes through are checked against the
+  snapshot at or before k (docs/snapshots.md). Frames before k that the run passes through are checked against the
   cache. A mismatch there is an engine determinism bug, so it is reported and never ignored.
 - While the user drags, a new edit cancels the running run and starts again. Runs are debounced at about 30 ms; tests
   in phase 1 tune this value.
@@ -470,7 +470,7 @@ only, the game's shape.
   follower animation and other script-driven effects are approximate. The view shows a "posed" badge.
 - When scrubbing stops, the view asks for an exact frame. Without snapshots it is got by replaying to k with rendering
   off; with them the render engine restores its newest snapshot at or before k and plays from there
-  (docs/snapshots.md 11). The exact picture then replaces the posed one.
+  (docs/snapshots.md). The exact picture then replaces the posed one.
 
 ### 10.4 Built and planned (2026-12-07)
 
@@ -492,7 +492,7 @@ Built (docs/engine.md 11, docs/core.md "Game view", docs/gui.md):
 - Windows D3D11 checked. Linux: tried once in WSL2 with WSLg (engine.md 11.4): the picture came through the GUI on
   X11, drawn by Mesa's CPU Vulkan; no Linux desktop with a GPU was tried. macOS untested.
 
-Built later: snapshots for seeks back (docs/snapshots.md 11; with snapshots on, a seek back restores the render
+Built later: snapshots for seeks back (docs/snapshots.md; with snapshots on, a seek back restores the render
 engine's newest snapshot at or before the target). Planned: posing moving bodies (needs them in the trace, 9.1); retail
 playback (11); the offscreen frame buffer read-back without a stall (render-spike 4.1); macOS (untested); a display
 server-less Linux (render-spike 6.2).
@@ -637,7 +637,7 @@ and the rules (say "headless HS"; never kill processes by name; nothing private 
 | BTStudioIO, retail playback | x86 | — | — |
 
 - C++20, CMake with presets, Ninja. Third-party code as submodules in `third_party/`: imgui (docking), implot, SDL3,
-  miniz (zlib streams), yyjson, zstd (from the BallanceMMO tree), doctest.
+  miniz (zlib streams), yyjson, doctest.
 - The engine builds copy the pinned BallanceMMO tree, apply `engine/patches/` and build with the BallanceMMO
   toolchain requirements (vcpkg is needed on Windows only for the parts the sim build uses). Ballrain's build notes
   (`headless/README.md`, `build_win.ps1`, `build_mac.sh`) are the starting point.

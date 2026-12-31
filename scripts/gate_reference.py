@@ -103,6 +103,8 @@ def run_batch(a, rec_dir, level, dest):
     out.mkdir()
     cmd = [a.engine, "--studio-host", "--batch", "--tas", str(raw), "--level", str(level), "--root", a.game_root,
            "--out", str(out), "--trace-text", str(out / "trace.txt"), "--stop-at-gameover"]
+    if a.backend == "x87soft":
+        cmd.append("--interpret")   # the batch run has no prepared script code; it makes its own
     with open(out / "host.log", "w") as log:
         rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, timeout=1800).returncode
     done = json.loads((out / "done.json").read_text()) if (out / "done.json").exists() else {}

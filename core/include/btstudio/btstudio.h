@@ -40,7 +40,7 @@ extern "C" {
 #  define BTS_API __attribute__((visibility("default")))
 #endif
 
-#define BTS_API_VERSION 2u
+#define BTS_API_VERSION 3u
 
 typedef int32_t bts_status;
 enum {
@@ -116,17 +116,17 @@ enum {
     BTS_SETTINGS_NEWER = 3    /* marked with a newer version */
 };
 BTS_API bts_status bts_settings_version(const char** version, int32_t* state);
-/* Marks the settings file with this version and saves it (every value kept: this version reads them as they are). */
+/* Marks the settings file with this version and saves it. Every value is kept but the size of the old snapshot files. */
 BTS_API bts_status bts_settings_migrate(void);
 /* Deletes the settings file and empties the settings, also while the file does not parse (the next save makes a new
  * file). The directory's other files (a front end's, logs, snapshots) stay. */
 BTS_API bts_status bts_settings_clear(void);
 
-/* Before opening any session or view: measure or delete the snapshot files in snapshot_dir (default: snapshots
- * in the config directory). Neither opens the store. Clear skips files it cannot delete and reports them through
+/* The snapshot files of version 1.12 and earlier, which nothing reads any more, in the folder its settings name (default:
+ * snapshots in the config directory): measured, or deleted. Clear skips files it cannot delete and reports them through
  * BTS_E_IO and bts_last_error after trying the rest. */
-BTS_API bts_status bts_snapshot_store_size(uint64_t* files, uint64_t* bytes);
-BTS_API bts_status bts_snapshot_store_clear(void);
+BTS_API bts_status bts_old_snapshots_size(uint64_t* files, uint64_t* bytes);
+BTS_API bts_status bts_old_snapshots_clear(void);
 
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* Engines and setup (docs/core.md "Engines and setup")                                                            */
@@ -611,17 +611,13 @@ typedef struct bts_session_options {
     int32_t debounce_ms;         /* delay before an edit restarts a run; 0 = 30 */
     int32_t load_timeout_ms;     /* launch, HELLO and LOAD; 0 = 120000 */
     int32_t stall_timeout_ms;    /* no progress while frames or a batch run's end are outstanding; 0 = 20000 */
-    /* Snapshots: an engine that keeps them stores the whole world every interval of game time while it plays, and
-     * after an edit behind the playhead the record continues from the newest state at or before the edit instead of
-     * being played again from frame 0 (bts_session_snapshots). Only engines that keep snapshots use them (the
-     * x87-soft backend; never the 2002-physics backend). A caller whose struct_size ends before these fields gets 0
-     * for both, the settings. */
-    int32_t snapshot_interval_ms;  /* game time between states; 0 = the setting snapshots, -1 = off */
-    int32_t snapshot_budget_mb;    /* the size the snapshot folder is held to; 0 = the setting snapshot_budget_mb */
-    /* The folder the snapshots are kept in, as files every engine of every session writes and restores, between
-     * sessions too: a record opened again continues from them instead of being played from frame 0. NULL = the
-     * setting snapshot_dir, else <config dir>/snapshots. */
-    const char* snapshot_dir;
+    /* Snapshots: an engine that keeps them holds the whole world of every interval of game time in its memory while it
+     * plays, and after an edit behind the playhead the record continues from the newest one at or before the edit
+     * instead of being played again from frame 0 (bts_session_snapshots). They end with their engine. Only the
+     * x87-soft backend's engines keep them, never the 2002-physics backend's. A caller whose struct_size ends before
+     * these fields gets 0 for both, the settings. */
+    int32_t snapshot_interval_ms;  /* game time between two; 0 = the setting snapshots, -1 = off */
+    int32_t snapshot_memory_mb;    /* the most they take in one engine's memory; 0 = the setting snapshot_memory_mb */
 } bts_session_options;
 
 enum bts_priority {
@@ -679,7 +675,7 @@ enum bts_notice_kind {
 };
 
 enum bts_restore_failure {
-    BTS_RESTORE_FAILURE_REFUSED = 1,    /* the engine refused: no state fits, or it could not prove the state right */
+    BTS_RESTORE_FAILURE_REFUSED = 1,    /* the engine refused; nothing changed in it */
     BTS_RESTORE_FAILURE_LOST = 2,       /* the engine began the restore and failed, or its check after it differed */
     BTS_RESTORE_FAILURE_NO_ANSWER = 3   /* the engine did not answer in time or ended */
 };
@@ -707,12 +703,12 @@ typedef struct bts_snapshot_info {
     uint32_t struct_size;
     int32_t enabled;             /* 1 when the record's runs keep and use snapshots in this session: the session has
                                     them on, its engines keep them, and no fault turned them off for this record */
-    int32_t states;              /* states its engine holds now */
+    int32_t states;              /* snapshots its engine holds now that fit the record */
     int32_t restores;            /* runs of this record that continued from a snapshot, this session */
     int32_t refusals;            /* restores that did not happen (BTS_NOTICE_RESTORE_REFUSED), this session */
     int32_t check;               /* bts_snapshot_check of the current version */
-    uint64_t bytes;              /* the size of the states held */
-    int64_t oldest_frame;        /* the first and the last state held; -1 if none */
+    uint64_t bytes;              /* the memory the engine's snapshots take */
+    int64_t oldest_frame;        /* the first and the last of them; -1 if none */
     int64_t newest_frame;
     int64_t last_restore_frame;  /* the frame of the last restore; -1 if none */
     double last_restore_ms;      /* its time; -1 if none */
@@ -722,11 +718,10 @@ typedef struct bts_snapshot_info {
 /* The record's snapshots in this session (set out->struct_size first). A record that was never simulated, a session
  * with snapshots off, and the 2002-physics backend give enabled 0 and no states. */
 BTS_API bts_status bts_session_snapshots(bts_session* session, bts_record_id record, bts_snapshot_info* out);
-/* The frames of the record's snapshots an edit could continue from now, ascending: the states its engine holds,
- * without those after the first frame edited since that engine last went back to a state (they would be dropped
- * before the next restore). None when the session keeps no snapshots, the backend or the engine keeps none, the
- * record has no engine holding states, or a fault turned the record's snapshots off. *count is always the number of
- * such states; the first min(*count, capacity) are written to frames (which may be NULL when capacity is 0), so a
+/* The frames of the record's snapshots an edit could continue from now, ascending: those its engine holds, without the
+ * ones an edit since made wrong. None when the session keeps no snapshots, the backend or the engine keeps none, the
+ * record has no engine now (the session keeps snapshot_homes idle ones), or a fault turned the record's snapshots
+ * off. *count is always their number; the first min(*count, capacity) are written to frames (which may be NULL when capacity is 0), so a
  * count above capacity says how large a buffer to pass. BTS_E_ARG when count is NULL, capacity is negative, or frames
  * is NULL with a capacity above 0. */
 BTS_API bts_status bts_session_snapshot_frames(bts_session* session, bts_record_id record, int64_t* frames,
@@ -747,15 +742,14 @@ typedef struct bts_session_info {
     int32_t pool_size;                /* runs at a time */
     int32_t spare;                    /* 1: one engine is kept loaded ahead of the next run */
     int32_t snapshot_interval_ms;    /* game time between snapshots; 0: the session keeps none */
-    int32_t snapshot_homes;          /* idle engines kept with their record's level loaded, at most */
-    uint64_t snapshot_budget_bytes;  /* the size the snapshot folder is held to */
-    uint64_t snapshot_bytes;         /* what the folder holds now: every record's, earlier sessions' included */
-    int32_t snapshot_count;          /* snapshots in the folder now */
+    int32_t snapshot_homes;          /* idle engines kept with their record's snapshots, at most */
+    uint64_t snapshot_budget_bytes;  /* the most the snapshots of one engine take */
+    uint64_t snapshot_bytes;         /* what the snapshots of all the session's engines take now */
+    int32_t snapshot_count;          /* and their number */
     int32_t reserved;
     const char* engine_path;          /* as the session resolved them when it opened; valid while it is open */
     const char* game_root;
     const char* scratch_dir;
-    const char* snapshot_dir;         /* the snapshot folder ("" when the session keeps none) */
 } bts_session_info;
 /* What the session read when it opened (set out->struct_size first). A setting changed since then is not in it. */
 BTS_API bts_status bts_session_get_info(bts_session* session, bts_session_info* out);
@@ -1305,7 +1299,7 @@ BTS_API bts_status bts_level_object_at(const bts_level* level, uint32_t index, b
 BTS_API bts_status bts_level_mesh_at(const bts_level* level, uint32_t index, bts_mesh_view* out);
 /* A collision piece a contact touched (bts_trace_record.pieces[i].id): a convex IVP ledge in its object's own space;
  * the record's matrix of that contact puts it in the world. Owned by the session. BTS_E_NOT_FOUND until the engine has
- * sent it (it may come after the record that names it) and for id 0. Kept between sessions in the snapshot folder. */
+ * sent it (it may come after the record that names it) and for id 0. */
 typedef struct bts_piece_view {
     uint32_t point_count;
     uint32_t triangle_count;

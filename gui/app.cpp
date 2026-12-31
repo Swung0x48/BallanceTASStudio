@@ -81,103 +81,21 @@ const char* end_reason(int code) {
 }
 
 // Why a restore did not happen, in the user's words: a short phrase for the run status and a sentence for the log and
-// tooltips. From the failure kind first, then from the engine's reason text (engine/host: the host's answers, the
-// restore's check and its apply), with one sentence for a reason not listed here.
+// tooltips. The engine's own reason goes to the log beside it.
 struct Why {
     std::string brief, sentence;
 };
-Why restore_why(int32_t code, const std::string& text) {
-    auto has = [&](const char* s) { return text.find(s) != std::string::npos; };
-    auto why = [](const char* be, const char* bz, const char* se, const char* sz) { return Why{tr(be, bz), tr(se, sz)}; };
+Why restore_why(int32_t code) {
     if (code == BTS_RESTORE_FAILURE_LOST)
-        return why("the snapshot could not be put back", "快照无法恢复",
-                   "The engine began to put the snapshot back and could not finish it exactly; that engine was closed.",
-                   "引擎开始恢复快照，但没能完全准确地恢复；这个引擎已关闭。");
+        return {tr("the snapshot could not be put back", "快照无法恢复"),
+                tr("The engine began to put the snapshot back and could not finish it exactly; that engine was closed.",
+                   "引擎开始恢复快照，但没能完全准确地恢复；这个引擎已关闭。")};
     if (code == BTS_RESTORE_FAILURE_NO_ANSWER)
-        return why("the engine did not answer", "引擎没有回应",
-                   "The engine did not answer the request to go back to the snapshot in time, or it ended.",
-                   "引擎没有及时回应回到快照的请求，或者已经退出。");
-    if (has("keeps no snapshots"))
-        return why("this engine keeps no snapshots", "这个引擎不保存快照",
-                   "This engine keeps no snapshots (the 2002 DLL backend never does).",
-                   "这个引擎不保存快照（2002 DLL 后端一律不保存）。");
-    if (has("no state at or before"))
-        return why("no snapshot before the edit", "修改处之前没有快照",
-                   "The engine held no snapshot at or before the edited frame.", "引擎在修改的帧及之前没有快照。");
-    if (has("an earlier restore failed"))
-        return why("an earlier restore had failed", "之前的恢复失败过",
-                   "An earlier return to a snapshot failed in this engine, so it could not be used again.",
-                   "这个引擎之前恢复快照失败过，因此不能再用。");
-    if (has("ended with an error"))
-        return why("the engine's last run had failed", "引擎上一次模拟出错",
-                   "The engine's last run ended with an error, so its snapshots could not be used.",
-                   "引擎上一次模拟以错误结束，所以它的快照不能使用。");
-    if (has("no level loaded"))
-        return why("the engine had no level loaded", "引擎没有载入关卡",
-                   "The engine had no level loaded, so it held no snapshot.", "引擎没有载入关卡，所以没有快照。");
-    if (has("another engine build") || has("another first state") || has("not this engine's history"))
-        return why("the snapshot is another engine's", "快照来自另一个引擎",
-                   "The stored snapshot was written by another engine build or for another start of the level, so this "
-                   "engine cannot use it.",
-                   "保存的快照由另一个引擎版本写入，或对应关卡的另一次开局，所以这个引擎不能用它。");
-    if (has("cannot be read") || has("does not parse") || has("does not unpack") ||
-        has("file of the snapshot is missing") || has("the file holds the state of frame"))
-        return why("the snapshot file could not be read", "快照文件无法读取",
-                   "The snapshot's file in the snapshot folder is missing or damaged.",
-                   "快照目录中这个快照的文件缺失或已损坏。");
-    if (has("no first state"))
-        return why("the level had not started yet", "关卡尚未开始",
-                   "The engine had not reached the start of the level, so it could not take a stored snapshot.",
-                   "引擎还没有运行到关卡开始，所以无法使用保存的快照。");
-    if (has("shared block cannot hold"))
-        return why("no room for the snapshot's records", "放不下快照的记录",
-                   "The session has no room for the records and events up to the snapshot.",
-                   "会话放不下到这个快照为止的记录和事件。");
-    if (has("not made yet"))
-        return why("an object of the snapshot does not exist yet", "快照中的物体尚未出现",
-                   "The snapshot holds an object the game has not made yet at this point, and the engine cannot make "
-                   "it.",
-                   "快照中有一个游戏此时还没有创建的物体，引擎无法创建它。");
-    if (has("no snapshot carries") || has("more than 256 nodes") || has("constant state of the block") ||
-        has("its own process only") || has("holds an address no part carries"))
-        return why("part of the game cannot be stored", "游戏的一部分无法保存",
-                   "At the snapshot a script held data of its own that a snapshot cannot carry.",
-                   "快照时，某个脚本持有快照无法保存的数据。");
-    if (has("the scripts: "))
-        return why("script state no longer fits", "脚本状态不再匹配",
-                   "The engine cannot apply the saved script state to the current scripts.",
-                   "引擎无法把保存的脚本状态应用到当前脚本。");
-    if (has("made after the state") || has("made or dropped after the state") || has("destroyed after the state") ||
-        has("has no known birth") ||
-        has("has no entity") || has("objects of the scene") || has("holds no record of the"))
-        return why("an object was made or removed after the snapshot", "快照之后有物体被创建或移除",
-                   "An object of the game was made or removed after the snapshot in a way the engine cannot undo "
-                   "exactly.",
-                   "快照之后，游戏中有物体被创建或移除，引擎无法准确撤销。");
-    if (has("collision surface"))
-        return why("a collision shape changed after the snapshot", "快照之后碰撞形状变了",
-                   "A collision shape of the level changed after the snapshot in a way the engine cannot undo exactly.",
-                   "快照之后，关卡的碰撞形状发生了变化，引擎无法准确撤销。");
-    if (has("physics handle") || has("Set Physics Spring"))
-        return why("a physics link could not be made again", "物理连接无法重建",
-                   "At the snapshot a script held a physics link (a spring, joint or force) that the engine cannot "
-                   "make again exactly.",
-                   "快照时，某个脚本持有的物理连接（弹簧、关节或力）无法被引擎准确重建。");
-    if (has("changed after the state") || has("changed its columns"))
-        return why("the game changed in a way a restore cannot undo", "游戏发生了恢复无法撤销的变化",
-                   "Part of the game changed after the snapshot in a way the engine cannot undo exactly.",
-                   "快照之后，游戏的某部分发生了变化，引擎无法准确撤销。");
-    if (has("do not read back") || has("does not read back") || has("not a tree") || has("cannot be made"))
-        return why("the snapshot could not be read", "快照无法读取",
-                   "The engine could not read its snapshot back.", "引擎无法读回它的快照。");
-    if (has("short RESTORE") || has("unknown restore flags") || has("names no file of the store") ||
-        has("no store folder"))
-        return why("the engine did not understand the request", "引擎无法理解请求",
-                   "The engine did not understand the request to go back to a snapshot (another version of the "
-                   "engine?).",
-                   "引擎无法理解回到快照的请求（引擎版本不同？）。");
-    return why("the engine could not use its snapshot", "引擎无法使用快照",
-               "The engine could not go back to its snapshot.", "引擎无法回到它的快照。");
+        return {tr("the engine did not answer", "引擎没有回应"),
+                tr("The engine did not answer the request to go back to the snapshot in time, or it ended.",
+                   "引擎没有及时回应回到快照的请求，或者已经退出。")};
+    return {tr("the engine could not use its snapshot", "引擎无法使用快照"),
+            tr("The engine could not go back to its snapshot.", "引擎无法回到它的快照。")};
 }
 
 // "42 MB", "0.4 MB", "1.2 GB": the size of the snapshots held.
@@ -223,11 +141,21 @@ void App::ask_settings_migration(const char* version, std::function<void()> then
     settings_older = true;
     settings_older_version = version;
     settings_then = std::move(then);
+    measure_old_snapshots();
+}
+
+void App::measure_old_snapshots() {
+    old_snapshot_size.clear();
     uint64_t files = 0, bytes = 0;
-    if (!check(bts_snapshot_store_size(&files, &bytes), "measure snapshots") || !files) return;
+    if (!check(bts_old_snapshots_size(&files, &bytes), "measure old snapshots") || !files) return;
     if (bytes < 1024) old_snapshot_size = std::to_string(bytes) + " B";
     else if (bytes < 1024 * 1024) old_snapshot_size = std::to_string((bytes + 512) / 1024) + " KB";
     else old_snapshot_size = state_size(bytes);
+}
+
+void App::delete_old_snapshots() {
+    check(bts_old_snapshots_clear(), "delete old snapshots");
+    measure_old_snapshots();
 }
 
 App::~App() {
@@ -381,17 +309,16 @@ void App::handle(const bts_notice& n) {
                            first < 0 || (t.edit_frame >= 0 && first > t.edit_frame)) {
                     // No state yet in this run, or the edit is before the first one.
                     r.why = tr("no snapshot before the edit", "修改处之前没有快照");
-                    r.why_long = first < 0 ? tr("No snapshot of the record was stored yet when it was edited.",
-                                                "修改记录时还没有保存任何快照。")
+                    r.why_long = first < 0 ? tr("The record had no snapshot when it was edited.",
+                                                "修改记录时它还没有快照。")
                                            : std::string(tr("The edit is before the first snapshot, at frame ",
                                                             "修改处在第一个快照（第 ")) +
                                                  ui::frames(first) + tr(".", " 帧）之前。");
                 } else {
-                    r.why = tr("no stored snapshot could be used", "没有可用的快照");
-                    r.why_long = tr("No snapshot stored for this record could be used: the one tried was refused, or "
-                                    "the snapshots before the edit were removed to keep the snapshot folder within "
-                                    "its size.",
-                                    "这个记录已保存的快照都用不上：尝试的那个被拒绝，或者修改处之前的快照为了控制快照目录的大小已被删除。");
+                    r.why = tr("no snapshot could be used", "没有可用的快照");
+                    r.why_long = tr("The engine that held this record's snapshots is no longer running, or has no room for "
+                                    "the longer record.",
+                                    "保存这个记录快照的引擎已不再运行，或者放不下变长的记录。");
                 }
                 t.run = r;
                 log_line(1, who + tr("replayed from frame 0: ", "从第 0 帧重放：") + r.why_long);
@@ -487,10 +414,10 @@ void App::handle(const bts_notice& n) {
         }
         case BTS_NOTICE_RESTORE_REFUSED: {
             SnapshotTrack& t = ss_[n.record];
-            Why w = restore_why(n.code, n.text ? n.text : "");
+            Why w = restore_why(n.code);
             t.why = w.brief, t.why_long = w.sentence;
             t.refusal = n.code;
-            log_line(0, who + tr("no restore for frame ", "未恢复到帧 ") + ui::frames(n.first) + ": " + n.text);
+            log_line(0, who + w.sentence + " " + tr("(frame ", "（第 ") + ui::frames(n.first) + tr("): ", " 帧）：") + n.text);
             break;
         }
         case BTS_NOTICE_ENGINE_ERROR: log_line(3, who + tr("engine error: ", "引擎错误：") + n.text); break;
@@ -1214,23 +1141,23 @@ bool setting_number(const std::string& key, double* v) {
     return !text.empty() && end && *end == 0 && *v > 0 && *v < 1e9;
 }
 // The process count and the snapshot settings as the engines read them, so that two ways of writing one value
-// (unset, "on" and "2"; "2.0"; a budget of 1024 and none) compare equal: the count or "auto", then "off" or the
-// seconds, the budget in MB and the idle homes.
+// (unset, "on" and "2"; "2.0"; a memory of 512 and none) compare equal: the count or "auto", then "off" or the
+// seconds, the memory in MB and the idle engines kept.
 std::string pool_text() {
     const int pool = std::atoi(setting_text("pool_size").c_str());
     return pool > 0 ? std::to_string(pool) : "auto";
 }
 std::string snapshots_text() {
     const std::string every = setting_text("snapshots");
-    double seconds = 2, budget = 1024, homes = 2;
+    double seconds = 2, memory = 512, homes = 2;
     if (!every.empty() && every != "on" && !setting_number("snapshots", &seconds)) return "off";
-    if (!setting_number("snapshot_budget_mb", &budget)) budget = 1024;
+    if (!setting_number("snapshot_memory_mb", &memory)) memory = 512;
     if (setting_text("snapshot_homes") == "0") homes = 0;
     else if (!setting_number("snapshot_homes", &homes)) homes = 2;
     // The interval in whole milliseconds, as the core takes it.
     char t[96];
     std::snprintf(t, sizeof t, "%.0f|%.0f|%.0f", std::floor(std::clamp(seconds * 1000 + 0.5, 1.0, 4294967295.0)),
-                  std::floor(budget), std::floor(std::min(homes, 64.0)));
+                  std::floor(memory), std::floor(std::min(homes, 64.0)));
     return t;
 }
 }  // namespace
@@ -1360,12 +1287,12 @@ std::string App::status(bool* quiet) {
     std::string line = after_edit(record);
     if (any) {
         char buf[96];
-        std::snprintf(buf, sizeof buf, tr(" · states %d · %s", " · 快照 %d 个 · %s"), states, state_size(bytes).c_str());
+        std::snprintf(buf, sizeof buf, tr(" · snapshots %d · %s", " · 快照 %d 个 · %s"), states, state_size(bytes).c_str());
         line += buf;
     }
     if (line.empty()) return "";
     line = line.substr(std::strlen(" · "));
-    // Capital first in English ("Continued from frame ...", "States 42 · 31 MB").
+    // Capital first in English ("Continued from frame ...", "Snapshots 42 · 31 MB").
     if (!line.empty() && line[0] >= 'a' && line[0] <= 'z') line[0] = char(line[0] - 'a' + 'A');
     if (quiet) *quiet = true;
     return line;
@@ -1391,7 +1318,7 @@ std::string App::status_tip() {
                           ui::frames(h.newest).c_str());
             out += buf;
         } else {
-            out += who + tr(": no snapshot stored yet.", "：还没有快照。");
+            out += who + tr(": no snapshot yet.", "：还没有快照。");
         }
         if (h.restores || h.refusals) {
             std::snprintf(buf, sizeof buf, tr("\nRuns after an edit: %d continued from a snapshot, %d replayed after a restore was not possible.",
@@ -1469,8 +1396,8 @@ bool App::open(const std::string& path, int32_t level) {
     close_retail();
     cancel_play_to_end();
     drop_game_runs(0);
-    // The old session and project go on a thread (closing a session stops its engines and packs its snapshots,
-    // which can take seconds); the new session starts there after them, since it unpacks the same store.
+    // The old session and project go on a thread (closing a session waits for its engines to stop); the new session
+    // starts there after them, so that no more engines run than the setting allows.
     bts_session* old_session = detach_session();
     bts_project* old_project = project;
     project = p;
