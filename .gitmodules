@@ -1,7 +1,7 @@
 [submodule "third_party/reCK2"]
 	path = third_party/reCK2
 	url = https://github.com/Swung0x48/reCK2.git
-	branch = reck2
+	branch = main
 [submodule "third_party/miniz"]
 	path = third_party/miniz
 	url = https://github.com/richgel999/miniz.git
