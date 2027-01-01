@@ -66,7 +66,7 @@ LOAD in retail (the core never sends a value the mod refuses):
 | `boot_ticks`, `offset_ticks`, `reset_frame`, `movement_check`, `screen_modes` | negative (the game's own) |
 | `seed` | 0 (the cold process's `IVP_RAND_SEED`) |
 | `LEGACY_EDIT` | either; honoured |
-| `RESET_PRECISION` off; `ORIG_RANDOM` and `EXTRA_X87` on | what the retail game does |
+| `RESET_PRECISION` off; `ORIG_RANDOM` on | what the retail game does |
 | `DEFAULT_MAT` | either; ignored |
 | `EXPORT_LEVEL` | refused |
 | `ball_order` | empty |

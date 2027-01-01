@@ -16,16 +16,15 @@
  #include <utility>
  #include <system_error>
  #include <string_view>
-@@ -256,6 +258,8 @@
+@@ -256,6 +258,7 @@
 
          if (auto* interface_manager = InterfaceManager::GetManager(context)) {
              interface_manager->SetPlayerCommandHandler(player_command_handler, engine.get());
 +            interface_manager->GetStudioSwitches().screenModeRows = options.screen_mode_rows;
-+            interface_manager->GetStudioSwitches().extraX87 = options.extra_x87;
          }
 
          // Paths: mirror the Player (composition directory for data, plus the
-@@ -319,6 +323,8 @@
+@@ -319,6 +322,8 @@
          context_->Reset();
          context_->ClearAll();
 
@@ -34,7 +33,7 @@
          CKFile* file = context_->CreateCKFile();
          if (!file) {
              error = "CreateCKFile failed";
-@@ -354,5 +360,6 @@
+@@ -354,5 +359,6 @@
              error = "LoadFileData failed: " + std::to_string(result);
              return false;
          }

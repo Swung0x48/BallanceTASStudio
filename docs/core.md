@@ -411,7 +411,9 @@ never flipped).
   removed record) and `colour_rules` round-trip. Each record has `quirks`, an object with
   every settable quirk by id (a switch as `true` / `false`, a count as an integer); a file without it, or without a
   quirk, gets the defaults (projects written before the quirks open unchanged), and an unknown or locked id, a wrong
-  type or a value out of range is refused (`BTS_E_FORMAT`): a run must not silently differ from the one saved.
+  type or a value out of range is refused (`BTS_E_FORMAT`): a run must not silently differ from the one saved. The one
+  exception is `extra_x87`, a switch removed on 2026-12-31: it is read over, and where it was `false` the project opens
+  dirty and `bts_project_had_float_score_balls` is 1, so that the front end can say that playback may differ.
 - **User settings**: `settings.json` in `%APPDATA%/BallanceTASStudio`, `~/Library/Application Support/BallanceTASStudio`
   or `$XDG_CONFIG_HOME` (or `~/.config`)`/BallanceTASStudio`, or the directory given to `bts_init`. It is a flat JSON
   object of strings. Keys: `game_root.<backend>`, `engine.<backend>`, `pool_size`, `scratch_dir`,
@@ -471,7 +473,7 @@ and for a locked one the reason, with a one-line description and basis each, so 
 data. `bts_record_quirk_get` / `bts_record_quirk_set` read and set a record's value; a locked quirk reads 1 and cannot
 be set. The defaults are the engine's default run (every reference gate result is with them). The CLI's run summary
 and `project show` print a record's quirks. TraceHash is the engine's and covers only the ball's CK matrix, so two
-settings that leave the ball alone (the score-ball arithmetic moves only Points and ExtraPoint events) can give one
+settings that leave the ball alone can give one
 TraceHash; the record version and the load key still keep their runs apart.
 
 ## Game view (design 10)
@@ -884,7 +886,7 @@ size (for paced runs) must be 4:3 (`BTS_E_ARG` otherwise); 0 x 0 means no pictur
 5. `Player.ini` does not ask for full screen (`BTS_E_NOT_READY`).
 
 A refusal is also the handle's FAILED state with the same text. The LOAD is the retail one (`retail_load_key`,
-`docs/retail-design.md` 4.3): the record's level and legacy edit, `ORIG_RANDOM`, `EXTRA_X87` and `DEFAULT_MAT` on,
+`docs/retail-design.md` 4.3): the record's level and legacy edit, `ORIG_RANDOM` and `DEFAULT_MAT` on,
 `RESET_PRECISION` off, every int field and `screen_modes` -1, seed 0, no ball order, `sr_tail_max` 0. The run is given
 to the `Engine` at once, so its worker sends RUN (`STOP_AT_FINISH | STOP_AT_GAMEOVER`, the whole record written) the
 moment LOADED comes; `run_delay_ms` (tests and diagnosis) holds it. The shared block is sized for the record

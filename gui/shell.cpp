@@ -597,6 +597,34 @@ void setup_banner(App& app) {
     ImGui::End();
 }
 
+// A bar under the toolbar with a text and, right of it, buttons of this total width, which draw() makes. The text wraps in
+// the width left of them, and the bar grows to hold every line.
+void warning_bar(const char* id, const std::string& msg, float buttons, const std::function<void()>& draw) {
+    float em = ImGui::GetFontSize();
+    ImVec2 pad(em * 0.7f, em * 0.35f);
+    const ImGuiStyle& st = ImGui::GetStyle();
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float wrap = std::max(em * 8, vp->WorkSize.x - pad.x * 2 - buttons - em);
+    const float fh = ImGui::GetFrameHeight();
+    const float text_h = ImGui::CalcTextSize(msg.c_str(), nullptr, false, wrap).y;
+    const float bar_h = std::max(fh, text_h + st.FramePadding.y * 2);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, pad);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::col::vec(ui::col::warn_bg));
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;
+    bool open = ImGui::BeginViewportSideBar(id, vp, ImGuiDir_Up, bar_h + pad.y * 2, flags);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    if (!open) return ImGui::End();
+    float right = ImGui::GetWindowWidth() - pad.x - buttons;
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddText(nullptr, 0.0f, ImVec2(p.x, p.y + st.FramePadding.y),
+                                        ImGui::GetColorU32(ui::col::vec(ui::col::warn)), msg.c_str(), nullptr, wrap);
+    ImGui::Dummy(ImVec2(wrap, bar_h));
+    ImGui::SameLine(right);
+    draw();
+    ImGui::End();
+}
+
 // Under the toolbar while a snapshot fault has not been dismissed: a run that continued from a snapshot did not
 // equal its replay (or the state could not be put back), the replay's result is shown, and the record keeps no more
 // snapshots. Nothing blocks or asks; Dismiss takes the newest away, and the next (older) one shows.
@@ -621,37 +649,30 @@ void snapshot_banner(App& app) {
                          "这个记录不再使用快照。");
     const size_t more = app.snapshot_faults.size() - 1;
     if (more) msg += std::string(tr(" (and ", "（另有 ")) + std::to_string(more) + tr(" earlier)", " 条更早的）");
-    float em = ImGui::GetFontSize();
-    ImVec2 pad(em * 0.7f, em * 0.35f);
     const ImGuiStyle& st = ImGui::GetStyle();
     const char* show = tr("Show frame", "跳到该帧");
     const char* dismiss = tr("Dismiss", "关闭提示");
     const bool current = f.record == app.record;
     float buttons = ImGui::CalcTextSize(dismiss).x + st.FramePadding.x * 2 +
                     (current ? ImGui::CalcTextSize(show).x + st.FramePadding.x * 2 + st.ItemSpacing.x : 0);
-    // The text wraps in the width left of the buttons, and the bar grows to hold every line.
-    ImGuiViewport* vp = ImGui::GetMainViewport();
-    const float wrap = std::max(em * 8, vp->WorkSize.x - pad.x * 2 - buttons - em);
-    const float fh = ImGui::GetFrameHeight();
-    const float text_h = ImGui::CalcTextSize(msg.c_str(), nullptr, false, wrap).y;
-    const float bar_h = std::max(fh, text_h + st.FramePadding.y * 2);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, pad);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::col::vec(ui::col::warn_bg));
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;
-    bool open = ImGui::BeginViewportSideBar("##snapshot_banner", vp, ImGuiDir_Up, bar_h + pad.y * 2, flags);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
-    if (!open) return ImGui::End();
-    float right = ImGui::GetWindowWidth() - pad.x - buttons;
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::GetWindowDrawList()->AddText(nullptr, 0.0f, ImVec2(p.x, p.y + st.FramePadding.y),
-                                        ImGui::GetColorU32(ui::col::vec(ui::col::warn)), msg.c_str(), nullptr, wrap);
-    ImGui::Dummy(ImVec2(wrap, bar_h));
-    ImGui::SameLine(right);
-    if (current && ImGui::Button(show)) app.seek(f.frame);
-    if (current) ImGui::SameLine();
-    if (ImGui::Button(dismiss)) app.snapshot_faults.pop_back();
-    ImGui::End();
+    warning_bar("##snapshot_banner", msg, buttons, [&] {
+        if (current && ImGui::Button(show)) app.seek(f.frame);
+        if (current) ImGui::SameLine();
+        if (ImGui::Button(dismiss)) app.snapshot_faults.pop_back();
+    });
+}
+
+// Under the toolbar after a project with the removed score ball switch off was opened, until dismissed.
+void score_ball_banner(App& app) {
+    if (!app.score_ball_notice) return;
+    const char* dismiss = tr("Dismiss", "关闭提示");
+    warning_bar("##score_ball_banner",
+                tr("The option \"Score ball x87 arithmetic\" no longer exists. This project had it off. The small score balls "
+                   "now always move as in the original game, so playback may differ from before.",
+                   "“分数小球 x87 运算”选项已经取消，而这个工程之前关闭了它。现在加分小球始终按原版游戏的方式运动，"
+                   "所以回放结果可能与以前不同。"),
+                ImGui::CalcTextSize(dismiss).x + ImGui::GetStyle().FramePadding.x * 2,
+                [&] { if (ImGui::Button(dismiss)) app.score_ball_notice = false; });
 }
 
 void shortcuts(App& app) {
@@ -1297,6 +1318,7 @@ void draw(App& app) {
     toolbar(app);
     setup_banner(app);
     snapshot_banner(app);
+    score_ball_banner(app);
     edge_strips(app);
     dock_space(app);
     const bool compare = app.workspace == App::Workspace::compare;

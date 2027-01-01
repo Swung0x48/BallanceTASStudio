@@ -169,7 +169,7 @@ struct frame_scheme {
     unsigned seed;
     bool legacy, reset_precision, orig_random;
     int screen_modes;   // the accuracy switches of docs/engine.md 10, with the three above
-    bool extra_x87, default_mat, view_update;
+    bool default_mat, view_update;
 };
 constexpr int kMaxScreenModes = 1024;
 
@@ -675,7 +675,6 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
         if (sink_) sink_(1, text);
     };
     options.screen_mode_rows = s.screen_modes > 0 ? s.screen_modes : 0;
-    options.extra_x87 = s.extra_x87;
     options.default_mat_at_load = s.default_mat;
 #ifdef BTS_PHYS2002_HOST
     if (use_2002(args_)) bts::phys2002::select(dll_path(args_));   // loaded while the engine registers its plugins
@@ -796,8 +795,8 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
     InterfaceManager *im = InterfaceManager::GetManager(ctx_);
     screen_mode_rows_ = im ? im->GetStudioSwitches().listedRows : -1;
     default_mat_present_ = ctx_->GetObjectByNameAndClass(const_cast<CKSTRING>("Default Mat"), CKCID_MATERIAL) != nullptr;
-    say("load: %d ScreenModes rows, Default Mat %s, TT Extra %s", screen_mode_rows_,
-        default_mat_present_ ? "present" : "absent", s.extra_x87 ? "x87" : "float");
+    say("load: %d ScreenModes rows, Default Mat %s", screen_mode_rows_,
+        default_mat_present_ ? "present" : "absent");
     if (auto *cam = CK3dEntity::Cast(cached(cam_id_, "InGameCam", CKCID_3DENTITY))) {
         CK3dEntity *t = CKIsChildClassOf(cam, CKCID_CAMERA) ? static_cast<CKCamera *>(cam)->GetTarget() : nullptr;
         CK3dEntity *p = t ? t->GetParent() : nullptr;
@@ -1871,7 +1870,7 @@ void fill_done(bts_msg_done &d, const Host &host, uint32_t run_id, const run_res
 frame_scheme scheme_from(const studio_host_args &a) {
     return frame_scheme{a.level,       a.boot_ticks, a.offset,      a.reset_frame,  a.movement_check,
                         a.seed,        a.legacy,     a.reset_precision, a.orig_random, a.screen_modes,
-                        a.extra_x87,   a.default_mat, a.view_update == "on"};
+                        a.default_mat, a.view_update == "on"};
 }
 
 bool write_file(const std::filesystem::path &path, const void *data, size_t n) {
@@ -2759,7 +2758,7 @@ bool write_batch(const studio_host_args &a, Host &host, const std::vector<bts_tr
                   " \"sr_tail_frames\": %d,\n \"boot_seconds\": %.6f,\n \"run_seconds\": %.6f,\n"
                   " \"load_seconds\": %.6f,\n \"reset_seconds\": %.6f,\n \"host_seconds\": %.6f,\n \"frames_per_second\": %.1f,\n"
                   " \"allocator\": \"%s\",\n \"physics\": \"%s\",\n \"physics_sha256\": \"%s\",\n"
-                  " \"quirks\": {\"legacy_edit\": %s, \"reset_precision\": %s, \"orig_random\": %s, \"extra_x87\": %s,"
+                  " \"quirks\": {\"legacy_edit\": %s, \"reset_precision\": %s, \"orig_random\": %s,"
                   " \"default_mat\": %s, \"screen_modes\": %d},\n"
                   " \"screen_mode_rows\": %d,\n \"default_mat_present\": %s\n}\n",
                   d.run_id, d.end_reason, static_cast<long long>(d.frames_played),
@@ -2767,7 +2766,7 @@ bool write_batch(const studio_host_args &a, Host &host, const std::vector<bts_tr
                   err.c_str(), rr.sr_at_finish, rr.tail_frames, boot.seconds, run.seconds,
                   boot.files + run.files, boot.seconds - boot.files + run.hulls, run.seconds - run.files - run.hulls,
                   run.seconds > 0 ? static_cast<double>(d.frames_played) / run.seconds : 0.0, BTS_ALLOCATOR_NAME, use_2002(a) ? "2002" : "source",
-                  physics_sha256(a).c_str(), tf(a.legacy), tf(a.reset_precision), tf(a.orig_random), tf(a.extra_x87),
+                  physics_sha256(a).c_str(), tf(a.legacy), tf(a.reset_precision), tf(a.orig_random),
                   tf(a.default_mat), a.screen_modes, host.screen_mode_rows(), tf(host.default_mat_present()));
     written &= write_file(dir / "done.json", json, std::strlen(json));
     log("end %d at frame %lld, finish %lld, SR %.17g, %.0f frames/s", d.end_reason,
@@ -3371,7 +3370,6 @@ int run_ipc(const studio_host_args &a) {
             s.legacy = (l.load_flags & BTS_LOAD_LEGACY_EDIT) != 0;
             s.reset_precision = (l.load_flags & BTS_LOAD_RESET_PRECISION) != 0;
             s.orig_random = (l.load_flags & BTS_LOAD_ORIG_RANDOM) != 0;
-            s.extra_x87 = (l.load_flags & BTS_LOAD_EXTRA_X87) != 0;
             s.default_mat = (l.load_flags & BTS_LOAD_DEFAULT_MAT) != 0;
             s.view_update = !use_2002(a) && (l.load_flags & BTS_LOAD_VIEW_UPDATE) != 0;
             s.screen_modes = l.screen_modes < 0 ? -1 : l.screen_modes;
@@ -3563,7 +3561,6 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--shm" && has_value) host.shm = argv[++i];
         else if (arg == "--physics" && has_value) host.physics = argv[++i];
         else if (arg == "--screen-modes" && has_value) host.screen_modes = std::atoi(argv[++i]);
-        else if (arg == "--no-extra-x87") host.extra_x87 = false;
         else if (arg == "--no-default-mat") host.default_mat = false;
         else if (arg == "--snapshots" && has_value) host.snapshot_ms = std::atof(argv[++i]);
         else if (arg == "--ss-gate" && has_value) host.ss_gate = true, host.ss_seed = std::strtoul(argv[++i], nullptr, 10);

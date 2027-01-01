@@ -277,6 +277,7 @@ struct App {
         std::string detail;          // the core's text
     };
     std::vector<SnapshotFault> snapshot_faults;  // oldest first; the shell shows the newest and dismisses it
+    bool score_ball_notice = false;  // the opened project had the removed score ball switch off; shown until dismissed
     bool snapshots_on() const { return ss_on_; }  // the session was opened with snapshots on
 
     // Files. Paths are UTF-8.

@@ -50,9 +50,9 @@ else:
 HELLO, LOADED, LEVEL, DONE, LOG, PIECE = 1, 2, 3, 4, 5, 6
 LOAD, RUN, CANCEL, BYE = 0x101, 0x102, 0x103, 0x104
 STOP_AT_FINISH, WAIT_FOR_INPUT = 1, 4
-LEGACY_EDIT, EXPORT_LEVEL, EXTRA_X87, DEFAULT_MAT = 1, 8, 16, 32
+LEGACY_EDIT, EXPORT_LEVEL, DEFAULT_MAT = 1, 8, 32
 END_NAMES = {0: "input", 1: "finish", 2: "gameover", 3: "end_frame", 4: "cancelled", 5: "error"}
-SHM_MAGIC, PROTO = 0x4D535442, 5   # BTS_PROTO_VERSION
+SHM_MAGIC, PROTO = 0x4D535442, 6   # BTS_PROTO_VERSION
 # proto/bts_snapshot.h
 OUTCOMES = {0: "ok", 1: "refused", 2: "lost"}
 SNAP_SAVED, SNAP_RESTORED, SNAP_USAGE = 0x311, 0x312, 0x313
@@ -272,7 +272,7 @@ def session(a, tag, frames, initial_count, runs, during=None, around_load=None):
 
 
 def load(stream, level, ball_order=b"ckid"):
-    flags = LEGACY_EDIT | EXPORT_LEVEL | EXTRA_X87 | DEFAULT_MAT   # the default switches (docs/engine.md 10)
+    flags = LEGACY_EDIT | EXPORT_LEVEL | DEFAULT_MAT   # the default switches (docs/engine.md 10)
     stream.send(LOAD, struct.pack("<iiiiiIIIiI128s", level, -1, -1, -1, -1, 0, flags, 0, -1, 0, ball_order))
     kind, loaded = stream.receive()
     assert kind == LOADED, kind
@@ -360,7 +360,7 @@ class Engine:
         return bool(self.engine_flags & ENGINE_SNAPSHOTS_HELD)
 
     def load(self, level, ball_order=b"ckid"):
-        flags = LEGACY_EDIT | EXPORT_LEVEL | EXTRA_X87 | DEFAULT_MAT   # the default switches (docs/engine.md 10)
+        flags = LEGACY_EDIT | EXPORT_LEVEL | DEFAULT_MAT   # the default switches (docs/engine.md 10)
         self.stream.send(LOAD, struct.pack("<iiiiiIIIiI128s", level, -1, -1, -1, -1, 0, flags, 0, -1, 0, ball_order))
         kind, loaded = self.receive()
         assert kind == LOADED, kind

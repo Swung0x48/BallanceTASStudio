@@ -171,7 +171,7 @@ bool contains(const std::vector<std::string>& v, const std::string& s) {
 
 }  // namespace
 
-// The settable quirk an option names (--extra-x87 is extra_x87), or false.
+// The settable quirk an option names (--orig-random is orig_random), or false.
 static bool quirk_option(const std::string& option, bts_quirk_info* out) {
     if (option.rfind("--", 0) != 0) return false;
     std::string id = option.substr(2);
@@ -2204,6 +2204,9 @@ yyjson_mut_val* project_json(Context& ctx, Out& out) {
     yyjson_mut_val* o = out.obj();
     out.put(o, "path", bts_project_path(p));
     out.put(o, "dirty", bts_project_dirty(p) != 0);
+    if (bts_project_had_float_score_balls(p))
+        out.put(o, "warning", "The option \"Score ball x87 arithmetic\" no longer exists. This project had it off. The small "
+                              "score balls now always move as in the original game, so playback may differ from before.");
     yyjson_mut_val* settings = out.obj();
     for (const char* key : {"backend", "default_rate", "playback_speed", "view.display_rate", "compare.reference",
                             "compare.others"}) {
@@ -2670,7 +2673,7 @@ const char* help_text() {
   btstudio project new|show|add|remove|record|setting|marker-add|marker-remove FILE.btsproj ...
   btstudio channels              trace channel names
   btstudio quirks                the engine's accuracy switches; set one with --<id> VALUE on any command
-                                 that takes --level (--extra-x87 off, --screen-modes 28)
+                                 that takes --level (--orig-random on, --screen-modes 28)
   --map FILE.nmo                 on any command that takes --level: a custom map loaded into that level's
                                  place (it decides the start ball, sky, music and level bonus)
   btstudio settings [KEY [VALUE]] [--unset KEY]

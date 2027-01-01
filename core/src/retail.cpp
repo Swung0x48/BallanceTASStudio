@@ -372,7 +372,6 @@ LoadKey retail_load_key(const Record& r) {
     k.quirks.legacy_edit = r.quirks.legacy_edit;
     k.quirks.reset_precision = 0;
     k.quirks.orig_random = 1;
-    k.quirks.extra_x87 = 1;
     k.quirks.default_mat = 1;
     k.quirks.screen_modes = -1;
     return k;

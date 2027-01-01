@@ -398,7 +398,6 @@ Command line: none. The working directory is `<copy>/Bin`. Section 6 describes t
 | `LEGACY_EDIT` | honoured, on or off | the mod knows LOAD before any script loads |
 | `RESET_PRECISION` | must be off | retail does not reset the precision |
 | `ORIG_RANDOM` | must be on | retail runs its own Random blocks |
-| `EXTRA_X87` | must be on | retail's TT_Gravity_RT is the x87 code |
 | `DEFAULT_MAT` | accepted either way, ignored, logged | retail does what it does (**assumption** in `quirks.cpp`: at the first draw) |
 | `EXPORT_LEVEL` | refused (first steps) | |
 | `screen_modes` | must be negative | retail lists the driver's modes |
@@ -407,7 +406,7 @@ Command line: none. The working directory is `<copy>/Bin`. Section 6 describes t
 
 The core never sends a refused value. `retail.cpp` builds the retail `LoadKey` from the record:
 - `legacy_edit` from the record;
-- `orig_random` 1, `extra_x87` 1, `default_mat` 1, `reset_precision` 0;
+- `orig_random` 1, `default_mat` 1, `reset_precision` 0;
 - `screen_modes` -1;
 - `ball_order` "".
 

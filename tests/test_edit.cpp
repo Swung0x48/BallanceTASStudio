@@ -453,32 +453,32 @@ TEST_CASE("quirks: the listed table, an undoable edit per record, and the projec
     };
     CHECK(value("view_update") == 1);
     CHECK(value("screen_modes") == 18);
-    CHECK(value("extra_x87") == 1);
+    CHECK(value("default_mat") == 1);
     CHECK(value("crt_seed") == 1);  // locked: reads on
     CHECK(bts_record_quirk_set(p, r, "crt_seed", 0) == BTS_E_ARG);
     CHECK(bts_record_quirk_set(p, r, "no_such", 1) == BTS_E_ARG);
     CHECK(bts_record_quirk_set(p, r, "screen_modes", 0) == BTS_E_ARG);
-    CHECK(bts_record_quirk_set(p, r, "extra_x87", 2) == BTS_E_ARG);
+    CHECK(bts_record_quirk_set(p, r, "default_mat", 2) == BTS_E_ARG);
 
     // Each change is one undo step and raises the version; setting the same value adds none.
     uint64_t v0 = version();
     REQUIRE_OK(bts_record_quirk_set(p, r, "screen_modes", 5));
     REQUIRE_OK(bts_record_quirk_set(p, r, "screen_modes", 5));
-    REQUIRE_OK(bts_record_quirk_set(p, r, "extra_x87", 0));
+    REQUIRE_OK(bts_record_quirk_set(p, r, "default_mat", 0));
     CHECK(version() == v0 + 2);
     int32_t undo = 0;
     const char* label = nullptr;
     REQUIRE_OK(bts_edit_history(p, &undo, nullptr, &label, nullptr));
     CHECK(undo == 2);
-    CHECK(std::string(label) == "quirk extra_x87");
+    CHECK(std::string(label) == "quirk default_mat");
     REQUIRE_OK(bts_edit_undo(p));
-    CHECK(value("extra_x87") == 1);
+    CHECK(value("default_mat") == 1);
     REQUIRE_OK(bts_edit_undo(p));
     CHECK(value("screen_modes") == 18);
     REQUIRE_OK(bts_edit_redo(p));
     REQUIRE_OK(bts_edit_redo(p));
     CHECK(value("screen_modes") == 5);
-    CHECK(value("extra_x87") == 0);
+    CHECK(value("default_mat") == 0);
 
     REQUIRE_OK(bts_record_quirk_set(p, r, "view_update", 0));
     // The file keeps every settable quirk; a file without them (older projects) loads the defaults.
@@ -488,9 +488,9 @@ TEST_CASE("quirks: the listed table, an undoable edit per record, and the projec
     REQUIRE_OK(bts_project_open(file.c_str(), &p));
     r = bts_project_record_at(p, 0);
     CHECK(value("screen_modes") == 5);
-    CHECK(value("extra_x87") == 0);
+    CHECK(value("default_mat") == 0);
     CHECK(value("view_update") == 0);
-    CHECK(value("default_mat") == 1);
+    CHECK(bts_project_had_float_score_balls(p) == 0);
     bts_project_close(p);
     std::string text;
     std::getline(std::ifstream(file), text, '\0');
@@ -506,12 +506,30 @@ TEST_CASE("quirks: the listed table, an undoable edit per record, and the projec
     r = bts_project_record_at(p, 0);
     CHECK(value("view_update") == 1);
     CHECK(value("screen_modes") == 18);
-    CHECK(value("extra_x87") == 1);
+    CHECK(value("default_mat") == 1);
+    bts_project_close(p);
+    // The removed switch "extra_x87": on is read over; off too, but the project says so until the file is written anew.
+    REQUIRE_OK(with_quirks("\"quirks\": {\"extra_x87\": true, \"screen_modes\": 5}"));
+    r = bts_project_record_at(p, 0);
+    CHECK(value("screen_modes") == 5);
+    CHECK(bts_project_had_float_score_balls(p) == 0);
+    CHECK(bts_project_dirty(p) == 0);
+    bts_project_close(p);
+    REQUIRE_OK(with_quirks("\"quirks\": {\"extra_x87\": false, \"screen_modes\": 5}"));
+    r = bts_project_record_at(p, 0);
+    CHECK(value("screen_modes") == 5);
+    CHECK(bts_project_had_float_score_balls(p) == 1);
+    CHECK(bts_project_dirty(p) == 1);
+    REQUIRE_OK(bts_project_save(p, file.c_str()));
+    bts_project_close(p);
+    REQUIRE_OK(bts_project_open(file.c_str(), &p));
+    CHECK(bts_project_had_float_score_balls(p) == 0);
+    CHECK(bts_project_dirty(p) == 0);
     bts_project_close(p);
     CHECK(with_quirks("\"quirks\": {\"no_such\": true}") == BTS_E_FORMAT);
     CHECK(with_quirks("\"quirks\": {\"crt_seed\": false}") == BTS_E_FORMAT);
     CHECK(with_quirks("\"quirks\": {\"screen_modes\": 0}") == BTS_E_FORMAT);
-    CHECK(with_quirks("\"quirks\": {\"extra_x87\": 0}") == BTS_E_FORMAT);  // a switch is true or false
+    CHECK(with_quirks("\"quirks\": {\"default_mat\": 0}") == BTS_E_FORMAT);  // a switch is true or false
 }
 
 TEST_CASE("record properties and map marks are undoable; merge_last; the rate change's dry run") {

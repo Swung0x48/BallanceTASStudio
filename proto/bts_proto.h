@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define BTS_PROTO_VERSION 5u
+#define BTS_PROTO_VERSION 6u
 
 /* ------------------------------------------------------------------------------------------------------------ */
 /* Control stream                                                                                               */
@@ -78,10 +78,10 @@ enum bts_load_flags {
     BTS_LOAD_RESET_PRECISION = 1u << 1,  /* quirk: BMMO's per-level x87 precision reset (default off) */
     BTS_LOAD_ORIG_RANDOM = 1u << 2,      /* quirk: the engine's own Random blocks (default off) */
     BTS_LOAD_EXPORT_LEVEL = 1u << 3,     /* send the level blob after LOADED */
-    BTS_LOAD_EXTRA_X87 = 1u << 4,        /* quirk: TT Extra in the 2002 TT_Gravity_RT.dll's x87 arithmetic (default on) */
+    /* 1u << 4 is free: a switch until version 5 */
     BTS_LOAD_DEFAULT_MAT = 1u << 5       /* quirk: the render manager's Default Mat is made at load (default on) */
 };
-#define BTS_LOAD_KNOWN_FLAGS 0x3Fu
+#define BTS_LOAD_KNOWN_FLAGS 0x2Fu
 
 /* Every int field: a negative value means "the engine's default" (SimTool --tas defaults). */
 typedef struct bts_msg_load {

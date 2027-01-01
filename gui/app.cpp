@@ -1370,6 +1370,7 @@ void App::after_open() {
     frame = 0;
     selection = {};
     playing = false;
+    score_ball_notice = bts_project_had_float_score_balls(project) != 0;
     select_record(bts_project_record_count(project) ? bts_project_record_at(project, 0) : 0);
     bts_record_id ref = 0, other = 0;
     std::string others = project_setting("compare.others");

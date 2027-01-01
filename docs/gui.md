@@ -1087,6 +1087,8 @@ English as the fallback.
   selector in the toolbar; its tooltip lists the quirks and their values, and a click on either badge opens the
   window.
 - The window is closed by default and docks as a tab beside Settings (View → Accuracy, or `--focus accuracy`).
+- A project whose file still has the removed switch "Score ball x87 arithmetic" off gets one line under the toolbar: the option
+  is gone and playback may differ. Dismiss takes it away; the project is unsaved, and saving drops the switch from the file.
 
 ## Setup wizard
 

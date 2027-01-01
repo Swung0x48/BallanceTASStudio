@@ -337,7 +337,7 @@ void sleep_us(int us) { std::this_thread::sleep_for(std::chrono::microseconds(us
 // The quirks of the LOAD move the ball's height, so a test can see that a run used them (TraceHash changes).
 double quirk_height(const bts_msg_load& load) {
     const uint32_t quirk_bits = BTS_LOAD_LEGACY_EDIT | BTS_LOAD_RESET_PRECISION | BTS_LOAD_ORIG_RANDOM |
-                                BTS_LOAD_EXTRA_X87 | BTS_LOAD_DEFAULT_MAT;
+                                BTS_LOAD_DEFAULT_MAT;
     return 2 + 1e-4 * double(load.load_flags & quirk_bits) + 1e-6 * double(load.screen_modes);
 }
 
@@ -670,7 +670,6 @@ std::string retail_load_error(const bts_msg_load& l) {
     if (l.seed) return "seed must be 0";
     if (f & BTS_LOAD_RESET_PRECISION) return "RESET_PRECISION must be off";
     if (!(f & BTS_LOAD_ORIG_RANDOM)) return "ORIG_RANDOM must be on";
-    if (!(f & BTS_LOAD_EXTRA_X87)) return "EXTRA_X87 must be on";
     if (f & BTS_LOAD_EXPORT_LEVEL) return "EXPORT_LEVEL is refused";
     if (l.screen_modes >= 0) return "screen_modes must be negative";
     if (l.ball_order[0]) return "ball_order must be empty";

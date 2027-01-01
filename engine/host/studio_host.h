@@ -5,7 +5,7 @@
 //   --studio-host --pipe NAME --shm NAME --root GAME
 // In IPC mode the x64soft and render builds keep snapshots as the core configures them (proto/bts_snapshot.h); the
 // x86p2002 build keeps none.
-// plus the accuracy switches of docs/engine.md 10 (--screen-modes N, --no-extra-x87, --no-default-mat; the other three
+// plus the accuracy switches of docs/engine.md 10 (--screen-modes N, --no-default-mat; the other three
 // are SimTool's --tas-no-legacy, --tas-reset-precision and --tas-orig-random) and, in the x86p2002 build, --physics 2002 (the default: GAME/BuildingBlocks/physics_RT.dll, which must be the 2002
 // file) or --physics source.
 // Batch mode only, off unless given (--snapshots and --ss-*: x64soft and render builds; refused elsewhere):
@@ -132,7 +132,6 @@ struct studio_host_args {
     bool orig_random = false;   // --tas-orig-random
     // the host's own options
     int screen_modes = -1;      // --screen-modes N: rows of the ScreenModes list; < 0: the NULL rasterizer's 18
-    bool extra_x87 = true;      // not --no-extra-x87
     bool default_mat = true;    // not --no-default-mat
     bool batch = false;
     int pair_level = 0;         // --pair LEVEL RAW, alternate one input from each, second output in OUT/pair

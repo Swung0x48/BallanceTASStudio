@@ -219,9 +219,9 @@ TEST_CASE("retail: the game starts hidden in Bin with the environment, plays the
         CHECK(s["env_BTS_RETAIL_VIEW_SHM"] == "(unset)");
         CHECK(s["env_BTS_RETAIL_OPTIONS"] == "(unset)");
         CHECK(s["env_BTS_RETAIL_PARENT_PID"] == std::to_string(GetCurrentProcessId()));
-        // Table 4.3: level, LEGACY_EDIT | ORIG_RANDOM | EXTRA_X87 | DEFAULT_MAT, every int negative, seed 0, screen
+        // Table 4.3: level, LEGACY_EDIT | ORIG_RANDOM | DEFAULT_MAT, every int negative, seed 0, screen
         // modes negative, the SR tail 0 (the default), no ball order.
-        const uint32_t flags = BTS_LOAD_LEGACY_EDIT | BTS_LOAD_ORIG_RANDOM | BTS_LOAD_EXTRA_X87 | BTS_LOAD_DEFAULT_MAT;
+        const uint32_t flags = BTS_LOAD_LEGACY_EDIT | BTS_LOAD_ORIG_RANDOM | BTS_LOAD_DEFAULT_MAT;
         CHECK(s["load"] == "1 " + std::to_string(flags) + " -1 -1 -1 -1 0 -1 0 []");
 
         bts_retail_run_result res{sizeof res};

@@ -405,6 +405,8 @@ BTS_API bts_status bts_project_open(const char* path, bts_project** out) {
     });
 }
 
+BTS_API int32_t bts_project_had_float_score_balls(const bts_project* p) { return p && p->p->had_float_score_balls; }
+
 BTS_API bts_status bts_project_save(bts_project* p, const char* path) {
     return guard([&] {
         fs::path target = path ? path_from_utf8(path) : fs::path();

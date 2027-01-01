@@ -294,6 +294,10 @@ typedef struct bts_frame {
 BTS_API bts_status bts_project_new(bts_project** out);
 /* Opens a .btsproj file and every .tas it names (paths relative to the project file). */
 BTS_API bts_status bts_project_open(const char* path, bts_project** out);
+/* 1 when the file had the score balls' arithmetic switched off in a record. That switch is gone: the record runs as with
+ * it on and may play differently, which a front end tells the user. Such a project is dirty; once saved, its file no longer
+ * has the switch. */
+BTS_API int32_t bts_project_had_float_score_balls(const bts_project* project);
 /* Writes the project file and every record whose frames changed since they were loaded or saved. path NULL = the
  * path it was opened from or last saved to. A record without a .tas path gets "<name>.tas" beside the project, or
  * "<name>-2.tas", ... when that file exists or another record uses it; the path is kept only once the file is written.
@@ -379,7 +383,7 @@ BTS_API bts_status bts_record_set(bts_project* project, bts_record_id record, co
  * library: index 0..bts_quirk_count() - 1, the same order every call. The strings are static. */
 enum bts_quirk_kind { BTS_QUIRK_SWITCH = 0, BTS_QUIRK_COUNT = 1 };
 typedef struct bts_quirk_info {
-    const char* id;              /* stable; the project file's and the CLI's name, e.g. "extra_x87" */
+    const char* id;              /* stable; the project file's and the CLI's name, e.g. "orig_random" */
     const char* name;            /* a short label */
     const char* name_zh;         /* the label in Chinese */
     int32_t kind;                /* bts_quirk_kind */

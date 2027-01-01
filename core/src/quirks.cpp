@@ -32,12 +32,6 @@ const QuirkDef kQuirks[] = {
       "On by default to match the original game. Turn this off for faster simulation. Recordings made with it off "
       "may play differently in the original game. This setting does not affect the 2002 engine or the original game."},
      &Quirks::view_update},
-    {{"extra_x87", "Score ball x87 arithmetic", "分数小球 x87 运算", BTS_QUIRK_SWITCH, 1, 0, 1, 0, kSoft | k2002, "",
-      "TT Extra (the score ball's six small balls) computes as the 2002 TT_Gravity_RT.dll's x87 code, with an Intel "
-      "CPU's rsqrtss for the orbit axes; off runs the Ballanced float code.",
-      "The DLL's code read with capstone; ExtraPoint events equal retail on 32/32 judged records on, 13/32 off. "
-      "Assumption: the retail machines had Intel CPUs."},
-     &Quirks::extra_x87},
     {{"default_mat", "Default Mat at load", "加载时创建 Default Mat", BTS_QUIRK_SWITCH, 1, 0, 1, 0, kSoft | k2002, "",
       "Makes the render manager's Default Mat when the composition loads; off makes it only at the first draw that "
       "needs it (never in an engine that does not draw).",
@@ -93,7 +87,7 @@ const QuirkDef& settable_quirk(const std::string& id, int32_t value) {
 uint32_t quirk_load_flags(const Quirks& q) {
     return (q.legacy_edit ? uint32_t{BTS_LOAD_LEGACY_EDIT} : 0u) |
            (q.reset_precision ? uint32_t{BTS_LOAD_RESET_PRECISION} : 0u) |
-           (q.orig_random ? uint32_t{BTS_LOAD_ORIG_RANDOM} : 0u) | (q.extra_x87 ? uint32_t{BTS_LOAD_EXTRA_X87} : 0u) |
+           (q.orig_random ? uint32_t{BTS_LOAD_ORIG_RANDOM} : 0u) |
            (q.default_mat ? uint32_t{BTS_LOAD_DEFAULT_MAT} : 0u);
 }
 

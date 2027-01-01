@@ -104,10 +104,10 @@ the composition is loaded.
 `engine/patches/common/0005-physicalize-legacy-local.diff`: the source physics' Physicalize reads at most an int's
 bytes of its local 2, which the paper ball's block on every level holds as a 12-byte vector (sections 8.5, 9.5).
 
-`engine/patches/common/0006-studio-quirk-switches.diff` makes TT Extra's x87 form (once `0002`), `0003` and `0004` switchable per run (section
-10). BallanceMMO's `engine_options` has `screen_mode_rows`, `extra_x87` and `default_mat_at_load`. `create()` (patch `0004`) puts the first two
-on the context's TT Interface Manager (`TTStudioSwitches`), where both `TT List ScreenModes` copies and TT Extra read
-them, and `finish_load` makes the Default Mat only when the third is on. The compiled code of the three patches stays.
+`engine/patches/common/0006-studio-quirk-switches.diff` makes `0003` and `0004` switchable per run (section 10). BallanceMMO's
+`engine_options` has `screen_mode_rows` and `default_mat_at_load`. `create()` (patch `0004`) puts the first on the context's
+TT Interface Manager (`TTStudioSwitches`), where both `TT List ScreenModes` copies read it, and `finish_load` makes the
+Default Mat only when the second is on. TT Extra's arithmetic had a switch too, `extra_x87`, until 2026-12-31.
 
 `engine/patches/common/0007-crash-dump-dir.diff`: the crash reporter's minidump goes to a directory the host sets
 (`set_crash_dump_dir`) instead of the working directory, which is `GAME/Bin` once the engine has loaded. The host sets
@@ -173,7 +173,7 @@ $ENGINE --studio-host --pipe NAME --shm NAME --root GAME
 `--studio-host` must be the first argument. `--physics source|2002` chooses the physics (section 8.2; the x64 build
 has only `source`). Any other argument is SimTool's (`--boot-ticks`, `--tas-offset`, `--tas-reset-frame`, `--tas-movement-check`,
 `--tas-seed`, `--tas-no-legacy`, `--tas-reset-precision`, `--tas-orig-random`). The host's own `--screen-modes N`,
-`--no-extra-x87` and `--no-default-mat` set the other accuracy switches (section 10). The engine changes its working
+`--no-default-mat` set the other accuracy switches (section 10). The engine changes its working
 directory to `GAME/Bin`; the host makes its own output paths absolute first. It exits with `_Exit` after the run
 (one level per process, no engine teardown). Logs go to stderr.
 
@@ -1297,7 +1297,6 @@ is with them.
 | `reset_precision` | off | The x87 model is reset to 24-bit precision at every level load, as BallanceMMO's hosts do. | Off is the 2002 game: 24 bits until the process's first hull, then 64 (BallanceMMO's TASX notes, `set_reset_precision_on_load`). | `BTS_LOAD_RESET_PRECISION`; `--tas-reset-precision` |
 | `orig_random` | off | Keeps the engine's own `Random` blocks in the trafo explosion scripts instead of BallanceMMO's deterministic one (BallanceMMO design 9.10). The 2002 backend never patches them, so the switch applies to the source physics only. | Off is SimTool `--tas`'s default; the reference records pass with it. | `BTS_LOAD_ORIG_RANDOM`; `--tas-orig-random` |
 | `view_update` | on in Studio | Turn the small score balls toward the camera every step, even without a picture. | The original game does this when drawing. Rounding can change the next position and, in an extreme case, the pickup frame. Off is faster. | Source engine only. `BTS_LOAD_VIEW_UPDATE` or `--view-update on` / `off` |
-| `extra_x87` | on | TT Extra (the score ball's six small balls) computes as the 2002 `TT_Gravity_RT.dll`'s x87 code on the x87 model (section 7); off runs the Ballanced float code, the engine before `0002`. | The DLL read with capstone; ExtraPoint events equal retail on 32/32 judged records on, 13/32 off (section 7). Assumption: the retail machines had Intel CPUs, whose `rsqrtss` the orbit axes use. | `BTS_LOAD_EXTRA_X87`; `--no-extra-x87` |
 | `default_mat` | on | The render manager's Default Mat is made when the composition loads (`0004`); off makes it only at the first draw of a mesh without a material, so never in an engine that does not draw. | Assumption: retail makes it at its first draw, which was not measured (9.2). On and off are byte-equal at 18 rows on the 37 records (the quirk switches' gate runs, 37 records, 2026-12-07). | `BTS_LOAD_DEFAULT_MAT`; `--no-default-mat` |
 | `screen_modes` | 18 | Rows of the `ScreenModes` list that `TT List ScreenModes` writes (`0003`, 9.1). Each row uses up one CK id, so the count moves every later id and the order of equal-priority scripts. | Retail lists the player's own D3D8 driver modes, so the count is per machine and unknown for the reference records (9.4). 18, the NULL rasterizer's list, keeps SR08 on retail to its last line; 5 loses it at 7171; 28 with the Default Mat follows HS09 to its end, which 18 leaves at 7565 (9.2). 1..1024. | `screen_modes` in LOAD; `--screen-modes N` |
 
@@ -1310,9 +1309,9 @@ boot the `ScreenModes` array holds fewer rows (4 at 18; the boot scripts' later 
 are used up when the column is added.
 
 The switches reach the game per context, not through process globals: the host sets `engine_options`
-(`screen_mode_rows`, `extra_x87`, `default_mat_at_load`, `0006`), `headless_engine::create` copies the first two to
-the context's TT Interface Manager (`TTStudioSwitches`), where both copies of `TT List ScreenModes` and TT Extra read
-them through `InterfaceManager::GetManager(context)`, and `finish_load` reads the third. The block also writes the
+(`screen_mode_rows`, `default_mat_at_load`, `0006`), `headless_engine::create` copies the first to the context's TT
+Interface Manager (`TTStudioSwitches`), where both copies of `TT List ScreenModes` read it through
+`InterfaceManager::GetManager(context)`, and `finish_load` reads the second. The block also writes the
 rows it listed back (`listedRows`), and batch `done.json` reports it as `screen_mode_rows`, with
 `default_mat_present` (whether the Default Mat exists after the load), so a run shows that its switches took effect.
 

@@ -129,6 +129,7 @@ public:
 
     fs::path path;
     bool dirty = false;
+    bool had_float_score_balls = false;  // the opened file had the removed switch "extra_x87" off in a record
     // The project settings (btstudio.h) as text; set_setting checks every value.
     std::map<std::string, std::string> settings;
     void set_setting(const std::string& key, const char* value);  // value null removes the key

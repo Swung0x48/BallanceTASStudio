@@ -1,151 +1,11 @@
 Ballance TAS Studio, common patch 0006: the accuracy switches of docs/engine.md 10 in the blocks and the player's
 hotfix. BallanceMMO's engine_options holds their values and patch 0004 puts them on the context.
 
-diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp
-index 46fbec4..f284626 100644
---- a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp
-+++ b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/Extra.cpp
-@@ -9,6 +9,7 @@
- #include "VxScalar.h"
- #include "ExtraState.h"
- #include "../../X87Kernels/Movement.h"
-+#include "../../TT_InterfaceManager_RT/InterfaceManager.h"
- 
- #define TERRATOOLS_GUID CKGUID(0x56495254, 0x4f4f4c53)
- 
-@@ -132,6 +133,13 @@ typedef enum ExtraState
-     EXTRA_NONE = -1
- } ExtraState;
- 
-+// Ballance TAS Studio (docs/engine.md 10): the context's switch; off runs the formulas in float.
-+static bool X87Extra(CKContext *context)
-+{
-+    InterfaceManager *man = InterfaceManager::GetManager(context);
-+    return !man || man->GetStudioSwitches().extraX87;
-+}
-+
- #ifdef RECK2_SITE
- // A site runs only with all inputs off. Its operand follows the current buffer
- // through parameter moves and resizes.
-@@ -497,7 +505,9 @@ int ExecuteExtraOnIdle(const CKBehaviorContext &behcontext, TTExtra::SmallBalls
-     target->GetPosition(&targetPos);
- 
-     TTMovementStep movement;
--    if (!movement.Within(ballPos, targetPos, activationDistance))
-+    const bool x87Game = X87Extra(context);
-+    if (x87Game ? !movement.Within(ballPos, targetPos, activationDistance)
-+                : SquareMagnitude(ballPos - targetPos) > activationDistance)
-     {
-         float rotationSpeed;
-         beh->GetInputParameterValue(ROTATION_SPEED, &rotationSpeed);
-@@ -508,6 +518,7 @@ int ExecuteExtraOnIdle(const CKBehaviorContext &behcontext, TTExtra::SmallBalls
-         const XWORD control = VxGetFPUControlWord();
- 
-         VxVector pos;
-+        VxMatrix mat;
- 
-         for (int i = 0; i < smallBalls.count; ++i)
-         {
-@@ -516,8 +527,17 @@ int ExecuteExtraOnIdle(const CKBehaviorContext &behcontext, TTExtra::SmallBalls
-             if (!entity)
-                 return CKBR_PARAMETERERROR;
-             entity->GetPosition(&pos, target);
--            const VxMatrix &mat = node.rotation.Get(i, rotationSpeed, control);
--            const VxVector newPos = movement.Orbit(pos, mat);
-+            VxVector newPos;
-+            if (x87Game)
-+                newPos = movement.Orbit(pos, node.rotation.Get(i, rotationSpeed, control));
-+            else
-+            {
-+                TTExtra::GetIdleRotation(mat, i, rotationSpeed, false);
-+                Vx3DRotateVector(&newPos, mat, &pos);
-+                float m = newPos.Magnitude();
-+                if (m > 0.0f && m != 2.0f)
-+                    newPos *= (1.0f / m) * 2;
-+            }
-             entity->SetPosition(&newPos, target);
-         }
-     }
-@@ -616,6 +636,7 @@ int ExecuteExtraOnActivated(const CKBehaviorContext &behcontext, TTExtra::SmallB
-     awayForce *= timeValue;
- 
-     TTMovementStep movement;
-+    const bool x87Game = X87Extra(behcontext.Context);
-     VxVector pos;
-     for (int i = 0; i < smallBalls.count; ++i)
-     {
-@@ -628,7 +649,11 @@ int ExecuteExtraOnActivated(const CKBehaviorContext &behcontext, TTExtra::SmallB
-         entity->GetPosition(&pos);
-         node.position = pos;
- 
--        const VxVector newPos = movement.Flight({pos, oldPos, awayPos, awayDamping, awayForce, 0.0f});
-+        VxVector newPos;
-+        if (x87Game)
-+            newPos = movement.Flight({pos, oldPos, awayPos, awayDamping, awayForce, 0.0f});
-+        else
-+            newPos = pos + (pos - oldPos) * awayDamping + (pos - awayPos) * awayForce;
-         entity->SetPosition(&newPos);
-     }
- 
-@@ -668,6 +693,7 @@ int ExecuteExtraOnHit(const CKBehaviorContext &behcontext, TTExtra::SmallBalls &
-     beh->GetLocalParameterValue(TIME_VALUE, &timeValue);
- 
-     TTMovementStep movement;
-+    const bool x87Game = X87Extra(context);
-     VxVector pos;
-     int activatedBallCount = 0;
-     for (int i = 0; i < smallBalls.count; ++i)
-@@ -683,7 +709,8 @@ int ExecuteExtraOnHit(const CKBehaviorContext &behcontext, TTExtra::SmallBalls &
- 
-         float collDistance = 2.0f;
-         beh->GetInputParameterValue(EXTRA_POINTS_COLLDISTANCE, &collDistance);
--        if (movement.Within(pos, ballPos, collDistance))
-+        if (x87Game ? movement.Within(pos, ballPos, collDistance)
-+                    : !(SquareMagnitude(ballPos - pos) > collDistance))
-         {
-             ++activatedBallCount;
-             node.flag = FALSE;
-@@ -734,7 +761,11 @@ int ExecuteExtraOnHit(const CKBehaviorContext &behcontext, TTExtra::SmallBalls &
-             VxVector oldPos = node.position;
-             node.position = pos;
- 
--            const VxVector newPos = movement.Chase({pos, oldPos, ballPos, damping, node.force, timeValue});
-+            VxVector newPos;
-+            if (x87Game)
-+                newPos = movement.Chase({pos, oldPos, ballPos, damping, node.force, timeValue});
-+            else
-+                newPos = pos + (pos - oldPos) * damping + (ballPos - pos) * node.force * timeValue;
-             entity->SetPosition(&newPos);
-         }
-     }
-diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/ExtraRotation.h b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/ExtraRotation.h
---- a/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/ExtraRotation.h
-+++ b/submodule/Ballanced/Source/BuildingBlocks/TT_Gravity_RT/Behaviors/ExtraRotation.h
-@@ -7,13 +7,18 @@
- namespace TTExtra
- {
- // 0x100026C6: the rotation of small ball i while idle.
--inline void GetIdleRotation(VxMatrix &rotation, int i, float angle)
-+inline void GetIdleRotation(VxMatrix &rotation, int i, float angle, bool estimate = true)
- {
-     static const float axes[6][3] = {{0.0f, 1.0f, 0.0f},   {0.0f, 0.0f, 1.0f},     {1.0f, 0.0f, 0.0f},
-                                      {0.5f, 0.5f, 0.707f}, {0.707f, -0.707f, 0.0f}, {-0.5f, -0.5f, 0.707f}};
-     if (i >= 6) // the original sets no axis from the seventh ball on: the sixth's stays
-         i = 5;
-     const VxVector axis(axes[i][0], axes[i][1], axes[i][2]);
-+    if (!estimate)
-+    {
-+        Vx3DMatrixFromRotation(rotation, axis, angle);
-+        return;
-+    }
-     // Intel RSQRTSS estimates for the unit and diagonal axes in the original game.
-     const float inverseLength = i < 3 ? 0.999755859375f : 1.000244140625f;
-     Vx3DMatrixFromRotationWithAxisEstimate(rotation, axis, angle, inverseLength);
 diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_InterfaceManager_RT/Behaviors/ListScreenModes.cpp b/submodule/Ballanced/Source/BuildingBlocks/TT_InterfaceManager_RT/Behaviors/ListScreenModes.cpp
-index 9bdd822..70e5189 100644
+index 980a147..b5821df 100644
 --- a/submodule/Ballanced/Source/BuildingBlocks/TT_InterfaceManager_RT/Behaviors/ListScreenModes.cpp
 +++ b/submodule/Ballanced/Source/BuildingBlocks/TT_InterfaceManager_RT/Behaviors/ListScreenModes.cpp
-@@ -100,7 +100,8 @@ int ListScreenModes(const CKBehaviorContext &behcontext)
+@@ -89,7 +89,8 @@ int ListScreenModes(const CKBehaviorContext &behcontext)
      VxDisplayMode *dm = drDesc->DisplayModes.Begin();
      const int dmCount = drDesc->DisplayModes.Size();
  #endif
@@ -155,7 +15,7 @@ index 9bdd822..70e5189 100644
      while (i < dmCount)
      {
          int width = dm[i].Width;
-@@ -115,19 +116,29 @@ int ListScreenModes(const CKBehaviorContext &behcontext)
+@@ -104,19 +105,29 @@ int ListScreenModes(const CKBehaviorContext &behcontext)
  
          while (i < dmCount && dm[i].Width == width && dm[i].Height == height)
          {
@@ -197,7 +57,7 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/TT_InterfaceManager_RT/In
 index 2d01887..37b7f26 100644
 --- a/submodule/Ballanced/Source/BuildingBlocks/TT_InterfaceManager_RT/InterfaceManager.h
 +++ b/submodule/Ballanced/Source/BuildingBlocks/TT_InterfaceManager_RT/InterfaceManager.h
-@@ -57,6 +57,15 @@ struct TTPlayerCommand
+@@ -57,6 +57,14 @@ struct TTPlayerCommand
      }
  };
  
@@ -206,14 +66,13 @@ index 2d01887..37b7f26 100644
 +struct TTStudioSwitches
 +{
 +    int screenModeRows = 0;  // rows TT List ScreenModes writes, the driver's list repeated from its start; 0: one per mode
-+    bool extraX87 = true;    // TT Extra (TT_Gravity_RT) computes as the 2002 DLL's x87 code (VX_X87_GAME builds only)
 +    int listedRows = -1;     // written by TT List ScreenModes: the rows of its last list (-1: it has not run)
 +};
 +
  class InterfaceManager;
  typedef int (*TTPlayerCommandHandler)(InterfaceManager *manager, const TTPlayerCommand &command, void *userData);
  
-@@ -194,6 +203,11 @@ public:
+@@ -194,6 +202,11 @@ public:
          return &m_ArrayList;
      }
  
@@ -225,7 +84,7 @@ index 2d01887..37b7f26 100644
      void SetPlayerCommandHandler(TTPlayerCommandHandler handler, void *userData)
      {
          m_CommandHandler = handler;
-@@ -278,6 +292,7 @@ protected:
+@@ -278,6 +291,7 @@ protected:
      int m_CommandTail;
      XString m_DefaultRegistryPath;
      XString m_RegistryFile;

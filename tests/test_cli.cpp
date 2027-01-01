@@ -225,13 +225,13 @@ TEST_CASE("quirk options set the record's quirks; the summary names them") {
     Doc list = one({"quirks"}, 0);
     CHECK(list.str("/result/quirks/0/id") == "legacy_edit");
     Doc plain = one({"sim", a, "--level", "1"}, 0);
-    CHECK(yyjson_get_bool(plain["/result/quirks/extra_x87"]));
+    CHECK(yyjson_get_bool(plain["/result/quirks/default_mat"]));
     CHECK(plain.num("/result/quirks/screen_modes") == 18);
-    Doc rows = one({"sim", a, "--level", "1", "--screen-modes", "5", "--extra-x87", "off"}, 0);
+    Doc rows = one({"sim", a, "--level", "1", "--screen-modes", "5", "--default-mat", "off"}, 0);
     CHECK(rows.num("/result/quirks/screen_modes") == 5);
-    CHECK_FALSE(yyjson_get_bool(rows["/result/quirks/extra_x87"]));
+    CHECK_FALSE(yyjson_get_bool(rows["/result/quirks/default_mat"]));
     CHECK(rows.str("/result/trace_hash") != plain.str("/result/trace_hash"));
-    CHECK(one({"sim", a, "--level", "1", "--extra-x87", "maybe"}, 2).str("/error/code") == "usage");
+    CHECK(one({"sim", a, "--level", "1", "--default-mat", "maybe"}, 2).str("/error/code") == "usage");
     CHECK(one({"sim", a, "--level", "1", "--crt-seed", "off"}, 2).str("/error/code") == "usage");  // locked
     CHECK(one({"sim", a, "--level", "1", "--screen-modes", "0"}, 1).str("/error/code") == "BTS_E_ARG");
 }
@@ -813,8 +813,8 @@ TEST_CASE("retail play: the run, its files and --verify") {
     CHECK(d.num("/result/verify/max_position_error") > 0);
 
     // The record's legacy edit reaches the game; its other quirks do not.
-    one({"retail", "play", tas, "--level", "1", "--copy", c, "--mod", mod, "--legacy-edit", "off", "--extra-x87", "off"}, 0);
-    CHECK(seen(copy)["load"] == "1 " + std::to_string(BTS_LOAD_ORIG_RANDOM | BTS_LOAD_EXTRA_X87 | BTS_LOAD_DEFAULT_MAT) +
+    one({"retail", "play", tas, "--level", "1", "--copy", c, "--mod", mod, "--legacy-edit", "off", "--reset-precision", "on"}, 0);
+    CHECK(seen(copy)["load"] == "1 " + std::to_string(BTS_LOAD_ORIG_RANDOM | BTS_LOAD_DEFAULT_MAT) +
                                     " -1 -1 -1 -1 0 -1 0 []");
 
     // Overclock on: refused before the game starts, with the copy check as the result.

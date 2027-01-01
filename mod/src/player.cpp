@@ -313,7 +313,6 @@ bool Player::take_load(const std::vector<uint8_t> &msg, std::string &error) {
     else if (l.seed) error = "retail keeps the game's IVP seed (seed must be 0)";
     else if (f & BTS_LOAD_RESET_PRECISION) error = "retail does not reset the x87 precision";
     else if (!(f & BTS_LOAD_ORIG_RANDOM)) error = "retail runs its own Random blocks (ORIG_RANDOM must be on)";
-    else if (!(f & BTS_LOAD_EXTRA_X87)) error = "retail's TT_Gravity_RT is the x87 code (EXTRA_X87 must be on)";
     else if (f & BTS_LOAD_EXPORT_LEVEL) error = "retail sends no level blob (EXPORT_LEVEL)";
     else if (l.screen_modes >= 0) error = "retail lists the driver's screen modes (screen_modes must be negative)";
     else if (strnlen(l.ball_order, sizeof(l.ball_order))) error = "retail keeps its own ball order (ball_order must be empty)";

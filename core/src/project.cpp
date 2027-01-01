@@ -1099,6 +1099,10 @@ std::unique_ptr<Project> Project::open(const fs::path& file) {
         yyjson_val *qk, *qv;
         yyjson_obj_foreach(yyjson_obj_get(v, "quirks"), qi, qmax, qk, qv) {
             std::string id = yyjson_get_str(qk);
+            if (id == "extra_x87") {  // a switch of older files; every record now runs as with it on
+                if (yyjson_is_false(qv)) p->had_float_score_balls = true;
+                continue;
+            }
             const QuirkDef* q = find_quirk(id);
             bool is_switch = q && q->info.kind == BTS_QUIRK_SWITCH;
             if (!q || !q->field || !(is_switch ? yyjson_is_bool(qv) : yyjson_is_int(qv)))
@@ -1183,7 +1187,7 @@ std::unique_ptr<Project> Project::open(const fs::path& file) {
         p->colour_rules.push_back(cr);
     }
     for (auto& r : p->records) r->modified = false;
-    p->dirty = false;
+    p->dirty = p->had_float_score_balls;
     return p;
 }
 
@@ -1342,7 +1346,7 @@ void Project::save(const fs::path* target) {
     out += "\n";
     write_file(file, out.data(), out.size());
     path = file;
-    dirty = false;
+    dirty = had_float_score_balls = false;
 }
 
 const Record* Project::tas_user(const fs::path& tas, const Record* except) const {

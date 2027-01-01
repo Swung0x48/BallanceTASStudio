@@ -52,7 +52,7 @@ void install_mod(const fs::path& copy, const fs::path& mod);
 void uninstall_mod(const fs::path& copy);
 
 // What a retail run is loaded with (docs/retail-design.md 4.3): the record's level and legacy edit; everything else
-// the retail game's own (ORIG_RANDOM, EXTRA_X87 and DEFAULT_MAT on, RESET_PRECISION off, screen modes and ball order
+// the retail game's own (ORIG_RANDOM and DEFAULT_MAT on, RESET_PRECISION off, screen modes and ball order
 // unset). The record's other quirk values are not used.
 LoadKey retail_load_key(const Record& r);
 

@@ -71,7 +71,6 @@ btstudio help
   | `--legacy-edit on\|off` | on | TASSupport legacy mode's edit of the trafo explosion scripts |
   | `--reset-precision on\|off` | off | BallanceMMO's x87 precision reset at the level load |
   | `--orig-random on\|off` | off | the engine's own Random blocks (x87soft only) |
-  | `--extra-x87 on\|off` | on | the score ball's small balls in the 2002 DLL's x87 arithmetic |
   | `--default-mat on\|off` | on | the render manager's Default Mat made at load |
   | `--screen-modes N` | 18 | rows of the display-mode list, 1..1024 |
 
