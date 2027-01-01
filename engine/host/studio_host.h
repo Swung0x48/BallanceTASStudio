@@ -20,6 +20,8 @@
 //   --ss-witness          also keep an independent witness with every state (each object's saved state and every 3D
 //                         entity's members), compared wherever the states are compared; each capture takes it twice
 //                         (it must be the same) and the state again after it (it must not change the world)
+//   --ss-whole            also keep a complete copy with every state, object by object, which the comparison after a
+//                         restore looks at too (reCK2's docs/snapshots.md, "whole")
 //   --ss-edit RAW         after the run, the edited continuation: restore the newest state at or before the first
 //                         frame RAW changes and play RAW from there to its end. OUT/ then holds the edited run's
 //                         outputs (equal to a run of RAW from frame 0 without snapshots), OUT/record/ the record's,
@@ -148,6 +150,7 @@ struct studio_host_args {
     std::string ss_states;      // --ss-states LIST
     int64_t ss_capture_at = -1; // --ss-capture-at F
     bool ss_witness = false;    // --ss-witness
+    bool ss_whole = false;      // --ss-whole
     bool ss_pictures = false;   // --ss-pictures
     double ss_budget_mb = 0;    // --snapshot-budget MB (0: no bound)
     std::string ss_edit;        // --ss-edit RAW

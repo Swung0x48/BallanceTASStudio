@@ -745,7 +745,7 @@ bool Host::load(const frame_scheme &s, std::string &error, bool menu_only) {
 #if BMMO_CK_SNAPSHOTS
     if (ss_interval_ > 0 || !args_.batch) {
         saves_ = std::make_unique<studio_saves::engine_saves>(
-            ctx_, host_needs::text(args_.needs),
+            ctx_, host_needs::text(args_.needs) + (args_.ss_whole ? "+whole" : ""),
             studio_saves::host_part{[this](std::vector<uint8_t> &b) { save_host(b); },
                                     [this](const std::vector<uint8_t> &b, bool apply, std::string &e) { return read_host(b, apply, e); },
                                     &rand_state_, &BtsHostAccess::ticks(*engine_)},
@@ -3567,6 +3567,7 @@ std::vector<char *> studio_host_take_options(int argc, char **argv, studio_host_
         else if (arg == "--ss-states" && has_value) host.ss_states = argv[++i];
         else if (arg == "--ss-capture-at" && has_value) host.ss_capture_at = std::atoll(argv[++i]);
         else if (arg == "--ss-witness") host.ss_witness = true;
+        else if (arg == "--ss-whole") host.ss_whole = true;
         else if (arg == "--ss-pictures") host.ss_pictures = true;
         else if (arg == "--snapshot-budget" && has_value) host.ss_budget_mb = std::atof(argv[++i]);
         else if (arg == "--ss-edit" && has_value) host.ss_edit = argv[++i];
@@ -3636,7 +3637,7 @@ int studio_host_main(const studio_host_args &args) {
     bmmo::sim::set_crash_dump_dir(dumps.string().c_str());
     int rc = 2;
     const bool ss_asked = host.snapshot_ms != 0 || host.ss_gate || !host.ss_states.empty() || host.ss_capture_at >= 0 ||
-                          host.ss_witness || host.ss_budget_mb != 0 || !host.ss_edit.empty() || host.ss_edit_from >= 0 ||
+                          host.ss_witness || host.ss_whole || host.ss_budget_mb != 0 || !host.ss_edit.empty() || host.ss_edit_from >= 0 ||
                           !host.ss_edit_stale.empty() || host.ss_keep_stale || host.ss_pictures;
     const bool edit_args = host.ss_edit_from >= 0 || !host.ss_edit_stale.empty() || host.ss_keep_stale;
     const std::optional<unsigned> needs = host.declared.empty() ? host_needs::ALL : host_needs::read(host.declared);
