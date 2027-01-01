@@ -719,6 +719,7 @@ void write_shape(bts_view_shape &s, uint32_t id) {
     s.point_count = s.triangle_count = 0;
     IVP_Real_Object *real = g_engine ? real_of(g_engine->physics(), id) : nullptr;
     if (real && real->get_type() == IVP_POLYGON && real->get_surface_manager()) {
+        IVP_Region_Scope outside(nullptr);   // looking on takes none of the world's memory
         IVP_U_BigVector<IVP_Compact_Ledge> ledges(16);
         real->get_surface_manager()->get_all_terminal_ledges(&ledges);
         double rco[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
