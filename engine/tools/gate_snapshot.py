@@ -4,14 +4,14 @@ equals the straight run.
 
     python engine/tools/gate_snapshot.py --exe ENGINE --root GAME --reference DIR --out DIR
         [--records A,B] [--interval MS] [--seed N] [--shards N] [-j N] [--against DIR] [--compare SUMMARY]
-        [--witness] [--host-args "ARGS"] [--engine-args "ARGS"] [--pictures [--render-size WxH]] [--budget MB]
+        [--witness] [--whole] [--host-args "ARGS"] [--engine-args "ARGS"] [--pictures [--render-size WxH]] [--budget MB]
         [--g4 [--edits N] [--edit-frames N] [--stale-control] [--no-stale]]
 
 Per record (REFERENCE/<record>/record.tas and meta.json):
   off            a straight run without snapshots
   on             the same run keeping a state every --interval ms of game time (no restore)
   witness        (--witness) the `on` run with the witness taken at every state as well
-                 (and, here and in the continuations, a complete copy that every restore is compared with)
+  whole          (--whole) every restore is also compared with a complete copy of its state, about 20 MB a state
   read only      trace.bin, events.bin, level.bin and done.json's run fields of `on` (and `witness`) byte-equal to
                  `off`; inside the process the witness changes nothing (every capture taken again after it is equal) and
                  is reproducible (taken twice with nothing between, it is equal); with --against (a gate_host.py or
@@ -262,6 +262,7 @@ def main():
     ap.add_argument("--no-g1", action="store_true", help="the read-only runs only, no continuations")
     ap.add_argument("--witness", action="store_true", help="a read-only run with the witness on, and the witness "
                     "compared in every continuation")
+    ap.add_argument("--whole", action="store_true", help="keep a complete copy with every state (20 MB each)")
     ap.add_argument("--host-args", default="", help="more engine arguments for every run, the straight ones included")
     ap.add_argument("--engine-args", default="", help="more engine arguments for the gate processes (negative "
                     "controls)")
@@ -282,7 +283,7 @@ def main():
     records = [r for r in a.records.split(",") if r]
     out.mkdir(parents=True, exist_ok=True)
     interval = ["--snapshots", f"{a.interval:g}"] + (["--snapshot-budget", f"{a.budget:g}"] if a.budget else [])
-    witness = ["--ss-witness", "--ss-whole"] if a.witness else []
+    witness = (["--ss-witness"] if a.witness else []) + (["--ss-whole"] if a.whole else [])
     engine_args = a.engine_args.split()
     modes = ("off", "on", "witness") if a.witness else ("off", "on")
     pool = cf.ThreadPoolExecutor(max_workers=a.j)
