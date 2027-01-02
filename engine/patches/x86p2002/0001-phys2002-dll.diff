@@ -80,16 +80,16 @@ diff --git a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/CKIpionManager
 index f42ef3f..c60b03b 100644
 --- a/submodule/Ballanced/Source/BuildingBlocks/physics_RT/CKIpionManager.h
 +++ b/submodule/Ballanced/Source/BuildingBlocks/physics_RT/CKIpionManager.h
-@@ -99,6 +99,8 @@ public:
- 
- typedef XNHashTable<PhysicsObject, CK_ID> PhysicsObjectTable;
+@@ -77,6 +77,8 @@
+     IVP_Material *m_Material;
+ };
  
 +extern "C" int g_bts_phys2002_active;   // Ballance TAS Studio x86p2002 (BallanceMMOServer/sim/phys2002.cpp)
 +
  class CKIpionManager : public CKBaseManager
  {
  public:
-@@ -290,6 +292,10 @@ public:
+@@ -270,6 +272,10 @@
  #endif
      static CKIpionManager *GetManager(CKContext *context)
      {
