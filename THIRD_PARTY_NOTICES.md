@@ -35,7 +35,7 @@ x87 SOFT model. The `render` flavour adds `BMMO_SIM_RENDER=ON` (OpenGL rasterize
 
 | Component | Pinned version | License | License file |
 |---|---|---|---|
-| BallanceMMO (its SimTool) | `e7935aa3` | BSD 3-Clause | `BallanceMMO/LICENSE` |
+| BallanceMMO (its SimTool) | `00393bf3` | BSD 3-Clause | `BallanceMMO/LICENSE` |
 | mimalloc (x64soft and render) | `b6d7aea7` | MIT | `mimalloc/LICENSE` |
 | Ballanced (open reimplementation of the Virtools engine; top-level repository) | `0b9b65a0` | MIT | `Ballanced/LICENSE` |
 | NeMo2 (the engine modules of Ballanced) | `ead3819b` | Apache-2.0 | `NeMo2/LICENSE` |
@@ -43,11 +43,11 @@ x87 SOFT model. The `render` flavour adds `BMMO_SIM_RENDER=ON` (OpenGL rasterize
 | CK2 | `37cf6d6e` | Apache-2.0 | `CK2/LICENSE` |
 | VxMath | `050c187a` | Apache-2.0 | `VxMath/LICENSE` |
 | RenderEngine (null rasterizer in the simulation engines, OpenGL in the render flavour) | `59b2f76a` | Apache-2.0 | `RenderEngine/LICENSE` |
-| CKBuildingBlocks | `a9b27603` | Apache-2.0 | `BuildingBlocks/LICENSE` |
-| physics_RT | `bcc31ec9` | Apache-2.0 | `physics_RT/LICENSE` |
+| CKBuildingBlocks | `d520b74b` | Apache-2.0 | `BuildingBlocks/LICENSE` |
+| physics_RT | `8c3f9174` | Apache-2.0 | `physics_RT/LICENSE` |
 | ParameterOperations | `ea94b36b` | Apache-2.0 | `ParameterOperations/LICENSE` |
 | Plugins (Virtools loader, WAV reader, and in the render flavour the image reader) | `3308205e` | Apache-2.0 | `Plugins/LICENSE` |
-| IVP physics source | `bd82012f` | treated as physics_RT's by the maintainer's decision, see note 1 | none of its own |
+| IVP physics source | `028d7459` | treated as physics_RT's by the maintainer's decision, see note 1 | none of its own |
 | libx87 (the x87 arithmetic of the physics and of VxMath, one copy for both) | `d9a74afe` | MIT, see note 2 | `VxMath/deps/libx87/LICENSE` |
 | Qhull 8.1-alpha6 (reentrant library) | `d1c2fc0c` | Qhull license (BSD-style) | `BuildingBlocks/3DTrans/qhull/COPYING.txt` |
 | miniz | `347653fb` | MIT | `CK2/deps/miniz/LICENSE` |
